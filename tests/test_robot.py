@@ -1,0 +1,109 @@
+"""app/hw/robot.py 테스트.
+
+CI 에는 로봇이 없으므로 모터 버스 대역(tests 안에서만)으로 시험 (AGENTS.md 3번).
+"""
+
+import pytest
+
+from app.hw import robot as rb
+
+
+class FakeBus:
+    def __init__(self):
+        self.pos = {n: 0.0 for n in rb.JOINTS}
+        self.written = []
+
+    def sync_read(self, name, normalize=True):
+        if name == "Present_Position":
+            return dict(self.pos)
+        if name == "Present_Load":
+            return {n: 1024 + 300 for n in rb.JOINTS}  # 방향 비트 + 30 %
+        if name == "Present_Temperature":
+            return {n: 41 for n in rb.JOINTS}
+        if name == "Present_Voltage":
+            return {n: 121 for n in rb.JOINTS}
+        raise KeyError(name)
+
+    def sync_write(self, name, values):
+        self.written.append((name, dict(values)))
+
+
+class FakeDev:
+    is_calibrated = True
+
+    def __init__(self):
+        self.bus = FakeBus()
+        self.actions = []
+
+    def send_action(self, action):
+        self.actions.append(action)
+        for k, v in action.items():
+            self.bus.pos[k.removesuffix(".pos")] = v
+        return action
+
+
+def connected_arm():
+    arm = rb.SO101Arm("COM_TEST")
+    arm.dev, arm.status = FakeDev(), "연결됨"
+    return arm
+
+
+def test_clamp_and_load_decode():
+    assert rb.clamp([999, -999, 0, 0, 0, 150]) == [110.0, -100.0, 0.0, 0.0, 0.0, 100.0]
+    assert rb.decode_load(1024 + 300) == 30.0
+
+
+def test_steps_are_small_and_end_at_target():
+    steps = rb.steps_toward([0] * 6, [27, 0, 0, 0, 0, 0], speed_pct=30)
+    assert steps[-1][0] == pytest.approx(27)
+    assert (
+        max(abs(b[0] - a[0]) for a, b in zip([[0] * 6] + steps, steps, strict=False)) <= 2.7 + 1e-9
+    )
+
+
+def test_speed_is_capped():
+    fast = rb.steps_toward([0] * 6, [90, 0, 0, 0, 0, 0], speed_pct=100)
+    capped = rb.steps_toward([0] * 6, [90, 0, 0, 0, 0, 0], speed_pct=rb.MAX_SPEED_PCT)
+    assert len(fast) == len(capped)
+
+
+def test_not_connected_reads_none_and_cannot_move():
+    arm = rb.SO101Arm("COM_NONE")
+    assert arm.read_joints() is None
+    assert arm.move_joints([0] * 6) == "UNAVAILABLE"
+    arm.stop()  # 연결 없어도 에러 없음
+
+
+def test_read_joints_and_motors_in_order():
+    arm = connected_arm()
+    arm.dev.bus.pos["elbow_flex"] = 45.0
+    assert arm.read_joints()[2] == 45.0
+    m = arm.read_motors()
+    assert [x.name for x in m] == rb.JOINTS and m[0].load_pct == 30.0 and m[0].voltage_v == 12.1
+
+
+def test_move_clamps_and_reaches_target():
+    arm = connected_arm()
+    assert arm.move_joints([500, 0, 0, 0, 0, 50], speed_pct=30) == "SUCCESS"
+    assert arm.read_joints()[0] == 110.0 and arm.read_joints()[5] == 50.0
+
+
+def test_stop_holds_and_blocks_moves():
+    arm = connected_arm()
+    arm.stop()
+    assert arm.dev.bus.written[-1][0] == "Goal_Position"
+    assert arm.move_joints([10, 0, 0, 0, 0, 0]) == "ESTOP"
+    arm.release_stop()
+    assert arm.move_joints([10, 0, 0, 0, 0, 0]) == "SUCCESS"
+
+
+def test_leader_cannot_move():
+    arm = rb.SO101Arm("COM_TEST", role="leader")
+    arm.dev, arm.status = FakeDev(), "연결됨"
+    assert arm.move_joints([10, 0, 0, 0, 0, 0]) == "UNAVAILABLE"
+
+
+def test_connect_failure_is_a_status_not_a_crash():
+    arm = rb.SO101Arm("COM_DOES_NOT_EXIST")
+    assert arm.connect() == "연결 실패"
+    assert arm.error
