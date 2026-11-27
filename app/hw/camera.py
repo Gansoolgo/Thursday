@@ -1,0 +1,164 @@
+"""카메라 실제 연결 — Issue #68 (카메라 영역: 박휘성 리뷰).
+
+- 손목 카메라 · 일반 USB 카메라: OpenCV (컬러만)
+- HP60C 깊이 카메라: spikes/hp60c 의 bridge(hp60c_bridge.exe)가 쓰는 공유 메모리를 읽어
+  컬러 + 깊이(mm)
+  (reader 는 spikes/hp60c/hp60c_reader.py 를 옮긴 것. SDK · bridge 빌드는 그 README 참고)
+카메라가 없거나 bridge 가 꺼져 있으면 예외 대신 상태 문장으로 알린다.
+
+쓰기 (사람이 확인할 때):
+    python -m app.hw.camera            # 열리는 카메라 번호 찾기
+"""
+
+from __future__ import annotations
+
+import mmap
+import struct
+import sys
+import time
+
+import numpy as np
+
+# ---------------- HP60C (공유 메모리, spikes/hp60c/hp60c_reader.py 와 같은 배치) ----------------
+SHM_NAME = "Local\\hp60c_frames"
+SHM_MAGIC = 0x48503630
+HEADER_SIZE = 64
+MAX_RGB_SIZE = 1920 * 1080 * 3
+MAX_DEPTH_SIZE = 640 * 480 * 2
+SHM_TOTAL = HEADER_SIZE + MAX_RGB_SIZE + MAX_DEPTH_SIZE
+
+
+class HP60CCamera:
+    kind = "hp60c"
+
+    def __init__(self):
+        self.buf = None
+        self.status, self.error = "연결 안 됨", ""
+
+    def open(self, wait_s: float = 1.0) -> str:
+        if sys.platform != "win32":
+            self.status, self.error = "연결 실패", "HP60C bridge 는 Windows 용입니다"
+            return self.status
+        self.buf = mmap.mmap(-1, SHM_TOTAL, tagname=SHM_NAME, access=mmap.ACCESS_READ)
+        deadline = time.monotonic() + wait_s
+        while struct.unpack_from("<I", self.buf, 0)[0] != SHM_MAGIC:
+            if time.monotonic() > deadline:
+                self.close()
+                self.status = "연결 실패"
+                self.error = (
+                    "bridge 프레임이 없습니다. C:\\hp60c\\bridge\\hp60c_bridge.exe 를 먼저 켜세요 "
+                    "(spikes/hp60c/README.md)"
+                )
+                return self.status
+            time.sleep(0.05)
+        self.status, self.error = "연결됨", ""
+        return self.status
+
+    def read(self) -> tuple[np.ndarray | None, np.ndarray | None]:
+        """(컬러 RGB uint8, 깊이 mm uint16). 섞인 프레임은 쓰기 순번(seqlock)으로 거른다."""
+        if self.buf is None:
+            return None, None
+        for _ in range(50):
+            s1 = struct.unpack_from("<I", self.buf, 28)[0]
+            if s1 & 1:
+                time.sleep(0.001)
+                continue
+            rgb_w, rgb_h, _ = struct.unpack_from("<III", self.buf, 4)
+            d_w, d_h, _ = struct.unpack_from("<III", self.buf, 16)
+            rgb_ready, depth_ready = struct.unpack_from("<II", self.buf, 48)
+            bgr = depth = None
+            if rgb_ready and rgb_w and rgb_h:
+                bgr = (
+                    np.frombuffer(self.buf, np.uint8, rgb_w * rgb_h * 3, HEADER_SIZE)
+                    .reshape(rgb_h, rgb_w, 3)
+                    .copy()
+                )
+            if depth_ready and d_w and d_h:
+                depth = (
+                    np.frombuffer(self.buf, np.uint16, d_w * d_h, HEADER_SIZE + MAX_RGB_SIZE)
+                    .reshape(d_h, d_w)
+                    .copy()
+                )
+            if struct.unpack_from("<I", self.buf, 28)[0] == s1:
+                return (bgr[:, :, ::-1].copy() if bgr is not None else None), depth
+        return None, None
+
+    def close(self) -> None:
+        if self.buf is not None:
+            self.buf.close()
+            self.buf = None
+        self.status = "연결 안 됨"
+
+
+# ---------------- USB 카메라 (OpenCV) ----------------
+class USBCamera:
+    kind = "usb"
+
+    def __init__(self, index: int, width: int = 640, height: int = 480):
+        self.index, self.width, self.height = index, width, height
+        self.cap = None
+        self.status, self.error = "연결 안 됨", ""
+
+    def open(self) -> str:
+        try:
+            import cv2
+        except ImportError:
+            self.status, self.error = (
+                "연결 실패",
+                "opencv 가 없습니다 (pip install opencv-python-headless)",
+            )
+            return self.status
+        backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
+        cap = cv2.VideoCapture(self.index, backend)
+        if not cap.isOpened():
+            cap.release()
+            self.status, self.error = "연결 실패", f"카메라 {self.index} 번을 열 수 없습니다"
+            return self.status
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+        ok, _ = cap.read()
+        if not ok:
+            cap.release()
+            self.status, self.error = "연결 실패", f"카메라 {self.index} 번 화면이 오지 않습니다"
+            return self.status
+        self.cap, self.status, self.error = cap, "연결됨", ""
+        return self.status
+
+    def read(self) -> tuple[np.ndarray | None, None]:
+        if self.cap is None:
+            return None, None
+        ok, bgr = self.cap.read()
+        return (bgr[:, :, ::-1].copy() if ok else None), None
+
+    def close(self) -> None:
+        if self.cap is not None:
+            self.cap.release()
+            self.cap = None
+        self.status = "연결 안 됨"
+
+
+def list_usb_cameras(max_index: int = 6) -> list[int]:
+    """열리는 USB 카메라 번호 목록 (조금 걸림)."""
+    found = []
+    for i in range(max_index):
+        c = USBCamera(i)
+        if c.open() == "연결됨":
+            found.append(i)
+        c.close()
+    return found
+
+
+def depth_to_rgb(depth: np.ndarray, near_mm: int = 200, far_mm: int = 1200) -> np.ndarray:
+    """깊이(mm) → 보기 좋은 색 그림 (가까울수록 밝음, 0 = 측정 안 됨은 검정)."""
+    d = depth.astype(np.float32)
+    v = np.clip((far_mm - d) / (far_mm - near_mm), 0, 1)
+    v[depth == 0] = 0
+    g = (v * 255).astype(np.uint8)
+    return np.stack([g, (g * 0.7).astype(np.uint8), 255 - g], axis=-1) * (depth[..., None] > 0)
+
+
+if __name__ == "__main__":
+    print("열리는 USB 카메라:", list_usb_cameras() or "없음")
+    h = HP60CCamera()
+    print("HP60C:", h.open(), h.error)
+    h.close()
