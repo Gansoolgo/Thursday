@@ -29,14 +29,17 @@ bridge 코드는 외부 저장소 `th2102da/hp60c-camera`(MIT, Linux용)를 Wind
 ## 처음 한 번: 준비
 
 ### 1단계. SDK 헤더 (4개 파일)
-- `th2102da/hp60c-camera` 저장소의 `sdk/libs/include/` 안 `.h` 파일 4개를 **`spikes/hp60c/sdk_include/`** 에 넣습니다.
-- 그 저장소는 private입니다. 접근이 필요하면 팀 채널에 GitHub 계정을 알려 초대를 받으세요.
+- **공개 드라이브에서 받을 수 있습니다 (11/27 확인, private 저장소 권한 필요 없음).**
+  2단계와 같은 Yahboom 드라이브의 `0.VM_File/5.DataSheet/demo.zip` (약 27MB) 안
+  `windows/libs/include/` 의 `as_camera_sdk_api.h`, `as_camera_sdk_def.h`, `common.h`, `Logger.h` 를
+  **`spikes/hp60c/sdk_include/`** 에 넣습니다. (Windows판 헤더라 DLL과 버전도 맞음)
+- 또는 `th2102da/hp60c-camera`(private) 저장소의 `sdk/libs/include/` 를 써도 됩니다.
 - `sdk_include/`는 `.gitignore`로 제외되어 있어 실수로 커밋되지 않습니다.
 
 ### 2단계. Windows SDK (뷰어에 들어 있음)
 1. 판매처(Yahboom) 공유 드라이브 `E41_NUWA_HP60C_DepthCamera` → `0.VM_File/7.SoftWare/Windows Software.zip` (129MB)을 받습니다.
    (드라이브 링크: [Yahboom HP60C GitHub](https://github.com/YahboomTechnology/Nuwa-HP60C-Depth-Camera)의 `Annex_Download_Link.txt`)
-2. **영어로만 된 경로**에 풉니다: `C:\hp60c`. 안의 `.7z`도 같은 곳에 풉니다 (반디집·7-Zip, 또는 `tar -xf 파일.7z`).
+2. **영어로만 된 경로**에 풉니다: `C:\hp60c`. 안의 `.7z`도 같은 곳에 풉니다 (반디집·7-Zip, 또는 PowerShell의 `tar -xf 파일.7z`. Git Bash의 `tar`는 7z를 못 풂).
    → `C:\hp60c\RelWithDebInfo\AngstrongCameraSdk.dll` 이 생기면 됩니다.
    SDK가 한글·중국어 경로를 싫어합니다.
 3. (선택) `AngstrongViewer.exe`로 깊이가 나오는지 먼저 확인. 서명 없는 프로그램이라 백신 검사 권장.
