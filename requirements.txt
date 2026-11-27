@@ -16,12 +16,15 @@ psutil==7.2.2  # 0-6 장치 부하 (CPU · 메모리 실제 측정, #69)
 lerobot[feetech]==0.6.1
 
 # ── Vision (박휘성) — #37 HP60C, #7 OpenVINO ──
+# 한방 카메라 · 블록 색 · 손 인식 (#68 · #70, 박휘성 리뷰) — Windows 11 · Python 3.12 설치 확인
+opencv-python-headless==4.13.0.92
+mediapipe==1.2.3
 
 # ── GenAI (김효신) — #6 언어 모델, #29 음성 인식 ──
 # #6: 노트북 CPU·GPU·NPU에서 설치·실행 확인 (11/27). openvino·tokenizers는 genai와 같은 버전이어야 함
+# 한방 음성 인식(Whisper) · AI 계획(Qwen2.5-1.5B) 도 같은 버전으로 실행 확인 (#70) — 모델 선정은 #29 · #6 결과로
 openvino-genai==2026.4.1.0
 openvino==2026.4.1
 openvino-tokenizers==2026.4.1.0
-# 모델 내려받기용 (hf download). 모델 파일은 저장소 밖 C:\models에 둔다
-#   lerobot 0.6.1(#74)이 huggingface-hub >=1.6, <2.0을 요구해 #77과 같은 1.33.0으로 맞춤 (11/30 이 노트북 설치·hf download 확인)
+# 모델 내려받기용. lerobot 0.6.1(Robotics)이 huggingface-hub<2.0.0 을 요구해서 1.x 로 고정 (2.x 는 같이 설치 안 됨)
 huggingface_hub==1.33.0

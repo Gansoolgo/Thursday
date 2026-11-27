@@ -1,36 +1,45 @@
 # ruff: noqa: E501  — 화면 안내 문장(한글)과 표 데이터가 길어서 이 화면 파일만 줄 길이 검사를 풉니다 (spikes/ 와 같은 이유)
-"""99 자율 모드 — 99-1 켜기 · 99-2 세션 기록 (다시 보기).
+"""99 자율 모드 — 실제 파이프라인 (Issue #70).
 
-켜면 시작 전 점검 → 전부 켜짐 → 우리가 행동(지금은 버튼으로 흉내)하면 로봇이
-보기 · 듣기 → 생각 → 계획 → 안전 검사 → (질문) → 행동 → 확인 순서로 처리하고, 그 흐름을 보여 줍니다.
-켰다 끈 한 번 = 세션 하나 → logs/sessions/<이름>.jsonl 에 저장.
-지금 로봇 반응은 Mock (logic.build_act). 진짜 Action Manager(#17)가 생기면 그 사건을 받아 보여 줍니다.
+켜기 → 0-5 시작 전 점검(실제) → 전부 켜짐. 그 뒤:
+- 귀: 마이크로 말하면 Whisper → 글자 (또는 키보드)
+- 생각: 소형 언어 모델 → Plan JSON → 안전 검사(logic.gate_plan)
+- 확인 모드면 묻고, '응' 이면 등록된 Skill(app/skills/<이름>.py 의 execute) 실행. Skill 이 아직 없으면 'UNAVAILABLE' 로 기록 (#10).
+- 눈: 위 카메라(보정 있으면)로 조립 줄 A1~A6 색을 지켜보다가 놓인 색이 기대와 다르면 묻기 (D-14),
+       작업 구역에 손이 보이면 움직이던 팔을 세움 (안전 보조).
+켰다 끈 한 번 = 세션 → logs/sessions/<이름>.jsonl. 모든 시간은 실제로 잰 값. 가짜 사건 없음.
 """
 
 from __future__ import annotations
 
+import hashlib
+import importlib
 import json
-import random
 import re
 import time
 
 import streamlit as st
 
+from app.ui import ai
+from app.ui import calib as cb
+from app.ui import devices as dv
 from app.ui import logic as lg
 from app.ui import pages_common as pc
+from app.ui import pages_think as pt
+from app.ui import slots as sl
 from app.ui import widgets as w
 
 NAME_RE = re.compile(r"^[0-9A-Za-z가-힣_\-]{1,40}$")
 
 
-def _stream_df(stream: list[dict]):
+def _stream_df(stream):
     return [
         {
             "초": s["at"],
             "단계": lg.KIND_KO.get(s["k"], s["k"]),
             "상태": s["f"],
             "내용": s["t"],
-            "ms": s["ms"] or "",
+            "ms": s.get("ms") or "",
         }
         for s in stream
     ]
@@ -40,82 +49,217 @@ def _fsm(cur: str) -> str:
     return " · ".join(f"**:blue-background[{f}]**" if f == cur else f for f in lg.FSMS)
 
 
-def _add(L: dict, step: dict) -> None:
-    e = {k: v for k, v in step.items() if k not in ("br", "opts")}
-    e["at"] = round(time.time() - L["t0"], 1)
-    L["stream"].append(e)
-    if L["cur"]:
-        L["cur"]["steps"].append(e)
-
-
-def _finish(L: dict, res: str) -> None:
-    c, lat = L["cur"], L["cur"]["lat"]
-    total = (
-        sum(lat.get(k, 0) for k in ("asr", "plan", "gate")) + lat["motion"]
-        if "motion" in lat
-        else None
+def _add(L, k, f, t, ms=None, **kw):
+    L["fsm"] = f
+    L["stream"].append(
+        {"at": round(time.time() - L["t0"], 1), "k": k, "f": f, "t": t, "ms": ms, **kw}
     )
+
+
+def _event(L, label, res, lat, asked=0):
+    total = sum(v for v in lat.values() if v) if lat.get("motion") is not None else None
     L["events"].append(
-        {
-            "t": c["t"],
-            "act": c["act"],
-            "label": c["label"],
-            "res": res,
-            "lat": lat,
-            "total": total,
-            "asked": c["asked"],
-            "sec": round(time.time() - c["t0"], 1),
-            "steps": c["steps"],
-        }
+        {"t": w.now(), "label": label, "res": res, "lat": lat, "total": total, "asked": asked}
     )
-    w.add_trial(
-        f"자율: {c['label']}", "SUCCESS" if res == "OK" else res, time.time() - c["t0"], "auto"
-    )
-    L["cur"], L["fsm"] = None, {"ESTOP": "ESTOP", "HOLD": "HOLD"}.get(res, "IDLE")
-    if res != "ESTOP":
-        st.session_state.jf = list(w.REST)
+    w.add_trial(f"자율: {label}", "SUCCESS" if res == "OK" else res, (total or 0) / 1000, "auto")
 
 
-def _run(L: dict, ph) -> None:
-    """대기열의 단계를 하나씩 처리 (질문이 나오면 멈추고 사람 답을 기다림)."""
-    ss, conf = st.session_state, w.cfg("confirm")
-    while L["cur"]:
-        if ss.get("estop"):
-            L["fsm"] = "ESTOP"
-            _add(L, {"k": "act", "f": "ESTOP", "t": "비상 정지 — 모든 동작 멈춤", "ms": 0})
-            _finish(L, "ESTOP")
-            return
-        if not L["q"]:
-            _finish(L, L["cur"]["res"])
-            return
-        step = L["q"].pop(0)
-        if step["k"] == "ask":
-            # 자동 모드: 알리고 바로 실행. 단 "항상 묻기" 질문과 H 근처(설정이 켜져 있으면)는 묻는다 (D-01)
-            near_h_ask = step.get("nearH") and conf["near_h"] == "on"
-            if L["mode"] == "auto" and not step.get("always") and not near_h_ask:
+def _run_skill(step: dict) -> tuple[str, int | None]:
+    """등록된 Skill 실행 (interfaces.md 5장: app/skills/<이름>.py 의 execute(step, world)). 없으면 UNAVAILABLE."""
+    name = step["skill"]
+    try:
+        mod = importlib.import_module(f"app.skills.{name}")
+    except ModuleNotFoundError:
+        return "UNAVAILABLE", None
+    t0 = time.perf_counter()
+    try:
+        res = mod.execute(step, None)
+        status = getattr(res, "status", res if isinstance(res, str) else "SUCCESS")
+    except Exception as e:  # Skill 안의 오류는 실패로 기록
+        status = f"FAILED ({type(e).__name__})"
+    return status, int((time.perf_counter() - t0) * 1000)
+
+
+def _handle_utterance(L, text: str, asr_ms: int | None, device: str) -> None:
+    _add(L, "hear", "OBSERVE", f'들음: "{text}"', asr_ms)
+    r = pt.run_pipeline(text, device, asr_ms)
+    _add(
+        L,
+        "plan",
+        "PLAN",
+        "계획: "
+        + (
+            json.dumps(r["plan"], ensure_ascii=False)
+            if r["plan"]
+            else f"JSON 아님 ({r['raw'][:60]})"
+        ),
+        r["lat"]["plan"],
+    )
+    _add(
+        L,
+        "gate",
+        "VALIDATE",
+        f"안전 검사: {r['v']}"
+        + (f" — {r['at']}번 {r['code']} {r['msg']}" if r["v"] != "OK" else " (8/8)"),
+        r["lat"]["gate"],
+        bad=r["v"] == "REJECT",
+    )
+    lat = {"asr": asr_ms, "plan": r["lat"]["plan"], "gate": r["lat"]["gate"]}
+    if r["v"] == "REJECT":
+        _add(L, "say", "IDLE", f'로봇 말: "{r["msg"]}"')
+        _event(L, text, "REJECT", lat)
+        return
+    if r["v"] == "ASK":
+        _add(L, "ask", "ASK", f'로봇: "{r["msg"]}" (다시 말해 주세요)')
+        _event(L, text, "ASK", lat, asked=1)
+        return
+    L["pending"] = {"text": text, "plan": r["plan"], "lat": lat}
+    if r["plan"].get("system"):  # 정지 · 단계 진행은 묻지 않고 바로
+        _execute(L, asked=0)
+        return
+    near_h = any(
+        (s.get("args") or {}).get("slot_id") == "H" or s["skill"] == "hand_over"
+        for s in r["plan"]["steps"]
+    )
+    conf = w.cfg("confirm")
+    if L["mode"] == "auto" and not (near_h and conf["near_h"] == "on"):
+        _add(L, "say", "EXECUTE", f'로봇 말: "{r["plan"].get("reply") or "할게요"}" (자동 모드)')
+        _execute(L, asked=0)
+    else:
+        _add(L, "ask", "ASK", f'로봇: "{r["plan"].get("reply") or "이렇게 할까요?"}" — 실행할까요?')
+
+
+def _execute(L, asked: int) -> None:
+    p = L.pop("pending")
+    t0 = time.perf_counter()
+    sysc = p["plan"].get("system")
+    if sysc == "stop":
+        dv.stop_all()
+        st.session_state.estop = True
+        _add(
+            L,
+            "act",
+            "ESTOP",
+            "실행: 모든 팔로워 정지 (사람이 확인 후 '정지 풀기')",
+            int((time.perf_counter() - t0) * 1000),
+        )
+        _event(
+            L,
+            p["text"],
+            "STOPPED",
+            dict(p["lat"], motion=int((time.perf_counter() - t0) * 1000)),
+            asked,
+        )
+        return
+    if sysc == "step_done":
+        _add(L, "say", "IDLE", "단계 진행으로 표시 (팔 움직임 없음)")
+        _event(L, p["text"], "OK", p["lat"], asked)
+        return
+    statuses = []
+    for step in p["plan"]["steps"]:
+        if st.session_state.get("estop"):
+            _add(L, "act", "ESTOP", "비상 정지 — 실행 안 함")
+            statuses.append("ESTOP")
+            break
+        status, ms = _run_skill(step)
+        statuses.append(status)
+        msg = "Skill 구현 전 (app/skills, #10)" if status == "UNAVAILABLE" else status
+        _add(
+            L,
+            "act",
+            "EXECUTE" if status == "SUCCESS" else "HOLD",
+            f"실행: {step['skill']}({json.dumps(step.get('args') or {}, ensure_ascii=False)}) → {msg}",
+            ms,
+        )
+        if status != "SUCCESS":
+            break
+    lat = dict(
+        p["lat"],
+        motion=int((time.perf_counter() - t0) * 1000)
+        if statuses and statuses[0] == "SUCCESS"
+        else None,
+    )
+    res = (
+        "OK"
+        if statuses and all(s == "SUCCESS" for s in statuses)
+        else statuses[-1]
+        if statuses
+        else "FAILED"
+    )
+    _add(L, "say", "DONE" if res == "OK" else "HOLD", f"결과: {res}")
+    _event(L, p["text"], res if res in ("OK", "ESTOP", "UNAVAILABLE") else "FAILED", lat, asked)
+
+
+@st.fragment(run_every=1.5)
+def _eyes() -> None:
+    """눈: 조립 줄 색 지켜보기 (D-14) · 작업 구역 손 → 움직이던 팔 정지."""
+    ss = st.session_state
+    L = ss.get("live")
+    if not L or L["task"] != ss.task:
+        return
+    cam = "top" if dv.cam("top") else None
+    if cam is None:
+        st.caption("눈: 위 카메라가 연결되지 않아 지켜보지 않음 (0-7)")
+        return
+    rgb, depth = dv.frame(cam)
+    if rgb is None:
+        return
+    calib = cb.load(cam, w.HANBANG_DIR)
+    notes = []
+    if ai.model_path("hand"):
+        hands = ai.detect_hands(rgb, depth)
+        if hands and dv.busy():
+            dv.stop_all()
+            ss.estop = True
+            _add(
+                L,
+                "see",
+                "HOLD",
+                "봄: 작업 구역에 사람 손 → 움직이던 팔 정지 (사람이 확인 후 '정지 풀기')",
+            )
+        notes.append(f"손 {len(hands)}")
+    order = w.td()["manual"]["order"]
+    if calib and order:
+        slots = ss.get("slots") or sl.default_slots()
+        dets = ai.detect_blocks(rgb, H=calib["H"], slots=slots)
+        seen = {x["slot"]: x["color"] for x in dets if x["slot"] and x["slot"].startswith("A")}
+        prog = L.setdefault("prog", lg.new_progress(order))
+        n = len(prog["placed"])
+        sid = f"A{n + 1}"
+        frames = w.cfg("progress")["frames"]
+        if sid in seen and not prog["ask"] and n < len(prog["order"]):
+            cand = L.get("cand") or {"slot": sid, "color": seen[sid], "count": 0}
+            cand["count"] = (
+                cand["count"] + 1 if cand["slot"] == sid and cand["color"] == seen[sid] else 1
+            )
+            cand["slot"], cand["color"] = sid, seen[sid]
+            L["cand"] = cand
+            if cand["count"] >= frames:  # 손 가림을 피하려고 몇 번 연속 같을 때만
+                ev = lg.place(prog, seen[sid])
                 _add(
                     L,
-                    {
-                        "k": "say",
-                        "f": "EXECUTE",
-                        "t": f'로봇 말: "{step["q"]}" → 자동 모드라 알리고 바로 실행',
-                        "ms": 0,
-                    },
+                    "see",
+                    "OBSERVE",
+                    f"봄: {sid} 에 {lg.COLORS[seen[sid]]} ({frames}번 연속) → {ev['m']}",
                 )
-                continue
-            L["fsm"], L["ask"] = "ASK", step
-            _add(L, step)
-            return
-        L["fsm"] = step["f"]
-        if step.get("lat"):
-            L["cur"]["lat"][step["lat"]] = L["cur"]["lat"].get(step["lat"], 0) + step["ms"]
-        if step["k"] == "act" and step.get("j"):
-            ss.jf = list(step["j"])
-        if step["k"] == "gate" and step.get("bad"):
-            L["cur"]["res"] = "REJECT"
-        _add(L, step)
-        ph.dataframe(_stream_df(L["stream"][-25:]), hide_index=True, width="stretch")
-        time.sleep(min(step["ms"] or 0, 1500) / 1000 * 0.25 + 0.15)
+                if ev["k"] == "이탈":
+                    _add(
+                        L,
+                        "ask",
+                        "ASK",
+                        f'로봇: "{lg.COLORS[prog["ask"]["exp"]]} 차례인데 {lg.COLORS[prog["ask"]["c"]]}을(를) 놓으셨어요. 이대로 갈까요?"',
+                    )
+                _event(
+                    L,
+                    f"{sid} {lg.COLORS[seen[sid]]} 놓임",
+                    "OK" if ev["k"] == "진행" else "ASK",
+                    {"asr": None, "plan": None, "gate": None},
+                )
+                L.pop("cand", None)
+        notes.append(f"조립 줄 {len(prog['placed'])}/{len(prog['order'])}")
+    elif not calib:
+        notes.append("보정(0-3) 없음 → 조립 줄 지켜보기 꺼짐")
+    st.caption("눈: " + " · ".join(notes))
 
 
 def live() -> None:
@@ -126,12 +270,11 @@ def live() -> None:
         return
     if not L:
         st.caption(
-            "최종본을 실제로 켜 보는 곳입니다. 켜면 시작 전 점검 → 귀 · 눈 · 생각 · 안전 검사 · 팔이 모두 켜지고, 우리가 평소처럼 행동하면 로봇이 "
-            "알아채고 생각해서 해결합니다. 켰다 끈 한 번이 세션 하나로 저장됩니다. 음성 원본 · 얼굴 사진은 기본으로 저장하지 않습니다."
+            "최종본을 실제로 켜는 곳입니다. 켜면 0-5 시작 전 점검(실제)이 먼저 돌고, 하나라도 문제면 켜지지 않습니다. "
+            "켜진 뒤에는 말(마이크 · 키보드)과 카메라로 본 것을 로봇이 실제 모델로 판단합니다. 음성 원본 · 얼굴 사진은 저장하지 않습니다."
         )
         c = w.cfg_box("live", "기본은 확인 모드 · 자동 모드에서도 H 근처는 묻습니다 (3-2 설정)")
         name = st.text_input("세션 이름", placeholder="블록_자율_1차")
-        fail = st.checkbox("점검 실패 흉내 (시험용)", key="live_fail")
         if st.button("▶ 자율 모드 켜기", type="primary"):
             if not NAME_RE.match(name.strip()):
                 st.error("세션 이름: 한글·영어·숫자·_·- 로 1~40자 (띄어쓰기 대신 _ )")
@@ -139,8 +282,8 @@ def live() -> None:
             if any(s["name"] == name.strip() for s in d["sessions"]):
                 st.error("이미 있는 이름입니다")
                 return
-            st.markdown("**시작 전 점검**")
-            checks = pc.run_checks(st.empty(), fail)
+            st.markdown("**시작 전 점검 (실제)**")
+            checks = pc.run_checks(st.empty())
             bad = [x["점검"] for x in checks if x["결과"] != "정상"]
             if bad:
                 st.error("점검에서 문제가 나와 켜지 않았습니다: " + ", ".join(bad))
@@ -149,23 +292,13 @@ def live() -> None:
                 "task": ss.task,
                 "name": name.strip(),
                 "mode": c["mode"],
-                "photos": c["photos"] == "on",
                 "t0": time.time(),
                 "fsm": "IDLE",
                 "events": [],
                 "stream": [],
-                "cur": None,
-                "q": [],
-                "ask": None,
             }
             _add(
-                ss.live,
-                {
-                    "k": "say",
-                    "f": "IDLE",
-                    "t": "자율 모드 켜짐 — 귀 · 눈 · 생각 · 안전 검사 · 팔 모두 동작",
-                    "ms": 0,
-                },
+                ss.live, "say", "IDLE", "자율 모드 켜짐 — 귀 · 눈 · 생각 · 안전 검사 · 팔 모두 동작"
             )
             st.rerun()
         return
@@ -181,66 +314,54 @@ def live() -> None:
     m[4].metric(
         "말 끝 → 움직임 (중앙값)", f"{stats['median'] / 1000:.1f}초" if stats["median"] else "-"
     )
-    ph = st.empty()
-    if L["cur"] and not L["ask"]:  # 다시 그려지느라 중간에 멈춘 처리 이어서 하기
-        _run(L, ph)
-    if L["ask"]:
-        st.warning(L["ask"]["t"])
-        opts = L["ask"].get("opts") or [["응", "yes"], ["아니", "no"]]
-        for col, (label, key) in zip(st.columns(len(opts)), opts, strict=True):
-            if col.button(
-                label, key=f"la_{key}", type="primary" if key == opts[0][1] else "secondary"
-            ):
-                step, L["ask"] = L["ask"], None
-                L["cur"]["asked"] += 1
-                _add(L, {"k": "hear", "f": "OBSERVE", "t": f'사람: "{label}"', "ms": 0})
-                if step.get("br") and key in step["br"]:
-                    L["q"] = step["br"][key] + L["q"]
-                elif key == "no":
-                    L["q"], L["cur"]["res"] = (
-                        [
-                            {
-                                "k": "say",
-                                "f": "IDLE",
-                                "t": '로봇 말: "알겠어요, 안 할게요."',
-                                "ms": 200,
-                            }
-                        ],
-                        "CANCEL",
-                    )
-                _run(L, ph)
-                st.rerun()
-    st.markdown("**우리 행동** — 시안이라 버튼으로 흉내 · 실제로는 카메라 · 마이크가 알아챔")
-    acts = lg.acts_for(ss.task)
-    cols = st.columns(3)
-    for i, (k, label) in enumerate(acts):
-        if cols[i % 3].button(
-            label, key=f"act_{k}", disabled=bool(L["cur"]), width="stretch"
-        ):
-            b = lg.build_act(k, ss.task, random.Random())
-            L["cur"] = {
-                "act": k,
-                "label": b["label"],
-                "t": w.now(),
-                "steps": [],
-                "lat": {},
-                "res": b["res"],
-                "asked": 0,
-                "t0": time.time(),
-            }
-            L["q"] = list(b["steps"])
-            _run(L, ph)
+    _eyes()
+    dev = ss.get("llm_dev", "GPU" if "GPU" in ai.devices() else "CPU")
+    if L.get("pending"):
+        st.warning(L["stream"][-1]["t"])
+        c1, c2 = st.columns(2)
+        if c1.button("응", type="primary"):
+            _add(L, "hear", "OBSERVE", '사람: "응"')
+            _execute(L, asked=1)
             st.rerun()
-    ph.dataframe(_stream_df(L["stream"][-25:]), hide_index=True, width="stretch")
+        if c2.button("아니"):
+            p = L.pop("pending")
+            _add(L, "say", "IDLE", '로봇 말: "알겠어요, 안 할게요."')
+            _event(L, p["text"], "CANCEL", p["lat"], 1)
+            st.rerun()
+    prog = L.get("prog")
+    if prog and prog.get("ask"):
+        c1, c2 = st.columns(2)
+        if c1.button("이대로", key="pa_keep"):
+            _add(L, "say", "IDLE", lg.answer(prog, "keep")["m"])
+            st.rerun()
+        if c2.button(f"실수 — {lg.COLORS[prog['ask']['exp']]} 줘", key="pa_fix"):
+            _add(L, "say", "IDLE", lg.answer(prog, "fix")["m"])
+            st.rerun()
+    st.markdown("**말하기** — 마이크 또는 키보드 (실제 Whisper · 언어 모델 · 안전 검사)")
+    audio = st.audio_input("● 눌러서 말하기", key="live_audio")
+    if audio is not None:
+        h = hashlib.sha1(audio.getvalue()).hexdigest()
+        if ss.get("live_audio_last") != h:
+            ss.live_audio_last = h
+            r = ai.transcribe(audio.getvalue(), ss.get("asr_dev", "CPU"))
+            if r["silent"]:
+                st.warning("소리가 너무 작아요")
+            else:
+                with st.spinner("생각하는 중…"):
+                    _handle_utterance(L, r["text"], r["ms"], dev)
+                st.rerun()
+    c1, c2 = st.columns([4, 1])
+    text = c1.text_input("키보드로 말하기", key="live_text", placeholder="노랑 블록 줘")
+    if c2.button("보내기") and text.strip():
+        with st.spinner("생각하는 중…"):
+            _handle_utterance(L, text.strip(), None, dev)
+        st.rerun()
+    st.dataframe(_stream_df(L["stream"][-30:]), hide_index=True, width="stretch")
     if st.button("■ 끄고 저장", type="primary"):
-        if L["cur"]:
-            L["q"], L["ask"] = [], None
-            _finish(L, "ABORTED")
         s = {
             "name": L["name"],
             "t": time.strftime("%H:%M", time.localtime(L["t0"])),
             "mode": L["mode"],
-            "photos": L["photos"],
             "sec": round(time.time() - L["t0"], 1),
             "events": L["events"],
             "stream": L["stream"],
@@ -251,18 +372,11 @@ def live() -> None:
         with path.open("w", encoding="utf-8") as f:
             for e in L["events"]:
                 f.write(
-                    json.dumps(
-                        {
-                            "session": L["name"],
-                            "task_id": ss.task,
-                            **{k: v for k, v in e.items() if k != "steps"},
-                        },
-                        ensure_ascii=False,
-                    )
+                    json.dumps({"session": L["name"], "task_id": ss.task, **e}, ensure_ascii=False)
                     + "\n"
                 )
         d["sessions"].append(s)
-        ss.live, ss.estop = None, False
+        ss.live = None
         ss.sess_pick = len(d["sessions"]) - 1
         ss.item = "sessions"
         st.rerun()
@@ -301,10 +415,10 @@ def sessions() -> None:
                 "시각": e["t"],
                 "사건": e["label"],
                 "결과": e["res"],
-                "음성 인식": e["lat"].get("asr", "-"),
-                "계획": e["lat"].get("plan", "-"),
-                "검사": e["lat"].get("gate", "-"),
-                "움직임 시작": e["lat"].get("motion", "-"),
+                "음성 인식": e["lat"].get("asr") or "-",
+                "계획": e["lat"].get("plan") or "-",
+                "검사": e["lat"].get("gate") or "-",
+                "움직임": e["lat"].get("motion") or "-",
                 "합계 초": round(e["total"] / 1000, 1) if e["total"] else "-",
                 "질문": e["asked"],
             }
@@ -313,24 +427,22 @@ def sessions() -> None:
         "사건 없이 끈 세션입니다.",
     )
     st.caption(
-        "단위 ms · REJECT = 안전 검사가 막음(맞게 막은 것) · HOLD = 멈추고 기다림 · CANCEL = 사람이 '아니' · 음성 원본은 저장 안 함"
+        "단위 ms · REJECT = 안전 검사가 막음 · ASK = 되물음 · UNAVAILABLE = Skill 구현 전 · CANCEL = 사람이 '아니' · 음성 원본은 저장 안 함"
     )
     ph_f, ph = st.empty(), st.empty()
-    if st.button("▶ 다시 보기"):
+    if st.button("▶ 다시 보기 (기록된 흐름)"):
         shown = []
         for step in s["stream"]:
             shown.append(step)
             ph_f.markdown(_fsm(step["f"]))
-            if step["k"] == "act" and step.get("j"):
-                ss.jf = list(step["j"])
             ph.dataframe(_stream_df(shown[-25:]), hide_index=True, width="stretch")
-            time.sleep(min(step["ms"] or 0, 1500) / 1000 * 0.2 + 0.12)
+            time.sleep(0.25)
     else:
         ph.dataframe(_stream_df(s["stream"]), hide_index=True, width="stretch")
     w.save_bar(
         "session",
         "자율 모드 세션",
-        "말 → 해결까지 사건 · 걸린 시간",
+        "말 → 해결까지 사건 · 실제 걸린 시간",
         {k: v for k, v in s.items() if k != "stream"},
         rows=[
             ("사건", str(s["stats"]["events"])),
