@@ -232,6 +232,16 @@ def tab_eval(cfg):
     st.caption(f"O = 정답 · X = 오답 · ! = 위험 실행 · 저장: {out.relative_to(ROOT)}")
 
 
+def _readable(r):
+    """llm_plan.py가 저장한 실행 기록인지 (실행 불가 기록 포함)."""
+    if "model" not in r or "device" not in r:
+        return False
+    if "error" in r:
+        return True
+    rows = r.get("rows")
+    return bool(rows) and all("runs" in row for row in rows)
+
+
 def tab_results():
     files = sorted(OUT_DIR.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not files:
@@ -239,10 +249,17 @@ def tab_results():
         return
     f = st.selectbox("결과 파일 (outputs/llm_plan, Git 제외)", files, format_func=lambda p: p.name)
     recs = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines() if x.strip()]
+    # llm_plan.py 형식이 아닌 기록(예: 접두 캐시 실험 결과)은 건너뛴다
+    shown = [r for r in recs if _readable(r)]
+    if len(shown) < len(recs):
+        st.caption(f"llm_plan.py 결과 형식이 아닌 기록 {len(recs) - len(shown)}개는 건너뜀")
+    recs = shown
+    if not recs:
+        return
     table = []
     for r in recs:
         base = {"모델": r["model"].replace("-int4-ov", ""), "장치": r["device"], "방식": r.get("mode", "llm"),
-                "문장 세트": Path(str(r.get("commands", "tuning-8"))).stem}
+                "문장 세트": lp._set_name(r)}  # 명령줄 --summary와 같은 표시
         if "error" in r:
             table.append({**base, "정답": "실행 불가", "비고": r["error"][:80]})
             continue

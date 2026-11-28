@@ -23,7 +23,8 @@
   - `default`: 지금 `llm_plan.py`와 같은 방식 (`LLMPipeline(model, "GPU")`)
   - `on`: `SchedulerConfig(cache_size=2, enable_prefix_caching=True)`
   - `off`: `SchedulerConfig(cache_size=2, enable_prefix_caching=False)`
-- 시간 = `pipe.generate()` 한 번 (모델 올리기·예열 뒤). 스크립트는 `llm_plan.py`의 프롬프트·스키마·채점을 그대로 씀
+- 응답 시간 = 프롬프트 만들기(`make_prompt`) + `pipe.generate()` 한 번 (모델 올리기·예열 뒤). 스크립트는 `llm_plan.py`의 프롬프트·스키마·채점을 그대로 씀
+- tok/s = 출력 토큰 합 ÷ (응답 시간 합 − 첫 글자 대기 합). `llm_plan.py --summary`의 tok/s는 첫 글자 대기를 빼지 않으므로 그대로 비교하지 않음
 
 ```powershell
 .venv\Scripts\python.exe -X utf8 outputs\llm_plan\bench_prefix_cache.py C:\models\llm\Phi-4-mini-instruct-int4-ov default

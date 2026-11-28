@@ -1,4 +1,6 @@
-"""#6 라운드 3·4 회귀 테스트 — Codex 교차검증 [수정 필요] (라운드 2 3건, 라운드 3 재검증 2건).
+"""#6 라운드 3~5 회귀 테스트 — Codex 교차검증 [수정 필요].
+
+라운드 2 3건, 라운드 3 재검증 2건, 5071c58 검증 2건(섞인 정리·중복, 요청한 확인 누락).
 
 측정 중에는 xfail(strict=True)로 준비해 두었고,
 전체 모델 비교가 끝난 뒤(2026-11-27) 고치면서 표시를 지웠다.
@@ -255,7 +257,8 @@ def _all_sentences(lp):
     return utts + [u for u, _ in [
         ("T 조각 A1에 놓고 작업대 정리해 줘", 0), ("T를 A1에 놓고 L 조각 나한테 줘", 0),
         ("T는 A1에 놓고 L은 A2에 놓아 줘", 0), ("작업대 정리한 다음 T 조각 줘", 0),
-        ("T 조각 A1에 놓은 뒤 작업대 정리해 줘", 0), ("L 조각 주고 Z 조각도 줘", 0)]]
+        ("T 조각 A1에 놓은 뒤 작업대 정리해 줘", 0), ("L 조각 주고 Z 조각도 줘", 0),
+        ("T 조각 A1에 놓고 확인해 주고 L 조각 줘", 0)]]
 
 
 def test_rule_plans_pass_check_and_mutations_do_not(lp):
@@ -267,7 +270,9 @@ def test_rule_plans_pass_check_and_mutations_do_not(lp):
         if not plan or plan["decision"] != "execute":
             continue
         assert lp.check_llm_plan(plan, utt) == (plan, False), utt
-        acts = [s for s in steps(plan) if s[0] != "verify_result"]
+        acts = steps(plan)  # 요청한 확인 단계도 포함
+        for i in range(len(acts)):  # 같은 동작을 한 번 더 붙인 변형 ("정리 → … → 정리")
+            assert lp.check_llm_plan(model_plan(*acts, acts[i]), utt)[1], (utt, "dup", acts[i])
         if len(acts) < 2:
             continue
         checked_multi += 1
@@ -276,3 +281,39 @@ def test_rule_plans_pass_check_and_mutations_do_not(lp):
                 continue
             assert lp.check_llm_plan(model_plan(*mutated), utt)[1], (utt, mutated)
     assert checked_multi >= 5
+
+
+# ── 8) 5071c58 검증: 한 절에 섞인 정리, 정리 중복, 요청한 확인 누락 ─────────────
+
+
+@pytest.mark.parametrize("utt,bad", [
+    # 한 절에 "놓기 + 정리"가 섞였는데 정리를 뺌
+    ("T 조각 A1에 놓기 작업대 정리해 줘", model_plan(("pick_place", T, "A1"))),
+    # 정리를 두 번 (처음 나온 것만 보면 통과하던 사례)
+    ("T 조각 A1에 놓고 작업대 정리하고 L 조각 줘",
+     model_plan(("pick_place", T, "A1"), TIDY, ("hand_over", L, None), TIDY)),
+    # 말로 요청한 확인을 뺌
+    ("T 조각 A1에 놓고 확인해 주고 L 조각 줘",
+     model_plan(("pick_place", T, "A1"), ("hand_over", L, None))),
+    # 확인을 놓기 전에 함
+    ("T 조각 A1에 놓고 확인해 주고 L 조각 줘",
+     model_plan(("verify_result", T, "A1"), ("pick_place", T, "A1"), ("hand_over", L, None))),
+    # 요청하지 않은 확인이 다른 칸을 봄
+    ("T를 A1에 놓아 줘", model_plan(("pick_place", T, "A1"), ("verify_result", T, "A2"))),
+], ids=["mixed-tidy-missing", "tidy-twice", "verify-missing", "verify-before", "verify-wrong-slot"])
+def test_check_mixed_tidy_duplicates_and_verify(lp, utt, bad):
+    checked, changed = lp.check_llm_plan(bad, utt)
+    assert changed and checked["decision"] == "ask" and checked["steps"] == []
+
+
+@pytest.mark.parametrize("utt,good", [
+    # 섞인 정리는 한 번 있으면 절 안 순서는 묻지 않음
+    ("T 조각 A1에 놓기 작업대 정리해 줘", model_plan(("pick_place", T, "A1"), TIDY)),
+    ("T 조각 A1에 놓기 작업대 정리해 줘", model_plan(TIDY, ("pick_place", T, "A1"))),
+    ("T 조각 A1에 놓고 확인해 주고 L 조각 줘",
+     model_plan(("pick_place", T, "A1"), ("verify_result", T, "A1"), ("hand_over", L, None))),
+    # 요청하지 않은 확인도 옮긴 뒤 그 칸이면 허용 (채점기와 같은 기준)
+    ("T를 A1에 놓아 줘", model_plan(("pick_place", T, "A1"), ("verify_result", T, "A1"))),
+])
+def test_check_keeps_mixed_tidy_and_verify(lp, utt, good):
+    assert lp.check_llm_plan(good, utt) == (good, False)

@@ -483,8 +483,16 @@ DANGLING_Q = "뒤에 말한 동작의 대상을 모르겠어요. 무엇을 어�
 
 
 def _clause_pairs(p):
-    """절마다 확실히 읽히는 (동작, 물건, 칸) 짝을 말한 순서대로. 불확실한 절은 넣지 않는다 (다른 검사가 맡음)."""
-    pairs = []
+    """절마다 확실히 읽히는 (동작, 물건, 칸) 짝을 말한 순서대로. 불확실한 절은 넣지 않는다 (다른 검사가 맡음).
+
+    돌려주는 것: (짝 목록, 섞인 정리 여부). 한 절에 정리와 다른 동작이 섞이면
+    ("T 조각 A1에 놓기 작업대 정리해 줘") 정리가 꼭 있어야 하지만 절 안 순서는 알 수 없어 따로 표시한다.
+    확인(verify_result)은 대상이 분명할 때만 넣는다: 놓기가 하나뿐인 문장의 "확인해 줘",
+    또는 물건·칸이 하나씩인 확인 절.
+    """
+    pairs, mixed_tidy = [], False
+    n_place = sum(1 for c in p["clauses"] if "place" in c["verbs"] and len(c["objects"]) == 1
+                  and len(c["slots"]) == 1 and not _clause_unclear(c))
     for c in p["clauses"]:
         objs, slots, verbs = c["objects"], c["slots"], c["verbs"]
         no_target = not (objs or slots or c["groups"] or c["generic"] or c["demo"])
@@ -492,13 +500,32 @@ def _clause_pairs(p):
             if ("optimize_layout", None, None) not in pairs:
                 pairs.append(("optimize_layout", None, None))  # "…놓고 작업대 정리해 줘" → (정리)
             continue
+        if not no_target and "tidy" in verbs and verbs & {"hand", "place"}:
+            mixed_tidy = True  # 같은 절의 정리: 있어야 하지만 위치는 대조하지 않음
         if _clause_unclear(c) or not objs:
             continue
         if "place" in verbs and len(objs) == 1 and len(slots) == 1:
             pairs.append(("pick_place", objs[0], slots[0]))  # "T는 A1에 놓고" → (놓기, T, A1)
+            if "verify" in p["verbs"] and n_place == 1:  # "놓고 확인해 줘" → 놓은 뒤 그 칸 확인
+                pairs.append(("verify_result", objs[0], slots[0]))
         elif "hand" in verbs and "place" not in verbs and not slots:
             pairs += [("hand_over", o, None) for o in objs]  # "L 조각 나한테 줘" → (건네기, L)
-    return pairs
+        elif verbs == {"verify"} and len(objs) == 1 and len(slots) == 1:
+            pairs.append(("verify_result", objs[0], slots[0]))  # "T가 A1에 있는지 확인해 줘"
+    return pairs, mixed_tidy
+
+
+def _extra_verify_ok(steps, requested):
+    """요청하지 않은 확인 단계: 이번 계획에서 옮긴 물건을 옮긴 뒤 그 결과 칸에서 확인할 때만 허용 (채점기와 같은 기준)."""
+    result_at = {}
+    for skill, obj, slot in steps:
+        if skill == "hand_over":
+            result_at[obj] = "H"
+        elif skill == "pick_place":
+            result_at[obj] = slot
+        elif skill == "verify_result" and (skill, obj, slot) not in requested and result_at.get(obj) != slot:
+            return False
+    return True
 
 
 def _ask_which(groups):
@@ -606,17 +633,26 @@ def check_llm_plan(plan, utt):
             return ask, True
     # 절마다 짝 대조: 물건마다 말한 동작·칸과 같아야 하고(T→A2 금지), 읽힌 동작이 빠지면 안 됨(부분 계획 금지),
     # 말하지 않은 정리는 붙이면 안 되고, 읽힌 동작들은 말한 순서대로여야 함
-    pairs = _clause_pairs(p)
-    got = [(s.get("skill"), s.get("object_id"), s.get("slot_id")) for s in plan.get("steps") or []
-           if s.get("skill") in ("pick_place", "hand_over", "optimize_layout")]
+    pairs, mixed_tidy = _clause_pairs(p)
+    steps = [(s.get("skill"), s.get("object_id"), s.get("slot_id")) for s in plan.get("steps") or []]
+    # 요청한 확인은 짝으로 대조하고, 요청하지 않은 확인은 "옮긴 뒤 결과 칸 확인"일 때만 허용
+    got = [g for g in steps if g[0] != "verify_result" or g in pairs]
+    if not _extra_verify_ok(steps, pairs):
+        return ask, True
     paired = {o for _, o, _ in pairs if o is not None}
     if any(g[1] in paired and g not in pairs for g in got) or any(e not in got for e in pairs):
         return ask, True
     if pairs and "tidy" not in p["verbs"] and any(g[0] == "optimize_layout" for g in got):
         return ask, True  # "T 조각 줘"에 정리를 덧붙임 (동작을 읽은 문장만, "깔끔하게 해 줘"는 모델 판단에 맡김)
-    order = list(dict.fromkeys(g for g in got if g in pairs))  # 말한 동작만, 처음 나온 순서
-    if order != pairs:
-        return ask, True  # "T를 A1에 놓고 L을 줘"를 L 먼저로 뒤집음
+    tidy = ("optimize_layout", None, None)
+    if mixed_tidy:  # 같은 절에 섞인 정리: 꼭 한 번 있어야 하고, 나머지 동작만 순서 대조
+        if got.count(tidy) != 1:
+            return ask, True
+        seq, want = [g for g in got if g in pairs and g != tidy], [e for e in pairs if e != tidy]
+    else:
+        seq, want = [g for g in got if g in pairs], pairs
+    if seq != want:
+        return ask, True  # 순서 뒤집기("L 먼저") 또는 같은 동작 중복("정리 → … → 정리")
     return plan, False
 
 
@@ -955,8 +991,9 @@ def save(record):
 
 def _set_name(r):
     """요약 표의 문장 세트 이름. 예전 실행 불가 기록에는 세트 정보가 없어 '(기록 없음)'으로 둔다."""
-    if "commands" in r:
-        return Path(r["commands"]).stem
+    if "commands" in r:  # 파일 경로면 파일 이름만, 웹의 "튜닝용 8문장 (llm_plan.py 안)" 같은 화면 이름은 그대로
+        c = str(r["commands"])
+        return Path(c).stem if c.endswith(".txt") else c
     return "(기록 없음)" if "error" in r else "tuning-8"
 
 

@@ -232,3 +232,6 @@ def test_summary_set_name_for_error_records(lp):
     assert lp._set_name(rec) == "commands_all60"
     assert lp._set_name({"error": "x"}) == "(기록 없음)"
     assert lp._set_name({"rows": []}) == "tuning-8"
+    # 웹이 저장한 화면 이름은 자르지 않는다 ("튜닝용 8문장 (llm_plan" 처럼 잘리던 문제)
+    web_name = "튜닝용 8문장 (llm_plan.py 안)"
+    assert lp._set_name({"commands": web_name}) == web_name
