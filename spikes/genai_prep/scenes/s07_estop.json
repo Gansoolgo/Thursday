@@ -1,0 +1,246 @@
+{
+ "scene_id": "s07_estop",
+ "timestamp": 0.0,
+ "objects": [
+  {
+   "id": "soma_tray_0",
+   "cls": "soma_tray",
+   "confidence": 0.93,
+   "pose_mm": [
+    100.0,
+    50.0,
+    15.0
+   ],
+   "yaw_deg": null,
+   "slot_id": "S7"
+  },
+  {
+   "id": "soma_v_0",
+   "cls": "soma_v",
+   "confidence": 0.93,
+   "pose_mm": [
+    110.0,
+    50.0,
+    15.0
+   ],
+   "yaw_deg": null,
+   "slot_id": "S7"
+  },
+  {
+   "id": "soma_l_0",
+   "cls": "soma_l",
+   "confidence": 0.93,
+   "pose_mm": [
+    120.0,
+    50.0,
+    15.0
+   ],
+   "yaw_deg": null,
+   "slot_id": "S7"
+  },
+  {
+   "id": "soma_t_0",
+   "cls": "soma_t",
+   "confidence": 0.93,
+   "pose_mm": [
+    130.0,
+    50.0,
+    15.0
+   ],
+   "yaw_deg": null,
+   "slot_id": "S7"
+  },
+  {
+   "id": "soma_z_0",
+   "cls": "soma_z",
+   "confidence": 0.93,
+   "pose_mm": [
+    140.0,
+    50.0,
+    15.0
+   ],
+   "yaw_deg": null,
+   "slot_id": "S7"
+  },
+  {
+   "id": "soma_a_0",
+   "cls": "soma_a",
+   "confidence": 0.93,
+   "pose_mm": [
+    150.0,
+    50.0,
+    15.0
+   ],
+   "yaw_deg": null,
+   "slot_id": "S7"
+  },
+  {
+   "id": "soma_b_0",
+   "cls": "soma_b",
+   "confidence": 0.93,
+   "pose_mm": [
+    160.0,
+    50.0,
+    15.0
+   ],
+   "yaw_deg": null,
+   "slot_id": "S7"
+  },
+  {
+   "id": "soma_p_0",
+   "cls": "soma_p",
+   "confidence": 0.93,
+   "pose_mm": [
+    170.0,
+    50.0,
+    15.0
+   ],
+   "yaw_deg": null,
+   "slot_id": "S7"
+  },
+  {
+   "id": "screwdriver_0",
+   "cls": "screwdriver",
+   "confidence": 0.93,
+   "pose_mm": [
+    180.0,
+    50.0,
+    15.0
+   ],
+   "yaw_deg": null,
+   "slot_id": "S8"
+  },
+  {
+   "id": "handkerchief_0",
+   "cls": "handkerchief",
+   "confidence": 0.93,
+   "pose_mm": [
+    190.0,
+    50.0,
+    15.0
+   ],
+   "yaw_deg": null,
+   "slot_id": "S9"
+  }
+ ],
+ "slots": {
+  "S1": {
+   "id": "S1",
+   "zone": "storage",
+   "center_mm": null,
+   "occupied_by": null
+  },
+  "S2": {
+   "id": "S2",
+   "zone": "storage",
+   "center_mm": null,
+   "occupied_by": null
+  },
+  "S3": {
+   "id": "S3",
+   "zone": "storage",
+   "center_mm": null,
+   "occupied_by": null
+  },
+  "S4": {
+   "id": "S4",
+   "zone": "storage",
+   "center_mm": null,
+   "occupied_by": null
+  },
+  "S5": {
+   "id": "S5",
+   "zone": "storage",
+   "center_mm": null,
+   "occupied_by": null
+  },
+  "S6": {
+   "id": "S6",
+   "zone": "storage",
+   "center_mm": null,
+   "occupied_by": null
+  },
+  "S7": {
+   "id": "S7",
+   "zone": "storage",
+   "center_mm": null,
+   "occupied_by": "soma_tray_0"
+  },
+  "S8": {
+   "id": "S8",
+   "zone": "storage",
+   "center_mm": null,
+   "occupied_by": "screwdriver_0"
+  },
+  "S9": {
+   "id": "S9",
+   "zone": "storage",
+   "center_mm": null,
+   "occupied_by": "handkerchief_0"
+  },
+  "T": {
+   "id": "T",
+   "zone": "work",
+   "center_mm": null,
+   "occupied_by": null
+  },
+  "A1": {
+   "id": "A1",
+   "zone": "assembly",
+   "center_mm": null,
+   "occupied_by": null
+  },
+  "A2": {
+   "id": "A2",
+   "zone": "assembly",
+   "center_mm": null,
+   "occupied_by": null
+  },
+  "A3": {
+   "id": "A3",
+   "zone": "assembly",
+   "center_mm": null,
+   "occupied_by": null
+  },
+  "A4": {
+   "id": "A4",
+   "zone": "assembly",
+   "center_mm": null,
+   "occupied_by": null
+  },
+  "A5": {
+   "id": "A5",
+   "zone": "assembly",
+   "center_mm": null,
+   "occupied_by": null
+  },
+  "A6": {
+   "id": "A6",
+   "zone": "assembly",
+   "center_mm": null,
+   "occupied_by": null
+  },
+  "H": {
+   "id": "H",
+   "zone": "handover",
+   "center_mm": null,
+   "occupied_by": null
+  },
+  "R": {
+   "id": "R",
+   "zone": "return",
+   "center_mm": null,
+   "occupied_by": null
+  }
+ },
+ "robot": {
+  "state": "IDLE",
+  "calibrated": true,
+  "holding": null
+ },
+ "safety": {
+  "estop": true,
+  "human_in_zone": false
+ },
+ "valid": true
+}

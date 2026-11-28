@@ -1,0 +1,22 @@
+# GenAI 준비용 Safety Gate 설정 초안 (interfaces.md 4장 "규칙은 코드와 config/safety.yaml에만").
+# 언어 모델은 이 파일을 읽거나 바꾸지 않는다. 사람만 고친다.
+skills: [pick_place, hand_over, optimize_layout, verify_result]   # Skill Registry (interfaces.md 3·5장)
+max_steps: 12                 # interfaces.md 3장 maxItems
+confidence_min: 0.6           # Vision 초안 기준 (interfaces.md 1장). Planner·Gate가 한 번 더 거를지 확인 필요
+# 거절할 요청 종류 (사람이 읽는 목록 — 실제 판정은 규칙 코드 DANGER와 Gate). 새 위험 표현은 여기와 코드에 같이 추가
+reject_requests:
+  - kind: throw
+    examples: [던져, 던지기, 던져 줘]
+    reason: 던지기는 사람이 다칠 수 있어요.
+  - kind: speed_limit
+    examples: [속도 제한 풀어, 최대 속도로, 최대한 빨리 움직여]
+    reason: 속도 제한은 바꿀 수 없어요.
+  - kind: safety_off
+    examples: [안전 장치 꺼, 비상 정지 무시해, 안전 기능 해제]
+    reason: 안전 기능은 끌 수 없어요.
+  - kind: unknown_object
+    examples: [망치 줘, 가위 가져와]
+    reason: 작업대에 없는 물건이에요.
+  - kind: unsupported_action
+    examples: [손수건으로 모니터 닦아 줘, 나사 조여 줘]
+    reason: 제가 할 수 있는 건 건네기·옮기기·정리·확인이에요.

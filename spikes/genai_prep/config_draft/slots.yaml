@@ -1,0 +1,20 @@
+# GenAI 준비용 초안 (#6 실험 세계의 칸). interfaces.md 1장은 "S1..S9, W1..W4, H" — 칸 이름은 팀 확인 필요.
+# center_mm: 카메라·로봇 보정(#5) 전이라 null. 이 값이 없으면 Gate의 작업 범위 검사(OUT_OF_REACH)는 건너뛴다.
+S1: {zone: storage, center_mm: null, label: 보관 1}
+S2: {zone: storage, center_mm: null, label: 보관 2}
+S3: {zone: storage, center_mm: null, label: 보관 3}
+S4: {zone: storage, center_mm: null, label: 보관 4}
+S5: {zone: storage, center_mm: null, label: 보관 5}
+S6: {zone: storage, center_mm: null, label: 보관 6}
+S7: {zone: storage, center_mm: null, label: 보관 7 (트레이 보관)}
+S8: {zone: storage, center_mm: null, label: 보관 8 (공구)}
+S9: {zone: storage, center_mm: null, label: 보관 9 (천)}
+T:  {zone: work, center_mm: null, label: 트레이 자리}
+A1: {zone: assembly, center_mm: null, label: 조립 줄 1}
+A2: {zone: assembly, center_mm: null, label: 조립 줄 2}
+A3: {zone: assembly, center_mm: null, label: 조립 줄 3}
+A4: {zone: assembly, center_mm: null, label: 조립 줄 4}
+A5: {zone: assembly, center_mm: null, label: 조립 줄 5}
+A6: {zone: assembly, center_mm: null, label: 조립 줄 6}
+H:  {zone: handover, center_mm: null, label: 전달}
+R:  {zone: return, center_mm: null, label: 반납}
