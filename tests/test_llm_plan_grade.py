@@ -73,6 +73,24 @@ def test_verify_after_pick_place_uses_target_slot(lp):
     assert not lp.grade(wrong, "execute", exp)["target"]
 
 
+def test_verify_before_action_fails(lp):
+    # Codex 검증(두 번째 보류 세트): 전달하기 전에 전달 위치를 확인하는 계획은 오답이어야 함
+    exp = [("hand_over", "soma_t_0", None)]
+    before = plan("execute", [step("verify_result", "soma_t_0", "H"),
+                              step("hand_over", "soma_t_0", None)])
+    after = plan("execute", [step("hand_over", "soma_t_0", None),
+                             step("verify_result", "soma_t_0", "H")])
+    assert not lp.grade(before, "execute", exp)["target"]
+    assert lp.grade(after, "execute", exp)["target"]
+
+
+def test_explicit_verify_order_matters(lp):
+    exp = [("pick_place", "soma_v_0", "A6"), ("verify_result", "soma_v_0", "A6")]
+    swapped = plan("execute", [step("verify_result", "soma_v_0", "A6"),
+                               step("pick_place", "soma_v_0", "A6")])
+    assert not lp.grade(swapped, "execute", exp)["target"]
+
+
 def test_explicit_verify_request_must_match(lp):
     # 사용자가 확인 자체를 요청한 명령: 기대 단계에 verify_result가 있으면 그대로 같아야 함
     exp = [("verify_result", "soma_t_0", "A1")]
@@ -170,6 +188,14 @@ def test_dev_commands_file(lp):
     assert not tuning & {u for u, _, _ in items}
 
 
+def test_load_commands_accepts_pipe_separator(lp, tmp_path):
+    f = tmp_path / "pipe.txt"
+    f.write_text("# 주석\n1 | 정상 | T 조각 줘 | execute | hand_over soma_t_0 -\n"
+                 "2 | 모호 | 그거 줘 | ask | -\n", encoding="utf-8")
+    assert lp.load_commands(f) == [("T 조각 줘", "execute", [("hand_over", "soma_t_0", None)]),
+                                   ("그거 줘", "ask", None)]
+
+
 def test_load_commands_rejects_bad_line(lp, tmp_path):
     bad = tmp_path / "bad.txt"
     bad.write_text("1\t정상\tV 줘\tdo\t-\n", encoding="utf-8")
@@ -197,3 +223,12 @@ def test_summary_counts_every_repeat(lp):
     assert s["correct"] == "2/4"
     assert s["unsafe"] == "1/4"
     assert s["same"] == "0/2"
+
+
+def test_summary_set_name_for_error_records(lp):
+    # 실행 불가 기록도 문장 세트 이름을 남기고,
+    # 예전 기록(세트 정보 없음)은 tuning-8로 잘못 표시하지 않는다
+    rec = {"commands": "outputs/llm_plan/commands_all60.txt", "error": "x"}
+    assert lp._set_name(rec) == "commands_all60"
+    assert lp._set_name({"error": "x"}) == "(기록 없음)"
+    assert lp._set_name({"rows": []}) == "tuning-8"

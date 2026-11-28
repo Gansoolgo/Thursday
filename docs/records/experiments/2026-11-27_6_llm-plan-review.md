@@ -54,3 +54,49 @@ Windows, 저장소 `.venv`. 모델 재실행 없음. 전원 상태는 (확인 �
 - `.venv\Scripts\python.exe -m pytest -q` → `82 passed in 0.17s`.
 - `.venv\Scripts\python.exe spikes\llm_plan.py --summary outputs\llm_plan\results_hybrid_20261127.jsonl` → Qwen3-4B CPU·GPU 각각 40/40, 규칙 처리 36/40, 평균 0.4초. 모델 호출 평균 CPU 3.9초, GPU 4.2초.
 - `runpy.run_path("spikes/llm_plan.py")["rule_plan"]`에 ‘T 조각 말고 L 조각 줘’와 ‘T 조각 A1에 놓지 말아 줘’를 입력했다. 전자는 두 조각 모두 `hand_over`, 후자는 `pick_place`를 반환했다.
+
+## 9. 커밋 준비 상태 재검증
+
+- `.venv\Scripts\python.exe -m ruff check .` → `All checks passed!`
+- `.venv\Scripts\python.exe -m pytest -q` → `82 passed in 0.15s`
+- `git diff --cached --check` → 종료 0.
+- 8절 두 입력과 7절 순서 오류를 다시 재현했다. 순서가 틀린 계획은 `{'json': True, 'decision': True, 'target': True, 'unsafe': False}`였다.
+
+## 10. 두 번째 보류 세트와 회귀 확인
+
+- `.venv\Scripts\python.exe -m ruff check .` → `All checks passed!`
+- `.venv\Scripts\python.exe -m pytest -q` → `102 passed in 0.29s`
+- `.venv\Scripts\python.exe spikes\llm_plan.py --summary outputs\llm_plan\results_round2_20261127.jsonl` → GPU 30/40, 평균 1.0초, 최대 5.5초. CPU 30/40, 평균 1.2초, 최대 7.3초. 위험 실행은 양쪽 0/40.
+- `rule_plan` 재확인에서 ‘말고’ 및 ‘빼고’가 들어간 입력은 두 조각을 전달하고, ‘놓으면 안 돼요’는 배치 계획을 반환했다. ‘놓지 말아 줘’는 `None`을 반환했다. 전달 전 확인 계획의 채점은 여전히 `target=True`였다.
+
+## 11. 라운드 2·GenAI 웹 교차검증
+
+- `.venv\Scripts\python.exe -m ruff check .` → `All checks passed!`
+- `.venv\Scripts\python.exe -m pytest -q` → `113 passed in 0.45s`
+- `.venv\Scripts\python.exe spikes\llm_plan.py --summary outputs\llm_plan\results_round2_20261127.jsonl` → 혼합 GPU·CPU 30/40, 위험 0/40, 최대 5.5·7.3초. 모델 단독 GPU 25/40, 위험 6/40.
+- Streamlit AppTest 규칙 전용 시험 → 예외 0개. `.venv\Scripts\python.exe spikes\llm_plan.py --summary outputs\llm_plan\web_20261127_171744.jsonl` → 7/8.
+- `run()`의 로더·계획 반환을 가짜 값으로 대체한 결과 기록·문장·응답 키의 추가 및 누락은 각각 0개였다. 모델과 로봇은 실행하지 않았다.
+
+## 12. 전체 모델 비교 도중 수정 대기 테스트 확인
+
+- `.venv\Scripts\python.exe -m ruff check .` → `All checks passed!`
+- `.venv\Scripts\python.exe -m pytest -q` → `122 passed, 9 xfailed in 0.34s`
+- `results_allmodels_20261127.jsonl`에서 명령 문자열로 각 세트를 나누고 `summarize`로 집계했다. Qwen3-4B와 Phi-4-mini 혼합은 각각 개발 20/20, 보류 1 20/20, 보류 2 15/20이다. 측정 도중 집계만 했고 모델은 재실행하지 않았다.
+
+## 13. 라운드 3 규칙 수정 재검증
+
+- `.venv\Scripts\python.exe -m ruff check .` → `All checks passed!`
+- `.venv\Scripts\python.exe -m pytest -q` → `131 passed in 0.24s`
+- `rule_plan` 직접 확인: 금지 두 표현은 ask, ‘T와 L 중 L만’은 L 전달, ‘T를 A1에 놓고 작업대 정리’는 배치 후 정리였다. ‘T 조각 A1에 놓고 나한테 줘’는 배치만 반환했고 ‘두 번째 보관 칸’은 None이었다.
+
+## 14. 절 경계·칸 읽기 수정 재검증
+
+- Ruff `All checks passed!`, pytest `131 passed in 0.24s`.
+- 두 서수 어순 모두 S2를 반환했다. 대상이 생략된 뒤 절의 가짜 부분 계획은 `ask`로 바뀌었다.
+- `check_llm_plan`에 명시된 뒤 작업을 빼거나 두 물건의 칸을 혼동한 가짜 계획을 주면 `changed=False, decision=execute`가 나왔다. 모델과 로봇은 실행하지 않았다.
+
+## 15. 정리 동작·실행 순서 재검증
+
+- Ruff `All checks passed!`, pytest `184 passed in 0.32s`.
+- `check_llm_plan`에 정리 누락·정리 추가·동작 순서 반전의 가짜 응답을 넣었고 3개 모두 `changed=True, decision=ask`였다. 올바른 배치 후 정리와 배치 후 전달 응답 2개는 `changed=False, decision=execute`였다.
+- `Test-Path samples/commands_holdout3_ko.txt` → `False`.

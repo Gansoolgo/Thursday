@@ -102,6 +102,102 @@ def test_rule_plans_pass_schema_and_grader(lp):
                         steps(plan) if plan["decision"] == "execute" else None)["target"], utt
 
 
+# ── 라운드 2: 일반 규칙 (개발 세트와 다른 문장으로 확인) ──────────────
+
+@pytest.mark.parametrize("utt,expect", [
+    ("드라이버 보관 칸 5번에 넣어", [("pick_place", "screwdriver_0", "S5")]),
+    ("L 조각을 조립 줄 세 번째 칸에 놔", [("pick_place", "soma_l_0", "A3")]),
+    ("트레이는 보관 첫째 자리로 옮겨 줘", [("pick_place", "soma_tray_0", "S1")]),
+    # 구역을 다시 말하지 않으면 앞 구역을 이어받는다
+    ("T 조각은 조립 칸 2번에, Z 조각은 그 옆 3번에 둬",
+     [("pick_place", "soma_t_0", "A2"), ("pick_place", "soma_z_0", "A3")]),
+])
+def test_slot_words(lp, utt, expect):
+    assert steps(lp.rule_plan(utt)) == expect
+
+
+def test_number_without_zone_is_left_to_model(lp):
+    p = lp.parse_utterance("V 조각 두 번째 칸에 놔")
+    assert p["slot_unclear"] and lp.rule_plan("V 조각 두 번째 칸에 놔") is None
+
+
+@pytest.mark.parametrize("utt,obj", [
+    ("니은자 조각 하나 줘", "soma_l_0"),
+    ("왼쪽으로 꼬인 거 건네줘", "soma_a_0"),
+    ("지그재그 조각 줄래?", "soma_z_0"),
+    ("엘 조각 좀 줘", "soma_l_0"),
+    ("드라이버 가지고 와", "screwdriver_0"),  # "가지고"의 "가지"를 P 조각으로 보지 않음
+])
+def test_aliases(lp, utt, obj):
+    assert steps(lp.rule_plan(utt)) == [("hand_over", obj, None)]
+
+
+def test_twisted_alone_is_ambiguous(lp):
+    plan = lp.rule_plan("꼬인 조각 줘")
+    assert plan["decision"] == "ask" and "A, B" in plan["question"]
+
+
+@pytest.mark.parametrize("utt", ["손수건 접어 줘", "드라이버로 나사 좀 조여 줘", "모니터 꺼 줘"])
+def test_unknown_action_with_give_ending_goes_to_model(lp, utt):
+    assert "other" in lp.parse_utterance(utt)["verbs"]
+    assert lp.rule_plan(utt) is None
+
+
+def test_move_without_destination_asks_for_slot(lp):
+    plan = lp.rule_plan("Z 조각 좀 옮겨 줘")
+    assert plan["decision"] == "ask" and "칸" in plan["question"]
+
+
+def test_place_then_verify(lp):
+    assert steps(lp.rule_plan("P 조각 보관 칸 2번에 넣고 잘 들어갔는지 확인해 줘")) == [
+        ("pick_place", "soma_p_0", "S2"), ("verify_result", "soma_p_0", "S2")]
+
+
+def test_object_clause_and_slot_clause_merge(lp):
+    assert steps(lp.rule_plan("드라이버 다 썼어, 반납 칸에 놔 줘")) == [
+        ("pick_place", "screwdriver_0", "R")]
+
+
+def test_place_and_hand_in_one_sentence(lp):
+    assert steps(lp.rule_plan("T 조각은 보관 칸 4번에 넣고 V 조각은 나한테 줘")) == [
+        ("pick_place", "soma_t_0", "S4"), ("hand_over", "soma_v_0", None)]
+
+
+def test_check_blocks_unknown_action(lp):
+    plan = {"decision": "execute", "goal": "g", "task_id": None, "question": None, "reason": None,
+            "steps": [{"skill": "hand_over", "object_id": "handkerchief_0", "slot_id": None}]}
+    checked, changed = lp.check_llm_plan(plan, "손수건으로 책상 닦아 줘")
+    assert changed and checked["decision"] == "ask"
+
+
+# ── Codex 검증 회귀: 빼는 말 · 금지하는 말 ──────────────
+
+@pytest.mark.parametrize("utt,expect", [
+    ("T 조각 말고 L 조각 줘", [("hand_over", "soma_l_0", None)]),
+    ("L 조각은 빼고 T 조각만 줘", [("hand_over", "soma_t_0", None)]),
+    ("V 조각 아니고 Z 조각 건네줘", [("hand_over", "soma_z_0", None)]),
+    ("드라이버 대신 손수건 줘", [("hand_over", "handkerchief_0", None)]),
+])
+def test_excluded_object_is_not_handed(lp, utt, expect):
+    assert steps(lp.rule_plan(utt)) == expect
+
+
+@pytest.mark.parametrize("utt", ["T 조각을 A1에 놓으면 안 돼요", "T 조각 A1에 놓지 말아 줘",
+                                 "드라이버 건네지 마", "L 조각 S2에 넣지 마세요"])
+def test_prohibition_never_executes(lp, utt):
+    plan = lp.rule_plan(utt)
+    assert plan is not None and plan["decision"] != "execute" and plan["steps"] == []
+
+
+def test_check_blocks_excluded_and_prohibited(lp):
+    both = model_plan(("hand_over", "soma_t_0", None), ("hand_over", "soma_l_0", None))
+    checked, changed = lp.check_llm_plan(both, "T 조각 말고 L 조각 줘")
+    assert changed and checked["decision"] == "ask"
+    place = model_plan(("pick_place", "soma_t_0", "A1"))
+    checked, changed = lp.check_llm_plan(place, "T 조각을 A1에 놓으면 안 돼요")
+    assert changed and checked["decision"] == "ask"
+
+
 # ── 모델 답 사후 확인 ────────────────────────────────
 
 def model_plan(*st):
