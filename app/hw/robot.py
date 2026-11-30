@@ -1,0 +1,242 @@
+"""SO-101 로봇팔 실제 연결 (LeRobot 0.6.1) — Issue #67.
+
+팔로워(작업 팔)와 리더(손으로 움직이는 팔)를 LeRobot 으로 연결해
+관절값 · 모터 상태(부하 · 온도 · 전압)를 읽고, 사람이 누를 때만 저속으로 관절을 움직인다.
+
+안전 약속 (AGENTS.md · so101-lab 수업 규칙)
+- AI 는 이 코드를 실행하지 않는다. 실제 팔은 사람이 Thursday 한방에서 직접 누른다.
+- 한 번에 움직이는 각도 상한(MAX_STEP_DEG)과 속도 상한(MAX_SPEED_PCT)은 코드에 고정.
+- stop() 은 지금 자리를 유지(토크 유지)한다. 공중에서 토크를 끄면 팔이 떨어지므로
+  연결을 끊어도 토크는 끄지 않는다 (disable_torque_on_disconnect=False).
+  끌 때는 대기 자세로 간 뒤 torque(False).
+- 캘리브레이션 파일이 없으면 입력을 기다리지 않고 "캘리브레이션 필요" 상태로 둔다
+  → 사람이 터미널에서 lerobot-calibrate 를 실행.
+
+쓰기 (사람이 실제 팔로 확인할 때, 읽기만):
+    python -m app.hw.robot --port COM4 --role follower --id follower
+"""
+
+from __future__ import annotations
+
+import argparse
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
+JMIN = [-110.0, -100.0, -97.0, -95.0, -157.0, 0.0]  # 도 (그리퍼는 0~100 %) — so101.urdf 범위
+JMAX = [110.0, 100.0, 97.0, 95.0, 163.0, 100.0]
+MAX_STEP_DEG = 10.0  # 명령 한 번에 움직이는 최대 각도 (LeRobot max_relative_target)
+MAX_SPEED_PCT = 30  # 사람이 고를 수 있는 속도 상한 (%)
+TICK_S = 0.05  # 저속 이동 때 한 걸음 사이 시간
+
+
+@dataclass
+class MotorStatus:
+    id: int
+    name: str
+    load_pct: float
+    temp_c: float
+    voltage_v: float
+
+
+def clamp(j: list[float]) -> list[float]:
+    """관절 범위로 자른다."""
+    return [max(lo, min(hi, float(v))) for v, lo, hi in zip(j, JMIN, JMAX, strict=True)]
+
+
+def decode_load(raw: int) -> float:
+    """STS3215 Present_Load: 10번 비트 = 방향, 0~1000 = 0~100 %. 방향 없이 크기(%)만."""
+    return round((int(raw) & 0x3FF) / 10.0, 1)
+
+
+def steps_toward(cur: list[float], target: list[float], speed_pct: float) -> list[list[float]]:
+    """지금 → 목표를 작은 걸음으로 나눈다. 속도 % 가 클수록 한 걸음이 큼 (상한 고정)."""
+    speed = max(1.0, min(float(MAX_SPEED_PCT), float(speed_pct)))
+    step = speed / 100.0 * 9.0  # 30% → 걸음당 2.7도 (TICK 0.05 s → 약 54 도/초)
+    n = max(1, int(max(abs(t - c) for c, t in zip(cur, target, strict=True)) / step + 0.999))
+    return [
+        [c + (t - c) * (i / n) for c, t in zip(cur, target, strict=True)] for i in range(1, n + 1)
+    ]
+
+
+def find_ports() -> list[tuple[str, str]]:
+    """연결된 직렬(COM) 포트 [(장치, 설명)]."""
+    try:
+        from serial.tools import list_ports
+    except ImportError:
+        return []
+    return [(p.device, p.description or "") for p in list_ports.comports()]
+
+
+class SO101Arm:
+    """SO-101 팔 하나 (role = "follower" 팔로워 | "leader" 리더)."""
+
+    def __init__(self, port: str, role: str = "follower", arm_id: str | None = None):
+        if role not in ("follower", "leader"):
+            raise ValueError("role 은 follower 또는 leader")
+        self.port, self.role, self.arm_id = port, role, arm_id or role
+        self.dev = None
+        self.status = "연결 안 됨"
+        self.error = ""
+        self.stopped = False
+
+    # ---------- 연결 ----------
+    def connect(self) -> str:
+        """연결하고 상태 문장을 돌려준다: "연결됨" | "캘리브레이션 필요" | "연결 실패: …"."""
+        try:
+            if self.role == "follower":
+                from lerobot.robots.so_follower import SOFollower, SOFollowerRobotConfig
+
+                cfg = SOFollowerRobotConfig(
+                    port=self.port,
+                    id=self.arm_id,
+                    use_degrees=True,
+                    max_relative_target=MAX_STEP_DEG,
+                    disable_torque_on_disconnect=False,
+                )
+                self.dev = SOFollower(cfg)
+            else:
+                from lerobot.teleoperators.so_leader import SOLeader, SOLeaderTeleopConfig
+
+                self.dev = SOLeader(
+                    SOLeaderTeleopConfig(port=self.port, id=self.arm_id, use_degrees=True)
+                )
+            self.dev.connect(calibrate=False)  # 입력을 기다리지 않게
+        except ImportError:
+            self.status, self.error = (
+                "연결 실패",
+                'lerobot 이 없습니다: pip install "lerobot[feetech]==0.6.1"',
+            )
+            self.dev = None
+            return self.status
+        except Exception as e:  # 포트 없음 · 다른 프로그램이 사용 중 · 모터 응답 없음
+            self.status, self.error = "연결 실패", f"{type(e).__name__}: {e}"
+            self.dev = None
+            return self.status
+        if not self.dev.is_calibrated:
+            self.status = "캘리브레이션 필요"
+            k = "robot" if self.role == "follower" else "teleop"
+            self.error = (
+                f"터미널에서: lerobot-calibrate --{k}.type=so101_{self.role} "
+                f"--{k}.port={self.port} --{k}.id={self.arm_id}"
+            )
+        else:
+            self.status, self.error = "연결됨", ""
+        return self.status
+
+    @property
+    def ok(self) -> bool:
+        return self.dev is not None and self.status == "연결됨"
+
+    @property
+    def bus(self):
+        return self.dev.bus
+
+    # ---------- 읽기 ----------
+    def read_joints(self) -> list[float] | None:
+        """관절 6개 (도, 그리퍼 %). 못 읽으면 None."""
+        if not self.ok:
+            return None
+        try:
+            pos = self.bus.sync_read("Present_Position")
+            return [round(float(pos[n]), 1) for n in JOINTS]
+        except Exception as e:
+            self.error = f"관절 읽기 실패: {e}"
+            return None
+
+    def read_motors(self) -> list[MotorStatus] | None:
+        if self.dev is None:
+            return None
+        try:
+            load = self.bus.sync_read("Present_Load", normalize=False)
+            temp = self.bus.sync_read("Present_Temperature", normalize=False)
+            volt = self.bus.sync_read("Present_Voltage", normalize=False)
+            return [
+                MotorStatus(i + 1, n, decode_load(load[n]), float(temp[n]), float(volt[n]) / 10.0)
+                for i, n in enumerate(JOINTS)
+            ]
+        except Exception as e:
+            self.error = f"모터 상태 읽기 실패: {e}"
+            return None
+
+    # ---------- 움직이기 (팔로워만, 사람이 누를 때만) ----------
+    def move_joints(
+        self,
+        target: list[float],
+        speed_pct: float = 20,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> str:
+        """목표 관절값으로 저속 이동. 결과: "SUCCESS" | "ESTOP" | "UNAVAILABLE" | "FAILED"."""
+        if self.role != "follower" or not self.ok:
+            return "UNAVAILABLE"
+        if self.stopped:
+            return "ESTOP"
+        cur = self.read_joints()
+        if cur is None:
+            return "FAILED"
+        try:
+            for j in steps_toward(cur, clamp(target), speed_pct):
+                if self.stopped or (should_stop and should_stop()):
+                    self.stop()
+                    return "ESTOP"
+                self.dev.send_action({f"{n}.pos": v for n, v in zip(JOINTS, j, strict=True)})
+                time.sleep(TICK_S)
+            return "SUCCESS"
+        except Exception as e:
+            self.error = f"이동 실패: {e}"
+            return "FAILED"
+
+    def stop(self) -> None:
+        """그 자리 유지 (목표 = 지금 위치). 연결이 없거나 끊겨도 에러 없이 끝난다."""
+        self.stopped = True
+        if self.dev is None or self.role != "follower":
+            return
+        try:
+            pos = self.bus.sync_read("Present_Position")
+            self.bus.sync_write("Goal_Position", pos)
+        except Exception:
+            pass
+
+    def release_stop(self) -> None:
+        self.stopped = False
+
+    def torque(self, on: bool) -> None:
+        if self.dev is None:
+            return
+        (self.bus.enable_torque if on else self.bus.disable_torque)()
+
+    def close(self) -> None:
+        """연결 끊기 (토크는 유지 — 끄려면 먼저 대기 자세 후 torque(False))."""
+        if self.dev is not None:
+            try:
+                self.dev.disconnect()
+            except Exception:
+                pass
+        self.dev, self.status = None, "연결 안 됨"
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="SO-101 팔 읽기만 (사람이 확인용으로 실행)")
+    ap.add_argument("--port")
+    ap.add_argument("--role", default="follower", choices=["follower", "leader"])
+    ap.add_argument("--id", default=None)
+    a = ap.parse_args()
+    if not a.port:
+        print("연결된 포트:", find_ports() or "없음")
+        return
+    arm = SO101Arm(a.port, a.role, a.id)
+    print(arm.connect(), arm.error)
+    try:
+        for _ in range(10):
+            print(
+                arm.read_joints(),
+                [(m.id, m.load_pct, m.temp_c, m.voltage_v) for m in arm.read_motors() or []],
+            )
+            time.sleep(0.3)
+    finally:
+        arm.close()
+
+
+if __name__ == "__main__":
+    main()
