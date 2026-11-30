@@ -15,9 +15,17 @@ from __future__ import annotations
 import mmap
 import struct
 import sys
+import threading
 import time
 
 import numpy as np
+
+# USB 카메라를 열고 닫는 일은 한 번에 하나만.
+# Windows DirectShow 는 여러 스레드가 동시에 VideoCapture 를 열면 프로세스가 통째로 죽는다
+# (0xC0000374 힙 손상, 11-30 재현: 스레드 3개가 동시에 list_usb_cameras → 한방 꺼짐).
+# 이미 연 카메라에서 읽는 것(read)은 동시에 해도 괜찮아서 잠그지 않는다.
+# RLock: list_usb_cameras 가 잡은 채로 open · close 를 부름.
+_OPEN_LOCK = threading.RLock()
 
 # ---------------- HP60C (공유 메모리, spikes/hp60c/hp60c_reader.py 와 같은 배치) ----------------
 SHM_NAME = "Local\\hp60c_frames"
@@ -121,6 +129,10 @@ class USBCamera:
                 "opencv 가 없습니다 (pip install opencv-python-headless)",
             )
             return self.status
+        with _OPEN_LOCK:  # 동시에 열면 프로세스가 죽음 (위 _OPEN_LOCK 설명)
+            return self._open(cv2)
+
+    def _open(self, cv2) -> str:
         backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
         cap = cv2.VideoCapture(self.index, backend)
         if not cap.isOpened():
@@ -149,19 +161,24 @@ class USBCamera:
 
     def close(self) -> None:
         if self.cap is not None:
-            self.cap.release()
+            with _OPEN_LOCK:
+                self.cap.release()
             self.cap = None
         self.status = "연결 안 됨"
 
 
 def list_usb_cameras(max_index: int = 6) -> list[int]:
-    """열리는 USB 카메라 번호 목록 (조금 걸림)."""
+    """열리는 USB 카메라 번호 목록 (조금 걸림).
+
+    찾는 동안 다른 스레드는 카메라를 열지 않고 기다린다 (_OPEN_LOCK).
+    """
     found = []
-    for i in range(max_index):
-        c = USBCamera(i)
-        if c.open() == "연결됨":
-            found.append(i)
-        c.close()
+    with _OPEN_LOCK:
+        for i in range(max_index):
+            c = USBCamera(i)
+            if c.open() == "연결됨":
+                found.append(i)
+            c.close()
     return found
 
 
