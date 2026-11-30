@@ -10,9 +10,11 @@ robots:            # 0-7 장치 연결의 기본값
   follower_b: {port: null, id: follower_2, serial: "5B3D044237"}   # 팔로워암 2
   leader_b:   {port: null, id: leader_2,   serial: "5B90149145"}   # 리더암 2
 
-cameras:           # 기본 연결: none | usb:<번호> | hp60c
-  left: none
-  right: none
+cameras:           # 기본 연결: none | usb:<번호> | usb@<허브 안 구멍 위치> | hp60c
+  # 손목 카메라는 이름 · 시리얼이 같아 번호가 바뀜 → 꽂은 허브 구멍 위치로 찾는다 (#106).
+  # 위치는 노트북 쪽 첫 번호를 뺀 값 = 어느 노트북 · 어느 쪽 구멍이든 같음. 허브 테이프 배정표(hardware.md 6-2)와 같게
+  left: usb@4.4    # 팔로워 1 손목 (회색 집게) — 허브 안쪽 4-4번 (구경윤 노트북 확인 필요, #106)
+  right: usb@1     # 팔로워 2 손목 (노란 고무 집게) — 허브 1번 (확인 필요, #106)
   side: none
   top: none
 
