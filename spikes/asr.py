@@ -230,6 +230,10 @@ def print_summary(summary: dict, load_s: float, warmup_s: float) -> None:
     print(f"| 모델 올리기 / 예열 | {load_s:.3f}초 / {warmup_s:.3f}초 |")
 
 
+def transcribe(pipe, samples: list[float], *, language: str = "ko"):
+    return pipe.generate(samples, language=language, task="transcribe")
+
+
 def measure(args: argparse.Namespace) -> None:
     commands = load_commands(args.commands)
     recordings = []
@@ -252,14 +256,14 @@ def measure(args: argparse.Namespace) -> None:
     pipe = WhisperPipeline(str(args.model), args.device)
     load_s = time.perf_counter() - started
     started = time.perf_counter()
-    pipe.generate(recordings[0][3], language="ko", task="transcribe")
+    transcribe(pipe, recordings[0][3])
     warmup_s = time.perf_counter() - started
 
     rows = []
     for number, reference, path, samples, duration in recordings:
         for repeat in range(1, args.repeat + 1):
             started = time.perf_counter()
-            result = pipe.generate(samples, language="ko", task="transcribe")
+            result = transcribe(pipe, samples)
             elapsed = time.perf_counter() - started
             text = result.texts[0] if result.texts else ""
             raw_text = text
