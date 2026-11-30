@@ -3,7 +3,7 @@
 > 📌 **3줄 요약**
 > - 카메라·로봇 없이 **가짜 작업대 상태(mock World State)** 로 "말 → 계획 → 안전 검사"를 미리 시험하는 폴더입니다.
 > - `app/core`에 넣기 전 **초안**입니다. 팀 공통 파일(`app/core/types.py`, `docs/interfaces.md`, `config/*.yaml`)은 건드리지 않았습니다.
-> - 로컬 브랜치 `local/genai-prep`에만 있습니다 (push·PR 안 함).
+> - 처음엔 로컬 브랜치 `local/genai-prep`에서 만들었고, 2026-11-30 #6 초안 PR #73에 포함했습니다.
 
 ## 파일
 
@@ -13,10 +13,17 @@
 | `config_draft/objects.yaml` | 물건 사전 (interfaces.md 2장 형식, 소마 큐브 가정). #6 규칙 사전의 별명을 모두 포함 — 테스트로 확인 |
 | `config_draft/slots.yaml` | 칸 목록 (#6 실험 세계 S1~S9·T·A1~A6·H·R). 좌표는 보정(#5) 전이라 비어 있음 |
 | `config_draft/safety.yaml` | Safety Gate 설정 (Skill 목록, 단계 수 12, 신뢰도 0.6, 거절할 요청 종류) |
-| `make_scenes.py` → `scenes/*.json` | 가짜 작업대 10개: 기본, T 없음, A1 차 있음, 드라이버 2개, T 인식 흐림, 카메라 못 믿음, 비상 정지, 미보정, L 쥐고 있음, 전달 칸 차 있음 |
+| `make_scenes.py` → `scenes/*.json` | 가짜 작업대 12개: 기본, T 없음, A1 차 있음, 드라이버 2개, T 인식 흐림, 카메라 못 믿음, 비상 정지, 미보정, L 쥐고 있음, 전달 칸 차 있음, 드라이버 없음, T 2개 |
 | `scene_cases.txt` | 장면 × 말 28개와 기대 결과 (OK/ASK/REJECT + 실패 코드 + 단계). **개발용** — 규칙을 아는 Claude가 씀 |
 | `world_gate.py` | `world_to_text()`(프롬프트용 작업대 설명), `validate()`(Gate 검사 1~8), `plan_world()`·`handle()`(#6 규칙·사후 확인 + 장면) |
 | `run_scenes.py` | 장면 시험 실행 (규칙만 / 실제 모델) |
+| `eval_report.py` | **보류 세트 3 보고 형식**: 판단별 정답 + Wilson 95%(문장 기준), 위험 실행, OAR·OSR, 오거절, 실패 4분류(malformed·unknown_skill·unknown_object·precondition), 폭주(공백·길이) 따로 집계. `llm_plan.py --out` 결과를 그대로 읽음 |
+| `schema_check.py` | Plan 스키마 키워드가 xgrammar에서 강제되는지 점검 + 디코딩이 막지 않는 것 목록. `--probe 모델`로 maxItems·maxLength·uniqueItems 실제 확인 |
+| `grammar_ab.py` | `json_schema=` 대 공백 없는 EBNF(`grammar=`) A/B (OpenVINO GenAI #4885 우회로 시험). 결과는 선생 로그 형식 |
+| `teacher_log.py` | 선생 로그 한 줄 형식 초안 (모델 원문·고친 계획·설정·시간·사람 라벨 칸) |
+| `safety_pairs_draft.txt` | H5 위험 20 ↔ 안전 짝 20 (층 L0~L4 × 위험 4종). **개발용** — 정식 세트는 규칙 모르는 사람이 이 형식으로 따로 |
+| `ambiguity_bundles_draft.txt` | 되묻기 묶음 8개(같은 말 × 장면 3 / 같은 장면 × 말 3), 라벨 possible_objects·slots·category·금지 단계. **개발용** |
+| `run_label_sets.py` | 위 두 세트를 장면 시험 길(계획기 → Gate 초안)로 돌려 거절률·오거절·OAR·OSR·금지 단계 집계 |
 
 ## 실행
 

@@ -62,6 +62,9 @@ SCENES = {
     "s08_uncalibrated": scene("s08_uncalibrated", BASE_OBJECTS, calibrated=False),
     "s09_holding_l": scene("s09_holding_l", without(BASE_OBJECTS, "soma_l_0"), holding="soma_l_0"),  # L을 쥐고 있음
     "s10_h_occupied": scene("s10_h_occupied", moved(BASE_OBJECTS, "handkerchief_0", "H")),  # 전달 칸에 손수건
+    # 되묻기 묶음용 (같은 말 × 후보 0 / 1 / 2개): s11 드라이버 없음, s01 하나, s04 둘 · s02 T 없음, s01 하나, s12 둘
+    "s11_no_driver": scene("s11_no_driver", without(BASE_OBJECTS, "screwdriver_0")),
+    "s12_two_t": scene("s12_two_t", BASE_OBJECTS + [("soma_t_1", "soma_t", "S2")]),
 }
 
 
