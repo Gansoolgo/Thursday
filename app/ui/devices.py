@@ -211,9 +211,14 @@ class ArmWorker(threading.Thread):
 
 
 class TeleopWorker(threading.Thread):
-    """원격조작: 리더 관절값 → 팔로워를 hz 번/초 (화면 갱신과 따로). is_on() 이 False 거나 팔로워가 정지면 안 보냄."""
+    """원격조작: 리더 관절값 → 팔로워를 hz 번/초 (화면 갱신과 따로). is_on() 이 False 거나 팔로워가 정지면 안 보냄.
 
-    def __init__(self, leader_joints, follower, is_on, hz: float = 30.0):
+    leader_joints 는 매 박자 리더를 **직접** 읽는 함수여야 한다 (#110 — 다른 일꾼이 읽어 둔 값을 쓰면
+    박자가 어긋나 같은 목표를 두 번 보내고 다음엔 두 칸 건너뛰어 팔로워가 멈칫-툭 움직였음).
+    hz 60 = LeRobot lerobot-teleoperate 기본값. 모터 가속도가 최대라 목표를 촘촘히 보내야 부드럽다.
+    """
+
+    def __init__(self, leader_joints, follower, is_on, hz: float = 60.0):
         super().__init__(daemon=True)
         self.leader_joints, self.follower, self.is_on = leader_joints, follower, is_on
         self.period = 1.0 / hz
@@ -222,8 +227,14 @@ class TeleopWorker(threading.Thread):
 
     def run(self) -> None:
         nxt = time.perf_counter()
+        was_on, n, t_win, last_send, max_gap = False, 0, time.perf_counter(), None, 0.0
         while self._run:
-            if not self.is_on():
+            on = self.is_on()
+            if on and not was_on and hasattr(self.follower, "teleop_reset"):
+                self.follower.teleop_reset()  # 켤 때마다 팔로워 지금 위치에서 출발 (#110)
+                last_send, max_gap = None, 0.0
+            was_on = on
+            if not on:
                 self.msg = "꺼짐"
             elif self.follower.stopped:
                 self.msg = "정지 상태"
@@ -232,9 +243,17 @@ class TeleopWorker(threading.Thread):
                 if j is None:
                     self.msg = "리더 읽기 실패"
                 elif self.follower.send_joints(j):
-                    self.msg = "원격조작 중"
+                    now = time.perf_counter()
+                    if last_send is not None:
+                        max_gap = max(max_gap, now - last_send)
+                    last_send, n = now, n + 1
                 else:
                     self.msg = "팔로워 명령 실패"
+            now = time.perf_counter()
+            if now - t_win >= 1.0:  # 1초마다 실제로 몇 번 보냈는지 화면에 (끊기면 숫자로 보임)
+                if on and not self.follower.stopped and n:
+                    self.msg = f"원격조작 중 · 초당 {n / (now - t_win):.0f}번 · 가장 긴 빈틈 {max_gap * 1000:.0f} ms"
+                n, t_win, max_gap = 0, now, 0.0
             nxt += self.period
             time.sleep(max(0.0, nxt - time.perf_counter()))
             nxt = max(nxt, time.perf_counter() - self.period)
@@ -346,7 +365,7 @@ def release_all() -> None:
 
 
 def teleop_set(pair: str, on: bool) -> str:
-    """원격조작 켜기 · 끄기 (pair = "a" | "b"). 켜면 일꾼이 화면과 따로 30번/초 리더 → 팔로워 (#96)."""
+    """원격조작 켜기 · 끄기 (pair = "a" | "b"). 켜면 일꾼이 화면과 따로 60번/초 리더 → 팔로워 (#96 · #110)."""
     reg = registry()
     lead, fol = arm(f"leader_{pair}"), arm(f"follower_{pair}")
     if on and (lead is None or fol is None):
@@ -359,7 +378,8 @@ def teleop_set(pair: str, on: bool) -> str:
             w.stop()
 
         def leader_joints(slot=f"leader_{pair}"):
-            return joints(slot)
+            a = arm(slot)  # 매 박자 리더를 직접 읽음 (캐시 아님, #110)
+            return None if a is None else a.read_joints()
 
         w = TeleopWorker(leader_joints, fol, lambda: bool(registry().teleop.get(pair)))
         w.start()
