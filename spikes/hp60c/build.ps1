@@ -46,5 +46,7 @@ foreach ($f in "AngstrongCameraSdk.dll", "AngKondyorArith.dll", "libzmq.dll", "S
                "CH375DLL64.dll", "WCH55xISPDLL.dll", "opencv_world341.dll", "opencv_world3412.dll") {
     if (Test-Path "$SdkDir\$f") { Copy-Item "$SdkDir\$f" $build -Force }
 }
+# 이미 있는 폴더에 Copy-Item -Recurse 하면 configurationfiles\configurationfiles 로 겹쳐 들어가므로 지우고 복사
+if (Test-Path "$build\configurationfiles") { Remove-Item "$build\configurationfiles" -Recurse -Force }
 Copy-Item "$SdkDir\configurationfiles" "$build\configurationfiles" -Recurse -Force
 Write-Host "빌드 완료: $build\hp60c_bridge.exe"

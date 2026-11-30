@@ -32,6 +32,7 @@ from hp60c_reader import CameraReader
 
 LOG_DIR = Path("logs") / "hp60c"  # logs/ 는 Git 제외 (interfaces.md 0장)
 NEAR, FAR = 200, 2000  # 깊이 색 입힐 범위 mm
+VIEW_MAX_H = 720  # 보기 창 최대 높이 (픽셀)
 
 _readers: dict[int, CameraReader] = {}
 _last_fid: dict[int, int] = {}
@@ -214,7 +215,12 @@ def cmd_view(args) -> int:
         if rows:
             width = max(r.shape[1] for r in rows)
             rows = [r if r.shape[1] == width else cv2.resize(r, (width, r.shape[0])) for r in rows]
-            cv2.imshow(win, np.vstack(rows))
+            both = np.vstack(rows)
+            # 두 대(1280x960)가 노트북 화면(배율 150% 등)에 안 들어가 아래가 잘리는 문제 → 높이 720 이하로 줄임
+            if both.shape[0] > VIEW_MAX_H:
+                scale = VIEW_MAX_H / both.shape[0]
+                both = cv2.resize(both, (int(both.shape[1] * scale), VIEW_MAX_H))
+            cv2.imshow(win, both)
         k = cv2.waitKey(1) & 0xFF
         if k in (ord("q"), ord("Q"), 27) or cv2.getWindowProperty(win, cv2.WND_PROP_VISIBLE) < 1:
             break

@@ -13,6 +13,7 @@
 //     0번 카메라: "Local\hp60c_frames"    (1대일 때와 같은 이름 → 기존 코드 그대로 동작)
 //     1번 카메라: "Local\hp60c_frames_1"
 //   번호는 **연결된 순서**다. 상부/측면을 고정하려면 상부를 먼저 꽂는다 (README "카메라 2대").
+//   한 대가 빠지면 그 카메라만 닫고, 다시 꽂으면 빈 번호로 다시 연다.
 //
 // 메모리 레이아웃은 Linux 판과 같다 (Python reader 를 그대로 맞춤):
 //   [Header 64 bytes] magic "HP60", rgb_w/h/size, depth_w/h/size, seq(쓰기 순번),
@@ -71,6 +72,7 @@ struct CamSlot {
     uint64_t frame_id = 0;
     std::atomic<uint64_t> cb_count{0};
     std::string shm_name;
+    std::string key;  // 물리 카메라 구분용 (USB 포트 위치). 같은 카메라를 두 번 여는 것 방지
 };
 
 static std::atomic<bool> g_running{true};
@@ -152,9 +154,26 @@ static void onNewFrame(AS_CAM_PTR, const AS_SDK_Data_s* d, void* priv) {
     InterlockedIncrement(seq);  // 짝수: 완료
 }
 
-static bool alreadyOpen(AS_CAM_PTR cam) {
-    for (int i = 0; i < g_max_cams; ++i)
+// 물리 카메라를 구분하는 값: Windows USB 포트 위치(location_path), 없으면 장치 경로(symbol_link).
+// 핸들 주소로는 구분할 수 없다: GetCameraList 는 이미 연 카메라에 대해서도 **다른 핸들**을 돌려준다.
+// (11/27 실측: 그 핸들로 같은 카메라를 또 열자 Windows 가 원래 스트림을 끊음, MF 0xc00d3ea3)
+static std::string deviceKey(AS_CAM_PTR cam) {
+    AS_CAM_ATTR_S attr{};
+    if (AS_SDK_GetCameraAttrs(cam, attr) != 0) return "";
+    if (attr.type == AS_CAMERA_ATTR_WIN_USB) {
+        if (attr.attr.winAttrs.location_path[0]) return attr.attr.winAttrs.location_path;
+        return attr.attr.winAttrs.symbol_link;
+    }
+    if (attr.type == AS_CAMERA_ATTR_LNX_USB) return attr.attr.usbAttrs.port_numbers;
+    return "";
+}
+
+static bool alreadyOpen(AS_CAM_PTR cam, const std::string& key) {
+    for (int i = 0; i < g_max_cams; ++i) {
+        if (!g_cams[i].handle) continue;
         if (g_cams[i].handle == cam) return true;
+        if (!key.empty() && g_cams[i].key == key) return true;
+    }
     return false;
 }
 
@@ -167,7 +186,11 @@ static int openCount() {
 
 // 빈 칸에 카메라를 열어 스트림을 시작한다. 호출하는 쪽이 g_cam_mutex 를 잡고 있어야 한다.
 static bool startCamera(AS_CAM_PTR cam) {
-    if (alreadyOpen(cam)) return false;
+    std::string key = deviceKey(cam);
+    if (alreadyOpen(cam, key)) {
+        printf("[bridge] skip: camera already open (%s)\n", key.empty() ? "same handle" : key.c_str());
+        return false;
+    }
     CamSlot* c = nullptr;
     for (int i = 0; i < g_max_cams; ++i)
         if (!g_cams[i].handle) { c = &g_cams[i]; break; }
@@ -178,7 +201,8 @@ static bool startCamera(AS_CAM_PTR cam) {
 
     AS_SDK_CAM_MODEL_E model;
     AS_SDK_GetCameraModel(cam, model);
-    printf("[bridge] cam%d attached, model type: %d (HP60C = %d)\n", c->index, model, AS_SDK_CAM_MODEL_HP60C);
+    printf("[bridge] cam%d attached, model type: %d (HP60C = %d), port: %s\n", c->index, model,
+           AS_SDK_CAM_MODEL_HP60C, key.empty() ? "?" : key.c_str());
 
     std::string cfg = findConfigFile(g_config_dir, "hp60c_");
     if (cfg.empty()) cfg = findConfigFile(g_config_dir, "nuwa_");
@@ -217,6 +241,7 @@ static bool startCamera(AS_CAM_PTR cam) {
         return false;
     }
     c->handle = cam;
+    c->key = key;
     printf("[bridge] cam%d streaming started -> %s\n", c->index, c->shm_name.c_str());
     return true;
 }
@@ -227,6 +252,7 @@ static void stopCamera(CamSlot& c) {
     AS_SDK_CloseCamera(c.handle);
     AS_SDK_DestoryCamHandle(c.handle);
     c.handle = nullptr;
+    c.key.clear();
 }
 
 static void onAttached(AS_CAM_ATTR_S* attr, void*) {
@@ -241,11 +267,19 @@ static void onAttached(AS_CAM_ATTR_S* attr, void*) {
     if (!startCamera(cam)) AS_SDK_DestoryCamHandle(cam);
 }
 
-// 분리 이벤트에는 어느 카메라인지 알려 주는 핸들이 없다 (attr 만 옴).
-// 시험용 bridge 이므로 하나라도 빠지면 전부 멈추고 다시 실행하게 한다 (번호가 섞이는 것 방지).
+// 분리 이벤트에는 어느 카메라인지 알려 주는 핸들이 없고, location_path 도 비어서 온다 (11/27 실측).
+// 그래서 여기서는 표시만 하고, main 루프가 "분리 직후 프레임이 끊긴 카메라"만 닫는다.
+// 닫힌 칸은 비워 두므로 다시 꽂으면 onAttached 가 같은 번호로 다시 연다. 나머지 카메라는 계속 돈다.
+static std::atomic<int64_t> g_detach_ms{0};
+
+static int64_t nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 static void onDetached(AS_CAM_ATTR_S*, void*) {
-    printf("[bridge] Camera detached -> stopping all. Re-plug and run the bridge again.\n");
-    g_running = false;
+    printf("[bridge] Camera detached -> closing the camera whose frames stopped. Re-plug to reopen.\n");
+    g_detach_ms = nowMs();
 }
 
 int main(int argc, char* argv[]) {
@@ -282,17 +316,41 @@ int main(int argc, char* argv[]) {
             printf("[bridge] GetCameraList rc=%d, %zu camera(s)\n", rc, devs.size());
             for (AS_CAM_PTR cam : devs) {
                 if (openCount() >= g_max_cams) break;
-                startCamera(cam);  // 이미 열린 핸들은 건너뜀. 같은 카메라를 다른 핸들로 다시 열면 OpenCamera 가 실패한다
+                startCamera(cam);  // 이미 연 카메라(같은 USB 포트)는 건너뜀
             }
         }
         printf("[bridge] %d camera(s) streaming. Plug in more and they open automatically. (Ctrl+C to stop)\n", openCount());
+        if (openCount() < g_max_cams)
+            printf("[bridge] If a plugged-in camera is not found, unplug and re-plug it (known SDK issue).\n");
     }
 
     uint64_t last[MAX_CAMS] = {};
+    uint64_t seen[MAX_CAMS] = {};      // 마지막으로 본 프레임 수
+    int64_t progress_ms[MAX_CAMS] = {}; // 프레임이 마지막으로 늘어난 시각
     auto t0 = std::chrono::steady_clock::now();
     while (g_running) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         auto now = std::chrono::steady_clock::now();
+        int64_t ms = nowMs();
+
+        // 분리 이벤트 후 10초 안에, 1.5초 넘게 프레임이 안 오는 카메라만 닫는다
+        {
+            std::lock_guard<std::mutex> lock(g_cam_mutex);
+            for (int i = 0; i < g_max_cams; ++i) {
+                uint64_t n = g_cams[i].cb_count.load();
+                if (n != seen[i] || !g_cams[i].handle) { seen[i] = n; progress_ms[i] = ms; }
+            }
+            int64_t det = g_detach_ms.load();
+            if (det && ms - det < 10000) {
+                for (int i = 0; i < g_max_cams; ++i) {
+                    if (g_cams[i].handle && ms - progress_ms[i] > 1500 && progress_ms[i] < det + 1500) {
+                        printf("[bridge] cam%d stopped sending frames -> closed (%s). Re-plug to reopen as cam%d.\n",
+                               i, g_cams[i].key.c_str(), i);
+                        stopCamera(g_cams[i]);
+                    }
+                }
+            }
+        }
         if (now - t0 >= std::chrono::seconds(5)) {  // 5초마다 카메라별 fps 한 줄
             printf("[bridge]");
             for (int i = 0; i < g_max_cams; ++i) {
