@@ -42,7 +42,7 @@
 | Follower 수량 | **2대** — 양팔 사용 (D-07, #40). 이름: **팔로워암 1** (`follower_1`, 시리얼 5B3D041258) · 팔로워암 2 (`follower_2`). 리더도 리더암 1·2 (`leader_1`·`leader_2`). **리더암 1** = 시리얼 5AAF218987, 같은 CH343 칩, 꽂았을 때 **COM7** (11/27). **팔로워암 2** = 시리얼 5B3D044237 (COM9), **리더암 2** = 시리얼 5B90149145 (COM8). 리더·팔로워는 보드가 같아 **모터 전압(`Present_Voltage`)으로 구분**: 팔로워 12.2~12.4V, 리더 5.2~5.3V (11/27 측정). 4대 모두 모터 ID 1~6 응답(모델 777) 작업대 왼쪽·오른쪽(A·B) 배치는 매트 배치 때 정함 |
 | 모터 상태 | (확인 필요) |
 | 전원 어댑터 | 두 종류: **12V 2A**, **5V 3A** (어댑터 라벨, 신재석 확인). ⚠️ **리더·팔로워에 맞는 어댑터가 다름** — 아래 주의 참고 |
-| USB 직렬 칩 이름 (장치 관리자 "포트(COM & LPT)") | **WCH CH343** — 장치 이름 `USB-Enhanced-SERIAL CH343`, VID_1A86 PID_55D3, 드라이버 wch.cn (Windows가 자동 인식, 따로 설치 안 함). **팔로워암 1**을 노트북에 직접 꽂았을 때 **COM6** (11/27, 시리얼 번호 5B3D041258). 포트 번호는 꽂는 USB 구멍에 따라 바뀔 수 있음 → 매번 `lerobot-find-port`로 확인 |
+| USB 직렬 칩 이름 (장치 관리자 "포트(COM & LPT)") | **WCH CH343** — 장치 이름 `USB-Enhanced-SERIAL CH343`, VID_1A86 PID_55D3, 드라이버 wch.cn (Windows가 자동 인식, 따로 설치 안 함). **팔로워암 1**을 노트북에 직접 꽂았을 때 **COM6** (11/27, 시리얼 번호 5B3D041258). Windows는 **보드 시리얼 번호마다 COM 번호를 기억**해서, 같은 노트북에서는 USB 구멍을 바꿔도 번호가 같았음 (11/27·11/30 확인). 다른 노트북에서는 번호가 다름 → [6장](#6-연결-방법-팀-공용) 명령으로 확인 |
 
 > ⚠️ **어댑터를 바꿔 꽂지 않기.** SO-101 모터(Feetech STS3215)는 7.4V용과 12V용이 있습니다. 보통 **팔로워(12V 모터) = 12V 어댑터, 리더(7.4V 모터) = 5V 어댑터**입니다. 12V를 7.4V 모터에 넣으면 모터가 상할 수 있습니다.
 > - 팔로워 제어 보드에 **DC 9~12.6V** 표시 (신재석 확인, 11/27) → **팔로워 = 12V 2A 어댑터**와 맞음
@@ -71,3 +71,76 @@
 |---|---|
 | 보유 수량 | 있음 (신재석 확인). 정확한 수량: (확인 필요) |
 | RAM | (확인 필요) |
+
+## 6. 연결 방법 (팀 공용)
+
+> 누가, 어느 노트북에서 해도 같은 결과가 나오게 하는 방법입니다. 11/30 신재석 노트북에서 확인했습니다.
+> 실험 기록: [2026-11-30_40_bimanual-teleop.md](../records/experiments/2026-11-30_40_bimanual-teleop.md)
+
+### 6-1. 장치를 구분하는 방법
+
+| 장치 | 구분 기준 | 어느 구멍에 꽂나 |
+|---|---|---|
+| 팔 4대 (리더암 1·2, 팔로워암 1·2) | **보드 시리얼 번호** (아래 표) | **아무 구멍** |
+| 손목 카메라 2대 | 시리얼 번호가 **없음**, 이름도 둘 다 `icspring camera` → **꽂은 구멍 위치**로만 구분됨 | **정한 허브 구멍** |
+| 거치 카메라(HP60C) 2대 | 1대만 시리얼 있음 (`510550000000100`), 1대는 없음 | 정면은 노트북 구멍, 측면은 정한 허브 구멍 (짝은 (확인 필요)) |
+
+| 팔 | 시리얼 번호 | 보정 id (`config/calibration/`) | 전원 | 신재석 노트북 COM |
+|---|---|---|---|---|
+| 팔로워암 1 | `5B3D041258` | `follower_1` | 12V 2A | COM6 |
+| 팔로워암 2 | `5B3D044237` | `follower_2` | 12V 2A | COM9 |
+| 리더암 1 | `5AAF218987` | `leader_1` | 5V 3A | COM7 |
+| 리더암 2 | `5B90149145` | `leader_2` | 5V 3A | COM8 |
+
+| 손목 카메라 | 집게로 알아보기 | 허브 구멍 |
+|---|---|---|
+| 팔로워암 1 | **회색** 집게 | 테이프 "팔로워1 카메라" (허브 안쪽 하위 허브 4번) |
+| 팔로워암 2 | **노란 고무** 낀 집게 | 테이프 "팔로워2 카메라" (허브 1번) |
+
+### 6-2. 꽂는 순서
+
+1. **전원부터.** 팔로워 = 12V 2A (보드에 DC 9~12.6V), 리더 = 5V 3A. **바꿔 꽂지 않기** (2장 주의).
+2. 7포트 **유전원 허브** 전원을 켜고 노트북의 아무 USB 구멍에 연결합니다 (왼쪽·오른쪽 모두 확인함).
+3. 손목 카메라 2대는 **테이프 붙인 허브 구멍**에, 팔 4대 USB는 **남는 구멍 아무 데나**.
+4. 정면 HP60C는 **노트북 구멍에 직접** (허브에 카메라를 몰면 손목 카메라가 2.6 fps로 떨어짐, 실험 기록 4장).
+
+### 6-3. 처음 쓰는 노트북에서 한 번
+
+```powershell
+# 1) 패키지 설치 (Thursday 폴더, venv 켠 상태)
+python -m pip install -r requirements.txt
+
+# 2) 팀 보정 값 복사 (config/calibration/README.md)
+Copy-Item -Recurse -Force config\calibration\* "$env:USERPROFILE\.cache\huggingface\lerobot\calibration\"
+
+# 3) 어느 COM 이 어느 팔인지 (읽기만 함, 팔 안 움직임)
+python -c "from serial.tools import list_ports; n={'5B3D041258':'팔로워암 1 (follower_1)','5B3D044237':'팔로워암 2 (follower_2)','5AAF218987':'리더암 1 (leader_1)','5B90149145':'리더암 2 (leader_2)'}; [print(p.device, '=', n.get(p.serial_number, '모르는 장치 ' + str(p.serial_number))) for p in list_ports.comports()]"
+```
+
+출력 예 (신재석 노트북, 11/30):
+```
+COM6 = 팔로워암 1 (follower_1)
+COM7 = 리더암 1 (leader_1)
+COM8 = 리더암 2 (leader_2)
+COM9 = 팔로워암 2 (follower_2)
+```
+
+4) **손목 카메라 확인**: 한방 0-7 또는 `lerobot-find-cameras opencv`로 사진을 보고 **노란 고무 집게가 보이면 팔로워암 2**. 카메라 번호(0, 1, 2…)는 노트북마다·꽂는 순서마다 달라지므로 사진으로 고릅니다. 같은 노트북에서 같은 구멍에 계속 꽂으면 그다음부터는 그대로입니다.
+
+### 6-4. 쓰기
+
+- **한방**: 0-7 장치 연결에서 위 표의 COM과 보정 id를 고릅니다 (리더 먼저, 팔로워는 주변을 비우고 — 연결하면 힘이 들어감).
+- **양팔 원격조작 (lerobot)**: 1번 쌍 = 왼쪽, 2번 쌍 = 오른쪽. 양팔 설정은 보정 파일을 `<id>_left.json`·`<id>_right.json`으로 찾으므로, 처음 한 번 `follower_1.json` → `bi_follower_left.json` 식으로 복사합니다 (실험 기록 2장).
+  ```powershell
+  lerobot-teleoperate --robot.type=bi_so_follower --robot.id=bi_follower --robot.left_arm_config.port=COM6 --robot.right_arm_config.port=COM9 --teleop.type=bi_so_leader --teleop.id=bi_leader --teleop.left_arm_config.port=COM7 --teleop.right_arm_config.port=COM8
+  ```
+
+### 6-5. 잘 안 될 때
+
+| 증상 | 먼저 볼 것 |
+|---|---|
+| 팔 하나가 COM 목록에 없음 | 보드 쪽 USB가 **끝까지** 꽂혔는지 (11/30 리더암 2: 덜 꽂혀서 안 보였음) |
+| `Missing motor IDs: 1~6` (모터 전부 응답 없음) | 그 팔의 **어댑터 전원** |
+| 원격조작 중 `Parsing error` / `Operation timed out` 으로 멈춤 | **천천히** 움직이기. 보통 속도에서 팔로워 끊김 3/3, 천천히는 124초 정상 → 12V 2A 어댑터 용량 의심 (확인 필요) |
+| `lerobot-find-cameras` 가 `UnicodeEncodeError: 'cp949'` | 앞에 `$env:PYTHONUTF8=1` 실행 후 다시 |
+| HP60C가 검은 화면 | lerobot의 OpenCV로는 HP60C가 안 열림 → `spikes/hp60c` bridge 사용 (#37) |
