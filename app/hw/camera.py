@@ -129,6 +129,10 @@ class USBCamera:
             return self.status
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+        # MJPG(압축) 요청 — 기본 YUY2 는 손목 카메라 2대 + HP60C 가 한 허브일 때 대역폭이 모자라
+        # 1 fps 로 떨어지거나 2대째가 멈춤 (#94, 11-30 측정: YUY2 1.0 fps → MJPG 25.6 fps).
+        # 크기를 정한 뒤에 해야 적용된다. 못 하는 카메라는 기본 형식 그대로.
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         ok, _ = cap.read()
         if not ok:
             cap.release()

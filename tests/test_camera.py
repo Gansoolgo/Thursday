@@ -34,3 +34,32 @@ def test_depth_to_rgb_shape_and_zero_is_black():
     assert img.shape == (2, 2, 3) and img.dtype == np.uint8
     assert img[0, 0].tolist() == [0, 0, 0]
     assert img[0, 1, 0] > img[1, 0, 0]  # 가까울수록 밝음
+
+
+def test_usb_camera_asks_mjpg_after_size(monkeypatch):
+    """손목 카메라 2대 + HP60C 한 허브면 YUY2 는 대역폭 부족 (#94). 크기 뒤에 MJPG 요청."""
+    cv2 = __import__("pytest").importorskip("cv2")
+    calls = []
+
+    class FakeCap:
+        def __init__(self, *a):
+            pass
+
+        def isOpened(self):
+            return True
+
+        def set(self, prop, value):
+            calls.append(prop)
+            return True
+
+        def read(self):
+            return True, np.zeros((480, 640, 3), np.uint8)
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", FakeCap)
+    c = cm.USBCamera(0)
+    assert c.open() == "연결됨"
+    assert cv2.CAP_PROP_FOURCC in calls
+    assert calls.index(cv2.CAP_PROP_FOURCC) > calls.index(cv2.CAP_PROP_FRAME_HEIGHT)
