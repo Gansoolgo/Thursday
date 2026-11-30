@@ -37,7 +37,7 @@ def shm_name(index: int = 0) -> str:
 
 class HP60CCamera:
     """index: bridge 의 카메라 번호. 번호는 bridge 의 포트 표(hp60c_ports.txt)로 고정한다
-    (권장: 0번 = 상단, 1번 = 측면. spikes/hp60c/README.md "카메라 2대")."""
+    (권장: 0번 = 정면, 1번 = 측면. spikes/hp60c/README.md "카메라 2대")."""
 
     kind = "hp60c"
 
