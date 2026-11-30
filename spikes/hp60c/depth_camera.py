@@ -31,7 +31,8 @@ from pathlib import Path
 import numpy as np
 from hp60c_reader import CameraReader
 
-LOG_DIR = Path("logs") / "hp60c"  # logs/ 는 Git 제외 (interfaces.md 0장)
+# 저장소 루트의 logs/hp60c (Git 제외, interfaces.md 0장). 어느 폴더에서 실행해도 같은 곳에 저장
+LOG_DIR = Path(__file__).resolve().parents[2] / "logs" / "hp60c"
 NEAR, FAR = 200, 2000  # 깊이 색 입힐 범위 mm
 VIEW_MAX_H = 720  # 보기 창 최대 높이 (픽셀)
 
