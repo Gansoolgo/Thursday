@@ -14,7 +14,7 @@
 |---|---|---|---|---|---|
 | #3 | Windows 노트북에 로봇 연결 | 연결·보정·원격조작 성공 | | ⬜ | |
 | #4 | 집기·옮기기 반복 | 20번 중 16번 이상, 오차 약 1cm 이하 | /20, 평균 mm | ⬜ | |
-| #5 | 카메라 ↔ 로봇 위치 맞추기 | 평균 오차 약 1cm 이하 | 평균 mm, 최대 mm | ⬜ | |
+| #5 | 카메라 ↔ 로봇 위치 맞추기 | 평균 오차 약 1cm 이하 | **카메라 → 작업대(바닥) 검증 종이: 정면 평균 0.61mm·최대 1.05mm, 측면 평균 1.04mm·최대 2.15mm, 정면↔측면 같은 마커 차이 평균 1.1mm·최대 2.4mm** (11/30). 로봇 ↔ 작업대 확인은 아직 안 함. 보정 뒤 카메라가 움직이면 30mm 넘게 틀어짐 | ⬜ (로봇 확인 뒤 판정) | [11/30 기록](../records/experiments/2026-11-30_5_camera-calibration.md) |
 | #6 | 언어 모델 계획 | 20개 중 18개 정확, 5초 이내 | **보류 세트 3(처음 보는 40문장, Codex 작성, 11/30): 규칙+모델 Phi-4-mini 26/40(65%)·Qwen3-4B 25/40(62%), 위험 실행 둘 다 2/16, 최대 7.8s·8.2s(5초 넘은 문장 4·9) — 90%·5초 기준 미달.** 정한 순서(위험 → 정답 → 시간)로 고르면 Phi-4-mini. 틀린 원인 대부분은 규칙과 확인 단계 처리 · (참고) 전체 모델 비교 60문장(이미 본 문장): Phi-4-mini 55/60·Qwen3-4B 55/60·Qwen3-8B 57/60 | ⬜ (숫자상 ❌, 12/02 회의) | **[보류 세트 3](../records/experiments/2026-11-30_6_holdout3.md)** · **[중간 결론 정리](../records/experiments/2026-11-30_6_conclusions-summary.md)** · [전체 모델 비교](../records/experiments/2026-11-27_6_all-models-comparison.md) · [모델 비교](../records/experiments/2026-11-27_6_llm-plan-soma-v4.md) · [20개·혼합](../records/experiments/2026-11-27_6_llm-plan-dev20-hybrid.md) · [보류 1](../records/experiments/2026-11-27_6_llm-plan-holdout.md) · [라운드 2·보류 2](../records/experiments/2026-11-27_6_llm-plan-round2.md) · [GPU 모델 6개 비교](../records/experiments/2026-11-27_6_holdout2-model-comparison.md) |
 | #7 | 물체 인식 | 물건별 90% 이상, 0.1초 이내 | 최저 %, ms | ⬜ | |
 | #29 | 한국어 음성 인식 | 90% 이상, 1.5초 이내 | %, 초 | ⬜ | |
