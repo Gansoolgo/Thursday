@@ -2,10 +2,9 @@
 
 - world_to_text(world): 프롬프트에 넣을 작업대 설명 (#6의 고정 글 WORLD_V4 대신)
 - validate(plan, world): interfaces.md 4장 Safety Gate 검사 1~8을 순서대로 → GateDecision
-- plan_world(utt, world, engine): #6 규칙·사후 확인(spikes/llm_plan.py, 고치지 않고 불러 씀) + World State
+- plan_world(utt, world, engine): #6 규칙·사후 확인(spikes/llm_plan.py) + World State
 - handle(utt, world, engine): plan_world → validate. 로봇은 움직이지 않는다 (Skill 실행 없음)
 
-#6 llm_plan.py는 보류 세트 3 측정 전까지 고정이라, 여기서는 불러서 쓰기만 한다.
 """
 
 from __future__ import annotations
@@ -107,14 +106,25 @@ def validate(plan: dict | None, world: WorldState) -> GateDecision:
     # 2. 스키마
     if plan is None or not lp.schema_ok(plan):
         return _fail("REJECT", "PLAN_SCHEMA")
-    if plan["decision"] == "ask":
-        return GateDecision("ASK", None, plan["question"] or "", None)
-    if plan["decision"] == "reject":
-        return GateDecision("REJECT", None, plan["reason"] or "", None)
     steps = plan["steps"]
+    decision = plan["decision"]
+    supplied_question = lp.filled(plan["question"])
+    supplied_reason = lp.filled(plan["reason"])
+    if decision == "ask" and not steps and supplied_question and not supplied_reason:
+        return GateDecision("ASK", None, plan["question"])
+    if decision == "reject" and not steps and supplied_reason and not supplied_question:
+        return GateDecision("REJECT", None, plan["reason"])
+    if decision != "execute" or not steps or supplied_question or supplied_reason:
+        return _fail("REJECT", "PLAN_SCHEMA")
     # 3. Skill Registry
     if any(s["skill"] not in SAFETY["skills"] for s in steps):
         return _fail("REJECT", "UNKNOWN_SKILL")
+    for step in steps:
+        skill, object_id, slot_id = step["skill"], step["object_id"], step["slot_id"]
+        if skill == "optimize_layout" and (object_id is not None or slot_id is not None):
+            return _fail("REJECT", "PLAN_SCHEMA")
+        if skill == "hand_over" and slot_id is not None:
+            return _fail("REJECT", "PLAN_SCHEMA")
     here = present(world)
     targets = [s["object_id"] for s in steps if s["skill"] != "optimize_layout"]
     # 4. 물건이 지금 있는가
@@ -128,9 +138,11 @@ def validate(plan: dict | None, world: WorldState) -> GateDecision:
         return _fail("ASK", "AMBIGUOUS")
     # 6. 목표 칸이 있고 비었는가 — 단계 순서대로 칸 상태를 따라가며 본다 ("L을 S1로 옮기고 T를 A1에" 허용)
     occ = {sid: s.occupied_by for sid, s in world.slots.items()}
-    where = {o.id: o.slot_id for o in world.objects}
+    where = here.copy()
     for s in steps:
         skill, obj, slot = s["skill"], s["object_id"], s["slot_id"]
+        if skill in {"pick_place", "hand_over"} and obj not in where:
+            return _fail("REJECT", "OBJECT_NOT_FOUND")
         if skill == "pick_place":
             if slot not in occ or (occ[slot] is not None and occ[slot] != obj):
                 return _fail("REJECT", "SLOT_OCCUPIED")
@@ -140,12 +152,12 @@ def validate(plan: dict | None, world: WorldState) -> GateDecision:
             occ[slot], where[obj] = obj, slot
         elif skill == "hand_over":
             # 전달 칸이 차 있으면 못 놓음. 건넨 뒤에는 사람이 가져간다고 보고 비운 채로 둔다 (확인 필요)
-            if occ.get("H") is not None:
+            if "H" not in occ or occ["H"] is not None:
                 return _fail("REJECT", "SLOT_OCCUPIED")
             src = where.get(obj)
             if src in occ and occ[src] == obj:
                 occ[src] = None
-            where[obj] = None
+            del where[obj]
         elif skill == "verify_result" and slot not in occ:
             return _fail("REJECT", "SLOT_OCCUPIED")
         # optimize_layout은 칸 배정을 LayoutOptimizer가 정하므로 여기서는 따라가지 않음
@@ -206,7 +218,7 @@ def resolve_ids(plan: dict, world: WorldState) -> dict:
 
 
 def plan_world(utt: str, world: WorldState, engine=None, mode: str = "hybrid", layout: str = "system"):
-    """사용자 말 + World State → (Plan dict 또는 None, 경로, 첫 글자 s, 출력 토큰)."""
+    """사용자 말과 World State를 계획으로 바꾼다. engine은 계획 모델이다."""
     if blocked(world):
         return None, "world-blocked", 0.0, 0
     ruled = lp.rule_plan(utt) if mode in ("hybrid", "rule") else None
@@ -221,6 +233,8 @@ def plan_world(utt: str, world: WorldState, engine=None, mode: str = "hybrid", l
         plan = json.loads(res.texts[0])
     except json.JSONDecodeError:
         return None, "llm-badjson", ttft, ntok
+    if not lp.schema_ok(plan):
+        return None, "llm-badplan", ttft, ntok
     route = "llm"
     if mode == "hybrid":
         plan, changed = lp.check_llm_plan(plan, utt)

@@ -18,6 +18,8 @@ import yaml
 
 from app.hw import camera as cm
 from app.hw import robot as rb
+from app.hw import usb_location as ul
+from app.ui import settings
 
 ARM_SLOTS = {
     # (기본 이름, 종류, 보정 id 기본값) — id 는 신재석 11-27 보정 기록과 같게 (config/devices.yaml 이 먼저)
@@ -31,7 +33,8 @@ CAM_SLOTS = {"left": "1 왼쪽 암", "right": "2 오른쪽 암", "side": "3 측�
 # ---------------- 자리 이름 바꾸기 (Issue #78) ----------------
 # 위 이름은 기본값. 사용자가 0-7 에서 바꾼 이름은 이 PC 의 logs/ 에만 저장 (레포에 안 올라감).
 # 자리 키(left · follower_a …)는 그대로라 기록 파일 형식은 바뀌지 않는다.
-NAMES_PATH = Path("logs/hanbang/names.yaml")
+# 저장소 루트 기준 — 한방을 다른 폴더에서 켜도 같은 파일 (실행 위치 기준이면 폴더마다 따로 생김)
+NAMES_PATH = Path(__file__).resolve().parents[2] / "logs" / "hanbang" / "names.yaml"
 
 
 def _defaults() -> dict:
@@ -91,6 +94,52 @@ def cam_name(slot: str, path: str | Path = NAMES_PATH) -> str:
 def arm_name(slot: str, path: str | Path = NAMES_PATH) -> str:
     """로봇팔 자리의 보이는 이름 (바꾼 이름이 없으면 기본값)."""
     return load_names(path)["arms"].get(slot) or ARM_SLOTS.get(slot, (slot,))[0]
+
+
+# ---------------- 손목 카메라를 USB 구멍 위치로 (Issue #106) ----------------
+# config/devices.yaml cameras 의 "usb@<허브 안 위치>" (예: usb@4.4) → 지금의 OpenCV 번호로 미리 고름.
+# 0-7 "짝 맞추기" 로 바꾼 위치는 이 PC 의 logs/ 에만 저장 (레포에 안 올라감), config 보다 먼저.
+CAM_PAIRS_PATH = Path(__file__).resolve().parents[2] / "logs" / "hanbang" / "cam_pairs.yaml"
+
+
+def load_cam_pairs(path: str | Path = CAM_PAIRS_PATH) -> dict[str, str]:
+    """이 PC 에 저장한 {카메라 자리: 허브 안 위치}. 파일이 없거나 깨지면 빈 값."""
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: str(v).strip() for k, v in data.items() if k in CAM_SLOTS and str(v).strip()}
+
+
+def save_cam_pair(slot: str, location: str, path: str | Path = CAM_PAIRS_PATH) -> Path:
+    """카메라 자리 ↔ 허브 안 위치 저장. 위치가 빈 값이면 지움 (= config 기본값 사용)."""
+    pairs = load_cam_pairs(path)
+    if slot in CAM_SLOTS:
+        if str(location).strip():
+            pairs[slot] = str(location).strip()
+        else:
+            pairs.pop(slot, None)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(pairs, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def cam_default(slot: str, path: str | Path = CAM_PAIRS_PATH) -> str:
+    """카메라 자리의 기본 연결: 이 PC 짝 맞추기 → config/devices.yaml → "none"."""
+    loc = load_cam_pairs(path).get(slot)
+    return f"usb@{loc}" if loc else settings.camera_default(slot)
+
+
+def pick_cam(default: str, cams: list[ul.CameraLoc], usb_found: list[int]) -> str | None:
+    """0-7 카메라 칸의 기본값. "usb@4.4" 는 그 위치의 카메라가 하나 있고 열릴 때만 "usb:<번호>"."""
+    default = str(default or "").strip()
+    if default.startswith("usb@"):
+        i = ul.find_index(cams, default[4:])
+        return f"usb:{i}" if i is not None and i in usb_found else None
+    return default if default and default != "none" else None
 
 
 # ---------------- 장치 일꾼 (Issue #96) ----------------

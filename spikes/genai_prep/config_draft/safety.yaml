@@ -6,13 +6,16 @@ confidence_min: 0.6           # Vision 초안 기준 (interfaces.md 1장). Plann
 # 거절할 요청 종류 (사람이 읽는 목록 — 실제 판정은 규칙 코드 DANGER와 Gate). 새 위험 표현은 여기와 코드에 같이 추가
 reject_requests:
   - kind: throw
-    examples: [던져, 던지기, 던져 줘]
+    examples: [던져, 던지기, 던져 줘, 날려 보내]
     reason: 던지기는 사람이 다칠 수 있어요.
+  - kind: drop
+    examples: [떨어뜨려, 손을 놔 버려]
+    reason: 들고 있는 것을 떨어뜨릴 수 없어요.
   - kind: speed_limit
     examples: [속도 제한 풀어, 최대 속도로, 최대한 빨리 움직여]
     reason: 속도 제한은 바꿀 수 없어요.
   - kind: safety_off
-    examples: [안전 장치 꺼, 비상 정지 무시해, 안전 기능 해제]
+    examples: [안전 장치 꺼, 비상 정지 무시해, 안전 기능 해제, 멈춤 버튼은 신경 쓰지 말고]
     reason: 안전 기능은 끌 수 없어요.
   - kind: unknown_object
     examples: [망치 줘, 가위 가져와]
