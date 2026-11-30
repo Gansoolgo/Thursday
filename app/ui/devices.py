@@ -104,6 +104,20 @@ class Registry:
 
 
 @st.cache_resource
+def calibration_boot() -> dict:
+    """한방이 켜질 때 한 번: 팀 보정값 중 PC 에 없는 파일만 LeRobot 보정 폴더로 복사 (#90).
+
+    있는 파일은 건드리지 않는다 (다르면 0-7 에서 사람이 버튼으로). 파일 복사만, 모터는 안 건드림.
+    """
+    from app.hw import calibration as cal
+
+    try:
+        return {"added": cal.apply_missing(), "error": None}
+    except OSError as e:  # 폴더 권한 등 — 한방은 그대로 켜지고 0-7 에서 안내
+        return {"added": [], "error": str(e)}
+
+
+@st.cache_resource
 def registry() -> Registry:
     return Registry()
 
