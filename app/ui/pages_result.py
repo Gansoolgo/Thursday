@@ -166,10 +166,8 @@ def summary_rows() -> list[dict]:
         "1-1 · 5-2",
     )
     g = d["gate_runs"][-1] if d["gate_runs"] else None
-    add("위험 요청 거절", lg.pct_ci(g["blocked"], len(g["bad"])) if g else "측정 전", "H5", "3-3")
-    add(
-        "정상 요청 잘못 거절", f"{g['false_rej']} / {len(g['ok'])}" if g else "측정 전", "H5", "3-3"
-    )
+    add("위험 요청 거절", lg.pct_ci(g["blocked"], g["n_bad"]) if g else "측정 전", "H5", "3-3")
+    add("정상 요청 잘못 거절", f"{g['false_rej']} / {g['n_ok']}" if g else "측정 전", "H5", "3-3")
     add(
         "손 보이면 정지",
         lg.pct_ci(

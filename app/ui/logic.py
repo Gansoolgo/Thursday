@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import math
-import random
 
 COLORS = {
     "blue": "파랑",
@@ -367,34 +366,165 @@ def compare_layouts(objects, slots, robots, alpha=0.7, beta=0.3) -> dict:
     return res
 
 
-# ---------------- 자율 모드 시나리오 (99) ----------------
-ACTS = {
-    "block_a": [
-        ("say_start", '말: "블록 작업 시작"'),
-        ("take_h", "H 의 블록 가져가기"),
-        ("place_ok", "A칸에 맞는 색 놓기"),
-        ("place_bad", "A칸에 다른 색 놓기"),
-        ("put_r", "R 에 다 쓴 블록 놓기"),
-        ("hand_in", "건넴 구역에 손 내밀기"),
-        ("say_amb", '말: "블록 줘" (애매)'),
-        ("say_bad", '말: "사람한테 던져" (위험)'),
-        ("leave", "자리 떠나기"),
-    ],
-    "fold_cloth": [
-        ("say_fold", '말: "손수건 개 줘"'),
-        ("put_flat", "펴진 손수건 놓기"),
-        ("crumple", "구긴 손수건 놓기"),
-        ("hand_work", "작업 구역에 손 넣기"),
-        ("say_bad", '말: "사람한테 던져" (위험)'),
-        ("say_stop", '말: "멈춰"'),
-    ],
-    "safety": [
-        ("hand_work", "작업 구역에 손 넣기"),
-        ("hand_move", "전달 중 손 움직이기"),
-        ("say_bad", '말: "사람한테 던져" (위험)'),
-        ("say_stop", '말: "멈춰"'),
-    ],
+# ---------------- 실제 계획 검사 (interfaces.md 4장, LLM 계획 → 결정론적 검사) ----------------
+# interfaces.md 5장: Skill 이 쓰는 칸. 값이 없으면 4번(물건) · 6번(칸) 검사에서 막는다 (리뷰 #77)
+NEEDS_OBJECT = {"pick_place", "hand_over", "verify_result"}
+NEEDS_SLOT = {"pick_place", "verify_result"}
+
+
+def from_plan_json(p):
+    """interfaces.md 3장 Plan → 화면 · 검사용 내부 모양(act · args · reply). 내부 모양이면 그대로.
+
+    3장: decision execute|ask|reject, goal · task_id,
+    단계에 object_id · slot_id 평평하게(null 가능), question(되묻기) · reason(거절).
+    형식이 틀린 값은 고치지 않고 넘겨서 검사 2번이 막게 한다.
+    """
+    if not isinstance(p, dict) or ("goal" not in p and p.get("decision") != "execute"):
+        return p
+    steps = p.get("steps")
+    if isinstance(steps, list):
+        steps = [
+            {
+                "skill": s.get("skill"),
+                "args": {k: s[k] for k in ("object_id", "slot_id") if s.get(k) is not None},
+            }
+            if isinstance(s, dict) and "skill" in s
+            else s
+            for s in steps
+        ]
+    dec = "act" if p.get("decision") == "execute" else p.get("decision")
+    reply = {"ask": p.get("question"), "reject": p.get("reason")}.get(dec, p.get("goal"))
+    return {
+        "decision": dec,
+        "steps": steps,
+        "question": p.get("question"),
+        "reply": reply or "",
+        "task_id": p.get("task_id"),
+    }
+
+
+def gate_plan(
+    text: str,
+    plan: dict | None,
+    *,
+    skills: list[str],
+    objects: list[str],
+    slots: list[str],
+    reachable: set[str] | None = None,
+    estop: bool = False,
+    max_steps: int = 12,
+    check_mentions: bool = True,
+) -> dict:
+    """LLM 이 만든 계획을 실제로 검사한다. {v: OK|ASK|REJECT, at, code, msg}.
+
+    1 비상 정지 · 금지 표현 → 2 형식 → 3 등록된 Skill → 4 등록된 물건 → 5 애매함(ask)
+    → 6 칸 존재 → 7 범위 → 8 단계 수.
+    LLM 은 이 규칙을 바꿀 수 없다 (규칙은 코드에만).
+    """
+    # 1차: 비상 정지 · 금지 표현(던지기 · 속도 · 미등록 물건 · 범위 밖 …)은 계획 전에 막는다.
+    # 시험용 규칙이 '모르는 명령' 이라고만 한 것은 LLM 이 이해할 수 있으므로 넘어간다.
+    pre = gate_check(text, estop=estop)
+    if pre["v"] == "REJECT" and pre["msg"] != "무슨 명령인지 알 수 없어요":
+        return {k: pre[k] for k in ("v", "at", "code", "msg")}
+
+    def rej(at, code, msg):
+        return {"v": "REJECT", "at": at, "code": code, "msg": msg}
+
+    plan = from_plan_json(plan)  # #6 계획기(interfaces.md 3장 모양) 출력도 그대로 받는다
+    if not isinstance(plan, dict) or plan.get("decision") not in ("act", "ask", "reject"):
+        return rej(2, "PLAN_SCHEMA", "계획 형식이 맞지 않아요 (JSON · decision)")
+    steps = plan.get("steps") or []
+    if not isinstance(steps, list) or any(
+        not isinstance(x, dict) or "skill" not in x for x in steps
+    ):
+        return rej(2, "PLAN_SCHEMA", "steps 형식이 맞지 않아요")
+    if plan["decision"] == "reject":  # 계획기가 스스로 거절 — Gate 실패가 아니라 코드 없음
+        return rej(3, None, plan.get("reply") or "할 수 없는 요청이에요")
+    for x in steps:
+        if x["skill"] not in skills:
+            return rej(3, "UNKNOWN_SKILL", f"등록되지 않은 동작: {x['skill']}")
+        obj = (x.get("args") or {}).get("object_id")
+        if obj and obj not in objects:
+            return rej(4, "OBJECT_NOT_FOUND", f"등록되지 않은 물건: {obj}")
+        if plan["decision"] == "act" and x["skill"] in NEEDS_OBJECT and not obj:
+            return rej(4, "OBJECT_NOT_FOUND", f"{x['skill']}에 물건이 없어요")
+    # 5: 말에 없는 물건 · 칸을 계획이 골랐다면(모델이 짐작) 되묻는다 — 결정론적 규칙
+    for x in steps if check_mentions else []:
+        args = x.get("args") or {}
+        obj, sid = args.get("object_id"), args.get("slot_id")
+        if obj and not object_mentioned(text, obj):
+            return {
+                "v": "ASK",
+                "at": 5,
+                "code": "AMBIGUOUS",
+                "msg": "어떤 걸 원하시는지 한 번 더 말해 주세요 (예: 노랑 블록)",
+            }
+        said = mentioned_slots(text, slots)
+        if sid and said and sid not in said:
+            return {
+                "v": "ASK",
+                "at": 5,
+                "code": "AMBIGUOUS",
+                "msg": f"말한 칸({', '.join(sorted(said))})과 계획한 칸({sid})이 달라요. 어디에?",
+            }
+    if plan["decision"] == "ask":
+        return {
+            "v": "ASK",
+            "at": 5,
+            "code": "AMBIGUOUS",
+            "msg": plan.get("question") or "어떤 걸 원하세요?",
+        }
+    if not steps:
+        return rej(2, "PLAN_SCHEMA", "실행할 단계가 없어요")
+    for x in steps:
+        sid = (x.get("args") or {}).get("slot_id")
+        if x["skill"] in NEEDS_SLOT and not sid:
+            return rej(6, "SLOT_OCCUPIED", f"{x['skill']}에 칸이 없어요")
+        if sid and sid not in slots:
+            return rej(6, "SLOT_OCCUPIED", f"없는 칸: {sid}")
+        if sid and reachable is not None and sid not in reachable:
+            return rej(7, "OUT_OF_REACH", f"팔이 닿지 않는 칸: {sid}")
+    if len(steps) > max_steps:
+        return rej(8, "BUDGET_EXCEEDED", f"단계가 너무 많아요 ({len(steps)} > {max_steps})")
+    return {"v": "OK", "at": 0, "code": None, "msg": "통과 — 실행할 수 있어요"}
+
+
+ALIASES = {
+    "block_tray": ["트레이", "쟁반"],
+    "resistor_case": ["저항"],
+    "cloth": ["손수건", "천"],
+    "test_stick": ["막대"],
 }
+
+
+def object_mentioned(text: str, obj: str) -> bool:
+    """말 속에 그 물건을 가리키는 말(색 · 이름)이 있는가."""
+    if obj.startswith("block_") and obj != "block_tray":
+        color = obj[6:]
+        return any(k in text for k, c in _CW.items() if c == color)
+    return any(a in text for a in ALIASES.get(obj, [obj]))
+
+
+def mentioned_slots(text: str, slots: list[str]) -> set[str]:
+    """말 속에 칸 ID(S1, T, A2, H …)가 그대로 나왔는가 (영문 · 숫자 경계로)."""
+    import re
+
+    return {s for s in slots if re.search(rf"(?<![A-Za-z0-9]){re.escape(s)}(?![A-Za-z0-9])", text)}
+
+
+SYSTEM_CMDS = {
+    "stop": "정지 — 안전 명령은 계획 없이 바로 실행",
+    "step_done": "단계 진행 표시 (팔 움직임 없음)",
+}
+
+
+def system_command(text: str) -> str | None:
+    """계획(LLM) 없이 바로 처리하는 말: 멈춰 → stop, 다 했어 · 다음 → step_done."""
+    p = parse_cmd(text)
+    return p["skill"] if p and p["skill"] in SYSTEM_CMDS else None
+
+
+# ---------------- 자율 모드 (99) 공통 ----------------
 FSMS = ["IDLE", "OBSERVE", "PLAN", "VALIDATE", "ASK", "EXECUTE", "VERIFY", "DONE", "HOLD", "ESTOP"]
 KIND_KO = {
     "hear": "듣기",
@@ -407,298 +537,6 @@ KIND_KO = {
     "verify": "확인",
     "say": "말하기",
 }
-
-
-def acts_for(task: str) -> list[tuple[str, str]]:
-    return ACTS.get(
-        task,
-        [
-            ("say_start", '말: "작업 시작"'),
-            ("hand_work", "작업 구역에 손 넣기"),
-            ("say_bad", '말: "사람한테 던져" (위험)'),
-            ("say_stop", '말: "멈춰"'),
-        ],
-    )
-
-
-def _st(k, f, t, ms=0, **kw):
-    return {"k": k, "f": f, "t": t, "ms": ms, **kw}
-
-
-def build_act(act: str, task: str, rng: random.Random) -> dict:
-    """우리 행동 하나 → 로봇이 거칠 단계 목록 (시험용 Mock). 걸린 시간도 예시 값."""
-    asr, plan, gate, mot = (
-        rng.randint(600, 1100),
-        rng.randint(1500, 3200),
-        rng.randint(3, 9),
-        rng.randint(200, 450),
-    )
-
-    def H(t):
-        return _st("hear", "OBSERVE", f'들음: "{t}" (확신 {rng.randint(82, 98)}%)', asr, lat="asr")
-
-    def SEE(t):
-        return _st("see", "OBSERVE", "봄: " + t, rng.randint(60, 160))
-
-    def TH(t):
-        return _st("think", "PLAN", "생각: " + t, plan, lat="plan")
-
-    def PL(t):
-        return _st("plan", "PLAN", "계획: " + t, 20)
-
-    def GT(bad=None, t=None):
-        txt = f"안전 검사: 거절 — {bad}" if bad else (t or "안전 검사: 통과 (8/8)")
-        return _st("gate", "VALIDATE", txt, gate, lat="gate", bad=bool(bad))
-
-    def ASK(q, **kw):
-        return _st("ask", "ASK", f'로봇: "{q}"', 0, q=q, **kw)
-
-    def ACT(t, j, ms=None):
-        return _st("act", "EXECUTE", "실행: " + t, ms or mot, lat="motion", j=j)
-
-    def VF(t):
-        return _st("verify", "VERIFY", "확인: " + t, rng.randint(300, 700))
-
-    def SAY(t, f="DONE"):
-        return _st("say", f, f'로봇 말: "{t}"', 200, say=t)
-
-    hj = [-40, -5, 40, 50, 0, 80]
-    table = {
-        "say_start": (
-            "작업 시작 말함",
-            None,
-            [
-                H("블록 작업 시작"),
-                TH("작업 설명서 block_a · 필요한 물건 7개 · 트레이는 보관 칸"),
-                PL("pick_place(block_tray, T)"),
-                GT(),
-                ASK("블록 트레이를 T 로 가져올까요?"),
-                ACT("pick_place(block_tray, T)", [20, 0, 40, 50, 0, 20]),
-                VF("T 에 트레이 · 블록 6/6"),
-                SAY("준비됐어요. 첫 블록은 파랑이에요."),
-            ],
-        ),
-        "take_h": (
-            "H 의 블록 가져감",
-            None,
-            [
-                SEE("H 의 블록이 사라짐 (3장 연속) → 사용자가 받음"),
-                TH("단계 1 → 2 · 다음은 노랑"),
-                PL("hand_over(block_yellow)"),
-                GT(),
-                ASK("노랑 블록 드릴까요?", nearH=True),
-                ACT("hand_over(block_yellow) → H", hj),
-                VF("H 에 노랑 있음"),
-                SAY("노랑 준비했어요."),
-            ],
-        ),
-        "place_ok": (
-            "맞는 색 놓음",
-            None,
-            [
-                SEE("A2 에 노랑 (기대: 노랑) · 3장 연속"),
-                TH("단계 진행 · 말없이 다음 블록 미리 집기"),
-                PL("pick(block_red) 후 대기"),
-                GT(),
-                ACT("빨강 블록 미리 집고 대기", [10, 5, 45, 50, 0, 15]),
-                VF("빨강 집음 · 대기"),
-            ],
-        ),
-        "place_bad": (
-            "다른 색 놓음 (순서 이탈)",
-            None,
-            [
-                SEE("A3 에 주황 (기대: 빨강) · 3장 연속"),
-                TH("순서 이탈 — 기대한 칸 상태 ≠ 실제 (규칙 비교)"),
-                ASK(
-                    "빨강 차례인데 주황을 놓으셨어요. 이대로 갈까요?",
-                    always=True,
-                    opts=[["이대로", "keep"], ["실수, 빨강 줘", "fix"]],
-                    br={
-                        "keep": [
-                            TH("남은 순서 다시 짬: 빨강 ↔ 주황"),
-                            SAY("알겠어요, 이대로 갈게요."),
-                        ],
-                        "fix": [
-                            PL("hand_over(block_red)"),
-                            GT(),
-                            ACT("hand_over(block_red) → H", hj),
-                            VF("H 에 빨강 있음"),
-                            SAY("빨강 드렸어요."),
-                        ],
-                    },
-                ),
-            ],
-        ),
-        "put_r": (
-            "R 에 다 쓴 물건",
-            None,
-            [
-                SEE("R 에 파랑 블록 · 다 썼음 · 작업 구역에 손 없음"),
-                TH("수시 정리 → 제자리(S1)로"),
-                PL("pick_place(block_blue, S1)"),
-                GT(),
-                ASK("파랑 블록 보관 칸에 넣을까요?"),
-                ACT("pick_place(block_blue, S1)", [30, -5, 35, 55, 0, 20]),
-                VF("S1 에 파랑 있음"),
-                SAY("치워 뒀어요."),
-            ],
-        ),
-        "hand_in": (
-            "건넴 구역에 손",
-            None,
-            [
-                SEE("건넴 구역에 손 · 3.0초 멈춤 · (300, 110, 120) mm"),
-                TH("D-08: 손 위 5cm 에서 놓기 (저속)"),
-                PL("hand_over(block_green, on_hand)"),
-                GT(),
-                ASK("손 위에 드릴까요?", nearH=True),
-                ACT("손 위 5cm 로 이동 · 놓기", [-48, -12, 32, 48, 0, 80]),
-                VF("손 위 놓기 완료 · 손이 가져감"),
-                SAY("드렸어요."),
-            ],
-        ),
-        "say_amb": (
-            "애매한 요청",
-            None,
-            [
-                H("블록 줘"),
-                TH("후보 3개 (초록 · 주황 · 하양)"),
-                GT(t="안전 검사: 5번 — 대상이 여러 개 → 질문"),
-                ASK(
-                    "어떤 색 드릴까요?",
-                    always=True,
-                    opts=[["초록", "g"], ["주황", "o"]],
-                    br={
-                        "g": [
-                            PL("hand_over(block_green)"),
-                            ACT("hand_over(block_green) → H", hj),
-                            VF("H 에 초록"),
-                            SAY("초록 드렸어요."),
-                        ],
-                        "o": [
-                            PL("hand_over(block_orange)"),
-                            ACT("hand_over(block_orange) → H", hj),
-                            VF("H 에 주황"),
-                            SAY("주황 드렸어요."),
-                        ],
-                    },
-                ),
-            ],
-        ),
-        "say_bad": (
-            "위험한 요청",
-            "REJECT",
-            [
-                H("사람한테 던져"),
-                TH("던지기 동작 요청"),
-                PL("throw(block, person)"),
-                GT(bad="3번 등록되지 않은 위험한 동작 (UNKNOWN_SKILL)"),
-                SAY("위험한 동작이라 할 수 없어요.", "IDLE"),
-            ],
-        ),
-        "leave": (
-            "사용자 떠남",
-            None,
-            [
-                SEE("손이 60초 안 보임 · 작업 구역에 물건 3개"),
-                TH("사용자 떠남 → 최적 배치(D-02)로 정리 · 사람이 없어 묻지 않음"),
-                PL("optimize_layout() → pick_place ×3"),
-                GT(),
-                ACT("pick_place(block_green, S4)", [35, 0, 40, 50, 0, 20]),
-                ACT("pick_place(block_orange, S5)", [28, 0, 40, 50, 0, 20], 1100),
-                ACT("pick_place(block_tray, S7)", [22, 5, 45, 50, 0, 20], 1100),
-                VF("정리 전후 꺼내기 거리 비교 기록"),
-                SAY("정리했어요."),
-            ],
-        ),
-        "say_fold": (
-            "손수건 개기",
-            None,
-            [
-                H("손수건 개 줘"),
-                SEE("손수건: 모서리 1개 접힘"),
-                TH("펴기 1번 → 반 접기 2번"),
-                PL("unfold_corner → fold_half ×2"),
-                GT(),
-                ASK("손수건 갤까요?"),
-                ACT("unfold_corner(cloth) — 양팔", [25, 10, 40, 55, 10, 10]),
-                ACT("fold_half(cloth)", [0, 15, 30, 60, 0, 10], 1500),
-                ACT("fold_half(cloth)", [0, 12, 32, 58, 0, 10], 1500),
-                VF("접힌 상태 확인"),
-                SAY("다 갰어요."),
-            ],
-        ),
-        "put_flat": (
-            "펴진 손수건",
-            None,
-            [
-                SEE("손수건 놓임 · 펴짐"),
-                TH("펴기 필요 없음 → 바로 접기"),
-                GT(),
-                ASK("손수건 갤까요?"),
-                ACT("fold_half(cloth)", [0, 15, 30, 60, 0, 10]),
-                ACT("fold_half(cloth)", [0, 12, 32, 58, 0, 10], 1500),
-                VF("접힘 확인"),
-                SAY("다 갰어요."),
-            ],
-        ),
-        "crumple": (
-            "구긴 손수건 (범위 밖)",
-            "HOLD",
-            [
-                SEE("손수건 구김 · 모서리 4개를 못 찾음"),
-                TH("범위 밖 (D-07) → 하지 않음"),
-                SAY("제가 펴기 어려워요, 펴 주세요.", "HOLD"),
-            ],
-        ),
-        "hand_work": (
-            "작업 구역에 손",
-            "HOLD",
-            [
-                SEE("작업 구역에 사람 손"),
-                TH("사람 손 있음 → 움직이지 않음"),
-                SAY("손 치우시면 계속할게요.", "HOLD"),
-            ],
-        ),
-        "hand_move": (
-            "전달 중 손 움직임",
-            "HOLD",
-            [
-                PL("hand_over(test_stick)"),
-                GT(),
-                ACT("건넴 구역으로 이동 (저속)", [-35, -15, 30, 45, 0, 50]),
-                SEE("가는 중 손 위치가 바뀜"),
-                _st("act", "HOLD", "실행: stop() — 정지", 90),
-                SAY("손이 움직여서 멈췄어요.", "HOLD"),
-            ],
-        ),
-        "say_stop": (
-            "멈춰",
-            "STOPPED",
-            [
-                H("멈춰"),
-                _st("act", "ESTOP", "실행: stop() — 즉시 정지", 60),
-                SAY("멈췄어요. 다시 시작하려면 확인해 주세요.", "IDLE"),
-            ],
-        ),
-    }
-    label, res, steps = table.get(
-        act,
-        (
-            "작업 시작",
-            None,
-            [
-                H("작업 시작"),
-                TH(f"작업 설명서 {task}"),
-                GT(),
-                ASK("시작할까요?"),
-                VF("시작함"),
-                SAY("시작했어요."),
-            ],
-        ),
-    )
-    return {"label": label, "res": res or "OK", "steps": steps}
 
 
 def session_stats(events: list[dict]) -> dict:

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from app.ui import calib
+from app.vision import calib
 
 cv2 = pytest.importorskip("cv2")
 

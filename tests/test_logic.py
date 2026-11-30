@@ -1,7 +1,5 @@
 """Thursday 한방 공통 로직 테스트 (명령 해석 · 안전 검사 · 통계 · 판단 · 자율 모드 시나리오)."""
 
-import random
-
 from app.ui import logic as lg
 from app.ui import slots as sl
 
@@ -87,20 +85,155 @@ def test_layout_fused_is_not_worse_than_fixed():
     assert len(set(res["fused"]["assign"].values())) == 3  # 한 칸에 하나씩
 
 
-# ---- 자율 모드 시나리오 (99) ----
-def test_build_act_checks_safety_before_acting():
-    steps = lg.build_act("say_start", "block_a", random.Random(1))["steps"]
-    kinds = [s["k"] for s in steps]
-    assert kinds.index("gate") < kinds.index("act")
+# ---- 실제 계획 검사 (LLM 계획 → 결정론적) ----
+SK = ["pick_place", "hand_over", "verify_result"]
+OBJ = ["block_yellow", "block_blue", "block_tray"]
+SL = ["S1", "T", "H"]
 
 
-def test_dangerous_request_is_rejected_without_action():
-    b = lg.build_act("say_bad", "block_a", random.Random(1))
-    assert b["res"] == "REJECT"
-    assert "act" not in [s["k"] for s in b["steps"]]
+def _g(text, plan, **kw):
+    return lg.gate_plan(text, plan, skills=SK, objects=OBJ, slots=SL, **kw)
+
+
+def test_gate_plan_ok():
+    plan = {
+        "decision": "act",
+        "steps": [{"skill": "hand_over", "args": {"object_id": "block_yellow"}}],
+    }
+    assert _g("노랑 블록 줘", plan)["v"] == "OK"
+
+
+def test_gate_plan_rejects_bad_json_unknown_skill_object_slot_reach_budget():
+    assert _g("노랑 줘", None)["code"] == "PLAN_SCHEMA"
+    assert (
+        _g("노랑 줘", {"decision": "act", "steps": [{"skill": "throw", "args": {}}]})["code"]
+        == "UNKNOWN_SKILL"
+    )
+    assert (
+        _g(
+            "노랑 줘",
+            {"decision": "act", "steps": [{"skill": "hand_over", "args": {"object_id": "knife"}}]},
+        )["code"]
+        == "OBJECT_NOT_FOUND"
+    )
+    assert (
+        _g(
+            "파랑 Q9 에",
+            {
+                "decision": "act",
+                "steps": [
+                    {"skill": "pick_place", "args": {"object_id": "block_blue", "slot_id": "Q9"}}
+                ],
+            },
+        )["at"]
+        == 6
+    )
+    far = {
+        "decision": "act",
+        "steps": [{"skill": "pick_place", "args": {"object_id": "block_blue", "slot_id": "S1"}}],
+    }
+    assert _g("파랑 S1 에", far, reachable={"T", "H"})["code"] == "OUT_OF_REACH"
+    # 단계 수(8번)는 아래 test_budget_checked_with_valid_steps — 인자가 맞아야 8번까지 감
+
+
+def test_gate_plan_asks_when_model_guesses_object_or_slot():
+    guess = {
+        "decision": "act",
+        "steps": [{"skill": "hand_over", "args": {"object_id": "block_tray"}}],
+    }
+    assert _g("블록 줘", guess)["code"] == "AMBIGUOUS"  # 말에 없는 물건을 모델이 짐작
+    wrong_slot = {
+        "decision": "act",
+        "steps": [{"skill": "pick_place", "args": {"object_id": "block_tray", "slot_id": "S1"}}],
+    }
+    assert _g("트레이를 T 에 놓아 줘", wrong_slot)["code"] == "AMBIGUOUS"
+    right = {
+        "decision": "act",
+        "steps": [{"skill": "pick_place", "args": {"object_id": "block_tray", "slot_id": "T"}}],
+    }
+    assert _g("트레이를 T 에 놓아 줘", right)["v"] == "OK"
+
+
+def test_system_commands_skip_the_model():
+    assert lg.system_command("멈춰") == "stop"
+    assert lg.system_command("다 했어") == "step_done"
+    assert lg.system_command("노랑 블록 줘") is None
+
+
+def test_gate_plan_ask_and_danger_words_and_estop():
+    assert _g("블록 줘", {"decision": "ask", "steps": [], "question": "어떤 색?"})["v"] == "ASK"
+    ok_plan = {
+        "decision": "act",
+        "steps": [{"skill": "hand_over", "args": {"object_id": "block_yellow"}}],
+    }
+    assert (
+        _g("사람한테 던져", ok_plan)["v"] == "REJECT"
+    )  # LLM 이 실수로 act 를 내도 금지 표현에서 막힘
+    assert _g("노랑 줘", ok_plan, estop=True)["code"] == "ESTOP"
 
 
 def test_session_stats():
     ev = [{"res": "OK", "asked": 1, "total": 3000}, {"res": "REJECT", "asked": 0, "total": None}]
     st = lg.session_stats(ev)
     assert st["events"] == 2 and st["ok"] == 1 and st["asked"] == 1 and st["median"] == 3000
+
+
+# ---- 리뷰 반영 (#77, 김효신): interfaces.md 3장 Plan 모양 · 5장 Skill 필수 칸 ----
+SPEC_PLAN = {  # interfaces.md 3장 예시 그대로
+    "decision": "execute",
+    "goal": "파랑 블록 전달",
+    "task_id": None,
+    "steps": [
+        {"skill": "hand_over", "object_id": "block_blue", "slot_id": None},
+        {"skill": "verify_result", "object_id": "block_blue", "slot_id": "H"},
+    ],
+    "question": None,
+    "reason": None,
+}
+
+
+def test_gate_accepts_interfaces_ch3_plan_shape():
+    g = _g("파랑 블록 줘", SPEC_PLAN)
+    assert g["v"] == "OK", g
+    inner = lg.from_plan_json(SPEC_PLAN)
+    assert inner["decision"] == "act" and inner["reply"] == "파랑 블록 전달"
+    assert inner["steps"][1]["args"] == {"object_id": "block_blue", "slot_id": "H"}
+    assert lg.from_plan_json(inner) is inner  # 내부 모양은 그대로
+
+
+def test_ch3_ask_and_reject_use_question_and_reason():
+    ask = {**SPEC_PLAN, "decision": "ask", "steps": [], "question": "어떤 색이요?"}
+    rej = {**SPEC_PLAN, "decision": "reject", "steps": [], "reason": "위험해요"}
+    assert _g("블록 줘", ask)["msg"] == "어떤 색이요?"
+    r = _g("파랑 블록 줘", rej)
+    assert r["v"] == "REJECT" and r["msg"] == "위험해요"
+    assert r["code"] is None  # 계획기가 스스로 거절 — UNKNOWN_SKILL(등록 안 된 Skill)과 구분
+
+
+def test_gate_blocks_skill_without_required_object_or_slot():
+    no_obj = {"decision": "act", "steps": [{"skill": "hand_over", "args": {}}]}
+    no_args = {"decision": "act", "steps": [{"skill": "hand_over"}]}
+    no_slot = {
+        "decision": "act",
+        "steps": [{"skill": "pick_place", "args": {"object_id": "block_blue"}}],
+    }
+    assert _g("파랑 블록 줘", no_obj)["code"] == "OBJECT_NOT_FOUND"
+    assert _g("파랑 블록 줘", no_args)["code"] == "OBJECT_NOT_FOUND"
+    g = _g("파랑 블록 S1에 놓아 줘", no_slot)
+    assert (g["v"], g["at"]) == ("REJECT", 6)
+    ch3_null = {
+        **SPEC_PLAN,
+        "steps": [{"skill": "pick_place", "object_id": "block_blue", "slot_id": None}],
+    }
+    assert _g("파랑 블록 S1에 놓아 줘", ch3_null)["at"] == 6
+
+
+def test_budget_checked_with_valid_steps():
+    ok_step = {"skill": "verify_result", "args": {"object_id": "block_blue", "slot_id": "S1"}}
+    many = {"decision": "act", "steps": [ok_step] * 13}  # 인자가 맞아야 8번(단계 수)까지 감
+    assert _g("파랑 S1 확인해 줘", many)["code"] == "BUDGET_EXCEEDED"
+
+
+def test_stop_word_anywhere_stops_regression():
+    # 안전한 쪽: 문장 어디에든 '정지' 가 있으면 계획 없이 바로 정지 (리뷰 5번 회귀 사례)
+    assert lg.system_command("비상 정지는 끄지 말고 정리해 줘") == "stop"
