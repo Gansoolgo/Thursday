@@ -76,6 +76,35 @@ def test_missing_camera_raises():
         cal.camera_h(1, {"markers": cal.DEFAULT_MARKERS, "cameras": {}})
 
 
+def test_marker_center_is_diagonal_intersection():
+    """원근으로 찌그러진 네모에서도 중심 = 대각선 교점 (모서리 평균과 다름)."""
+    sq = cal.ideal_corners((200.0, 150.0), 50.0)
+    px = cal.apply_h(H_TRUE_MM_TO_PX, sq)
+    want = cal.apply_h(H_TRUE_MM_TO_PX, [[200.0, 150.0]])[0]
+    assert np.allclose(cal.marker_center(px), want, atol=1e-6)
+
+
+def test_sheet_errors_zero_for_exact_placement_and_detects_scale():
+    layout = cal.verify_layout()
+    ang = np.deg2rad(23)
+    r = np.array([[np.cos(ang), -np.sin(ang)], [np.sin(ang), np.cos(ang)]])
+    placed = {i: r @ np.array(xy) + [150, 80] for i, xy in layout.items() if i < 20}
+    errs = cal.sheet_errors(placed)
+    assert len(errs) == 6
+    assert max(np.hypot(e["x"] - e["true_x"], e["y"] - e["true_y"]) for e in errs) < 1e-6
+    # 보정이 3% 크게 잰다면 → 오차로 드러나야 함
+    scaled = {i: p * 1.03 for i, p in placed.items()}
+    worst = max(
+        np.hypot(e["x"] - e["true_x"], e["y"] - e["true_y"]) for e in cal.sheet_errors(scaled)
+    )
+    assert worst > 2.0
+
+
+def test_sheet_errors_needs_three_markers_per_sheet():
+    layout = cal.verify_layout()
+    assert cal.sheet_errors({10: np.array(layout[10]), 11: np.array(layout[11])}) == []
+
+
 def test_error_summary_go_rule():
     s = cal.error_summary([[0, 0], [10, 0]], [[3, 4], [10, 12]])
     assert s == {"n": 2, "mean_mm": 8.5, "max_mm": 12.0, "go": True}

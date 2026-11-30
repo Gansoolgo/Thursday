@@ -1,0 +1,44 @@
+# 카메라 → 작업대 좌표(table, mm) 보정값 — Issue #5. spikes/calibration.py calibrate 가 쓴다.
+# 좌표계 (D-16): 원점 = 로봇 쪽 왼쪽 모서리 ArUco 0번 마커 중심, x = 로봇 쪽 긴 변을 따라 오른쪽,
+#   y = 사용자 쪽, z = 위 (매트 표면 0). 매트 60 x 45cm.
+# markers.centers_mm 는 붙인 마커 중심을 자로 잰 값으로 고친다 (고치면 다시 calibrate).
+# cameras.<front|side>.H : 픽셀 (u, v, 1) → 작업대 (x, y, 1) 호모그래피. 카메라를 옮기면 다시 보정.
+markers:
+  dictionary: DICT_4X4_50
+  size_mm: 50.0
+  centers_mm:
+    0: [0.0, 0.0]
+    1: [530.0, 0.0]
+    2: [530.0, 380.0]
+    3: [0.0, 380.0]
+cameras:
+  side:
+    index: 1
+    label: 측면
+    date: 2026-11-30 14:58
+    image_size: [640, 480]
+    H:
+    - [0.0272325442, -3.1328332056, 1195.889661521]
+    - [-2.6169339316, 0.8221447115, 1018.8955735083]
+    - [-0.0001515418, 0.0042091885, 1.0]
+    markers_used: [0, 1, 2, 3]
+    points: 16
+    fit_err_mean_mm: 0.92
+    fit_err_max_mm: 2.54
+    holdout_err_mean_mm: 6.3
+    holdout_err_max_mm: 8.23
+  front:
+    index: 0
+    label: 정면
+    date: 2026-11-30 14:58
+    image_size: [640, 480]
+    H:
+    - [1.5865394369, 0.0939800843, -210.7062649211]
+    - [-0.1292321272, -1.5667090889, 630.2717074393]
+    - [-4.73139e-05, 0.0008178586, 1.0]
+    markers_used: [0, 1, 2, 3]
+    points: 16
+    fit_err_mean_mm: 0.8
+    fit_err_max_mm: 1.81
+    holdout_err_mean_mm: 2.99
+    holdout_err_max_mm: 6.3

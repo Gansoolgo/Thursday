@@ -176,6 +176,56 @@ def error_summary(measured_mm, true_mm) -> dict:
     }
 
 
+# ---------------- 검증 종이 (붙이기만 하면 자동으로 재기) ----------------
+# 종이 한 장 = 마커 6개 (한 변 50mm). 번호 10~15 가 1번 종이, 20~25 가 2번 종이.
+# 종이 안 마커 중심 위치(mm)는 인쇄로 정확히 정해지므로, 카메라가 잰 위치와 비교하면 오차가 나온다.
+# 종이를 어디에 붙였는지는 모르므로 회전 · 이동만 맞춘 뒤(rigid) 남는 차이를 오차로 본다.
+VERIFY_SHEETS = (10, 20)
+VERIFY_LAYOUT = {0: (0.0, 0.0), 1: (110.0, 0.0), 2: (0.0, 100.0), 3: (110.0, 100.0), 4: (0.0, 200.0), 5: (110.0, 200.0)}  # fmt: skip
+
+
+def verify_layout() -> dict[int, tuple[float, float]]:
+    """{마커 번호: 종이 안 중심 (mm)} — 모든 검증 종이."""
+    return {s + k: xy for s in VERIFY_SHEETS for k, xy in VERIFY_LAYOUT.items()}
+
+
+def marker_center(corners) -> np.ndarray:
+    """마커 중심 픽셀 = 두 대각선의 교점 (원근이 있어도 정확, 모서리 평균보다 낫다)."""
+    p = np.asarray(corners, float).reshape(4, 2)
+    d1, d2 = p[2] - p[0], p[3] - p[1]
+    a = np.array([d1, -d2]).T
+    t = np.linalg.solve(a, p[1] - p[0])[0]
+    return p[0] + t * d1
+
+
+def fit_rigid(src, dst) -> tuple[np.ndarray, np.ndarray]:
+    """src → dst 회전 · 이동만 (크기는 그대로). 종이를 뒤집어 본 경우도 허용. (R 2x2, t)."""
+    src, dst = np.asarray(src, float), np.asarray(dst, float)
+    ms, md = src.mean(axis=0), dst.mean(axis=0)
+    u, _, vt = np.linalg.svd((src - ms).T @ (dst - md))
+    r = (u @ vt).T
+    return r, md - r @ ms
+
+
+def sheet_errors(table_mm: dict[int, np.ndarray]) -> list[dict]:
+    """검증 종이마다: 카메라가 잰 작업대 좌표 ↔ 인쇄된 종이 좌표 (회전 · 이동 맞춘 뒤) 오차.
+
+    마커가 3개 이상 보인 종이만 계산한다."""
+    layout = verify_layout()
+    out = []
+    for s in VERIFY_SHEETS:
+        ids = sorted(i for i in table_mm if s <= i < s + len(VERIFY_LAYOUT))
+        if len(ids) < 3:
+            continue
+        src = np.array([layout[i] for i in ids])
+        dst = np.array([table_mm[i] for i in ids])
+        r, t = fit_rigid(src, dst)
+        pred = src @ r.T + t
+        for i, p, q in zip(ids, pred, dst, strict=True):
+            out.append({"sheet": s, "id": i, "true_x": p[0], "true_y": p[1], "x": q[0], "y": q[1]})
+    return out
+
+
 # ---------------- 보정값 파일 ----------------
 def load_config(path: Path = CONFIG_PATH) -> dict:
     import yaml
@@ -322,10 +372,58 @@ def average_detections(src: Source, dictionary: str, frames: int) -> tuple[dict,
 
 
 # ---------------- 명령 ----------------
-def cmd_markers(args) -> None:
-    """A4 한 장에 마커 0~3번 (한 변 50mm) + 100mm 눈금. 254 dpi = 1mm 당 10픽셀."""
+def _verify_pages():
+    """검증 종이 A4 두 장 (번호 10~15, 20~25). 자르지 않고 통째로 붙인다."""
     from PIL import Image, ImageDraw, ImageFont
 
+    cv2 = _cv2()
+    dic = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, DEFAULT_MARKERS["dictionary"]))
+    px_mm, side = 10, 500
+    font_path = Path("C:/Windows/Fonts/malgun.ttf")
+    font = (
+        ImageFont.truetype(str(font_path), 30) if font_path.exists() else ImageFont.load_default()
+    )
+    ox, oy = 50, 45  # 종이 좌표 (0,0) = 첫 마커 중심이 A4 에서 (50mm, 45mm)
+    pages = []
+    for s in VERIFY_SHEETS:
+        page = Image.new("L", (210 * px_mm, 297 * px_mm), 255)
+        draw = ImageDraw.Draw(page)
+        for k, (x, y) in VERIFY_LAYOUT.items():
+            img = cv2.aruco.generateImageMarker(dic, s + k, side)
+            page.paste(
+                Image.fromarray(img),
+                (int((ox + x) * px_mm) - side // 2, int((oy + y) * px_mm) - side // 2),
+            )
+            draw.text(
+                (int((ox + x) * px_mm) - side // 2, int((oy + y + 27) * px_mm)),
+                str(s + k),
+                font=font,
+                fill=0,
+            )
+        draw.text(
+            (20 * px_mm, 278 * px_mm),
+            f"검증 종이 {s // 10}번 (마커 {s}~{s + 5}) · 실제 크기 인쇄 · 자르지 말고 매트 위 아무 데나 평평하게",
+            font=font,
+            fill=0,
+        )
+        pages.append(page)
+    return pages
+
+
+def cmd_markers(args) -> None:
+    """A4 한 장에 마커 0~3번 (한 변 50mm) + 100mm 눈금. 254 dpi = 1mm 당 10픽셀.
+
+    --verify: 검증 종이 두 장 (verify 명령용)."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    if args.verify:
+        pages = _verify_pages()
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        out = LOG_DIR / "aruco_verify_A4x2.pdf"
+        pages[0].save(out, resolution=254.0, save_all=True, append_images=pages[1:])
+        print(f"저장: {out} (2장)")
+        print("인쇄할 때 배율은 '실제 크기(100%)'. 자르지 말고 종이째 매트 위에 붙이면 됩니다.")
+        return
     cv2 = _cv2()
     mk = DEFAULT_MARKERS
     dic = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, mk["dictionary"]))
@@ -537,10 +635,80 @@ def cmd_check(args) -> None:
     print(f"저장: {out}")
 
 
+def cmd_verify(args) -> None:
+    """검증 종이 마커로 자동 오차 측정 (클릭 · 자 없이).
+
+    1) 카메라마다: 인쇄된 마커 간격 ↔ 카메라가 잰 위치 (종이 회전 · 이동만 맞춤) 오차
+    2) 두 카메라가 같은 마커를 작업대 어디로 보는지 차이 (정면 ↔ 측면)"""
+    cv2 = _cv2()
+    cfg = load_config()
+    layout = verify_layout()
+    cams = [int(c) for c in args.cams.split(",")]
+    seen: dict[int, dict[int, np.ndarray]] = {}
+    rows: list[dict] = []
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    for cam in cams:
+        name = CAM_LABELS.get(cam, cam)
+        h = camera_h(cam, cfg)
+        src = Source(cam, args.image if len(cams) == 1 else None)
+        try:
+            det, rgb = average_detections(src, cfg["markers"]["dictionary"], args.frames)
+        finally:
+            src.close()
+        ids = sorted(i for i in det if i in layout)
+        table = {i: apply_h(h, [marker_center(det[i])])[0] for i in ids}
+        seen[cam] = table
+        errs = sheet_errors(table)
+        bgr = draw_overlay(rgb[:, :, ::-1], h)
+        for i in ids:
+            cv2.polylines(bgr, [det[i].astype(int)], True, (255, 0, 255), 2)
+        cv2.imwrite(str(LOG_DIR / f"verify_{CAM_KEYS.get(cam, cam)}_{stamp}.png"), bgr)
+        if not errs:
+            print(f"{name}: 검증 마커가 종이마다 3개 이상 보이지 않음 (보인 번호 {ids})")
+            continue
+        s = error_summary(
+            [[e["x"], e["y"]] for e in errs], [[e["true_x"], e["true_y"]] for e in errs]
+        )
+        print(f"{name}: 검증 마커 {s['n']}개 · 오차 평균 {s['mean_mm']}mm · 최대 {s['max_mm']}mm")
+        for e in errs:
+            err = float(np.hypot(e["x"] - e["true_x"], e["y"] - e["true_y"]))
+            rows.append(
+                {
+                    "cam": name,
+                    **{k: round(float(v), 1) for k, v in e.items()},
+                    "err_mm": round(err, 1),
+                }
+            )
+    if len(cams) == 2:
+        a, b = (seen.get(c, {}) for c in cams)
+        both = sorted(set(a) & set(b))
+        if both:
+            d = [float(np.linalg.norm(a[i] - b[i])) for i in both]
+            print(
+                f"정면 ↔ 측면 같은 마커 위치 차이 ({len(both)}개): 평균 {np.mean(d):.1f}mm · 최대 {np.max(d):.1f}mm"
+            )
+            for i, di in zip(both, d, strict=True):
+                rows.append({"cam": "정면↔측면", "id": i, "err_mm": round(di, 1)})
+    if rows:
+        out = LOG_DIR / f"verify_{stamp}.csv"
+        keys = list(dict.fromkeys(k for r in rows for k in r))
+        with out.open("w", newline="", encoding="utf-8") as f:
+            wr = csv.DictWriter(f, fieldnames=keys)
+            wr.writeheader()
+            wr.writerows(rows)
+        print(f"저장: {out}")
+
+
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(description="카메라 → 작업대 좌표 보정 (#5)")
     sub = p.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("markers", help="인쇄할 마커 PDF 만들기")
+    m = sub.add_parser("markers", help="인쇄할 마커 PDF 만들기")
+    m.add_argument("--verify", action="store_true", help="검증 종이 (번호 10~15, 20~25)")
+    v = sub.add_parser("verify", help="검증 종이로 자동 오차 측정")
+    v.add_argument("--cams", default="0,1", help="카메라 번호 (쉼표)")
+    v.add_argument("--image", help="카메라 하나일 때 사진 파일")
+    v.add_argument("--frames", type=int, default=30)
     for name in ("calibrate", "check"):
         s = sub.add_parser(name)
         s.add_argument("--cam", type=int, default=0, help="0 = 정면, 1 = 측면")
@@ -550,7 +718,9 @@ def main(argv=None) -> None:
             s.add_argument("--dry-run", action="store_true", help="보정값을 저장하지 않음")
             s.add_argument("--no-window", action="store_true", help="확인 창을 띄우지 않음")
     args = p.parse_args(argv)
-    {"markers": cmd_markers, "calibrate": cmd_calibrate, "check": cmd_check}[args.cmd](args)
+    cmds = {"markers": cmd_markers, "calibrate": cmd_calibrate, "check": cmd_check}
+    cmds["verify"] = cmd_verify
+    cmds[args.cmd](args)
 
 
 if __name__ == "__main__":
