@@ -9,8 +9,11 @@
 # Thursday 한방 대시보드 (app/ui/hanbang.py, #46) — Windows 11 · Python 3.12 에서 설치·실행 확인
 streamlit==1.67.0
 PyYAML==6.0.4
+psutil==7.2.2  # 0-6 장치 부하 (CPU · 메모리 실제 측정, #69)
 
 # ── Robotics (구경윤·신재석) — #3 결과로 lerobot 버전 고정 ──
+# SO-101 팔 연결 (app/hw/robot.py, #67) — Windows 11 · Python 3.12 설치 확인. 실제 팔 확인은 #3
+lerobot[feetech]==0.6.1
 
 # ── Vision (박휘성) — #37 HP60C, #7 OpenVINO ──
 

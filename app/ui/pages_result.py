@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import csv
 import io
-import random
+import time
 
 import streamlit as st
 
@@ -98,20 +98,42 @@ def compare() -> None:
         )
         or "thursday"
     )
-    if st.button("블록 작업 1회 (예시 값)", type="primary"):
-        th = sysname == "thursday"
-        d["cmp"].append(
-            {
-                "t": w.now(),
-                "system": sysname,
-                "완주": random.random() < (0.85 if th else 0.9),
-                "명령 수": random.randint(1, 3) if th else random.randint(8, 12),
-                "작업 초": random.randint(140, 190) if th else random.randint(170, 240),
-                "말→움직임 초": round(
-                    random.uniform(2.5, 4.2) if th else random.uniform(0.9, 1.5), 1
-                ),
-            }
+    ss = st.session_state
+    run = ss.get("cmp_run")
+    if run is None:
+        if st.button("▶ 작업 시작 (스톱워치)", type="primary"):
+            ss.cmp_run = {"t0": time.time(), "system": sysname}
+            st.rerun()
+        st.caption(
+            "실제로 블록 작업을 처음부터 끝까지 해 보고, 끝나면 '끝' 을 눌러 사람이 말한 명령 수와 완주 여부를 넣습니다. "
+            "말 끝 → 움직임 시간은 99 자율 모드 세션에서 실제로 잰 값을 씁니다."
         )
+    else:
+        st.info(
+            f"진행 중 · {'Thursday' if run['system'] == 'thursday' else '규칙 기반'} · {time.time() - run['t0']:.0f}초"
+        )
+        with st.form("cmp_end"):
+            c1, c2 = st.columns(2)
+            n_cmd = c1.number_input("사람이 말한(시킨) 명령 수", 0, 200, 0)
+            done = c2.checkbox("완주함", value=True)
+            memo = st.text_input("메모 (사람이 개입한 일 등)")
+            e1, e2 = st.columns(2)
+            if e1.form_submit_button("■ 끝 · 기록", type="primary"):
+                d["cmp"].append(
+                    {
+                        "t": w.now(),
+                        "system": run["system"],
+                        "완주": bool(done),
+                        "명령 수": int(n_cmd),
+                        "작업 초": round(time.time() - run["t0"], 1),
+                        "메모": memo,
+                    }
+                )
+                ss.cmp_run = None
+                st.rerun()
+            if e2.form_submit_button("취소"):
+                ss.cmp_run = None
+                st.rerun()
     rows = []
     for s, name in (("thursday", "Thursday"), ("rule_based", "규칙 기반")):
         a = [x for x in d["cmp"] if x["system"] == s]
@@ -122,7 +144,6 @@ def compare() -> None:
                 "완주율": lg.pct_ci(sum(x["완주"] for x in a), len(a)),
                 "사람이 말한 명령 수": _avg(a, "명령 수"),
                 "작업 초": _avg(a, "작업 초"),
-                "말→움직임 초": _avg(a, "말→움직임 초"),
             }
         )
     w.table(rows)
@@ -228,7 +249,7 @@ def summary() -> None:
     rows = summary_rows()
     st.caption(
         "이 작업에서 모은 기록으로 자동 계산합니다. 성공률은 '90% (70~97%)'처럼 **95% 범위**로 씁니다 — 횟수가 적을 때 과장하지 않으려고. "
-        "유리한 것만 고르지 않고 측정한 건 다 보여 줍니다. 숫자는 지금 Mock 이라 예시입니다."
+        "유리한 것만 고르지 않고 측정한 건 다 보여 줍니다. 모든 숫자는 실제 기록에서 계산합니다."
     )
     w.table(rows)
     buf = io.StringIO()

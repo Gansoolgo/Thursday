@@ -1,6 +1,6 @@
 """Thursday 한방 — 여러 화면이 같이 쓰는 도구.
 
-작업별 데이터 · 공통 저장 줄 · 설정 상자 · 지금 팔(Mock).
+작업별 데이터 · 공통 저장 줄 · 설정 상자 · 지금 팔(실제 장치).
 """
 
 from __future__ import annotations
@@ -109,12 +109,11 @@ def td(task: str | None = None) -> dict:
     return ss.data[task]
 
 
-def joints() -> list[int]:
-    """지금 팔로워 관절값 (Mock). 실제 팔 연결은 app/hw 가 생기면 그 값을 읽음."""
-    ss = st.session_state
-    ss.setdefault("jf", list(REST))
-    ss.setdefault("jl", list(REST))
-    return ss.jf
+def joints(slot: str = "follower_a") -> list[float] | None:
+    """연결된 팔의 실제 관절값 (없으면 None — 가짜 값 없음)."""
+    from app.ui import devices
+
+    return devices.joints(slot)
 
 
 def add_trial(what: str, res: str, sec: float, h: str = "", **kw) -> None:
