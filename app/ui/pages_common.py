@@ -386,7 +386,7 @@ def _calibration_box() -> None:
         if boot["error"]:
             st.error(f"자동 적용 실패: {boot['error']}")
         st.caption(
-            f"레포 `{cal.REPO_DIR.as_posix()}` → LeRobot 보정 폴더 `{cal.lerobot_dir()}`. "
+            f"레포 `{cal.REPO_LABEL}` → LeRobot 보정 폴더 `{cal.lerobot_dir()}`. "
             "PC 에 없는 파일은 켤 때 자동 복사, 이미 있는 파일은 건드리지 않아요. "
             "0-7 에서 팔을 연결할 때 '캘리브레이션 id' 가 이 파일 이름(id)과 같아야 해요."
         )

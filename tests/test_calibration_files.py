@@ -88,3 +88,16 @@ def test_team_files_in_repo_are_valid():
     rows = cal.status(cal.REPO_DIR, cal.REPO_DIR)  # 같은 폴더 비교 = 모양만 검사
     assert {r["id"] for r in rows} == {"follower_1", "follower_2", "leader_1", "leader_2"}
     assert all(r["state"] == "적용됨" for r in rows)
+
+
+def test_team_files_found_from_any_folder(tmp_path, monkeypatch):
+    """한방을 저장소가 아닌 폴더에서 켜도 레포 보정 파일 4개를 찾는다 (실행 위치 기준 경로 버그)."""
+    monkeypatch.chdir(tmp_path)
+    assert cal.REPO_DIR.is_absolute()
+    assert len(cal.repo_files()) == 4
+    assert {r["id"] for r in cal.status(pc=tmp_path / "pc")} == {
+        "follower_1",
+        "follower_2",
+        "leader_1",
+        "leader_2",
+    }
