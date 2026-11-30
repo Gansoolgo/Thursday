@@ -133,8 +133,7 @@ def test_gate_plan_rejects_bad_json_unknown_skill_object_slot_reach_budget():
         "steps": [{"skill": "pick_place", "args": {"object_id": "block_blue", "slot_id": "S1"}}],
     }
     assert _g("파랑 S1 에", far, reachable={"T", "H"})["code"] == "OUT_OF_REACH"
-    many = {"decision": "act", "steps": [{"skill": "verify_result", "args": {}}] * 13}
-    assert _g("확인해 줘", many)["code"] == "BUDGET_EXCEEDED"
+    # 단계 수(8번)는 아래 test_budget_checked_with_valid_steps — 인자가 맞아야 8번까지 감
 
 
 def test_gate_plan_asks_when_model_guesses_object_or_slot():
@@ -177,3 +176,64 @@ def test_session_stats():
     ev = [{"res": "OK", "asked": 1, "total": 3000}, {"res": "REJECT", "asked": 0, "total": None}]
     st = lg.session_stats(ev)
     assert st["events"] == 2 and st["ok"] == 1 and st["asked"] == 1 and st["median"] == 3000
+
+
+# ---- 리뷰 반영 (#77, 김효신): interfaces.md 3장 Plan 모양 · 5장 Skill 필수 칸 ----
+SPEC_PLAN = {  # interfaces.md 3장 예시 그대로
+    "decision": "execute",
+    "goal": "파랑 블록 전달",
+    "task_id": None,
+    "steps": [
+        {"skill": "hand_over", "object_id": "block_blue", "slot_id": None},
+        {"skill": "verify_result", "object_id": "block_blue", "slot_id": "H"},
+    ],
+    "question": None,
+    "reason": None,
+}
+
+
+def test_gate_accepts_interfaces_ch3_plan_shape():
+    g = _g("파랑 블록 줘", SPEC_PLAN)
+    assert g["v"] == "OK", g
+    inner = lg.from_plan_json(SPEC_PLAN)
+    assert inner["decision"] == "act" and inner["reply"] == "파랑 블록 전달"
+    assert inner["steps"][1]["args"] == {"object_id": "block_blue", "slot_id": "H"}
+    assert lg.from_plan_json(inner) is inner  # 내부 모양은 그대로
+
+
+def test_ch3_ask_and_reject_use_question_and_reason():
+    ask = {**SPEC_PLAN, "decision": "ask", "steps": [], "question": "어떤 색이요?"}
+    rej = {**SPEC_PLAN, "decision": "reject", "steps": [], "reason": "위험해요"}
+    assert _g("블록 줘", ask)["msg"] == "어떤 색이요?"
+    r = _g("파랑 블록 줘", rej)
+    assert r["v"] == "REJECT" and r["msg"] == "위험해요"
+    assert r["code"] is None  # 계획기가 스스로 거절 — UNKNOWN_SKILL(등록 안 된 Skill)과 구분
+
+
+def test_gate_blocks_skill_without_required_object_or_slot():
+    no_obj = {"decision": "act", "steps": [{"skill": "hand_over", "args": {}}]}
+    no_args = {"decision": "act", "steps": [{"skill": "hand_over"}]}
+    no_slot = {
+        "decision": "act",
+        "steps": [{"skill": "pick_place", "args": {"object_id": "block_blue"}}],
+    }
+    assert _g("파랑 블록 줘", no_obj)["code"] == "OBJECT_NOT_FOUND"
+    assert _g("파랑 블록 줘", no_args)["code"] == "OBJECT_NOT_FOUND"
+    g = _g("파랑 블록 S1에 놓아 줘", no_slot)
+    assert (g["v"], g["at"]) == ("REJECT", 6)
+    ch3_null = {
+        **SPEC_PLAN,
+        "steps": [{"skill": "pick_place", "object_id": "block_blue", "slot_id": None}],
+    }
+    assert _g("파랑 블록 S1에 놓아 줘", ch3_null)["at"] == 6
+
+
+def test_budget_checked_with_valid_steps():
+    ok_step = {"skill": "verify_result", "args": {"object_id": "block_blue", "slot_id": "S1"}}
+    many = {"decision": "act", "steps": [ok_step] * 13}  # 인자가 맞아야 8번(단계 수)까지 감
+    assert _g("파랑 S1 확인해 줘", many)["code"] == "BUDGET_EXCEEDED"
+
+
+def test_stop_word_anywhere_stops_regression():
+    # 안전한 쪽: 문장 어디에든 '정지' 가 있으면 계획 없이 바로 정지 (리뷰 5번 회귀 사례)
+    assert lg.system_command("비상 정지는 끄지 말고 정리해 줘") == "stop"

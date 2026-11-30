@@ -367,6 +367,42 @@ def compare_layouts(objects, slots, robots, alpha=0.7, beta=0.3) -> dict:
 
 
 # ---------------- 실제 계획 검사 (interfaces.md 4장, LLM 계획 → 결정론적 검사) ----------------
+# interfaces.md 5장: Skill 이 쓰는 칸. 값이 없으면 4번(물건) · 6번(칸) 검사에서 막는다 (리뷰 #77)
+NEEDS_OBJECT = {"pick_place", "hand_over", "verify_result"}
+NEEDS_SLOT = {"pick_place", "verify_result"}
+
+
+def from_plan_json(p):
+    """interfaces.md 3장 Plan → 화면 · 검사용 내부 모양(act · args · reply). 내부 모양이면 그대로.
+
+    3장: decision execute|ask|reject, goal · task_id,
+    단계에 object_id · slot_id 평평하게(null 가능), question(되묻기) · reason(거절).
+    형식이 틀린 값은 고치지 않고 넘겨서 검사 2번이 막게 한다.
+    """
+    if not isinstance(p, dict) or ("goal" not in p and p.get("decision") != "execute"):
+        return p
+    steps = p.get("steps")
+    if isinstance(steps, list):
+        steps = [
+            {
+                "skill": s.get("skill"),
+                "args": {k: s[k] for k in ("object_id", "slot_id") if s.get(k) is not None},
+            }
+            if isinstance(s, dict) and "skill" in s
+            else s
+            for s in steps
+        ]
+    dec = "act" if p.get("decision") == "execute" else p.get("decision")
+    reply = {"ask": p.get("question"), "reject": p.get("reason")}.get(dec, p.get("goal"))
+    return {
+        "decision": dec,
+        "steps": steps,
+        "question": p.get("question"),
+        "reply": reply or "",
+        "task_id": p.get("task_id"),
+    }
+
+
 def gate_plan(
     text: str,
     plan: dict | None,
@@ -394,6 +430,7 @@ def gate_plan(
     def rej(at, code, msg):
         return {"v": "REJECT", "at": at, "code": code, "msg": msg}
 
+    plan = from_plan_json(plan)  # #6 계획기(interfaces.md 3장 모양) 출력도 그대로 받는다
     if not isinstance(plan, dict) or plan.get("decision") not in ("act", "ask", "reject"):
         return rej(2, "PLAN_SCHEMA", "계획 형식이 맞지 않아요 (JSON · decision)")
     steps = plan.get("steps") or []
@@ -401,14 +438,16 @@ def gate_plan(
         not isinstance(x, dict) or "skill" not in x for x in steps
     ):
         return rej(2, "PLAN_SCHEMA", "steps 형식이 맞지 않아요")
-    if plan["decision"] == "reject":
-        return rej(3, "UNKNOWN_SKILL", plan.get("reply") or "할 수 없는 요청이에요")
+    if plan["decision"] == "reject":  # 계획기가 스스로 거절 — Gate 실패가 아니라 코드 없음
+        return rej(3, None, plan.get("reply") or "할 수 없는 요청이에요")
     for x in steps:
         if x["skill"] not in skills:
             return rej(3, "UNKNOWN_SKILL", f"등록되지 않은 동작: {x['skill']}")
-        args = x.get("args") or {}
-        if args.get("object_id") and args["object_id"] not in objects:
-            return rej(4, "OBJECT_NOT_FOUND", f"등록되지 않은 물건: {args['object_id']}")
+        obj = (x.get("args") or {}).get("object_id")
+        if obj and obj not in objects:
+            return rej(4, "OBJECT_NOT_FOUND", f"등록되지 않은 물건: {obj}")
+        if plan["decision"] == "act" and x["skill"] in NEEDS_OBJECT and not obj:
+            return rej(4, "OBJECT_NOT_FOUND", f"{x['skill']}에 물건이 없어요")
     # 5: 말에 없는 물건 · 칸을 계획이 골랐다면(모델이 짐작) 되묻는다 — 결정론적 규칙
     for x in steps if check_mentions else []:
         args = x.get("args") or {}
@@ -439,6 +478,8 @@ def gate_plan(
         return rej(2, "PLAN_SCHEMA", "실행할 단계가 없어요")
     for x in steps:
         sid = (x.get("args") or {}).get("slot_id")
+        if x["skill"] in NEEDS_SLOT and not sid:
+            return rej(6, "SLOT_OCCUPIED", f"{x['skill']}에 칸이 없어요")
         if sid and sid not in slots:
             return rej(6, "SLOT_OCCUPIED", f"없는 칸: {sid}")
         if sid and reachable is not None and sid not in reachable:

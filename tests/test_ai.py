@@ -99,3 +99,11 @@ def test_models_and_devices_come_from_config():
     cfg = settings.devices_config()
     assert set(cfg["models"]) >= {"asr", "llm", "hand"} and set(cfg["inference"]) >= {"asr", "llm"}
     assert ai.default_device("llm") == cfg["inference"]["llm"]
+
+
+def test_plan_schema_and_prompt_follow_interfaces_ch3():
+    s = ai.plan_schema(["block_blue"], ["hand_over"], ["H"])
+    assert s["properties"]["decision"]["enum"] == ["execute", "ask", "reject"]
+    assert s["required"] == ["decision", "goal", "task_id", "steps", "question", "reason"]
+    assert s["properties"]["steps"]["items"]["required"] == ["skill", "object_id", "slot_id"]
+    assert '"decision": "execute"' in ai.SYSTEM and '"args"' not in ai.SYSTEM
