@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import io
 import re
-import shutil
 from pathlib import Path
 
 import streamlit as st
@@ -20,6 +19,7 @@ from PIL import Image
 
 from app.hw import camera as cm
 from app.ui import devices as dv
+from app.ui import photo_store as ps
 from app.ui import widgets as w
 
 LIM = {"load_w": 60, "load_d": 85, "temp_w": 55, "temp_d": 65}  # 모터 주의 · 위험 기준
@@ -173,6 +173,16 @@ def _cams() -> None:
             st.error("폴더 이름은 한글·영어·숫자·_·- 로 1~40자 (띄어쓰기 대신 _ )")
         base = w.HANBANG_DIR / "photos" / ss.task / folder.strip() if ok_folder else None
         snap_all = c2.button("● 연결된 카메라 모두 촬영", disabled=not ok_folder)
+        # 구글 드라이브 폴더: 이 PC 에 기억 (#114) — 한방을 다시 켜도 그대로
+        if "drive_dir" not in ss:
+            ss.drive_dir = ps.load_drive_dir()
+        drive = c3.text_input(
+            "구글 드라이브 폴더 (Drive 데스크톱 앱 경로) — 촬영하면 PC 다음 여기로 자동 복사",
+            placeholder=r"G:\내 드라이브\Thursday",
+            key="drive_dir",
+        ).strip()
+        if drive != ps.load_drive_dir():
+            ps.save_drive_dir(drive)
         shots = []
         cols = st.columns(len(dv.CAM_SLOTS))
         for col, (slot, name) in zip(cols, dv.cam_names().items(), strict=True):
@@ -194,32 +204,34 @@ def _cams() -> None:
                     if depth is not None:
                         shots.append((f"{slot}D", cm.depth_to_rgb(depth)))
         if shots and base:
-            base.mkdir(parents=True, exist_ok=True)
-            for sid, img in shots:
-                n = len(list(base.glob(f"{sid}_*.png"))) + 1
-                (base / f"{sid}_{n:03d}.png").write_bytes(_png(img))
-            st.toast(f"{len(shots)}장 저장 → {base.relative_to(w.ROOT)}")
+            # ① PC 에 먼저 저장 → ② 드라이브로 바로 복사 (#114). 드라이브가 안 돼도 PC 는 그대로
+            res = ps.save_shots(
+                base, [(sid, _png(img)) for sid, img in shots], drive, ss.task, folder.strip()
+            )
+            msg = f"{len(res['local'])}장 PC 저장"
+            if res["copied"]:
+                msg += f" · 드라이브 {res['copied']}장"
+            st.toast(msg)
+            if res["error"]:
+                st.warning(res["error"])
         if base and base.exists():
+            stat = ps.drive_status(base, drive, ss.task, folder.strip())
             files = sorted(base.glob("*.png"))
-            st.caption(f"{base.relative_to(w.ROOT)} · {len(files)}장 (레포에 올리지 않음)")
+            st.caption(
+                f"{base.relative_to(w.ROOT)} · PC {stat['local']}장"
+                + (f" · 드라이브 {stat['drive']}장" if drive else " · 드라이브 경로 없음")
+                + " (레포에 올리지 않음)"
+            )
             if files:
                 st.image(
                     [str(f) for f in files[-8:]], caption=[f.name for f in files[-8:]], width=100
                 )
-            drive = c3.text_input(
-                "구글 드라이브 폴더 (Drive 데스크톱 앱 경로)",
-                placeholder=r"G:\내 드라이브\Thursday",
-                key="drive_dir",
-            )
-            if st.button("구글 드라이브 폴더로 복사", disabled=not files):
-                root = Path(drive.strip()) if drive.strip() else None
-                if root is None or not root.exists():
-                    st.error(
-                        "드라이브 폴더가 없습니다. Google Drive 데스크톱 앱을 켜고 그 폴더 경로를 넣어 주세요 (로그인은 각자 직접)."
-                    )
-                else:
-                    dst = root / "data" / ss.task / folder.strip()
-                    dst.mkdir(parents=True, exist_ok=True)
-                    for f in files:
-                        shutil.copy2(f, dst / f.name)
-                    st.success(f"{len(files)}장 복사 → {dst}")
+            if drive and stat["missing"]:
+                if st.button(f"못 올린 사진 {len(stat['missing'])}장 드라이브로 올리기"):
+                    n = ps.upload_missing(base, drive, ss.task, folder.strip())
+                    if n:
+                        st.success(f"{n}장 올림 → {ps.drive_dest(drive, ss.task, folder.strip())}")
+                    else:
+                        st.error(
+                            "드라이브 폴더가 없습니다. Google Drive 데스크톱 앱을 켜고 그 폴더 경로를 넣어 주세요 (로그인은 각자 직접)."
+                        )
