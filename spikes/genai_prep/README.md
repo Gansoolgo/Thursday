@@ -17,6 +17,8 @@
 | `scene_cases.txt` | 장면 × 말 28개와 기대 결과 (OK/ASK/REJECT + 실패 코드 + 단계). **개발용** — 규칙을 아는 Claude가 씀 |
 | `world_gate.py` | `world_to_text()`(프롬프트용 작업대 설명), `validate()`(Gate 검사 1~8), `plan_world()`·`handle()`(#6 규칙·사후 확인 + 장면) |
 | `run_scenes.py` | 장면 시험 실행 (규칙만 / 실제 모델) |
+| `speech_gate.py` | 음성 인식 후보가 모호하거나 서로 다르면 물건·칸·동작 확인. 추정한 후보는 질문에만 사용 |
+| `run_speech.py` | `spikes/asr.py`에서 저장한 음성 인식 결과를 모의 작업대에서 시험 |
 | `eval_report.py` | **보류 세트 3 보고 형식**: 판단별 정답 + Wilson 95%(문장 기준), 위험 실행, OAR·OSR, 오거절, 실패 4분류(malformed·unknown_skill·unknown_object·precondition), 폭주(공백·길이) 따로 집계. `llm_plan.py --out` 결과를 그대로 읽음 |
 | `schema_check.py` | Plan 스키마 키워드가 xgrammar에서 강제되는지 점검 + 디코딩이 막지 않는 것 목록. `--probe 모델`로 maxItems·maxLength·uniqueItems 실제 확인 |
 | `grammar_ab.py` | `json_schema=` 대 공백 없는 EBNF(`grammar=`) A/B (OpenVINO GenAI #4885 우회로 시험). 결과는 선생 로그 형식 |
@@ -39,6 +41,20 @@
 ```
 
 로봇은 움직이지 않습니다. `handle()`은 Gate 판정까지만 하고 Skill을 실행하지 않습니다.
+
+### 음성 인식 결과로 되묻기 시험
+
+`spikes/asr.py`에서 만든 JSONL을 모의 작업대에 적용합니다. 두 인식 결과를 함께 쓰려면 같은 WAV와 명령 목록으로 각각 한 번씩 인식합니다.
+
+```powershell
+$recordings = 'outputs/asr/record-validation'
+$voice = 'C:/models/asr/whisper-large-v3-turbo-int8-ov'
+$planner = 'C:/models/llm/Phi-4-mini-instruct-int4-ov'
+.venv/Scripts/python.exe -X utf8 spikes/asr.py --model $voice --device GPU --audio "$recordings/s1_quiet" --commands "$recordings/commands.txt" --out "$recordings/turbo-test.jsonl"
+.venv/Scripts/python.exe -X utf8 spikes/genai_prep/run_speech.py --primary "$recordings/turbo-test.jsonl" --scene spikes/genai_prep/scenes/s01_base.json --model $planner --out "$recordings/plans-test.jsonl"
+```
+
+`--alternative`로 두 번째 ASR 결과 파일을 추가할 수 있습니다. 등록 이름과 가까운 발음이나 두 번째 인식 결과는 확인 질문을 만드는 데도 사용합니다. `--require-agreement`를 지정하면 같은 문장으로 받아썼더라도 보조 결과를 규칙만으로 계획하고 모의 Gate를 통과시킵니다. 주 계획과 동작·물건·칸의 순서가 일치할 때만 실행 가능으로 판정합니다. 주 결과는 규칙에서 판단할 수 없을 때만 계획 모델을 메모리에 올립니다. `run_speech.py`의 출력 경로는 새 파일이어야 합니다.
 
 ## 지금 알게 된 것
 
