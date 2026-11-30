@@ -169,7 +169,7 @@ def start_motion(
 
 # ---------------- 카메라 ----------------
 def connect_cam(slot: str, source: str) -> object | None:
-    """source = "none" | "usb:<번호>" | "hp60c"."""
+    """source = "none" | "usb:<번호>" | "hp60c:<번호>" ("hp60c" 만 쓰면 0번)."""
     reg = registry()
     with reg.lock:
         old = reg.cams.pop(slot, None)
@@ -178,7 +178,8 @@ def connect_cam(slot: str, source: str) -> object | None:
         reg.frames.pop(slot, None)
         if source == "none":
             return None
-        cam = cm.HP60CCamera() if source == "hp60c" else cm.USBCamera(int(source.split(":")[1]))
+        kind, _, num = source.partition(":")
+        cam = cm.HP60CCamera(int(num or 0)) if kind == "hp60c" else cm.USBCamera(int(num))
         cam.open()
         reg.cams[slot] = cam
     return cam
@@ -217,7 +218,9 @@ def status_rows() -> list[dict]:
         )
     for k, name in CAM_SLOTS.items():
         c = reg.cams.get(k)
-        src = "-" if c is None else ("HP60C" if c.kind == "hp60c" else f"USB {c.index}")
+        src = (
+            "-" if c is None else (f"HP60C {c.index}번" if c.kind == "hp60c" else f"USB {c.index}")
+        )
         rows.append(
             {
                 "장치": f"카메라 {name}",
