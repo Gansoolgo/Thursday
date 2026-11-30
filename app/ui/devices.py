@@ -352,11 +352,24 @@ def any_arm() -> bool:
 
 
 def stop_all() -> None:
-    """■ 정지: 연결된 모든 팔로워를 그 자리에 세운다."""
+    """■ 정지: 팔로워는 그 자리에 세우고(토크 유지 — 떨어지지 않게), 리더는 토크를 풀어 사람이 자유롭게 (#116)."""
     reg = registry()
+    reg.teleop.clear()  # 원격조작 먼저 끔
     for a in reg.arms.values():
-        a.stop()
-    reg.teleop.clear()
+        if a.role == "follower":
+            a.stop()
+        else:
+            a.torque(False)
+
+
+def set_torque(slot: str, on: bool) -> bool:
+    """팔 하나 토크 주기 · 풀기 (#116). 팔로워 토크를 풀면 그 쌍의 원격조작도 끈다."""
+    a = arm(slot)
+    if a is None:
+        return False
+    if a.role == "follower" and not on:
+        registry().teleop[slot.rsplit("_", 1)[-1]] = False
+    return a.torque(on)
 
 
 def release_all() -> None:

@@ -83,6 +83,9 @@ def _three() -> None:
                     ss.preview = None
                     st.rerun()
             for pair in ("a", "b"):
+                # ■ 정지 중이거나 원격조작이 꺼졌으면 토글도 끔 — '정지 풀기' 뒤에 저절로 다시 켜지지 않게 (#116)
+                if ss.get("estop", False) or not reg.teleop.get(pair):
+                    ss.pop(f"tele_{pair}", None)
                 if dv.arm(f"leader_{pair}") and dv.arm(f"follower_{pair}"):
                     on = st.toggle(
                         f"원격조작 {pair.upper()} (리더 → 팔로워)",
@@ -95,6 +98,32 @@ def _three() -> None:
                         dv.teleop_set(pair, want)  # 원격조작은 일꾼이 화면과 따로 30번/초 (#96)
                     if on:
                         st.caption(dv.teleop_msg(pair))
+            _torque_controls()
+
+
+def _torque_controls() -> None:
+    """팔마다 토크 주기 · 풀기 (#116). 팔로워를 풀면 떨어지니 '손으로 받치고 있음' 확인 뒤에만."""
+    arms = [(s, n, dv.arm(s)) for s, n in dv.arm_names().items()]
+    arms = [(s, n, a) for s, n, a in arms if a is not None]
+    if not arms:
+        return
+    st.markdown("**토크** — ■ 정지하면 리더는 저절로 풀려요")
+    for slot, name, a in arms:
+        state = {True: "켜짐", False: "꺼짐"}.get(a.torque_on, "모름")
+        c1, c2, c3 = st.columns([3, 2, 2])
+        c1.caption(f"{name} · 토크 {state}")
+        if c2.button("토크 주기", key=f"tq_on_{slot}", disabled=a.torque_on is True):
+            dv.set_torque(slot, True)
+            st.rerun()
+        need_hold = a.role == "follower" and a.torque_on is not False
+        sure = (
+            st.checkbox(f"{name}: 팔을 손으로 받치고 있음 (풀면 떨어짐)", key=f"tq_sure_{slot}")
+            if need_hold
+            else True
+        )
+        if c3.button("토크 풀기", key=f"tq_off_{slot}", disabled=a.torque_on is False or not sure):
+            dv.set_torque(slot, False)
+            st.rerun()
 
 
 @st.fragment(run_every=0.5)

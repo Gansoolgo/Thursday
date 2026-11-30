@@ -242,3 +242,30 @@ def test_teleop_blocked_when_stopped_or_leader():
     leader = rb.SO101Arm("COM_L", role="leader")
     leader.dev, leader.status = FakeDev(), "연결됨"
     assert leader.send_joints([5, 0, 0, 0, 0, 0]) is False
+
+
+# ---- 토크 주기 · 풀기 (#116) ----
+def test_torque_runs_inside_bus_lock_and_remembers_state():
+    arm = connected_arm()
+    seen = []
+
+    class SpyLock:
+        held = False
+
+        def __enter__(self):
+            SpyLock.held = True
+
+        def __exit__(self, *a):
+            SpyLock.held = False
+
+    arm.lock = SpyLock()
+    arm.bus.enable_torque = lambda: seen.append(("on", SpyLock.held))
+    arm.bus.disable_torque = lambda: seen.append(("off", SpyLock.held))
+    assert arm.torque(False) is True and arm.torque_on is False
+    assert arm.torque(True) is True and arm.torque_on is True
+    assert seen == [("off", True), ("on", True)]  # 둘 다 잠금 안에서 (관절 읽기 일꾼과 안 겹침)
+
+
+def test_torque_without_connection_is_false():
+    arm = rb.SO101Arm("COM_NONE")
+    assert arm.torque(True) is False
