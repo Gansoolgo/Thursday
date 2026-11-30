@@ -28,6 +28,10 @@ JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_ro
 JMIN = [-110.0, -100.0, -97.0, -95.0, -157.0, 0.0]  # 도 (그리퍼는 0~100 %) — so101.urdf 범위
 JMAX = [110.0, 100.0, 97.0, 95.0, 163.0, 100.0]
 MAX_STEP_DEG = 10.0  # 명령 한 번에 움직이는 최대 각도 (LeRobot max_relative_target)
+# 원격조작 한 박자(1/60초)에 목표가 바뀔 수 있는 최대 각도 — "이전 목표" 기준 (#110).
+# 6° × 60 = 초당 360°: 사람이 리더를 움직이는 속도는 그대로 따라가고, 리더 값이 튀거나
+# 켤 때 자세가 많이 달라도 팔로워가 한 번에 확 튀지 않음. (LeRobot 기본 원격조작은 상한 없음)
+TELEOP_STEP_DEG = 6.0
 MAX_SPEED_PCT = 30  # 사람이 고를 수 있는 속도 상한 (%)
 TICK_S = 0.05  # 저속 이동 때 한 걸음 사이 시간
 
@@ -120,6 +124,7 @@ class SO101Arm:
         self.status = "연결 안 됨"
         self.error = ""
         self.stopped = False
+        self._teleop_goal: list[float] | None = None  # 원격조작에서 마지막으로 보낸 목표
         self.lock = threading.RLock()  # 화면 갱신 · 이동 스레드가 같은 버스를 동시에 쓰지 않게
 
     # ---------- 연결 ----------
@@ -236,23 +241,45 @@ class SO101Arm:
             self.error = f"이동 실패: {e}"
             return "FAILED"
 
+    def teleop_reset(self) -> None:
+        """원격조작을 새로 시작할 때: 다음 명령은 팔로워의 지금 위치에서부터 다가간다."""
+        self._teleop_goal = None
+
     def send_joints(self, target: list[float]) -> bool:
-        """한 번 명령 (원격조작용). 팔로워 · 정지 아닐 때만, 범위 자르기 + 한 번 10° 상한."""
+        """원격조작 한 박자: 리더 관절값을 팔로워 목표로 바로 쓴다 (#110).
+
+        - LeRobot send_action 의 "지금 위치 + 10°" 자르기를 쓰지 않음 → 팔로워가 조금 늦어도
+          목표가 잘리지 않아 리더를 그대로 따라감 (느림 · 끊김 원인이었음).
+          위치를 또 읽지 않아 반응도 빠름
+        - 대신 **이전 목표** 기준으로 한 박자 TELEOP_STEP_DEG 까지만
+          (값이 튀거나 켤 때 자세 차이가 커도 안전)
+        - 팔로워 · 연결됨 · 정지 아닐 때만, 관절 범위 자르기
+        """
         if self.role != "follower" or not self.ok or self.stopped:
             return False
         try:
+            want = clamp(target)
             with self.lock:
-                self.dev.send_action(
-                    {f"{n}.pos": v for n, v in zip(JOINTS, clamp(target), strict=True)}
-                )
+                base = self._teleop_goal
+                if base is None:  # 처음: 지금 위치에서 출발
+                    pos = self.bus.sync_read("Present_Position")
+                    base = [float(pos[n]) for n in JOINTS]
+                goal = [
+                    b + max(-TELEOP_STEP_DEG, min(TELEOP_STEP_DEG, w - b))
+                    for b, w in zip(base, want, strict=True)
+                ]
+                self.bus.sync_write("Goal_Position", dict(zip(JOINTS, goal, strict=True)))
+                self._teleop_goal = goal
             return True
         except Exception as e:
             self.error = f"원격조작 명령 실패: {e}"
+            self._teleop_goal = None
             return False
 
     def stop(self) -> None:
         """그 자리 유지 (목표 = 지금 위치). 연결이 없거나 끊겨도 에러 없이 끝난다."""
         self.stopped = True
+        self._teleop_goal = None
         if self.dev is None or self.role != "follower":
             return
         try:

@@ -195,3 +195,50 @@ def test_devices_yaml_serials_match_hardware_doc():
     assert len(set(serials)) == 4
     for s in serials:
         assert isinstance(s, str) and f"`{s}`" in doc
+
+
+# ---- 원격조작 명령 (#110): 리더를 그대로 따라가게 ----
+def test_teleop_follows_target_exactly_without_present_clip():
+    """팔로워가 늦어도 목표를 '지금 위치 + 10°' 로 자르지 않는다 (느림 · 끊김 원인)."""
+    arm = connected_arm()
+    arm.teleop_reset()
+    goals = []
+    for k in range(1, 31):  # 리더가 매 박자 3° 씩 (초당 180°)
+        assert arm.send_joints([3.0 * k, 0, 0, 0, 0, 0])
+        goals.append(arm.bus.written[-1][1]["shoulder_pan"])
+        arm.bus.pos["shoulder_pan"] = 0.0  # 팔로워가 전혀 못 따라간다고 해도
+    assert goals == pytest.approx([3.0 * k for k in range(1, 31)])  # 목표는 리더 그대로
+
+
+def test_teleop_step_is_limited_from_previous_goal():
+    """리더 값이 튀거나 켤 때 자세가 많이 달라도 한 박자에 TELEOP_STEP_DEG 까지만 (안전)."""
+    arm = connected_arm()
+    arm.teleop_reset()
+    arm.send_joints([90, 0, 0, 0, 0, 0])  # 지금 0° 에서 90° 로 갑자기
+    first = arm.bus.written[-1][1]["shoulder_pan"]
+    assert first == pytest.approx(rb.TELEOP_STEP_DEG)
+    arm.send_joints([90, 0, 0, 0, 0, 0])
+    assert arm.bus.written[-1][1]["shoulder_pan"] == pytest.approx(2 * rb.TELEOP_STEP_DEG)
+
+
+def test_teleop_writes_goal_without_extra_read():
+    """매 박자 목표만 쓴다 (위치를 또 읽지 않음 → 반응 빠름). 처음 한 번만 읽음."""
+    arm = connected_arm()
+    reads = []
+    orig = arm.bus.sync_read
+    arm.bus.sync_read = lambda name, **kw: (reads.append(name), orig(name, **kw))[1]
+    arm.teleop_reset()
+    for k in range(10):
+        arm.send_joints([k, 0, 0, 0, 0, 0])
+    assert reads.count("Present_Position") <= 1
+    assert not arm.dev.actions  # send_action(10° 현재 위치 자르기)을 안 씀
+
+
+def test_teleop_blocked_when_stopped_or_leader():
+    arm = connected_arm()
+    arm.teleop_reset()
+    arm.stop()
+    assert arm.send_joints([5, 0, 0, 0, 0, 0]) is False
+    leader = rb.SO101Arm("COM_L", role="leader")
+    leader.dev, leader.status = FakeDev(), "연결됨"
+    assert leader.send_joints([5, 0, 0, 0, 0, 0]) is False
