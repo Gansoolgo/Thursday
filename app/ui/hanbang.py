@@ -639,6 +639,9 @@ def common_page() -> None:
 
 def main() -> None:
     st.set_page_config(page_title="Thursday 한방", layout="wide")
+    from app.ui import devices as dv
+
+    dv.calibration_boot()  # 팀 보정값 중 PC 에 없는 것만 자동 적용 (#90, 한 번만)
     init_state()
     sidebar()
     crumbs()

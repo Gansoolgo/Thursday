@@ -370,6 +370,62 @@ def _names_editor() -> None:
             st.rerun()
 
 
+def _calibration_box() -> None:
+    """팀 보정값(config/calibration, #81) 적용 상태 · 관절 범위 (Issue #90). 파일 복사만."""
+    from app.hw import calibration as cal
+
+    rows = cal.status()
+    bad = [r for r in rows if r["state"] != "적용됨"]
+    title = "🎯 보정값 (팀 공유) — " + (
+        "모두 적용됨" if rows and not bad else f"확인 필요 {len(bad)}개"
+    )
+    with st.expander(title, expanded=bool(bad)):
+        boot = dv.calibration_boot()
+        if boot["added"]:
+            st.success("한방을 켤 때 자동 적용: " + ", ".join(boot["added"]))
+        if boot["error"]:
+            st.error(f"자동 적용 실패: {boot['error']}")
+        st.caption(
+            f"레포 `{cal.REPO_DIR.as_posix()}` → LeRobot 보정 폴더 `{cal.lerobot_dir()}`. "
+            "PC 에 없는 파일은 켤 때 자동 복사, 이미 있는 파일은 건드리지 않아요. "
+            "0-7 에서 팔을 연결할 때 '캘리브레이션 id' 가 이 파일 이름(id)과 같아야 해요."
+        )
+        if not rows:
+            st.warning(
+                "레포에 보정 파일이 없습니다 (config/calibration). main 을 받아 주세요 (#81)."
+            )
+            return
+        st.dataframe(
+            [
+                {"id": r["id"], "종류": r["kind"], "상태": r["state"], "파일": r["file"]}
+                for r in rows
+            ],
+            hide_index=True,
+            width="stretch",
+        )
+        pick = st.selectbox("관절 범위 보기", [r["id"] for r in rows], key="cal_pick")
+        rel = next(r["file"] for r in rows if r["id"] == pick)
+        st.dataframe(cal.joint_table(cal.REPO_DIR / rel), hide_index=True, width="stretch")
+        st.caption(
+            "MIN ~ MAX = 모터 값(0~4095, 한 바퀴) 중 이 관절이 움직이는 범위, 기준점 = homing_offset"
+        )
+        if any(r["state"] in ("없음", "다름") for r in rows):
+            sure = st.checkbox(
+                "이 PC 의 다른 보정 파일을 레포 값으로 바꿈 (원래 파일은 .bak-시각 으로 백업)",
+                key="cal_sure",
+            )
+            if st.button("레포 값으로 맞추기", disabled=not sure, key="cal_apply"):
+                out = cal.apply_repo()
+                st.success(
+                    f"추가 {len(out['added'])}개 · 바꿈 {len(out['replaced'])}개"
+                    + (
+                        f" · 백업 {', '.join(b.name for b in out['backups'])}"
+                        if out["backups"]
+                        else ""
+                    )
+                )
+
+
 def devices() -> None:
     ss = st.session_state
     st.caption(
@@ -377,6 +433,7 @@ def devices() -> None:
         "포트는 한 프로그램만 쓸 수 있어요 (ArmStudio · 다른 터미널을 먼저 끄세요)."
     )
     st.dataframe(dv.status_rows(), hide_index=True, width="stretch")
+    _calibration_box()
     _names_editor()
     if st.button("포트 · 카메라 다시 찾기"):
         ss.pop("ports", None)
