@@ -36,7 +36,7 @@ def test_wav_resampled_to_16k_and_silence_detected():
 
 
 def test_silent_audio_is_not_transcribed():
-    r = ai.transcribe(_wav(np.zeros(48000)))
+    r = ai.transcribe(_wav(np.zeros(48000)), device="CPU")
     assert r == {"text": "", "ms": 0, "silent": True}
 
 
@@ -87,7 +87,15 @@ def test_cloth_state_by_corners():
 def test_real_llm_plan_passes_gate():
     objs = ["block_yellow", "block_blue", "block_red", "block_tray"]
     skills = ["pick_place", "hand_over", "verify_result"]
-    r = ai.plan("노랑 블록 줘", "block_a", objs, skills, ["S1", "T", "H"], device="CPU")
+    r = ai.plan("노랑 블록 줘", "block_a", objs, skills, ["S1", "T", "H"])
     g = lg.gate_plan("노랑 블록 줘", r["plan"], skills=skills, objects=objs, slots=["S1", "T", "H"])
     assert r["plan"] is not None, r["raw"]
     assert g["v"] in ("OK", "ASK"), (g, r["raw"])
+
+
+def test_models_and_devices_come_from_config():
+    from app.ui import settings
+
+    cfg = settings.devices_config()
+    assert set(cfg["models"]) >= {"asr", "llm", "hand"} and set(cfg["inference"]) >= {"asr", "llm"}
+    assert ai.default_device("llm") == cfg["inference"]["llm"]

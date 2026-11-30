@@ -1,0 +1,24 @@
+# Thursday 장치 · 추론 설정 (D-17 이식성 규칙 2: 장치 이름 · 추론 장치 · 모델 경로는 여기서 읽는다)
+# 2단계(Raspberry Pi)에서는 이 파일만 바꾼다: COM 포트 → /dev/ttyACM*, GPU · NPU → 그 장치에 맞게.
+# 공통 파일 — 바꾸면 PR 로 올리고 Discord 에 알린다 (config/README.md).
+
+robots:            # 0-7 장치 연결의 기본값. port 를 비워 두면 화면에서 고른다
+  follower_a: {port: null, id: follower}
+  leader_a:   {port: null, id: leader}
+  follower_b: {port: null, id: follower_b}
+  leader_b:   {port: null, id: leader_b}
+
+cameras:           # 기본 연결: none | usb:<번호> | hp60c
+  left: none
+  right: none
+  side: none
+  top: none
+
+inference:         # 추론 장치 (OpenVINO: CPU | GPU | NPU)
+  asr: CPU         # 음성 인식 (Whisper)
+  llm: GPU         # AI 계획 (소형 언어 모델)
+
+models:            # Hugging Face 모델 이름 또는 로컬 폴더 경로 (모델 선정은 #29 · #6 결과로)
+  asr: OpenVINO/whisper-small-int8-ov
+  llm: OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov
+  hand: https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task

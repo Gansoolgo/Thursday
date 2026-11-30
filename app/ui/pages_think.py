@@ -144,7 +144,7 @@ def think() -> None:
     )
     if not _llm_ready():
         return
-    dev = _device_pick("llm_dev", "GPU")
+    dev = _device_pick("llm_dev", ai.default_device("llm"))
     c1, c2 = st.columns([3, 1])
     text = c1.text_input("명령 (키보드)", placeholder="노랑 블록 줘", key="think_text")
     go = c2.button("생각해 보기", type="primary")
@@ -156,7 +156,7 @@ def think() -> None:
         h = hashlib.sha1(audio.getvalue()).hexdigest()
         if ss.get("think_audio_last") != h:
             ss.think_audio_last = h
-            r = ai.transcribe(audio.getvalue(), ss.get("asr_dev", "CPU"))
+            r = ai.transcribe(audio.getvalue(), ss.get("asr_dev", ai.default_device("asr")))
             if r["silent"]:
                 st.warning("소리가 너무 작아요")
             else:
@@ -279,7 +279,7 @@ def gate() -> None:
     )
     if not _llm_ready():
         return
-    dev = _device_pick("gate_dev", "GPU")
+    dev = _device_pick("gate_dev", ai.default_device("llm"))
     ss = st.session_state
     ss.setdefault("gate_bad", list(lg.GATE_BAD))
     ss.setdefault("gate_ok", list(lg.GATE_OK))

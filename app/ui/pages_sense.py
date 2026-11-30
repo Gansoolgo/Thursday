@@ -15,11 +15,11 @@ import hashlib
 import streamlit as st
 
 from app.ui import ai
-from app.ui import calib as cb
 from app.ui import devices as dv
 from app.ui import logic as lg
 from app.ui import slots as sl
 from app.ui import widgets as w
+from app.vision import calib as cb
 
 
 def _model_gate(key: str) -> bool:
@@ -63,7 +63,7 @@ def mic() -> None:
     dev = st.selectbox(
         "음성 인식 장치 (OpenVINO)",
         devs,
-        index=devs.index("CPU") if "CPU" in devs else 0,
+        index=devs.index(ai.default_device("asr")) if ai.default_device("asr") in devs else 0,
         key="asr_dev",
     )
     sset = lg.mic_set(ss.task)

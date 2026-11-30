@@ -15,11 +15,11 @@ import psutil
 import streamlit as st
 
 from app.hw import robot as rb
-from app.ui import calib as cb
 from app.ui import devices as dv
-from app.ui import records
+from app.ui import records, settings
 from app.ui import slots as sl
 from app.ui import widgets as w
+from app.vision import calib as cb
 
 DEFAULT_OBJECTS = [
     ("block_tray", "블록 트레이", "big", "T"),
@@ -366,9 +366,9 @@ def devices() -> None:
             )
             aid = c2.text_input(
                 "캘리브레이션 id",
-                default_id,
+                settings.robot_default(slot).get("id") or default_id,
                 key=f"aid_{slot}",
-                help="lerobot-calibrate 때 쓴 --id",
+                help="lerobot-calibrate 때 쓴 --id (기본값: config/devices.yaml)",
             )
             if c3.button("연결", key=f"con_{slot}", disabled=port == "-"):
                 with st.spinner(f"{name} 연결 중…"):

@@ -21,13 +21,13 @@ import time
 import streamlit as st
 
 from app.ui import ai
-from app.ui import calib as cb
 from app.ui import devices as dv
 from app.ui import logic as lg
 from app.ui import pages_common as pc
 from app.ui import pages_think as pt
 from app.ui import slots as sl
 from app.ui import widgets as w
+from app.vision import calib as cb
 
 NAME_RE = re.compile(r"^[0-9A-Za-z가-힣_\-]{1,40}$")
 
@@ -315,7 +315,7 @@ def live() -> None:
         "말 끝 → 움직임 (중앙값)", f"{stats['median'] / 1000:.1f}초" if stats["median"] else "-"
     )
     _eyes()
-    dev = ss.get("llm_dev", "GPU" if "GPU" in ai.devices() else "CPU")
+    dev = ss.get("llm_dev", ai.default_device("llm"))
     if L.get("pending"):
         st.warning(L["stream"][-1]["t"])
         c1, c2 = st.columns(2)
@@ -343,7 +343,7 @@ def live() -> None:
         h = hashlib.sha1(audio.getvalue()).hexdigest()
         if ss.get("live_audio_last") != h:
             ss.live_audio_last = h
-            r = ai.transcribe(audio.getvalue(), ss.get("asr_dev", "CPU"))
+            r = ai.transcribe(audio.getvalue(), ss.get("asr_dev", ai.default_device("asr")))
             if r["silent"]:
                 st.warning("소리가 너무 작아요")
             else:

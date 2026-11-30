@@ -3,7 +3,7 @@
 
 - 음성 → 글자: Whisper (OpenVINO GenAI, whisper-small-int8). 조용하면 인식하지 않음 (Whisper 는 무음에서 말을 지어냄).
 - 말 → 계획(Plan JSON): 소형 언어 모델 (OpenVINO GenAI, Qwen2.5-1.5B-Instruct-int4, 내장 GPU). 모델 선정은 #6 결과를 따름.
-- 블록 색 인식: 카메라 영상에서 6색 블록 찾기 (OpenCV HSV). 보정(0-3)이 있으면 작업대 mm · 칸까지.
+- 블록 색 인식 · 손수건 상태: app/vision/detect.py, 모델 실행: app/vision/backend.py (D-17 규칙 1).
 - 손 찾기: MediaPipe Hand Landmarker (손 위 전달 · 손 보이면 정지).
 - 손수건 상태: 천 윤곽의 꼭짓점 수로 펴짐 / 모서리 1 · 2개 접힘 / 구김 판단 (D-07, 규칙).
 모델 파일은 레포에 넣지 않고 Hugging Face 캐시(~/.cache/huggingface) · ~/.cache/thursday 에 받습니다.
@@ -21,66 +21,61 @@ from pathlib import Path
 
 import numpy as np
 
+from app.ui import settings
+from app.vision import backend
+
+# 모델 이름 · 추론 장치는 config/devices.yaml 에서 (D-17 규칙 2). 여기는 화면에 보일 설명만.
 MODELS = {
-    "asr": ("OpenVINO/whisper-small-int8-ov", "음성 인식 Whisper small (int8, 약 260 MB)"),
-    "llm": ("OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov", "AI 계획 Qwen2.5-1.5B (int4, 약 940 MB)"),
+    "asr": "음성 인식 Whisper",
+    "llm": "AI 계획 소형 언어 모델",
+    "hand": "손 인식 (MediaPipe)",
 }
-HAND_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"
 CACHE = Path.home() / ".cache" / "thursday"
 SILENCE_RMS = 0.01  # 이보다 조용하면 '말 없음'
 
-_PIPES: dict[str, object] = {}
-
 
 # ---------------- 모델 준비 ----------------
+def _repo(key: str) -> str:
+    return settings.model_id(key)
+
+
 def model_path(key: str) -> Path | None:
+    ref = _repo(key)
     if key == "hand":
-        p = CACHE / "hand_landmarker.task"
+        p = CACHE / Path(ref.split("/")[-1])
         return p if p.exists() else None
+    if Path(ref).exists():  # 로컬 폴더 경로
+        return Path(ref)
     from huggingface_hub import snapshot_download
 
     try:
-        return Path(snapshot_download(MODELS[key][0], local_files_only=True))
+        return Path(snapshot_download(ref, local_files_only=True))
     except Exception:
         return None
 
 
 def model_status(key: str) -> str:
-    return "준비됨" if model_path(key) else "모델 없음 — 0-5 시작 전 점검 / 2-1 · 3-1 에서 내려받기"
+    return "준비됨" if model_path(key) else "모델 없음 — 2-1 · 2-4 · 3-1 에서 내려받기"
 
 
 def download(key: str) -> Path:
+    ref = _repo(key)
     if key == "hand":
         CACHE.mkdir(parents=True, exist_ok=True)
-        dst = CACHE / "hand_landmarker.task"
-        urllib.request.urlretrieve(HAND_URL, dst)
+        dst = CACHE / Path(ref.split("/")[-1])
+        urllib.request.urlretrieve(ref, dst)  # noqa: S310 — config/devices.yaml 의 공식 MediaPipe 주소
         return dst
     from huggingface_hub import snapshot_download
 
-    return Path(snapshot_download(MODELS[key][0]))
+    return Path(snapshot_download(ref))
 
 
 def devices() -> list[str]:
-    import openvino as ov
-
-    return list(ov.Core().available_devices)
+    return backend.available_devices()
 
 
-def _pipe(key: str, device: str):
-    """한 번 불러온 모델은 다시 쓰기 (불러오기 몇 초 걸림)."""
-    name = f"{key}:{device}"
-    if name not in _PIPES:
-        import openvino_genai as og
-
-        path = model_path(key)
-        if path is None:
-            raise FileNotFoundError(f"{MODELS[key][1]} 모델이 없습니다")
-        _PIPES[name] = (
-            og.WhisperPipeline(str(path), device)
-            if key == "asr"
-            else og.LLMPipeline(str(path), device)
-        )
-    return _PIPES[name]
+def default_device(key: str) -> str:
+    return settings.inference_device(key)
 
 
 # ---------------- 음성 → 글자 ----------------
@@ -104,15 +99,19 @@ def is_silent(x: np.ndarray) -> bool:
     return len(x) < 1600 or float(np.sqrt(np.mean(x**2))) < SILENCE_RMS
 
 
-def transcribe(wav_bytes: bytes, device: str = "CPU") -> dict:
+def transcribe(wav_bytes: bytes, device: str | None = None) -> dict:
     """{text, ms, silent}. 조용하면 인식하지 않는다."""
+    device = device or default_device("asr")
     x = wav_to_16k(wav_bytes)
     if is_silent(x):
         return {"text": "", "ms": 0, "silent": True}
+    path = model_path("asr")
+    if path is None:
+        raise FileNotFoundError("음성 인식 모델이 없습니다")
     t0 = time.perf_counter()
-    r = _pipe("asr", device).generate(x.tolist(), language="<|ko|>", task="transcribe")
+    text = backend.whisper_transcribe(path, device, x, "ko")
     return {
-        "text": r.texts[0].strip(),
+        "text": text,
         "ms": int((time.perf_counter() - t0) * 1000),
         "silent": False,
     }
@@ -193,124 +192,33 @@ def plan(
     objects: list[str],
     skills: list[str],
     slots: list[str],
-    device: str = "GPU",
+    device: str | None = None,
 ) -> dict:
-    """{plan(dict|None), raw, ms}. 모델 출력이 JSON 이 아니면 plan=None (→ 안전 검사 2번에서 거절)."""
-    import openvino_genai as og
-
-    cfg = og.GenerationConfig()
-    cfg.max_new_tokens, cfg.do_sample = 160, False
-    if hasattr(
-        og, "StructuredOutputConfig"
-    ):  # 깨진 JSON · 목록 밖 값 방지 (OpenVINO GenAI 구조화 출력)
-        cfg.structured_output_config = og.StructuredOutputConfig(
-            json_schema=json.dumps(plan_schema(objects, skills, slots))
-        )
+    """{plan(dict|None), raw, ms}. 구조화 출력으로 목록 밖 값 · 깨진 JSON 을 막고, 그래도 아니면 plan=None (→ 검사 2번 거절)."""
+    path = model_path("llm")
+    if path is None:
+        raise FileNotFoundError("AI 계획 모델이 없습니다")
     t0 = time.perf_counter()
-    raw = str(_pipe("llm", device).generate(build_prompt(text, task, objects, skills, slots), cfg))
+    raw = backend.llm_generate_json(
+        path,
+        device or default_device("llm"),
+        build_prompt(text, task, objects, skills, slots),
+        plan_schema(objects, skills, slots),
+    )
     return {"plan": parse_json(raw), "raw": raw, "ms": int((time.perf_counter() - t0) * 1000)}
 
 
-# ---------------- 블록 색 인식 (OpenCV HSV) ----------------
-HSV = {  # (H 낮음, H 높음, S 최소, V 최소) — OpenCV H 는 0~179. 조명에 따라 2-2 설정에서 조절 가능하게 할 예정
-    "red": [(0, 8, 90, 70), (170, 179, 90, 70)],
-    "orange": [(9, 20, 110, 90)],
-    "yellow": [(21, 34, 90, 90)],
-    "green": [(40, 85, 70, 50)],
-    "blue": [(95, 130, 90, 50)],
-    "white": [(0, 179, 0, 200)],
-}
+# ---------------- 영상 (app/vision) ----------------
+from app.vision.detect import HSV, cloth_state, detect_blocks, draw_boxes  # noqa: E402, F401 — 화면들이 ai.* 로 씀
 
 
-def detect_blocks(rgb: np.ndarray, min_area: int = 250, H=None, slots=None) -> list[dict]:
-    """카메라 화면에서 6색 블록. H(보정)가 있으면 작업대 mm, slots 가 있으면 가장 가까운 칸."""
-    import cv2
-
-    from app.ui import calib as cb
-
-    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
-    out = []
-    for color, ranges in HSV.items():
-        mask = np.zeros(hsv.shape[:2], np.uint8)
-        for h1, h2, smin, vmin in ranges:
-            smax = 40 if color == "white" else 255
-            mask |= cv2.inRange(hsv, (h1, smin, vmin), (h2, smax, 255))
-        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((5, 5), np.uint8))
-        n, _, stats, cent = cv2.connectedComponentsWithStats(mask)
-        for i in range(1, n):
-            x, y, w, h, area = stats[i]
-            if area < min_area or w > rgb.shape[1] * 0.5 or h > rgb.shape[0] * 0.5:
-                continue
-            fill = area / float(w * h)
-            d = {
-                "color": color,
-                "u": int(cent[i][0]),
-                "v": int(cent[i][1]),
-                "box": [int(x), int(y), int(w), int(h)],
-                "conf": round(min(1.0, fill), 2),
-                "x_mm": None,
-                "y_mm": None,
-                "slot": None,
-            }
-            if H is not None:
-                mx, my = cb.to_mm(H, [[cent[i][0], cent[i][1]]])[0]
-                d["x_mm"], d["y_mm"] = round(float(mx), 1), round(float(my), 1)
-                if slots:
-                    s = min(
-                        slots, key=lambda s: (s.center_mm[0] - mx) ** 2 + (s.center_mm[1] - my) ** 2
-                    )
-                    if (
-                        abs(s.center_mm[0] - mx) <= s.size_mm[0] / 2 + 10
-                        and abs(s.center_mm[1] - my) <= s.size_mm[1] / 2 + 10
-                    ):
-                        d["slot"] = s.id
-            out.append(d)
-    return out
-
-
-def draw_boxes(rgb: np.ndarray, dets: list[dict], hands: list[dict] | None = None) -> np.ndarray:
-    import cv2
-
-    img = rgb.copy()
-    for d in dets:
-        x, y, w, h = d["box"]
-        cv2.rectangle(img, (x, y), (x + w, y + h), (124, 240, 160), 2)
-        cv2.putText(
-            img,
-            f"{d['color']} {d['conf']:.2f}",
-            (x, max(12, y - 4)),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.45,
-            (255, 255, 255),
-            1,
-        )
-    for hd in hands or []:
-        cv2.circle(img, (hd["u"], hd["v"]), 18, (240, 180, 60), 3)
-    return img
-
-
-# ---------------- 손 찾기 (MediaPipe) ----------------
 def detect_hands(rgb: np.ndarray, depth: np.ndarray | None = None) -> list[dict]:
-    """[{u, v, depth_mm|None}] 손 중심 (손목~손가락 평균). 모델이 없으면 FileNotFoundError."""
-    if "hand" not in _PIPES:
-        path = model_path("hand")
-        if path is None:
-            raise FileNotFoundError("손 인식 모델(hand_landmarker.task)이 없습니다")
-        import mediapipe as mp
-        from mediapipe.tasks.python import vision
-        from mediapipe.tasks.python.core.base_options import BaseOptions
-
-        opts = vision.HandLandmarkerOptions(
-            base_options=BaseOptions(model_asset_path=str(path)), num_hands=2
-        )
-        _PIPES["hand"] = (mp, vision.HandLandmarker.create_from_options(opts))
-    mp, lm = _PIPES["hand"]
-    res = lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb)))
-    h, w = rgb.shape[:2]
+    """[{u, v, depth_mm|None}] 손 중심. 모델이 없으면 FileNotFoundError."""
+    path = model_path("hand")
+    if path is None:
+        raise FileNotFoundError("손 인식 모델(hand_landmarker.task)이 없습니다")
     out = []
-    for hand in res.hand_landmarks:
-        u = int(np.mean([p.x for p in hand]) * w)
-        v = int(np.mean([p.y for p in hand]) * h)
+    for u, v in backend.hand_centers(path, rgb):
         dmm = None
         if depth is not None and 0 <= v < depth.shape[0] and 0 <= u < depth.shape[1]:
             patch = depth[max(0, v - 3) : v + 4, max(0, u - 3) : u + 4]
@@ -318,35 +226,3 @@ def detect_hands(rgb: np.ndarray, depth: np.ndarray | None = None) -> list[dict]
             dmm = int(np.median(vals)) if vals.size else None
         out.append({"u": u, "v": v, "depth_mm": dmm})
     return out
-
-
-# ---------------- 손수건 상태 (규칙) ----------------
-def cloth_state(rgb: np.ndarray, min_area_frac: float = 0.03) -> dict:
-    """가장 큰 밝은 덩어리(손수건)의 윤곽 꼭짓점 수로 판단: 4 = 펴짐, 5 = 모서리 1개, 6 = 2개, 그 외 · 오목함 = 구김."""
-    import cv2
-
-    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-    _, mask = cv2.threshold(
-        cv2.GaussianBlur(gray, (5, 5), 0), 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
-    )
-    cs, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not cs:
-        return {"state": None, "vertices": 0, "solidity": 0.0, "contour": None}
-    c = max(cs, key=cv2.contourArea)
-    area = cv2.contourArea(c)
-    if area < min_area_frac * rgb.shape[0] * rgb.shape[1]:
-        return {"state": None, "vertices": 0, "solidity": 0.0, "contour": None}
-    approx = cv2.approxPolyDP(c, 0.02 * cv2.arcLength(c, True), True)
-    solidity = area / max(1.0, cv2.contourArea(cv2.convexHull(c)))
-    nv = len(approx)
-    state = (
-        "crumpled"
-        if solidity < 0.9 or nv > 6
-        else {4: "flat", 5: "c1", 6: "c2"}.get(nv, "crumpled")
-    )
-    return {
-        "state": state,
-        "vertices": nv,
-        "solidity": round(float(solidity), 3),
-        "contour": approx.reshape(-1, 2).tolist(),
-    }
