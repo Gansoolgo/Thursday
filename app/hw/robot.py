@@ -67,13 +67,46 @@ def steps_toward(cur: list[float], target: list[float], speed_pct: float) -> lis
     ]
 
 
-def find_ports() -> list[tuple[str, str]]:
-    """연결된 직렬(COM) 포트 [(장치, 설명)]."""
+@dataclass(frozen=True)
+class PortInfo:
+    """직렬 포트 하나. serial = USB 보드 시리얼 번호 (없으면 "")."""
+
+    device: str  # Windows: COM6 · Pi: /dev/ttyACM0
+    description: str
+    serial: str = ""
+
+
+def find_ports() -> list[PortInfo]:
+    """연결된 직렬(COM) 포트. 팔 4대는 설명이 모두 같아(CH343) 시리얼 번호로 구분한다 (#99)."""
     try:
         from serial.tools import list_ports
     except ImportError:
         return []
-    return [(p.device, p.description or "") for p in list_ports.comports()]
+    return [
+        PortInfo(p.device, p.description or "", (p.serial_number or "").strip())
+        for p in list_ports.comports()
+    ]
+
+
+def _same(a: str, b: str) -> bool:
+    return a.strip().upper() == b.strip().upper()
+
+
+def match_port(ports: list[PortInfo], serial: str | None) -> str | None:
+    """시리얼 번호가 같은 포트. 없거나 두 개 이상이면 None (→ 사람이 직접 고름)."""
+    if not serial or not str(serial).strip():
+        return None
+    hits = [p.device for p in ports if p.serial and _same(p.serial, str(serial))]
+    return hits[0] if len(hits) == 1 else None
+
+
+def pick_port(
+    ports: list[PortInfo], port: str | None = None, serial: str | None = None
+) -> str | None:
+    """0-7 포트 칸의 기본값: config 에 적은 port(지금 보일 때) → 시리얼 번호 → None."""
+    if port and any(p.device == str(port) for p in ports):
+        return str(port)
+    return match_port(ports, serial)
 
 
 class SO101Arm:
@@ -254,7 +287,10 @@ def main() -> None:
     ap.add_argument("--id", default=None)
     a = ap.parse_args()
     if not a.port:
-        print("연결된 포트:", find_ports() or "없음")
+        ports = find_ports()
+        print("연결된 포트:" if ports else "연결된 포트: 없음")
+        for p in ports:
+            print(f"  {p.device} · {p.description} · 시리얼 {p.serial or '없음'}")
         return
     arm = SO101Arm(a.port, a.role, a.id)
     print(arm.connect(), arm.error)

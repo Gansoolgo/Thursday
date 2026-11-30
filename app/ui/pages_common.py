@@ -438,22 +438,50 @@ def devices() -> None:
     if st.button("포트 · 카메라 다시 찾기"):
         ss.pop("ports", None)
         ss.pop("usb_cams", None)
+        for slot in dv.ARM_SLOTS:  # 새로 찾은 포트로 자동 선택을 다시 (#99)
+            ss.pop(f"port_{slot}", None)
     if "ports" not in ss:
         ss.ports = rb.find_ports()
-    st.markdown("**로봇팔 (SO-101 · LeRobot)** — 12 V 전원 = 팔로워, 5 V = 리더")
-    ports = [p for p, _ in ss.ports]
+    st.markdown(
+        "**로봇팔 (SO-101 · LeRobot)** — 12 V 전원 = 팔로워, 5 V = 리더. "
+        "포트는 보드 시리얼 번호로 자동 선택 (config/devices.yaml, 안 맞으면 직접 고르기)"
+    )
+    ports = [p.device for p in ss.ports]
+    info = {p.device: p for p in ss.ports}
+    # 시리얼 → 팔 이름: 포트 목록에서 "COM6 · … · 5B3D041258 (팔로워암 1)" 처럼 보이게
+    owner = {
+        str(settings.robot_default(s).get("serial") or "").upper(): dv.arm_name(s)
+        for s in dv.ARM_SLOTS
+    }
+
+    def port_label(p: str) -> str:
+        if p == "-":
+            return p
+        i = info.get(p)
+        if i is None:
+            return p
+        who = owner.get(i.serial.upper()) if i.serial else None
+        return " · ".join(
+            x for x in (p, i.description, i.serial + (f" ({who})" if who else "")) if x
+        )
+
     if not ports:
         st.info("연결된 COM 포트가 없습니다. USB 를 꽂고 '다시 찾기'.")
     for slot, (_, role, default_id) in dv.ARM_SLOTS.items():
         name = dv.arm_name(slot)
         a = dv.registry().arms.get(slot)
+        cfg = settings.robot_default(slot)
+        auto = rb.pick_port(ss.ports, cfg.get("port"), cfg.get("serial"))
+        key = f"port_{slot}"
+        if key not in ss or ss[key] not in ["-"] + ports:  # 처음 · 포트가 빠졌을 때만
+            ss[key] = auto or "-"
         with st.container(border=True):
             c1, c2, c3, c4 = st.columns([2, 2, 1, 1])
             port = c1.selectbox(
-                f"{name} 포트",
+                f"{name} 포트" + (" (시리얼로 자동 선택)" if auto and ss[key] == auto else ""),
                 ["-"] + ports,
-                key=f"port_{slot}",
-                format_func=lambda p: p if p == "-" else f"{p} · {dict(ss.ports).get(p, '')}",
+                key=key,
+                format_func=port_label,
             )
             aid = c2.text_input(
                 "캘리브레이션 id",
