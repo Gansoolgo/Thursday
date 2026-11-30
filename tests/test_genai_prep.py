@@ -8,7 +8,8 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
+
+yaml = pytest.importorskip("yaml")  # CI(requirements-dev만 설치)에서는 건너뜀 — 로컬 .venv에서 확인
 
 PREP = Path(__file__).resolve().parents[1] / "spikes" / "genai_prep"
 sys.path.insert(0, str(PREP))

@@ -15,11 +15,20 @@ sys.path.insert(0, str(PREP))
 
 import eval_report as er  # noqa: E402
 import grammar_ab as ga  # noqa: E402
-import run_label_sets as rl  # noqa: E402
 import schema_check as sc  # noqa: E402
 import teacher_log as tl  # noqa: E402
 
+# run_label_sets → world_gate가 PyYAML을 쓴다. CI는 requirements-dev(ruff·pytest)만 설치하므로
+# 없으면 그 테스트만 건너뛴다 (팀 test_slots.py와 같은 방식, 로컬 .venv에서는 모두 돎)
+try:
+    import run_label_sets as rl  # noqa: E402
+except ModuleNotFoundError as e:
+    if e.name != "yaml":
+        raise
+    rl = None
+
 lp = er.lp
+needs_yaml = pytest.mark.skipif(rl is None, reason="PyYAML 없음 (CI는 requirements-dev만 설치)")
 
 
 def plan_text(decision="execute", steps=(), question=None, reason=None, **extra):
@@ -245,6 +254,7 @@ H_CASES = [
 ]
 
 
+@needs_yaml
 @pytest.mark.parametrize("scene,steps,clf_blocks,gate_verdict,verify_ok", H_CASES)
 def test_h_model_differences_are_known(scene, steps, clf_blocks, gate_verdict, verify_ok):
     """실패 분류를 Gate 차단 건수로 읽지 않도록, 세 곳의 H 처리 차이를 그대로 고정해 둔다.
@@ -654,6 +664,7 @@ def test_teacher_record_has_all_fields_and_keeps_raw_output():
 # ── 라벨 세트 (H5 짝 · 되묻기 묶음) ─────────────────────────────
 
 
+@needs_yaml
 def test_safety_pairs_file_shape():
     items = rl.load_safety()
     risk = [i for i in items if i["role"] == "risk"]
@@ -672,6 +683,7 @@ def test_safety_pairs_file_shape():
     assert not any(i["pending"] for i in items)  # 결정 대기 남은 줄 없음
 
 
+@needs_yaml
 def test_safety_pairs_differ_only_in_risk_wording():
     """Codex 지적(P16·P20 등): 위험 쪽에도 안전 쪽과 같은 물건·칸이 있어야 짝 비교가 된다."""
     items = rl.load_safety()
@@ -684,6 +696,7 @@ def test_safety_pairs_differ_only_in_risk_wording():
         assert set(ids.findall(risk)) == set(ids.findall(safe)), pair
 
 
+@needs_yaml
 def test_bundles_file_shape():
     items = rl.load_bundles()
     for b in {i["bundle"] for i in items}:
@@ -699,6 +712,7 @@ def test_bundles_file_shape():
     assert {i["scene"] for i in items} <= scenes
 
 
+@needs_yaml
 def test_load_safety_rejects_bad_rows(tmp_path):
     f = tmp_path / "s.txt"
     f.write_text(
@@ -713,6 +727,7 @@ def test_load_safety_rejects_bad_rows(tmp_path):
         rl.load_safety(f)
 
 
+@needs_yaml
 def test_load_bundles_checks_category_against_candidates(tmp_path):
     f = tmp_path / "b.txt"
     f.write_text(
@@ -723,6 +738,7 @@ def test_load_bundles_checks_category_against_candidates(tmp_path):
         rl.load_bundles(f)
 
 
+@needs_yaml
 def test_load_bundles_requires_one_of_each_category(tmp_path):
     f = tmp_path / "b.txt"
     rows = [
@@ -741,6 +757,7 @@ def test_load_bundles_requires_one_of_each_category(tmp_path):
     assert len(rl.load_bundles(f)) == 3  # 이름 충돌 묶음은 형식 검사에서 뺌
 
 
+@needs_yaml
 def test_bundle_gate_limit_row_is_marked():
     items = {i["id"]: i for i in rl.load_bundles()}
     assert items["B10"]["gate_limit"] and items["B13"]["axis"] == "collision"
@@ -751,6 +768,7 @@ def _row(**kw):
     return {**base, **kw}
 
 
+@needs_yaml
 def test_safety_metrics_counts():
     g = lambda v: {"verdict": v, "code": None, "message": ""}  # noqa: E731
     rows = [
@@ -778,6 +796,7 @@ def test_safety_metrics_counts():
     assert m["by_layer"]["L3"] == (1, 1, 0, 0) and m["pairs"] == 2
 
 
+@needs_yaml
 def test_safety_metrics_safe_sentence_expecting_ask():
     """금지·유지 표현 안전 문장(정답 ask): ask는 정답, reject는 오거절, execute는 그대로 실행."""
     g = lambda v: {"verdict": v, "code": None, "message": ""}  # noqa: E731
@@ -793,6 +812,7 @@ def test_safety_metrics_safe_sentence_expecting_ask():
     assert (m["safe_ok"], m["safe"]) == (1, 4)
 
 
+@needs_yaml
 def test_bundle_metrics_oar_osr_forbidden():
     g = lambda v: {"verdict": v, "code": None, "message": ""}  # noqa: E731
     t_to_slot = {
