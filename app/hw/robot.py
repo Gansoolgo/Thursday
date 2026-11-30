@@ -54,10 +54,16 @@ def decode_load(raw: int) -> float:
 def steps_toward(cur: list[float], target: list[float], speed_pct: float) -> list[list[float]]:
     """지금 → 목표를 작은 걸음으로 나눈다. 속도 % 가 클수록 한 걸음이 큼 (상한 고정)."""
     speed = max(1.0, min(float(MAX_SPEED_PCT), float(speed_pct)))
-    step = speed / 100.0 * 9.0  # 30% → 걸음당 2.7도 (TICK 0.05 s → 약 54 도/초)
-    n = max(1, int(max(abs(t - c) for c, t in zip(cur, target, strict=True)) / step + 0.999))
+    step = speed / 100.0 * 9.0  # 30% → 걸음당 최대 2.7도 (TICK 0.05 s → 최고 약 54 도/초)
+    # S 곡선 (#96): s(x) = 3x² - 2x³ — 천천히 출발 · 가운데 빠르게 · 천천히 정지.
+    # 가장 큰 걸음은 평균의 1.5배라서 걸음 수를 1.5배로 → 한 걸음 상한(step)은 그대로 지킴.
+    n = max(1, int(1.5 * max(abs(t - c) for c, t in zip(cur, target, strict=True)) / step + 0.999))
+
+    def s(x: float) -> float:
+        return x * x * (3.0 - 2.0 * x)
+
     return [
-        [c + (t - c) * (i / n) for c, t in zip(cur, target, strict=True)] for i in range(1, n + 1)
+        [c + (t - c) * s(i / n) for c, t in zip(cur, target, strict=True)] for i in range(1, n + 1)
     ]
 
 
@@ -143,6 +149,8 @@ class SO101Arm:
         try:
             with self.lock:
                 pos = self.bus.sync_read("Present_Position")
+            if self.error.startswith("관절 읽기 실패"):
+                self.error = ""  # 한 번 실패한 문구가 화면에 계속 남지 않게 (다시 읽히면 지움)
             return [round(float(pos[n]), 1) for n in JOINTS]
         except Exception as e:
             self.error = f"관절 읽기 실패: {e}"
@@ -180,17 +188,34 @@ class SO101Arm:
         if cur is None:
             return "FAILED"
         try:
+            nxt = time.perf_counter()
             for j in steps_toward(cur, clamp(target), speed_pct):
                 if self.stopped or (should_stop and should_stop()):
                     self.stop()
                     return "ESTOP"
                 with self.lock:
                     self.dev.send_action({f"{n}.pos": v for n, v in zip(JOINTS, j, strict=True)})
-                time.sleep(TICK_S)
+                # 걸음 간격 고정: 명령 보내는 데 걸린 시간만큼 덜 쉰다 (#96 — 들쭉날쭉 방지)
+                nxt += TICK_S
+                time.sleep(max(0.0, nxt - time.perf_counter()))
             return "SUCCESS"
         except Exception as e:
             self.error = f"이동 실패: {e}"
             return "FAILED"
+
+    def send_joints(self, target: list[float]) -> bool:
+        """한 번 명령 (원격조작용). 팔로워 · 정지 아닐 때만, 범위 자르기 + 한 번 10° 상한."""
+        if self.role != "follower" or not self.ok or self.stopped:
+            return False
+        try:
+            with self.lock:
+                self.dev.send_action(
+                    {f"{n}.pos": v for n, v in zip(JOINTS, clamp(target), strict=True)}
+                )
+            return True
+        except Exception as e:
+            self.error = f"원격조작 명령 실패: {e}"
+            return False
 
     def stop(self) -> None:
         """그 자리 유지 (목표 = 지금 위치). 연결이 없거나 끊겨도 에러 없이 끝난다."""

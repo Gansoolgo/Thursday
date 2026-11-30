@@ -53,13 +53,10 @@ def views() -> None:
         _cams()
 
 
-@st.fragment(run_every=0.25)
+@st.fragment(run_every=0.1)  # 관절값은 일꾼이 들고 있어 기다림 없음 → 10번/초 (#96)
 def _three() -> None:
     ss = st.session_state
     reg = dv.registry()
-    for pair in ("a", "b"):
-        if reg.teleop.get(pair):
-            ss[f"tele_msg_{pair}"] = dv.teleop_step(pair)
     js = {k: dv.joints(k) for k in dv.ARM_SLOTS}
     with st.container(border=True):
         dual = st.toggle(
@@ -93,9 +90,11 @@ def _three() -> None:
                         key=f"tele_{pair}",
                         disabled=ss.get("estop", False),
                     )
-                    reg.teleop[pair] = on and not ss.get("estop", False)
+                    want = on and not ss.get("estop", False)
+                    if want != bool(reg.teleop.get(pair)):
+                        dv.teleop_set(pair, want)  # 원격조작은 일꾼이 화면과 따로 30번/초 (#96)
                     if on:
-                        st.caption(ss.get(f"tele_msg_{pair}", ""))
+                        st.caption(dv.teleop_msg(pair))
 
 
 @st.fragment(run_every=0.5)
@@ -155,7 +154,13 @@ def _motors() -> None:
             st.caption("연결된 팔이 없습니다 → 0-7 장치 연결")
 
 
-@st.fragment(run_every=0.4)
+def _small(img):
+    """화면용 미리보기: 가로 320 정도로 줄여 보냄 (브라우저 · 전송 부담 ↓). 촬영은 원래 크기."""
+    step = max(1, img.shape[1] // 320)
+    return img[::step, ::step]
+
+
+@st.fragment(run_every=0.2)  # 화면은 일꾼이 들고 있는 마지막 그림만 가져감 → 5번/초 (#96)
 def _cams() -> None:
     ss = st.session_state
     with st.container(border=True):
@@ -178,9 +183,11 @@ def _cams() -> None:
                     st.caption("연결 안 됨 (0-7)")
                     continue
                 if rgb is not None:
-                    st.image(rgb, width="stretch")
+                    st.image(_small(rgb), width="stretch")
                 if depth is not None:
-                    st.image(cm.depth_to_rgb(depth), caption=f"{name} 깊이", width="stretch")
+                    st.image(
+                        cm.depth_to_rgb(_small(depth)), caption=f"{name} 깊이", width="stretch"
+                    )
                 if st.button("● 촬영", key=f"snap_{slot}", disabled=not ok_folder) or snap_all:
                     if rgb is not None:
                         shots.append((slot, rgb))

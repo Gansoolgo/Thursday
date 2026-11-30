@@ -53,7 +53,9 @@ function buildArm(G, color) {
   const h = new THREE.Group(); h.rotation.x = -Math.PI / 2; h.add(gr.base_link);
   return { obj: h, rots: rots, mats: [mp, mm] };
 }
-function setJ(a, j) { a.rots.forEach((r, k) => { r.rotation.z = q(k, j[k]); }); }
+// 목표 각도만 정해 두고, 그리는 루프(60번/초)에서 조금씩 따라감 → 갱신 사이가 툭툭 끊기지 않음 (#96)
+function setJ(a, j) { a.goal = a.rots.map((r, k) => q(k, j[k])); if (!a.init) { a.rots.forEach((r, k) => { r.rotation.z = a.goal[k]; }); a.init = true; } }
+function ease(a) { if (!a.goal) return; a.rots.forEach((r, k) => { r.rotation.z += (a.goal[k] - r.rotation.z) * 0.35; }); }
 
 fetch("so101_lowpoly.json").then(r => r.json()).then(M => {
   const G = {};
@@ -68,7 +70,7 @@ fetch("so101_lowpoly.json").then(r => r.json()).then(M => {
   cam = new THREE.PerspectiveCamera(40, host.clientWidth / 360, .01, 10); cam.position.set(.62, .5, .62);
   rd = new THREE.WebGLRenderer({ antialias: true, alpha: true }); rd.setSize(host.clientWidth, 360); host.appendChild(rd.domElement);
   const ctl = new THREE.OrbitControls(cam, rd.domElement); ctl.target.set(-0.1, 0.1, -0.1); ctl.update();
-  (function loop() { rd.render(scene, cam); requestAnimationFrame(loop); })();
+  (function loop() { for (const k in arms) ease(arms[k]); rd.render(scene, cam); requestAnimationFrame(loop); })();
   window.addEventListener("resize", () => { cam.aspect = host.clientWidth / 360; cam.updateProjectionMatrix(); rd.setSize(host.clientWidth, 360); });
   if (pending) apply(pending);
 }).catch(e => { msg.textContent = "3D 메시를 불러오지 못했습니다: " + e; });

@@ -1,0 +1,110 @@
+"""장치 일꾼 스레드 테스트 (Issue #96) — 화면은 장치를 기다리지 않고, 원격조작은 화면과 따로 돈다.
+
+실제 장치 대신 느린 가짜 카메라 · 팔을 쓴다 (tests 안에서만, AGENTS.md 3번).
+"""
+
+import time
+
+import numpy as np
+
+from app.hw import robot as rb
+from app.ui import devices as dv
+
+
+class SlowCam:
+    """read() 한 번에 0.1초 걸리는 카메라 (USB 가 다음 프레임을 기다리는 것처럼)."""
+
+    status = "연결됨"
+
+    def __init__(self):
+        self.n = 0
+        self.closed = False
+
+    def read(self):
+        time.sleep(0.1)
+        self.n += 1
+        return np.full((4, 4, 3), self.n, np.uint8), None
+
+    def close(self):
+        self.closed = True
+
+
+class FakeArm:
+    ok = True
+
+    def __init__(self, role="leader", start=0.0):
+        self.role, self.stopped = role, False
+        self.pos = [start] * 6
+        self.reads = 0
+        self.sent = []
+
+    def read_joints(self):
+        self.reads += 1
+        return list(self.pos)
+
+    def send_joints(self, j):
+        self.sent.append(list(j))
+        return True
+
+
+def _wait(cond, timeout=2.0):
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_camera_worker_keeps_latest_without_blocking():
+    w = dv.CamWorker(SlowCam())
+    w.start()
+    try:
+        assert _wait(lambda: w.latest()[0] is not None)
+        t0 = time.perf_counter()
+        for _ in range(20):
+            rgb, depth = w.latest()
+        assert time.perf_counter() - t0 < 0.05  # 20번 가져와도 기다리지 않음
+        first = int(rgb[0, 0, 0])
+        assert _wait(lambda: int(w.latest()[0][0, 0, 0]) > first)  # 계속 새 화면
+    finally:
+        w.stop()
+
+
+def test_arm_worker_reads_in_background_and_caches():
+    a = FakeArm()
+    w = dv.ArmWorker(a, hz=50)
+    w.start()
+    try:
+        assert _wait(lambda: w.joints() is not None)
+        reads = a.reads
+        for _ in range(100):
+            w.joints()  # 화면이 100번 물어도
+        assert a.reads - reads < 10  # 장치는 일꾼만 읽음
+        a.pos = [5.0] * 6
+        assert _wait(lambda: w.joints() == [5.0] * 6)
+    finally:
+        w.stop()
+
+
+def test_teleop_runs_fast_and_stops_on_flag_or_estop():
+    lead, fol = FakeArm("leader", 3.0), FakeArm("follower")
+    flags = {"on": True}
+    t = dv.TeleopWorker(lambda: lead.read_joints(), fol, lambda: flags["on"], hz=30)
+    t.start()
+    try:
+        time.sleep(1.0)
+        n = len(fol.sent)
+        assert n >= 20  # 화면(4번/초)과 따로 약 30번/초
+        assert fol.sent[-1] == rb.clamp([3.0] * 6)
+        flags["on"] = False
+        time.sleep(0.2)
+        n_off = len(fol.sent)
+        time.sleep(0.3)
+        assert len(fol.sent) == n_off  # 끄면 더 안 보냄
+        flags["on"] = True
+        fol.stopped = True  # ■ 정지
+        time.sleep(0.3)
+        assert len(fol.sent) == n_off
+    finally:
+        t.stop()
