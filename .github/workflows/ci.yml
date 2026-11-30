@@ -15,9 +15,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip  # 받은 패키지를 저장해 두고 다음 실행에서 다시 씀 (빠르게)
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
 
-      - name: 개발 도구 설치
-        run: python -m pip install -r requirements-dev.txt
+      # 실행용 패키지(requirements.txt)까지 전부 설치 — 테스트가 numpy · opencv · streamlit 등을 실제로 불러오기 때문.
+      # 장치(팔 · 카메라)와 AI 모델은 CI 에 없으므로 그 테스트는 mock 이거나 건너뜀.
+      - name: 실행용 패키지 + 개발 도구 설치
+        run: python -m pip install -r requirements.txt -r requirements-dev.txt
 
       - name: Ruff 린트
         run: python -m ruff check .
