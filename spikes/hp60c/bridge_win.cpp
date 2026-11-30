@@ -71,6 +71,7 @@ struct CamSlot {
     uint8_t* shm = nullptr;
     uint64_t frame_id = 0;
     std::atomic<uint64_t> cb_count{0};
+    int64_t opened_ms = 0;  // 연 시각. 막 연 카메라는 첫 프레임까지 2~4초 걸려서 "멈춤" 판단에서 뺀다
     std::string shm_name;
     std::string key;  // 물리 카메라 구분용 (USB 포트 위치). 같은 카메라를 두 번 여는 것 방지
 };
@@ -242,6 +243,8 @@ static bool startCamera(AS_CAM_PTR cam) {
     }
     c->handle = cam;
     c->key = key;
+    c->opened_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
     printf("[bridge] cam%d streaming started -> %s\n", c->index, c->shm_name.c_str());
     return true;
 }
@@ -271,6 +274,7 @@ static void onAttached(AS_CAM_ATTR_S* attr, void*) {
 // 그래서 여기서는 표시만 하고, main 루프가 "분리 직후 프레임이 끊긴 카메라"만 닫는다.
 // 닫힌 칸은 비워 두므로 다시 꽂으면 onAttached 가 같은 번호로 다시 연다. 나머지 카메라는 계속 돈다.
 static std::atomic<int64_t> g_detach_ms{0};
+static constexpr int64_t STARTUP_GRACE_MS = 5000;
 
 static int64_t nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -333,7 +337,9 @@ int main(int argc, char* argv[]) {
         auto now = std::chrono::steady_clock::now();
         int64_t ms = nowMs();
 
-        // 분리 이벤트 후 10초 안에, 1.5초 넘게 프레임이 안 오는 카메라만 닫는다
+        // 분리 이벤트 후 10초 안에, 1.5초 넘게 프레임이 안 오는 카메라만 닫는다.
+        // 단, 연 지 5초가 안 된 카메라는 제외 (11/30: 측면을 꽂은 직후 상단을 뽑자, 첫 프레임을
+        // 기다리던 측면까지 "멈춤"으로 보고 닫아 버림)
         {
             std::lock_guard<std::mutex> lock(g_cam_mutex);
             for (int i = 0; i < g_max_cams; ++i) {
@@ -343,7 +349,8 @@ int main(int argc, char* argv[]) {
             int64_t det = g_detach_ms.load();
             if (det && ms - det < 10000) {
                 for (int i = 0; i < g_max_cams; ++i) {
-                    if (g_cams[i].handle && ms - progress_ms[i] > 1500 && progress_ms[i] < det + 1500) {
+                    if (g_cams[i].handle && ms - g_cams[i].opened_ms > STARTUP_GRACE_MS &&
+                        ms - progress_ms[i] > 1500 && progress_ms[i] < det + 1500) {
                         printf("[bridge] cam%d stopped sending frames -> closed (%s). Re-plug to reopen as cam%d.\n",
                                i, g_cams[i].key.c_str(), i);
                         stopCamera(g_cams[i]);

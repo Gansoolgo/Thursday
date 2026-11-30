@@ -107,7 +107,7 @@ python depth_camera.py view                 # 두 대 나란히 (위: 0번, 아�
 구조광 카메라 두 대가 같은 곳을 비추면 깊이에 구멍·떨림이 생길 수 있습니다. 같은 영역(ROI)을 한 대일 때와 두 대일 때 비교합니다.
 
 1. **0번(상부)만 꽂고** bridge 실행
-2. 작업대 영역을 정해서 측정 (마지막 줄에 `--roi x,y,w,h`가 나옴, 적어 두기)
+2. 작업대 영역을 정해서 측정. 컬러 화면에서 **점을 찍어 다각형**으로 고릅니다 (왼쪽 클릭 추가, 오른쪽 클릭·Backspace 되돌리기, ENTER 완료, ESC 취소). 마지막 줄에 `--roi x1,y1,x2,y2,...`가 나오니 적어 두기
    ```powershell
    python depth_camera.py measure --cam 0 --label single --pick-roi
    ```

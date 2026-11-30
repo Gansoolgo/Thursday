@@ -5,7 +5,7 @@
 
     python depth_camera.py view                         # 두 대 나란히 (컬러 | 깊이), 카메라별 fps
     python depth_camera.py measure --cam 0 --label single --pick-roi
-    python depth_camera.py measure --cam 0 --label dual --roi 120,80,400,300
+    python depth_camera.py measure --cam 0 --label dual --roi 120,80,520,80,520,380,120,380
     python depth_camera.py compare logs/hp60c/cam0_single_*.json logs/hp60c/cam0_dual_*.json
 
 간섭 시험 순서 (README "카메라 2대" 참고):
@@ -70,7 +70,7 @@ class DepthStats:
     frames: int
     seconds: float
     fps: float
-    roi: tuple[int, int, int, int]  # x, y, w, h (깊이 영상 픽셀)
+    roi: list[list[int]]  # 다각형 꼭짓점 [[x, y], ...] (깊이 영상 픽셀)
     hole_ratio: float  # ROI 안 0 값(깊이 없음) 비율, 프레임 평균
     hole_ratio_max: float  # 가장 나빴던 프레임
     mean_depth_mm: float  # ROI 안 유효 픽셀 평균 깊이 (전체 프레임)
@@ -84,21 +84,64 @@ class DepthStats:
 STABLE_FRACTION = 0.8  # "안정 픽셀" 기준: 이 비율 이상의 프레임에서 깊이가 있었던 픽셀
 
 
-def crop(depth: np.ndarray, roi: tuple[int, int, int, int] | None) -> np.ndarray:
+Roi = list[tuple[int, int]]  # 다각형 꼭짓점 (x, y), 깊이 영상 픽셀
+
+
+def rect_roi(x: int, y: int, w: int, h: int) -> Roi:
+    return [(x, y), (x + w - 1, y), (x + w - 1, y + h - 1), (x, y + h - 1)]
+
+
+def roi_bbox(roi: Roi) -> tuple[int, int, int, int]:
+    """다각형을 감싸는 사각형 x, y, w, h."""
+    xs = [p[0] for p in roi]
+    ys = [p[1] for p in roi]
+    return min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+
+
+def roi_mask(roi: Roi) -> np.ndarray:
+    """roi_bbox 크기의 bool 마스크 (다각형 안쪽 True)."""
+    import cv2
+
+    x, y, w, h = roi_bbox(roi)
+    m = np.zeros((h, w), np.uint8)
+    pts = np.array([(px - x, py - y) for px, py in roi], np.int32)
+    cv2.fillPoly(m, [pts], 1)
+    return m.astype(bool)
+
+
+def format_roi(roi: Roi) -> str:
+    return ",".join(f"{x},{y}" for x, y in roi)
+
+
+def crop(depth: np.ndarray, roi: Roi | None) -> np.ndarray:
+    """다각형을 감싸는 사각형으로 자른다 (다각형 밖은 compute_stats 의 mask 로 뺀다)."""
     if roi is None:
         return depth
-    x, y, w, h = roi
+    x, y, w, h = roi_bbox(roi)
     return depth[y : y + h, x : x + w]
 
 
 def compute_stats(
-    stack: np.ndarray, roi: tuple[int, int, int, int], *, cam: int, label: str, seconds: float
+    stack: np.ndarray,
+    roi: Roi,
+    *,
+    cam: int,
+    label: str,
+    seconds: float,
+    mask: np.ndarray | None = None,
 ) -> DepthStats:
-    """stack: (N, H, W) uint16 mm 깊이 프레임 묶음 (이미 ROI 로 자른 것)."""
+    """stack: (N, H, W) uint16 mm 깊이 프레임 묶음 (crop 으로 자른 것).
+
+    mask: (H, W) bool, True 인 픽셀(다각형 안쪽)만 계산한다. None 이면 전부.
+    """
     if stack.ndim != 3 or stack.shape[0] == 0:
         raise ValueError("stack 은 (N, H, W) 이고 N >= 1 이어야 합니다")
+    # (N, K): 계산할 픽셀만 한 줄로 편다
+    stack = stack[:, mask] if mask is not None else stack.reshape(len(stack), -1)
+    if stack.shape[1] == 0:
+        raise ValueError("ROI 안에 픽셀이 없습니다")
     valid = stack > 0
-    per_frame_hole = 1.0 - valid.reshape(len(stack), -1).mean(axis=1)
+    per_frame_hole = 1.0 - valid.mean(axis=1)
     vals = stack[valid].astype(np.float64)
     n = len(stack)
     # 구멍이 프레임마다 다른 곳에 생기면 "모든 프레임 유효" 픽셀은 거의 없다 (간섭이 그런 모양일 수 있음).
@@ -115,7 +158,7 @@ def compute_stats(
         frames=n,
         seconds=round(seconds, 3),
         fps=round(n / seconds, 2) if seconds > 0 else 0.0,
-        roi=tuple(int(v) for v in roi),
+        roi=[[int(x), int(y)] for x, y in roi],
         hole_ratio=round(float(per_frame_hole.mean()), 5),
         hole_ratio_max=round(float(per_frame_hole.max()), 5),
         mean_depth_mm=round(float(vals.mean()), 2) if vals.size else float("nan"),
@@ -138,13 +181,22 @@ def compare_stats(a: dict, b: dict) -> list[tuple[str, float, float, float]]:
     return [(k, a[k], b[k], b[k] - a[k]) for k in keys]
 
 
-def parse_roi(text: str | None) -> tuple[int, int, int, int] | None:
+def parse_roi(text: str | None) -> Roi | None:
+    """ "x1,y1,x2,y2,x3,y3,..." (점 3개 이상) 또는 예전 형식 "x,y,w,h" (사각형)."""
     if not text:
         return None
-    parts = [int(p) for p in text.split(",")]
-    if len(parts) != 4 or parts[2] <= 0 or parts[3] <= 0:
-        raise argparse.ArgumentTypeError("--roi 는 x,y,w,h (w,h > 0)")
-    return parts[0], parts[1], parts[2], parts[3]
+    try:
+        nums = [int(p) for p in text.replace(";", ",").split(",") if p.strip()]
+    except ValueError as e:
+        raise argparse.ArgumentTypeError("--roi 는 정수만") from e
+    if len(nums) == 4:
+        x, y, w, h = nums
+        if w <= 0 or h <= 0:
+            raise argparse.ArgumentTypeError("--roi x,y,w,h 는 w,h > 0")
+        return rect_roi(x, y, w, h)
+    if len(nums) >= 6 and len(nums) % 2 == 0:
+        return list(zip(nums[0::2], nums[1::2], strict=True))
+    raise argparse.ArgumentTypeError("--roi 는 x1,y1,x2,y2,x3,y3,... (점 3개 이상) 또는 x,y,w,h")
 
 
 # ── 화면 ──────────────────────────────────────────────
@@ -237,20 +289,75 @@ def cmd_view(args) -> int:
     return 0
 
 
-def pick_roi(cam: int) -> tuple[int, int, int, int] | None:
+def _roi_view(rgb, depth):
+    """컬러 위에 깊이를 옅게 겹친 화면 (깊이 색만으로는 작업대 위치를 알기 어려움)."""
     import cv2
 
-    _, depth = read_frames(cam, timeout=3)
+    img = colorize(depth)
+    if rgb is None:
+        return img
+    if rgb.shape[:2] != depth.shape[:2]:  # ROI 좌표는 깊이 영상 기준
+        rgb = cv2.resize(rgb, (depth.shape[1], depth.shape[0]))
+    return cv2.addWeighted(rgb, 0.7, img, 0.3, 0)
+
+
+def pick_roi(cam: int) -> Roi | None:
+    """점을 찍어 다각형 영역을 고른다. 왼쪽 클릭: 점 추가, 오른쪽 클릭/Backspace: 되돌리기,
+    ENTER/SPACE: 완료(점 3개 이상), ESC/c/창 닫기: 취소. 화면은 계속 실시간으로 바뀐다."""
+    import cv2
+
+    rgb, depth = read_frames(cam, timeout=3)
     if depth is None:
         print("깊이 프레임이 없습니다.")
         return None
-    r = cv2.selectROI(
-        f"cam{cam}: drag ROI then ENTER (c: cancel)", colorize(depth), showCrosshair=True
-    )
+    base = _roi_view(rgb, depth)
+    pts: list[tuple[int, int]] = []
+
+    def on_mouse(event, x, y, _flags, _param):
+        if event == cv2.EVENT_LBUTTONDOWN:
+            pts.append((int(x), int(y)))
+        elif event == cv2.EVENT_RBUTTONDOWN and pts:
+            pts.pop()
+
+    # 창 제목은 영어 (OpenCV 창 제목에 한글이 깨짐)
+    win = f"cam{cam} ROI: click points, ENTER done, right-click undo, ESC cancel"
+    cv2.namedWindow(win, cv2.WINDOW_AUTOSIZE)
+    cv2.setMouseCallback(win, on_mouse)
+    done = False
+    while True:
+        rgb, depth = read_frames(cam, timeout=0.03)
+        if depth is not None:
+            base = _roi_view(rgb, depth)
+        disp = base.copy()
+        if pts:
+            poly = np.array(pts, np.int32)
+            if len(pts) >= 3:
+                fill = disp.copy()
+                cv2.fillPoly(fill, [poly], (0, 255, 0))
+                disp = cv2.addWeighted(fill, 0.25, disp, 0.75, 0)
+            cv2.polylines(disp, [poly], len(pts) >= 3, (0, 255, 0), 2)
+            for p in pts:
+                cv2.circle(disp, p, 4, (0, 0, 255), -1)
+        _put_lines(
+            disp,
+            [
+                f"points: {len(pts)}  ENTER/SPACE: done (3+)",
+                "right-click/BACKSPACE: undo  ESC: cancel",
+            ],
+        )
+        cv2.imshow(win, disp)
+        k = cv2.waitKey(20) & 0xFF
+        if k in (13, 10, 32) and len(pts) >= 3:
+            done = True
+            break
+        if k == 8 and pts:
+            pts.pop()
+        if k in (27, ord("c")):
+            break
+        if cv2.getWindowProperty(win, cv2.WND_PROP_VISIBLE) < 1:
+            break
     cv2.destroyAllWindows()
-    if r[2] <= 0 or r[3] <= 0:
-        return None
-    return int(r[0]), int(r[1]), int(r[2]), int(r[3])
+    return list(pts) if done else None
 
 
 def cmd_measure(args) -> int:
@@ -258,7 +365,10 @@ def cmd_measure(args) -> int:
     if args.pick_roi:
         roi = pick_roi(args.cam)
         if roi is None:
+            print("영역이 선택되지 않았습니다 (점 3개 이상 찍고 ENTER. ESC·c·창 닫기는 취소).")
             return 1
+        print(f"선택한 영역 (점 {len(roi)}개): {format_roi(roi)}")
+    print(f"{args.frames}프레임 측정 중 (약 10초)...")
     frames = []
     # 시작 전에 몇 프레임 버림 (자동 노출 등 안정화)
     for _ in range(args.warmup):
@@ -270,27 +380,29 @@ def cmd_measure(args) -> int:
         if depth is None:
             continue
         if roi is None:
-            roi = (0, 0, depth.shape[1], depth.shape[0])
+            roi = rect_roi(0, 0, depth.shape[1], depth.shape[0])
         frames.append(crop(depth, roi).copy())
     seconds = time.monotonic() - t0
     if not frames:
         print("프레임을 하나도 못 받았습니다. bridge 창을 확인하세요.")
         return 1
-    stats = compute_stats(np.stack(frames), roi, cam=args.cam, label=args.label, seconds=seconds)
+    stats = compute_stats(
+        np.stack(frames), roi, cam=args.cam, label=args.label, seconds=seconds, mask=roi_mask(roi)
+    )
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     out = LOG_DIR / f"cam{args.cam}_{args.label}_{time.strftime('%Y%m%d_%H%M%S')}.json"
     out.write_text(json.dumps(asdict(stats), ensure_ascii=False, indent=2), encoding="utf-8")
     for k, v in asdict(stats).items():
         print(f"{k:>20}: {v}")
     print("저장:", out)
-    print(f"같은 영역으로 다시 재려면: --roi {','.join(str(v) for v in roi)}")
+    print(f"같은 영역으로 다시 재려면: --roi {format_roi(roi)}")
     return 0
 
 
 def cmd_compare(args) -> int:
     a = json.loads(Path(args.a).read_text(encoding="utf-8"))
     b = json.loads(Path(args.b).read_text(encoding="utf-8"))
-    if tuple(a["roi"]) != tuple(b["roi"]):
+    if a["roi"] != b["roi"]:
         # 기호(—, ⚠ 등)는 한글 Windows 콘솔(cp949)에서 출력 오류가 나므로 쓰지 않는다
         print(
             f"[주의] ROI 가 다릅니다: {a['roi']} vs {b['roi']} - 같은 영역으로 다시 재는 것을 권장"
