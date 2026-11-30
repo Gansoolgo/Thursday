@@ -17,7 +17,9 @@ import shutil
 import time
 from pathlib import Path
 
-REPO_DIR = Path("config/calibration")
+# 저장소 루트 기준 — 한방을 다른 폴더에서 켜도 찾게 (실행 위치 기준이면 못 찾음)
+REPO_DIR = Path(__file__).resolve().parents[2] / "config" / "calibration"
+REPO_LABEL = "config/calibration"  # 화면에 보일 짧은 이름
 KINDS = {"robots": "팔로워", "teleoperators": "리더"}
 
 

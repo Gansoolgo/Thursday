@@ -78,7 +78,7 @@ def _three() -> None:
                 rows.append(row)
             st.dataframe(rows, hide_index=True, width="stretch")
             if ss.get("preview"):
-                st.caption("3D 의 팔로워 A 는 미리보기 자세입니다 (실제 팔은 안 움직임)")
+                st.caption("3D 의 팔로워 1 는 미리보기 자세입니다 (실제 팔은 안 움직임)")
                 if st.button("미리보기 끄기"):
                     ss.preview = None
                     st.rerun()

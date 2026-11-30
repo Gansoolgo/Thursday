@@ -134,3 +134,64 @@ def test_moves_keep_a_steady_tick(monkeypatch):
     assert arm.move_joints([9, 0, 0, 0, 0, 0], speed_pct=30) == "SUCCESS"
     gaps = [b - a for a, b in zip(sent, sent[1:], strict=False)]
     assert gaps and max(gaps) < rb.TICK_S + 0.015
+
+
+# ---------- 포트를 시리얼 번호로 자동 선택 (#99) ----------
+PORTS = [
+    rb.PortInfo("COM6", "USB-Enhanced-SERIAL CH343 (COM6)", "5B3D041258"),
+    rb.PortInfo("COM7", "USB-Enhanced-SERIAL CH343 (COM7)", "5AAF218987"),
+    rb.PortInfo("COM3", "표준 직렬 포트", ""),
+]
+
+
+def test_match_port_by_serial():
+    assert rb.match_port(PORTS, "5B3D041258") == "COM6"
+    assert rb.match_port(PORTS, " 5aaf218987 ") == "COM7"  # 대소문자 · 공백 무시
+
+
+def test_match_port_none_when_missing_or_empty():
+    assert rb.match_port(PORTS, "5B3D044237") is None  # 안 꽂힌 팔
+    assert rb.match_port(PORTS, None) is None
+    assert rb.match_port(PORTS, "") is None  # 시리얼 없는 포트(COM3)와 맞지 않음
+
+
+def test_match_port_none_when_serial_seen_twice():
+    twice = PORTS + [rb.PortInfo("COM9", "CH343", "5B3D041258")]
+    assert rb.match_port(twice, "5B3D041258") is None  # 헷갈리면 사람이 고름
+
+
+def test_pick_port_config_port_first():
+    assert rb.pick_port(PORTS, port="COM7", serial="5B3D041258") == "COM7"
+    # 적어 둔 포트가 지금 없으면 시리얼로
+    assert rb.pick_port(PORTS, port="COM12", serial="5B3D041258") == "COM6"
+    assert rb.pick_port(PORTS) is None
+
+
+def test_find_ports_reads_serial(monkeypatch):
+    from types import SimpleNamespace
+
+    from serial.tools import list_ports
+
+    fake = [
+        SimpleNamespace(device="COM6", description="CH343", serial_number="5B3D041258 "),
+        SimpleNamespace(device="COM3", description=None, serial_number=None),
+    ]
+    monkeypatch.setattr(list_ports, "comports", lambda: fake)
+    assert rb.find_ports() == [
+        rb.PortInfo("COM6", "CH343", "5B3D041258"),
+        rb.PortInfo("COM3", "", ""),
+    ]
+
+
+def test_devices_yaml_serials_match_hardware_doc():
+    """config 의 시리얼이 docs/plan/hardware.md 6-1 표와 같아야 함 (오타 방지)."""
+    from app.ui import settings
+
+    doc = (settings.ROOT / "docs" / "plan" / "hardware.md").read_text(encoding="utf-8")
+    serials = [
+        settings.robot_default(s).get("serial")
+        for s in ("follower_a", "leader_a", "follower_b", "leader_b")
+    ]
+    assert len(set(serials)) == 4
+    for s in serials:
+        assert isinstance(s, str) and f"`{s}`" in doc

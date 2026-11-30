@@ -1,7 +1,7 @@
 # ruff: noqa: E501  — 화면 안내 문장(한글)과 표 데이터가 길어서 이 화면 파일만 줄 길이 검사를 풉니다 (spikes/ 와 같은 이유)
 """1 가르치기 — 1-1 티칭 · 1-2 리더암 시범 · 1-3 관절값 저장 기록 · 1-4 모방학습 데이터 (실제 팔, Issue #69).
 
-- 자세 저장 = 팔로워 A 의 실제 관절값. 재생 = 실제 팔로워가 저속으로 움직임 (사람이 누를 때만, ■ 정지 항상).
+- 자세 저장 = 팔로워 1 의 실제 관절값. 재생 = 실제 팔로워가 저속으로 움직임 (사람이 누를 때만, ■ 정지 항상).
 - 시범 녹화 = 리더(없으면 팔로워)의 실제 관절값을 30번/초 기록 → logs/hanbang/demos/<작업>/ep_xxx.jsonl
 - 모방학습(ACT) 학습은 LeRobot 데이터셋이 필요 → 실제 명령(lerobot-record · lerobot-train)을 안내하고 결과만 기록.
 팔이 연결되지 않으면 버튼이 막히고 '연결 안 됨' 을 보여 줍니다 (가짜 값 없음).
@@ -23,7 +23,7 @@ FOLLOWER = "follower_a"
 
 def _need_follower() -> bool:
     if dv.arm(FOLLOWER) is None:
-        st.warning("팔로워 A 가 연결되지 않았습니다 → 0-7 장치 연결")
+        st.warning("팔로워 1 가 연결되지 않았습니다 → 0-7 장치 연결")
         return False
     return True
 
@@ -37,7 +37,7 @@ def _start(
         "STARTED": f"움직이기 시작: {label} (■ 정지는 왼쪽)",
         "BUSY": "이미 움직이는 중입니다",
         "ESTOP": "정지 상태입니다 — 왼쪽 '정지 풀기'",
-        "UNAVAILABLE": "팔로워 A 가 연결되지 않았습니다",
+        "UNAVAILABLE": "팔로워 1 가 연결되지 않았습니다",
     }[r]
     (st.toast if r == "STARTED" else st.warning)(msg)
 
@@ -56,7 +56,7 @@ def _motion_status() -> None:
 def teach() -> None:
     d, c = w.td(), w.cfg("teach")
     st.caption(
-        "팔 자세에 이름을 붙여 저장하고, 고치고, 실제로 재생합니다. 저장 = 팔로워 A 의 지금 관절값. 재생은 저속 (속도 상한은 코드에 고정)."
+        "팔 자세에 이름을 붙여 저장하고, 고치고, 실제로 재생합니다. 저장 = 팔로워 1 의 지금 관절값. 재생은 저속 (속도 상한은 코드에 고정)."
     )
     ok = _need_follower()
     c1, c2 = st.columns([3, 1])
@@ -236,7 +236,7 @@ def demo() -> None:
     )
     src = "leader_a" if dv.arm("leader_a") else FOLLOWER if dv.arm(FOLLOWER) else None
     if src is None:
-        st.warning("리더 A 또는 팔로워 A 를 연결하세요 → 0-7 장치 연결")
+        st.warning("리더 1 또는 팔로워 1 를 연결하세요 → 0-7 장치 연결")
     if ss.get("rec"):
         _record_tick()
         if st.button("■ 녹화 끝", type="primary"):

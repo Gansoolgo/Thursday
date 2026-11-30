@@ -15,6 +15,7 @@ import psutil
 import streamlit as st
 
 from app.hw import robot as rb
+from app.hw import usb_location as ul
 from app.ui import devices as dv
 from app.ui import records, settings
 from app.ui import slots as sl
@@ -214,7 +215,7 @@ def run_checks(placeholder=None) -> list[dict]:
 
     reg = dv.registry()
     fa = reg.arms.get("follower_a")
-    add("로봇 팔로워 A 연결 · 보정", bool(fa and fa.ok), fa.status if fa else "연결 안 됨 (0-7)")
+    add("로봇 팔로워 1 연결 · 보정", bool(fa and fa.ok), fa.status if fa else "연결 안 됨 (0-7)")
     for slot in ("follower_b", "leader_a", "leader_b"):
         a = reg.arms.get(slot)
         if a is not None:
@@ -386,7 +387,7 @@ def _calibration_box() -> None:
         if boot["error"]:
             st.error(f"자동 적용 실패: {boot['error']}")
         st.caption(
-            f"레포 `{cal.REPO_DIR.as_posix()}` → LeRobot 보정 폴더 `{cal.lerobot_dir()}`. "
+            f"레포 `{cal.REPO_LABEL}` → LeRobot 보정 폴더 `{cal.lerobot_dir()}`. "
             "PC 에 없는 파일은 켤 때 자동 복사, 이미 있는 파일은 건드리지 않아요. "
             "0-7 에서 팔을 연결할 때 '캘리브레이션 id' 가 이 파일 이름(id)과 같아야 해요."
         )
@@ -438,22 +439,53 @@ def devices() -> None:
     if st.button("포트 · 카메라 다시 찾기"):
         ss.pop("ports", None)
         ss.pop("usb_cams", None)
+        ss.pop("usb_locs", None)
+        for slot in dv.ARM_SLOTS:  # 새로 찾은 포트로 자동 선택을 다시 (#99)
+            ss.pop(f"port_{slot}", None)
+        for slot in dv.CAM_SLOTS:  # 카메라도 구멍 위치로 다시 (#106)
+            ss.pop(f"camsrc_{slot}", None)
     if "ports" not in ss:
         ss.ports = rb.find_ports()
-    st.markdown("**로봇팔 (SO-101 · LeRobot)** — 12 V 전원 = 팔로워, 5 V = 리더")
-    ports = [p for p, _ in ss.ports]
+    st.markdown(
+        "**로봇팔 (SO-101 · LeRobot)** — 12 V 전원 = 팔로워, 5 V = 리더. "
+        "포트는 보드 시리얼 번호로 자동 선택 (config/devices.yaml, 안 맞으면 직접 고르기)"
+    )
+    ports = [p.device for p in ss.ports]
+    info = {p.device: p for p in ss.ports}
+    # 시리얼 → 팔 이름: 포트 목록에서 "COM6 · … · 5B3D041258 (팔로워암 1)" 처럼 보이게
+    owner = {
+        str(settings.robot_default(s).get("serial") or "").upper(): dv.arm_name(s)
+        for s in dv.ARM_SLOTS
+    }
+
+    def port_label(p: str) -> str:
+        if p == "-":
+            return p
+        i = info.get(p)
+        if i is None:
+            return p
+        who = owner.get(i.serial.upper()) if i.serial else None
+        if who:  # 아는 팔: 이름을 앞에 (칸이 좁아 뒤쪽은 잘림). 설명은 4대가 같아(CH343) 뺌
+            return f"{p} · {who} · {i.serial}"
+        return " · ".join(x for x in (p, i.description, i.serial) if x)
+
     if not ports:
         st.info("연결된 COM 포트가 없습니다. USB 를 꽂고 '다시 찾기'.")
     for slot, (_, role, default_id) in dv.ARM_SLOTS.items():
         name = dv.arm_name(slot)
         a = dv.registry().arms.get(slot)
+        cfg = settings.robot_default(slot)
+        auto = rb.pick_port(ss.ports, cfg.get("port"), cfg.get("serial"))
+        key = f"port_{slot}"
+        if key not in ss or ss[key] not in ["-"] + ports:  # 처음 · 포트가 빠졌을 때만
+            ss[key] = auto or "-"
         with st.container(border=True):
             c1, c2, c3, c4 = st.columns([2, 2, 1, 1])
             port = c1.selectbox(
-                f"{name} 포트",
+                f"{name} 포트" + (" (시리얼로 자동 선택)" if auto and ss[key] == auto else ""),
                 ["-"] + ports,
-                key=f"port_{slot}",
-                format_func=lambda p: p if p == "-" else f"{p} · {dict(ss.ports).get(p, '')}",
+                key=key,
+                format_func=port_label,
             )
             aid = c2.text_input(
                 "캘리브레이션 id",
@@ -487,17 +519,46 @@ def devices() -> None:
             from app.hw import camera as cm
 
             ss.usb_cams = cm.list_usb_cameras()
+    if "usb_locs" not in ss:  # 꽂은 USB 구멍 위치 (카메라를 열지 않고 읽음, #106)
+        ss.usb_locs = ul.list_cameras()
+    hole = {c.index: ul.saved_location(c) for c in ss.usb_locs}
     # HP60C 번호는 bridge 의 포트 표로 고정 (권장: 0번 = 상단, 1번 = 측면, #37)
     opts = ["none"] + [f"usb:{i}" for i in ss.usb_cams] + ["hp60c:0", "hp60c:1"]
     label = {
         "none": "없음",
         "hp60c:0": "HP60C 0번 · 상단 (컬러 + 깊이)",
         "hp60c:1": "HP60C 1번 · 측면 (컬러 + 깊이)",
-    } | {f"usb:{i}": f"USB 카메라 {i}" for i in ss.usb_cams}
+    } | {
+        f"usb:{i}": f"USB 카메라 {i}" + (f" · 허브 {hole[i]}" if hole.get(i) else "")
+        for i in ss.usb_cams
+    }
+    st.caption(
+        "USB 카메라는 꽂은 **허브 구멍 위치**로 자동 선택 (config/devices.yaml 의 usb@위치). "
+        "다른 구멍에 꽂았으면 고른 뒤 '짝 맞추기' — 이 PC 에만 저장"
+    )
     cols = st.columns(len(dv.CAM_SLOTS))
     for col, (slot, name) in zip(cols, dv.cam_names().items(), strict=True):
         with col:
-            src = st.selectbox(name, opts, key=f"camsrc_{slot}", format_func=label.get)
+            key = f"camsrc_{slot}"
+            auto = dv.pick_cam(dv.cam_default(slot), ss.usb_locs, ss.usb_cams)
+            if key not in ss or ss[key] not in opts:  # 처음 · 카메라가 빠졌을 때만
+                ss[key] = auto if auto in opts else "none"
+            src = st.selectbox(
+                name
+                + (
+                    " (구멍 위치로 자동 선택)"
+                    if auto and auto.startswith("usb:") and ss[key] == auto
+                    else ""
+                ),
+                opts,
+                key=key,
+                format_func=label.get,
+            )
+            i = int(src[4:]) if src.startswith("usb:") else None
+            if i is not None and hole.get(i) and dv.cam_default(slot) != f"usb@{hole[i]}":
+                if st.button(f"짝 맞추기 (허브 {hole[i]})", key=f"campair_{slot}"):
+                    dv.save_cam_pair(slot, hole[i])
+                    st.rerun()
             if st.button("적용", key=f"camapp_{slot}"):
                 with st.spinner("여는 중…"):
                     dv.connect_cam(slot, src)
