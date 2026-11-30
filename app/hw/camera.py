@@ -28,10 +28,21 @@ MAX_DEPTH_SIZE = 640 * 480 * 2
 SHM_TOTAL = HEADER_SIZE + MAX_RGB_SIZE + MAX_DEPTH_SIZE
 
 
+def shm_name(index: int = 0) -> str:
+    """bridge_win.cpp 의 shmNameFor() 와 같은 규칙 (#37).
+
+    0번은 1대일 때와 같은 이름, 1번부터 _번호."""
+    return SHM_NAME if index == 0 else f"{SHM_NAME}_{index}"
+
+
 class HP60CCamera:
+    """index: bridge 의 카메라 번호. 번호는 bridge 의 포트 표(hp60c_ports.txt)로 고정한다
+    (권장: 0번 = 상단, 1번 = 측면. spikes/hp60c/README.md "카메라 2대")."""
+
     kind = "hp60c"
 
-    def __init__(self):
+    def __init__(self, index: int = 0):
+        self.index = index
         self.buf = None
         self.status, self.error = "연결 안 됨", ""
 
@@ -39,14 +50,16 @@ class HP60CCamera:
         if sys.platform != "win32":
             self.status, self.error = "연결 실패", "HP60C bridge 는 Windows 용입니다"
             return self.status
-        self.buf = mmap.mmap(-1, SHM_TOTAL, tagname=SHM_NAME, access=mmap.ACCESS_READ)
+        self.buf = mmap.mmap(-1, SHM_TOTAL, tagname=shm_name(self.index), access=mmap.ACCESS_READ)
         deadline = time.monotonic() + wait_s
         while struct.unpack_from("<I", self.buf, 0)[0] != SHM_MAGIC:
             if time.monotonic() > deadline:
                 self.close()
                 self.status = "연결 실패"
                 self.error = (
-                    "bridge 프레임이 없습니다. C:\\hp60c\\bridge\\hp60c_bridge.exe 를 먼저 켜세요 "
+                    f"{self.index}번 카메라 프레임이 없습니다. "
+                    "C:\\hp60c\\bridge\\hp60c_bridge.exe 를 먼저 켜고, "
+                    f"bridge 창에 cam{self.index} 이 열렸는지 확인하세요 "
                     "(spikes/hp60c/README.md)"
                 )
                 return self.status

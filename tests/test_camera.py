@@ -13,10 +13,19 @@ def test_missing_usb_camera_is_status_not_crash():
 
 
 def test_hp60c_without_bridge_is_status_not_crash():
-    h = cm.HP60CCamera()
+    # bridge 가 쓰지 않는 번호(9번)라 bridge 를 켜 둔 PC 에서도 "없을 때"를 시험할 수 있다
+    h = cm.HP60CCamera(index=9)
     assert h.open(wait_s=0.1) == "연결 실패"
-    assert h.error
+    assert "9번" in h.error
     assert h.read() == (None, None)
+
+
+def test_hp60c_shm_name_matches_bridge():
+    # bridge_win.cpp shmNameFor(): 0번은 1대일 때와 같은 이름, 1번부터 _번호
+    assert cm.shm_name(0) == "Local\\hp60c_frames"
+    assert cm.shm_name(1) == "Local\\hp60c_frames_1"
+    assert cm.HP60CCamera().index == 0
+    assert cm.HP60CCamera(1).index == 1
 
 
 def test_depth_to_rgb_shape_and_zero_is_black():

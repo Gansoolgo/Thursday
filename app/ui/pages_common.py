@@ -430,10 +430,13 @@ def devices() -> None:
             from app.hw import camera as cm
 
             ss.usb_cams = cm.list_usb_cameras()
-    opts = ["none"] + [f"usb:{i}" for i in ss.usb_cams] + ["hp60c"]
-    label = {"none": "없음", "hp60c": "HP60C (컬러 + 깊이)"} | {
-        f"usb:{i}": f"USB 카메라 {i}" for i in ss.usb_cams
-    }
+    # HP60C 번호는 bridge 의 포트 표로 고정 (권장: 0번 = 상단, 1번 = 측면, #37)
+    opts = ["none"] + [f"usb:{i}" for i in ss.usb_cams] + ["hp60c:0", "hp60c:1"]
+    label = {
+        "none": "없음",
+        "hp60c:0": "HP60C 0번 · 상단 (컬러 + 깊이)",
+        "hp60c:1": "HP60C 1번 · 측면 (컬러 + 깊이)",
+    } | {f"usb:{i}": f"USB 카메라 {i}" for i in ss.usb_cams}
     cols = st.columns(len(dv.CAM_SLOTS))
     for col, (slot, name) in zip(cols, dv.cam_names().items(), strict=True):
         with col:
