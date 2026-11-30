@@ -178,8 +178,14 @@ class TeleopWorker(threading.Thread):
 
     def run(self) -> None:
         nxt = time.perf_counter()
+        was_on, n, t_win, last_send, max_gap = False, 0, time.perf_counter(), None, 0.0
         while self._run:
-            if not self.is_on():
+            on = self.is_on()
+            if on and not was_on and hasattr(self.follower, "teleop_reset"):
+                self.follower.teleop_reset()  # 켤 때마다 팔로워 지금 위치에서 출발 (#110)
+                last_send, max_gap = None, 0.0
+            was_on = on
+            if not on:
                 self.msg = "꺼짐"
             elif self.follower.stopped:
                 self.msg = "정지 상태"
@@ -188,9 +194,17 @@ class TeleopWorker(threading.Thread):
                 if j is None:
                     self.msg = "리더 읽기 실패"
                 elif self.follower.send_joints(j):
-                    self.msg = "원격조작 중"
+                    now = time.perf_counter()
+                    if last_send is not None:
+                        max_gap = max(max_gap, now - last_send)
+                    last_send, n = now, n + 1
                 else:
                     self.msg = "팔로워 명령 실패"
+            now = time.perf_counter()
+            if now - t_win >= 1.0:  # 1초마다 실제로 몇 번 보냈는지 화면에 (끊기면 숫자로 보임)
+                if on and not self.follower.stopped and n:
+                    self.msg = f"원격조작 중 · 초당 {n / (now - t_win):.0f}번 · 가장 긴 빈틈 {max_gap * 1000:.0f} ms"
+                n, t_win, max_gap = 0, now, 0.0
             nxt += self.period
             time.sleep(max(0.0, nxt - time.perf_counter()))
             nxt = max(nxt, time.perf_counter() - self.period)
