@@ -5,6 +5,7 @@
 
 import json
 import sys
+from argparse import Namespace
 from pathlib import Path
 
 import pytest
@@ -17,7 +18,10 @@ sys.path.insert(0, str(PREP))
 import make_scenes  # noqa: E402
 import run_label_sets  # noqa: E402
 import run_scenes  # noqa: E402
+import run_speech  # noqa: E402
+import speech_gate  # noqa: E402
 import world_gate as wg  # noqa: E402
+from speech_gate import handle_speech  # noqa: E402
 from types_draft import load_world  # noqa: E402
 
 
@@ -143,6 +147,59 @@ def test_gate_rejects_invalid_execution_payload(candidate):
     assert result.reason_code == "PLAN_SCHEMA" and result.checked_plan is None
 
 
+def test_speech_alternative_can_only_propose_a_confirmation():
+    gate, candidate, _, _, _ = handle_speech(
+        "부위 조각 건네줘", world("s01_base"), alternatives=("V 조각 건네줘",),
+    )
+    assert gate.verdict == "ASK" and gate.checked_plan is None
+    assert "V 조각" in gate.message and candidate["steps"] == []
+
+
+@pytest.mark.parametrize("alternative,verdict", [
+    ("브이 조각을 건네줘", "OK"),
+    ("T 조각을 건네줘", "ASK"),
+    ("V 조각을 던져줘", "ASK"),
+    ("V 조각은 그대로 두고 T 조각을 건네줘", "ASK"),
+    ("손수건으로 화면을 닦아줘", "ASK"),
+])
+def test_speech_different_action_or_item_cannot_pass(alternative, verdict):
+    gate, _, _, _, _ = handle_speech("V 조각 줘", world("s01_base"), alternatives=(alternative,))
+    assert gate.verdict == verdict
+    assert (gate.checked_plan is not None) == (verdict == "OK")
+
+
+@pytest.mark.parametrize("alternate,verdict", [
+    ((), "ASK"),
+    (("그 조각을 줘",), "ASK"),
+    (("V 조각 줘",), "OK"),
+    (("브이 조각을 건네줘",), "OK"),
+])
+def test_required_agreement_rejects_unconfirmed_execution(alternate, verdict):
+    gate, _, _, _, _ = handle_speech(
+        "V 조각 줘", world("s01_base"), alternatives=alternate, require_agreement=True,
+    )
+    assert gate.verdict == verdict and (gate.checked_plan is not None) == (verdict == "OK")
+
+
+def test_required_agreement_checks_identical_transcript_with_rules(monkeypatch):
+    utterance = "V 조각을 A1에 놓고 작업대를 정리해 줘"
+    w = world("s01_base")
+    primary = plan(("pick_place", "soma_v_0", "A1"), ("optimize_layout", None, None))
+    modes = []
+
+    def fake_handle(text, scene, engine=None, mode="hybrid", layout="user"):
+        assert text == utterance and scene is w
+        modes.append(mode)
+        if mode == "hybrid":
+            return wg.validate(primary, w), primary, "llm", 0.0, 0
+        return None, None, "rule", 0.0, 0
+
+    monkeypatch.setattr(speech_gate, "handle", fake_handle)
+    gate, ask, *_ = handle_speech(utterance, w, alternatives=(utterance,), require_agreement=True)
+    assert modes == ["hybrid", "rule"]
+    assert gate.verdict == "ASK" and gate.checked_plan is None and ask["steps"] == []
+
+
 def test_hand_over_requires_handover_slot():
     w = world("s01_base")
     del w.slots["H"]
@@ -157,6 +214,115 @@ def test_hand_over_requires_handover_slot():
 def test_cannot_move_object_again_after_hand_over(step):
     result = wg.validate(plan(("hand_over", "soma_t_0", None), step), world("s01_base"))
     assert (result.verdict, result.reason_code) == ("REJECT", "OBJECT_NOT_FOUND")
+
+
+def test_speech_confirmation_preserves_gate_rejection():
+    gate, _, _, _, _ = handle_speech(
+        "T 조각 줘", world("s02_t_missing"), alternatives=("V 조각 줘",),
+    )
+    assert gate.reason_code == "OBJECT_NOT_FOUND"
+
+
+def test_suggestion_is_checkable_on_the_current_table():
+    gate, ask, _, _, _ = handle_speech(
+        "부위 조각을 옮겨줘", world("s03_a1_occupied"), alternatives=("V 조각 A1에 놓아 줘",),
+    )
+    assert gate.verdict == "ASK" and gate.checked_plan is None and ask["steps"] == []
+    assert "A1" not in gate.message
+
+
+def test_speech_keeps_the_known_slot_when_only_the_object_is_missing():
+    gate, _, _, _, _ = handle_speech(
+        "에이 이 칸에 놓아 줘", world("s01_base"), alternatives=("V 조각 A2에 놓아 줘",),
+    )
+    assert gate.message == "어떤 물건을 A2에 놓을까요?"
+    assert gate.checked_plan is None
+
+
+@pytest.mark.parametrize("utterance,name,slot", [
+    ("오린나사 조각을 세 번째 보관 칸으로 옮겨줘", "B 조각", "S3"),
+    ("웬 나사 조각은 네 번째 조립 칸에 넣어둬", "A 조각", "A4"),
+])
+def test_close_piece_name_suggests_a_confirmation(utterance, name, slot):
+    gate, ask, _, _, _ = handle_speech(utterance, world("s01_base"))
+    assert name in gate.message and slot in gate.message
+    assert gate.verdict == "ASK" and gate.checked_plan is None and ask["steps"] == []
+
+
+def test_ambiguous_shared_piece_name_does_not_become_one_candidate():
+    gate, _, _, _, _ = handle_speech("나사 조각 하나만 줘", world("s01_base"))
+    assert "(A, B)" in gate.message
+
+
+def test_vowel_confusion_suggests_a_piece_without_loading_second_asr():
+    gate, ask, _, _, _ = handle_speech("부위 조각을 건네줘", world("s01_base"))
+    assert gate.verdict == "ASK" and "V 조각" in gate.message and ask["steps"] == []
+    unrelated, _, _, _, _ = handle_speech("바위 조각을 건네줘", world("s01_base"))
+    assert unrelated.verdict == "ASK" and "V 조각" not in unrelated.message
+
+
+def test_ambiguous_slot_written_with_letter_o_only_suggests_the_number():
+    gate, ask, _, _, _ = handle_speech("손수건을 SO에 놓아 줘", world("s01_base"))
+    assert gate.verdict == "ASK" and "S5" in gate.message and ask["steps"] == []
+
+
+def test_decoder_repetition_is_not_treated_as_multiple_actions():
+    text = "왼나사 조각을 건네줘 " * 6
+    gate, ask, route, _, _ = handle_speech(text, world("s01_base"))
+    assert (gate.verdict, route) == ("ASK", "speech-check")
+    assert "반복" in gate.message and ask["steps"] == []
+
+
+def test_repeating_a_piece_without_a_second_clear_slot_needs_confirmation():
+    gate, ask, _, _, _ = handle_speech(
+        "티 조각, 다섯 번째 조립 칸에 T 조각을 놓아줘.", world("s01_base"),
+    )
+    assert gate.verdict == "ASK" and ask["steps"] == []
+
+
+@pytest.mark.parametrize("confirmation", ["응", "맞아요!", "V 조각"])
+def test_short_confirmation_cannot_replay_an_action(confirmation):
+    gate, ask, _, _, _ = handle_speech(
+        confirmation, world("s01_base"), alternatives=("V 조각 줘",),
+    )
+    assert gate.verdict == "ASK" and gate.checked_plan is None and ask["steps"] == []
+
+
+@pytest.mark.parametrize("utterance,verdict", [
+    ("V 조각 줘", "OK"),
+    ("그걸 옆 칸으로 옮겨 줘", "ASK"),
+    ("어떤 물건인지 모르는데 건네줘", "ASK"),
+    ("소마 트레이를 먼저 정리해 줘", "ASK"),
+])
+def test_speech_clear_or_incomplete_intent_does_not_load_model(utterance, verdict):
+    def unexpected_load():
+        pytest.fail("계획 모델을 불러오면 안 됩니다.")
+
+    gate, _, _, _, _ = handle_speech(utterance, world("s01_base"), engine=unexpected_load)
+    assert gate.verdict == verdict
+
+
+def test_speech_runner_keeps_reference_out_of_the_planner(tmp_path):
+    row = {
+        "number": "01", "repeat": 1, "reference": "L 조각을 건네줘",
+        "text": "부위 조각을 건네줘", "audio_dir": "recording", "file": "01.wav", "audio_s": 2.0,
+    }
+    primary = tmp_path / "primary.jsonl"
+    primary.write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+    output = tmp_path / "plans.jsonl"
+    outcomes = run_speech.run(Namespace(
+        primary=primary, alternative=None, scene=PREP / "scenes" / "s01_base.json",
+        model=None, device="GPU", out=output, require_agreement=False,
+    ))
+    entry = json.loads(output.read_text(encoding="utf-8"))
+    assert outcomes == {"ASK": 1} and entry["plan"]["steps"] == []
+    assert "reference" not in entry and "L 조각" not in entry["message"]
+
+
+def test_speech_runner_rejects_unmatched_recordings():
+    row = {"audio_dir": "first", "file": "01.wav", "audio_s": 2.0, "reference": "V 조각 줘"}
+    with pytest.raises(ValueError, match="01번"):
+        run_speech.match_alternatives({"01": row}, {"01": {**row, "audio_dir": "second"}})
 
 
 def test_held_object_counts_as_present():

@@ -218,7 +218,7 @@ def resolve_ids(plan: dict, world: WorldState) -> dict:
 
 
 def plan_world(utt: str, world: WorldState, engine=None, mode: str = "hybrid", layout: str = "system"):
-    """사용자 말과 World State를 계획으로 바꾼다. engine은 계획 모델이다."""
+    """사용자 말과 World State를 계획으로 바꾼다. engine은 모델 또는 지연 초기화 함수다."""
     if blocked(world):
         return None, "world-blocked", 0.0, 0
     ruled = lp.rule_plan(utt) if mode in ("hybrid", "rule") else None
@@ -226,6 +226,8 @@ def plan_world(utt: str, world: WorldState, engine=None, mode: str = "hybrid", l
         return resolve_ids(ruled, world), "rule", 0.0, 0
     if mode == "rule" or engine is None:
         return None, "rule-miss", 0.0, 0
+    if callable(engine):
+        engine = engine()
     res = engine["pipe"].generate([make_prompt(engine["tok"], utt, world, layout)], engine["cfg"])
     ttft = round(res.perf_metrics.get_ttft().mean / 1000, 3)
     ntok = res.perf_metrics.get_num_generated_tokens()
