@@ -368,7 +368,7 @@ def safety() -> None:
         st.warning("필요한 것: " + " · ".join(need))
     else:
         c1, c2, c3 = st.columns(3)
-        cam = c1.selectbox("카메라", cams, format_func=dv.CAM_SLOTS.get, key="sf_cam")
+        cam = c1.selectbox("카메라", cams, format_func=dv.cam_name, key="sf_cam")
         target = c2.selectbox("목표 자세", [p["n"] for p in poses], key="sf_pose")
         scen = c3.selectbox(
             "상황 (정답)",

@@ -74,7 +74,7 @@ def _three() -> None:
             rows = []
             for k in range(6):
                 row = {"관절": w.JL[k]}
-                for slot, (name, _, _) in dv.ARM_SLOTS.items():
+                for slot, name in dv.arm_names().items():
                     if js[slot] is not None:
                         row[name] = js[slot][k]
                 row["범위"] = f"{w.JMIN[k]}~{w.JMAX[k]}"
@@ -106,7 +106,7 @@ def _motors() -> None:
             f"실제 STS3215 값 · 부하 {LIM['load_w']}% 주의 · {LIM['load_d']}% 위험 / 온도 {LIM['temp_w']}°C 주의 · {LIM['temp_d']}°C 위험 → 위험이면 그 팔 정지"
         )
         any_m = False
-        for slot, (name, _, _) in dv.ARM_SLOTS.items():
+        for slot, name in dv.arm_names().items():
             ms = dv.motors(slot)
             if ms is None:
                 continue
@@ -170,7 +170,7 @@ def _cams() -> None:
         snap_all = c2.button("● 연결된 카메라 모두 촬영", disabled=not ok_folder)
         shots = []
         cols = st.columns(len(dv.CAM_SLOTS))
-        for col, (slot, name) in zip(cols, dv.CAM_SLOTS.items(), strict=True):
+        for col, (slot, name) in zip(cols, dv.cam_names().items(), strict=True):
             with col:
                 st.markdown(f"**{name}**")
                 rgb, depth = dv.frame(slot)
