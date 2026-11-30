@@ -162,9 +162,14 @@ class ArmWorker(threading.Thread):
 
 
 class TeleopWorker(threading.Thread):
-    """원격조작: 리더 관절값 → 팔로워를 hz 번/초 (화면 갱신과 따로). is_on() 이 False 거나 팔로워가 정지면 안 보냄."""
+    """원격조작: 리더 관절값 → 팔로워를 hz 번/초 (화면 갱신과 따로). is_on() 이 False 거나 팔로워가 정지면 안 보냄.
 
-    def __init__(self, leader_joints, follower, is_on, hz: float = 30.0):
+    leader_joints 는 매 박자 리더를 **직접** 읽는 함수여야 한다 (#110 — 다른 일꾼이 읽어 둔 값을 쓰면
+    박자가 어긋나 같은 목표를 두 번 보내고 다음엔 두 칸 건너뛰어 팔로워가 멈칫-툭 움직였음).
+    hz 60 = LeRobot lerobot-teleoperate 기본값. 모터 가속도가 최대라 목표를 촘촘히 보내야 부드럽다.
+    """
+
+    def __init__(self, leader_joints, follower, is_on, hz: float = 60.0):
         super().__init__(daemon=True)
         self.leader_joints, self.follower, self.is_on = leader_joints, follower, is_on
         self.period = 1.0 / hz
@@ -297,7 +302,7 @@ def release_all() -> None:
 
 
 def teleop_set(pair: str, on: bool) -> str:
-    """원격조작 켜기 · 끄기 (pair = "a" | "b"). 켜면 일꾼이 화면과 따로 30번/초 리더 → 팔로워 (#96)."""
+    """원격조작 켜기 · 끄기 (pair = "a" | "b"). 켜면 일꾼이 화면과 따로 60번/초 리더 → 팔로워 (#96 · #110)."""
     reg = registry()
     lead, fol = arm(f"leader_{pair}"), arm(f"follower_{pair}")
     if on and (lead is None or fol is None):
@@ -310,7 +315,8 @@ def teleop_set(pair: str, on: bool) -> str:
             w.stop()
 
         def leader_joints(slot=f"leader_{pair}"):
-            return joints(slot)
+            a = arm(slot)  # 매 박자 리더를 직접 읽음 (캐시 아님, #110)
+            return None if a is None else a.read_joints()
 
         w = TeleopWorker(leader_joints, fol, lambda: bool(registry().teleop.get(pair)))
         w.start()
