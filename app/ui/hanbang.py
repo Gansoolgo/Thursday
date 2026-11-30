@@ -8,8 +8,8 @@
 순서 (승인된 클릭 시안 v7 과 같은 메뉴):
     왼쪽: 1~3 작업 · 새 작업 · 0 공통 설정 · 번호 이동 (예: 2-1, 99, 0-1)
     작업 안: 메뉴 1 (묶음 1~5, 99) → 메뉴 2 (항목)
-모든 항목이 동작합니다. 로봇 · 카메라 · 음성 인식 · AI 계획은 아직 Mock(예시 값)이고,
-진짜 모듈(app/hw, Planner, Safety Gate …)이 생기면 그 결과를 보여 주도록 바꿉니다.
+실제 장치만 씁니다 (가짜 값 없음, #69 · #70). 0-7 장치 연결에서 로봇팔(LeRobot) · 카메라를 연결하면
+툴 전체가 그 값을 쓰고, 없으면 '연결 안 됨' 을 보여 줍니다.
 화면 파일: pages_teach(1) · pages_sense(2) · pages_think(3) · pages_flow(4) · pages_result(5)
           · pages_auto(99) · pages_common(0-2~0-6) · views(아래 보기)
           · 이 파일(메뉴 · 0-1 작업대 지도)
@@ -18,7 +18,8 @@
     REACH_MM  닿는 범위 기본값 (실측 전 330 mm)
     LOG_DIR / SLOTS_PATH  저장 위치 (logs/ 는 Git 제외 · config/slots.yaml 은 팀 합의 후)
 
-실제 로봇 · 카메라는 쓰지 않습니다 (하드웨어 없음). 왼쪽 ■ 정지는 Mock 상태만 멈춥니다.
+왼쪽 ■ 정지는 연결된 모든 팔로워를 그 자리에 세웁니다 (토크 유지).
+실제 팔 동작은 사람이 직접 누릅니다.
 """
 
 from __future__ import annotations
@@ -137,6 +138,7 @@ COMMON = [
     ("skills", "스킬 목록"),
     ("precheck", "시작 전 점검"),
     ("load", "장치 부하"),
+    ("devices", "장치 연결"),
 ]
 ZONE_COLOR = {
     "storage": "#87919a",
@@ -205,10 +207,15 @@ def sidebar() -> None:
     ss = st.session_state
     with st.sidebar:
         st.title("Thursday 한방")
-        st.caption("v0 · 로봇 · 카메라 Mock")
+        from app.ui import devices as dv
+
+        n_arm = sum(1 for a in dv.registry().arms.values() if a.ok)
+        n_cam = sum(1 for s in dv.CAM_SLOTS if dv.cam(s))
+        st.caption(f"장치: 팔 {n_arm} · 카메라 {n_cam} 연결 (0-7)")
         stop = ss.get("estop", False)
         if st.button("정지 풀기" if stop else "■ 정지", type="primary", width="stretch"):
             ss.estop = not stop
+            (dv.stop_all if ss.estop else dv.release_all)()
             st.rerun()
         if stop:
             st.error("정지 상태 — 자율 모드 · 재생이 멈춰 있습니다")

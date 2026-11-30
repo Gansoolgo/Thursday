@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -80,6 +81,7 @@ class SO101Arm:
         self.status = "연결 안 됨"
         self.error = ""
         self.stopped = False
+        self.lock = threading.RLock()  # 화면 갱신 · 이동 스레드가 같은 버스를 동시에 쓰지 않게
 
     # ---------- 연결 ----------
     def connect(self) -> str:
@@ -139,7 +141,8 @@ class SO101Arm:
         if not self.ok:
             return None
         try:
-            pos = self.bus.sync_read("Present_Position")
+            with self.lock:
+                pos = self.bus.sync_read("Present_Position")
             return [round(float(pos[n]), 1) for n in JOINTS]
         except Exception as e:
             self.error = f"관절 읽기 실패: {e}"
@@ -149,9 +152,10 @@ class SO101Arm:
         if self.dev is None:
             return None
         try:
-            load = self.bus.sync_read("Present_Load", normalize=False)
-            temp = self.bus.sync_read("Present_Temperature", normalize=False)
-            volt = self.bus.sync_read("Present_Voltage", normalize=False)
+            with self.lock:
+                load = self.bus.sync_read("Present_Load", normalize=False)
+                temp = self.bus.sync_read("Present_Temperature", normalize=False)
+                volt = self.bus.sync_read("Present_Voltage", normalize=False)
             return [
                 MotorStatus(i + 1, n, decode_load(load[n]), float(temp[n]), float(volt[n]) / 10.0)
                 for i, n in enumerate(JOINTS)
@@ -180,7 +184,8 @@ class SO101Arm:
                 if self.stopped or (should_stop and should_stop()):
                     self.stop()
                     return "ESTOP"
-                self.dev.send_action({f"{n}.pos": v for n, v in zip(JOINTS, j, strict=True)})
+                with self.lock:
+                    self.dev.send_action({f"{n}.pos": v for n, v in zip(JOINTS, j, strict=True)})
                 time.sleep(TICK_S)
             return "SUCCESS"
         except Exception as e:
@@ -193,8 +198,9 @@ class SO101Arm:
         if self.dev is None or self.role != "follower":
             return
         try:
-            pos = self.bus.sync_read("Present_Position")
-            self.bus.sync_write("Goal_Position", pos)
+            with self.lock:
+                pos = self.bus.sync_read("Present_Position")
+                self.bus.sync_write("Goal_Position", pos)
         except Exception:
             pass
 

@@ -1,0 +1,100 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; font-family: sans-serif; }
+  #v { width: 100%; height: 360px; border-radius: 10px; background: #e7eaee; position: relative; overflow: hidden; }
+  #msg { position: absolute; left: 10px; top: 8px; font-size: 12px; color: #55606a; }
+  #warn { position: absolute; right: 10px; top: 8px; font-size: 12px; color: #b5700c; }
+</style>
+</head>
+<body>
+<div id="v"><div id="msg">불러오는 중…</div><div id="warn"></div></div>
+<script src="vendor/three.min.js"></script>
+<script src="vendor/OrbitControls.js"></script>
+<script>
+// Thursday 한방 3D 팔 (Issue #69). Streamlit 이 관절값만 넘기면 장면을 새로 만들지 않고 관절만 돌린다.
+// 관절 · 링크 값은 so101.urdf (rpy 는 ZYX 순서), 메시는 so101_lowpoly.json.
+const U = {
+  links: {
+    base_link: [["base_motor_holder_so101_v1", [-0.00636471, -9.94414e-05, -0.0024], [1.5708, 0, 1.5708], "p"], ["base_so101_v2", [-0.00636471, 0, -0.0024], [1.5708, 0, 1.5708], "p"], ["sts3215_03a_v1", [0.0263353, 0, 0.0437], [0, 0, 0], "m"], ["waveshare_mounting_plate_so101_v2", [-0.0309827, -0.000199441, 0.0474], [1.5708, 0, 1.5708], "p"]],
+    shoulder_link: [["sts3215_03a_v1", [-0.0303992, 0.000422241, -0.0417], [1.5708, 1.5708, 0], "m"], ["motor_holder_so101_base_v1", [-0.0675992, -0.000177759, 0.0158499], [1.5708, -1.5708, 0], "p"], ["rotation_pitch_so101_v1", [0.0122008, 2.22413e-05, 0.0464], [-1.5708, 0, 0], "p"]],
+    upper_arm_link: [["sts3215_03a_v1", [-0.11257, -0.0155, 0.0187], [-3.14159, 0, -1.5708], "m"], ["upper_arm_so101_v1", [-0.065085, 0.012, 0.0182], [3.14159, 0, 0], "p"]],
+    lower_arm_link: [["under_arm_so101_v1", [-0.0648499, -0.032, 0.0182], [3.14159, 0, 0], "p"], ["motor_holder_so101_wrist_v1", [-0.0648499, -0.032, 0.018], [-3.14159, 0, 0], "p"], ["sts3215_03a_v1", [-0.1224, 0.0052, 0.0187], [-3.14159, 0, -3.14159], "m"]],
+    wrist_link: [["sts3215_03a_no_horn_v1", [0, -0.0424, 0.0306], [1.5708, 1.5708, 0], "m"], ["wrist_roll_pitch_so101_v2", [0, -0.028, 0.0181], [-1.5708, -1.5708, 0], "p"]],
+    gripper_link: [["sts3215_03a_v1", [0.0077, 0.0001, -0.0234], [-1.5708, 0, 0], "m"], ["wrist_roll_follower_so101_v1", [0, -0.000218214, 0.000949706], [-3.14159, 0, 0], "p"]],
+    moving_jaw_so101_v1_link: [["moving_jaw_so101_v1", [0, 0, 0.0189], [0, 0, 0], "p"]]
+  },
+  joints: [
+    ["base_link", "shoulder_link", [0.0388353, 0, 0.0624], [3.14159, 0, -3.14159]],
+    ["shoulder_link", "upper_arm_link", [-0.0303992, -0.0182778, -0.0542], [-1.5708, -1.5708, 0]],
+    ["upper_arm_link", "lower_arm_link", [-0.11257, -0.028, 0], [0, 0, 1.5708]],
+    ["lower_arm_link", "wrist_link", [-0.1349, 0.0052, 0], [0, 0, -1.5708]],
+    ["wrist_link", "gripper_link", [0, -0.0611, 0.0181], [1.5708, 0.0486795, 3.14159]],
+    ["gripper_link", "moving_jaw_so101_v1_link", [0.0202, 0.0188, -0.0234], [1.5708, 0, 0]]
+  ]
+};
+const REST = [0, -60, 60, 40, 0, 10];
+const host = document.getElementById("v"), msg = document.getElementById("msg"), warn = document.getElementById("warn");
+
+function send(type, data) { window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type: type }, data || {}), "*"); }
+function q(k, v) { return k === 5 ? -0.174533 + (v / 100) * (1.74533 + 0.174533) : v * Math.PI / 180; }
+
+let scene, cam, rd, arms = {}, pending = null;
+function buildArm(G, color) {
+  const mp = new THREE.MeshStandardMaterial({ color: color, roughness: .6, flatShading: true, side: THREE.DoubleSide, transparent: true });
+  const mm = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, flatShading: true, side: THREE.DoubleSide, transparent: true });
+  const gr = {}, rots = [];
+  for (const ln in U.links) { const g = new THREE.Group(); gr[ln] = g;
+    for (const [n, xyz, rpy, t] of U.links[ln]) { const o = new THREE.Mesh(G[n + ".stl"], t === "p" ? mp : mm); o.position.set(...xyz); o.rotation.set(rpy[0], rpy[1], rpy[2], "ZYX"); g.add(o); } }
+  for (const [p, c, xyz, rpy] of U.joints) { const jo = new THREE.Group(); jo.position.set(...xyz); jo.rotation.set(rpy[0], rpy[1], rpy[2], "ZYX");
+    const r = new THREE.Group(); jo.add(r); r.add(gr[c]); gr[p].add(jo); rots.push(r); }
+  const h = new THREE.Group(); h.rotation.x = -Math.PI / 2; h.add(gr.base_link);
+  return { obj: h, rots: rots, mats: [mp, mm] };
+}
+function setJ(a, j) { a.rots.forEach((r, k) => { r.rotation.z = q(k, j[k]); }); }
+
+fetch("so101_lowpoly.json").then(r => r.json()).then(M => {
+  const G = {};
+  for (const k in M) { const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(M[k].v.map(x => x / 1000)), 3)); g.setIndex(M[k].f); g.computeVertexNormals(); G[k] = g; }
+  scene = new THREE.Scene();
+  scene.add(new THREE.HemisphereLight(0xffffff, 0x667080, .9));
+  const dl = new THREE.DirectionalLight(0xffffff, .8); dl.position.set(.5, 1, .6); scene.add(dl);
+  scene.add(new THREE.GridHelper(0.8, 16, 0x8a949c, 0xb8c0c6));
+  arms.follower_a = buildArm(G, 0xf2c12e); arms.leader_a = buildArm(G, 0x6f9be8);
+  arms.follower_b = buildArm(G, 0xf2c12e); arms.leader_b = buildArm(G, 0x6f9be8);
+  for (const k in arms) scene.add(arms[k].obj);
+  cam = new THREE.PerspectiveCamera(40, host.clientWidth / 360, .01, 10); cam.position.set(.62, .5, .62);
+  rd = new THREE.WebGLRenderer({ antialias: true, alpha: true }); rd.setSize(host.clientWidth, 360); host.appendChild(rd.domElement);
+  const ctl = new THREE.OrbitControls(cam, rd.domElement); ctl.target.set(-0.1, 0.1, -0.1); ctl.update();
+  (function loop() { rd.render(scene, cam); requestAnimationFrame(loop); })();
+  window.addEventListener("resize", () => { cam.aspect = host.clientWidth / 360; cam.updateProjectionMatrix(); rd.setSize(host.clientWidth, 360); });
+  if (pending) apply(pending);
+}).catch(e => { msg.textContent = "3D 메시를 불러오지 못했습니다: " + e; });
+
+// args.j = {follower_a: [6]|null, ...}, args.dual = bool, args.preview = [6]|null
+function apply(a) {
+  if (!scene) { pending = a; return; }
+  const j = a.j || {}, dual = !!a.dual;
+  const pos = dual ? { follower_a: [0, 0, 0.17], follower_b: [0, 0, -0.17], leader_a: [-0.5, 0, 0.17], leader_b: [-0.5, 0, -0.17] }
+                   : { follower_a: [0, 0, 0], leader_a: [0, 0, -0.32], follower_b: [0, 0, 0], leader_b: [0, 0, 0] };
+  let live = 0;
+  for (const k in arms) {
+    const shown = dual || k.endsWith("_a");
+    const vals = (k === "follower_a" && a.preview) ? a.preview : j[k];
+    arms[k].obj.visible = shown;
+    arms[k].obj.position.set(...pos[k]);
+    if (vals) live++;
+    setJ(arms[k], vals || REST);
+    arms[k].mats.forEach(m => { m.opacity = vals ? 1 : 0.25; });
+  }
+  msg.textContent = "노랑 = 팔로워 · 파랑 = 리더 · 흐린 팔 = 연결 안 됨 (기본 자세)";
+  warn.textContent = a.preview ? "미리보기 자세 (실제 팔은 안 움직임)" : (live ? "" : "연결된 팔 없음 — 0-7 장치 연결");
+}
+window.addEventListener("message", e => { if (e.data && e.data.type === "streamlit:render") apply(e.data.args || {}); });
+send("streamlit:componentReady", { apiVersion: 1 });
+send("streamlit:setFrameHeight", { height: 370 });
+</script>
+</body>
+</html>
