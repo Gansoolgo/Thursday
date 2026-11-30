@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import math
 
+from app.ui.settings import ROOT
+
 COLORS = {
     "blue": "파랑",
     "yellow": "노랑",
@@ -414,6 +416,7 @@ def gate_plan(
     estop: bool = False,
     max_steps: int = 12,
     check_mentions: bool = True,
+    world: str | None = None,
 ) -> dict:
     """LLM 이 만든 계획을 실제로 검사한다. {v: OK|ASK|REJECT, at, code, msg}.
 
@@ -438,6 +441,12 @@ def gate_plan(
         not isinstance(x, dict) or "skill" not in x for x in steps
     ):
         return rej(2, "PLAN_SCHEMA", "steps 형식이 맞지 않아요")
+    world_aliases = None
+    if world is not None:
+        try:
+            world_aliases = _load_world_aliases(world)
+        except (OSError, ValueError, ImportError):
+            return rej(2, None, f"물건 세계 설정({world!r})을 읽을 수 없거나 형식이 맞지 않아요")
     if plan["decision"] == "reject":  # 계획기가 스스로 거절 — Gate 실패가 아니라 코드 없음
         return rej(3, None, plan.get("reply") or "할 수 없는 요청이에요")
     for x in steps:
@@ -449,10 +458,15 @@ def gate_plan(
         if plan["decision"] == "act" and x["skill"] in NEEDS_OBJECT and not obj:
             return rej(4, "OBJECT_NOT_FOUND", f"{x['skill']}에 물건이 없어요")
     # 5: 말에 없는 물건 · 칸을 계획이 골랐다면(모델이 짐작) 되묻는다 — 결정론적 규칙
+    # 색 블록은 기존 별칭 판정을 유지한다. YAML에는 이전에 허용하지 않던 별칭도 있다.
     for x in steps if check_mentions else []:
         args = x.get("args") or {}
         obj, sid = args.get("object_id"), args.get("slot_id")
-        if obj and not object_mentioned(text, obj):
+        if obj and not (
+            object_mentioned(text, obj)
+            if world_aliases is None or world == "color_blocks"
+            else any(alias in text for alias in world_aliases.get(obj, ()))
+        ):
             return {
                 "v": "ASK",
                 "at": 5,
@@ -495,6 +509,38 @@ ALIASES = {
     "cloth": ["손수건", "천"],
     "test_stick": ["막대"],
 }
+
+
+def _load_world_aliases(world: str) -> dict[str, tuple[str, ...]]:
+    """Gate의 물건 검사에 필요한 이름과 별칭을 설정에서 읽는다."""
+    import re
+
+    import yaml
+
+    if not re.fullmatch(r"[a-zA-Z0-9_-]+", world):
+        raise ValueError("물건 세계 이름 형식 오류")
+    path = ROOT / "config" / "worlds" / f"{world}.yaml"
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ValueError("물건 세계 YAML 형식 오류") from exc
+    if not isinstance(data, dict) or not data:
+        raise ValueError("물건 세계 목록 형식 오류")
+    result = {}
+    for object_id, item in data.items():
+        if not isinstance(object_id, str) or not object_id.strip() or not isinstance(item, dict):
+            raise ValueError("물건 항목 형식 오류")
+        name = item.get("display_name")
+        aliases = item.get("aliases")
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or not isinstance(aliases, list)
+            or any(not isinstance(alias, str) or not alias.strip() for alias in aliases)
+        ):
+            raise ValueError("물건 이름 또는 별칭 형식 오류")
+        result[object_id] = (name, *aliases)
+    return result
 
 
 def object_mentioned(text: str, obj: str) -> bool:

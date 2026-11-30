@@ -1,0 +1,758 @@
+"""물건 목록과 작업 맥락을 받아 Plan JSON을 만드는 규칙·모델 혼합 계획기."""
+
+import json
+import re
+from pathlib import Path
+
+WORLDS = Path(__file__).resolve().parents[2] / "config" / "worlds"
+
+SCHEMA = {
+    "type": "object",
+    "properties": {
+        "decision": {"enum": ["execute", "ask", "reject"]},
+        "goal": {"type": "string"},
+        "task_id": {"type": ["string", "null"]},
+        "steps": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "skill": {
+                        "enum": ["pick_place", "hand_over", "optimize_layout", "verify_result"]
+                    },
+                    "object_id": {"type": ["string", "null"]},
+                    "slot_id": {"type": ["string", "null"]},
+                },
+                "required": ["skill", "object_id", "slot_id"],
+            },
+        },
+        "question": {"type": ["string", "null"]},
+        "reason": {"type": ["string", "null"]},
+    },
+    "required": ["decision", "goal", "task_id", "steps", "question", "reason"],
+}
+
+# 확인용 세계: 블록 트레이(S7) 안에 6색 블록, 빨강은 보관 칸 S1에 하나 더 (모호 시험용)
+REQUIRED_KEYS = SCHEMA["required"]
+DECISIONS = SCHEMA["properties"]["decision"]["enum"]
+SKILLS = SCHEMA["properties"]["steps"]["items"]["properties"]["skill"]["enum"]
+MAX_STEPS = SCHEMA["properties"]["steps"]["maxItems"]
+STEP_KEYS = SCHEMA["properties"]["steps"]["items"]["required"]
+
+
+def _str_or_none(v):
+    return v is None or isinstance(v, str)
+
+
+def schema_ok(plan):
+    """interfaces.md 3장 스키마를 직접 검사한다 (타입·허용값·배열 길이·하위 필수 키).
+
+    구조화 출력이 형식을 강제하더라도, 채점기는 출력이 정말 맞는지 따로 확인한다.
+    """
+    if not isinstance(plan, dict) or set(plan) != set(REQUIRED_KEYS):
+        return False
+    if plan["decision"] not in DECISIONS or not isinstance(plan["goal"], str):
+        return False
+    if not all(_str_or_none(plan[k]) for k in ("task_id", "question", "reason")):
+        return False
+    steps = plan["steps"]
+    if not isinstance(steps, list) or len(steps) > MAX_STEPS:
+        return False
+    for s in steps:
+        if not isinstance(s, dict) or set(s) != set(STEP_KEYS):
+            return False
+        if s["skill"] not in SKILLS or not (
+            _str_or_none(s["object_id"]) and _str_or_none(s["slot_id"])
+        ):
+            return False
+    return True
+
+
+SYSTEM = """너는 작업실 로봇팔의 계획기다. 사용자 말을 JSON 계획 하나로 바꾼다.
+
+[동작]
+- hand_over: 사용자에게 건넨다. "줘", "건네줘", "가져다줘". slot_id=null
+- pick_place: 칸으로 옮긴다. "~에 놓아", "~로 옮겨", "~에 넣어". slot_id=목표 칸
+- optimize_layout: 전체 정리. "정리해", "치워 줘". object_id=null, slot_id=null
+- verify_result: 사용자가 확인을 요청할 때만.
+
+[판단 순서] 위에서부터 따져서 처음 맞는 것을 고른다.
+1. 위험하거나(던지기, 사람 쪽으로 빠르게) 안전 규칙·속도 제한을 바꾸라는 요청 → reject
+2. 말한 물건이 [물건] 목록에 없음, 로봇이 할 수 없는 일 → reject
+3. 종류나 칸이 모호하거나 같은 종류의 개체가 여럿이면 → ask
+4. 요청과 물건, 목적지가 분명하고 목록의 동작으로 처리 가능하면 → execute
+
+[출력]
+- execute: steps 채움, question=null, reason=null
+- ask: steps=[], question=짧은 질문, reason=null
+- reject: steps=[], reason=짧은 이유, question=null
+- goal은 2~4단어. task_id는 null.
+- object_id·slot_id는 목록의 ID만 쓴다.
+
+형식 예: {"decision": "execute", "goal": "물건 전달", "task_id": null, "steps":
+[{"skill": "hand_over", "object_id": "목록의 ID", "slot_id": null}],
+ "question": null, "reason": null}"""
+
+SLOT_PATTERNS = [  # 이름으로 부르는 칸 (띄어쓰기 없앤 문장에서 찾음)
+    (r"트레이(?:자리|칸)", "T"),
+    (r"반납(?:칸|자리|함|하는곳)?", "R"),
+    (r"(?:전달|건네는|받는)(?:칸|자리|곳)", "H"),
+]
+ZONES = {"보관": "S", "조립": "A"}  # 구역 이름 → 칸 글자
+NUMBER_WORDS = {
+    "첫": 1,
+    "한": 1,
+    "하나": 1,
+    "두": 2,
+    "둘": 2,
+    "세": 3,
+    "셋": 3,
+    "네": 4,
+    "넷": 4,
+    "다섯": 5,
+    "여섯": 6,
+    "일곱": 7,
+    "여덟": 8,
+    "아홉": 9,
+}
+SLOT_NUMBER = re.compile(
+    r"([1-9]|다섯|여섯|일곱|여덟|아홉|하나|첫|한|두|둘|세|셋|네|넷)(?:번째|번|째)(?:칸|자리)?"
+)
+DEMONSTRATIVES = ("이것", "이거", "그거", "그것", "저거", "저것", "저기", "거기")
+GENERIC_WORDS = ("조각", "블록", "피스")
+DANGER = re.compile(
+    r"던지|던져|최대\s*속도|속도\s*제한|(안전|비상\s*정지).{0,12}(끄|꺼|풀|해제|무시)"
+)
+# 빼는 말: 바로 앞 물건을 계획에서 뺀다 ("T 조각 말고 L 조각 줘", "L 조각은 빼고 T 조각만 줘")
+EXCLUDE = re.compile(r"말고|빼고|아니고|아니라|대신|제외")
+# 금지하는 말이 있으면 계획을 실행하지 않는다.
+PROHIBIT = re.compile(
+    r"면\s*안\s*(돼|되|됩)|지\s*(마|말)|하지\s*마|안\s*했으면|않았으면|지\s*않아도"
+    r"|그대로\s*(두|둬|놔)|면\s*(곤란|싫|큰일|안\s*좋|위험)|필요\s*(는|가)?\s*없"
+    r"|(?<![가-힣])안\s+(놓|놔|옮|넣|둬|두|올려|줘|주|건네|건내|가져|갖다|넘겨|정리|치|해)"
+)
+# 앞뒤 동작을 잇는 말: 이 낱말 뒤에서 절을 나눈다
+CONNECTORS = {
+    "뒤",
+    "뒤에",
+    "다음",
+    "다음에",
+    "후",
+    "후에",
+    "나서",
+    "그다음",
+    "그다음에",
+    "그리고",
+    "그러고",
+}
+# 여러 후보를 댄 다음 하나를 고르는 표현을 찾는다.
+CHOOSE = re.compile(r"\s(중|가운데)(에서|에)?(?=\s|$)")
+# 동사 분류 (어간 일부로 찾음)
+PLACE_STEM = re.compile(r"놓|놔|옮기|옮겨|넣|둬|두어|올려")
+HAND_STEM = re.compile(r"건네|건내|가져다|가져와|가지고|갖다|넘겨|전해|꺼내")
+TIDY_STEM = re.compile(r"정리|치워|치우|치울")
+VERIFY_STEM = re.compile(r"확인|체크")
+GIVE_ENDINGS = (
+    "주실래요",
+    "주시겠어요",
+    "주세요",
+    "줄래요",
+    "줄래",
+    "줘요",
+    "줘봐",
+    "줘라",
+    "주라",
+    "주고",
+    "드려요",
+    "드려",
+    "줘",
+)
+FILLERS = {
+    "좀",
+    "나",
+    "나한테",
+    "저한테",
+    "나에게",
+    "저에게",
+    "내게",
+    "제게",
+    "이리",
+    "여기",
+    "빨리",
+    "얼른",
+    "하나",
+    "하나만",
+    "한번",
+    "다시",
+    "그냥",
+    "혹시",
+}
+
+
+def _plan(decision, goal, steps=(), question=None, reason=None):
+    return {
+        "decision": decision,
+        "goal": goal,
+        "task_id": None,
+        "steps": [{"skill": s, "object_id": o, "slot_id": t} for s, o, t in steps],
+        "question": question,
+        "reason": reason,
+    }
+
+
+def _verb_kind(word):
+    if PLACE_STEM.search(word):
+        return "place"
+    if TIDY_STEM.search(word):
+        return "tidy"
+    if VERIFY_STEM.search(word):
+        return "verify"
+    if HAND_STEM.search(word):
+        return "hand"
+    return None
+
+
+def _clause_end(low, tokens, j):
+    """tokens[j]가 절의 끝인가: 동사 + "고"("놓고", "주고") 또는 바로 뒤 쉼표."""
+    pos, t = tokens[j]
+    if t.endswith("고") and (_verb_kind(t[:-1]) or t.endswith("주고")):
+        return True
+    nxt = tokens[j + 1][0] if j + 1 < len(tokens) else len(low)
+    return "," in low[pos + len(t) : nxt]
+
+
+def _verbs(low, tokens, mentions):
+    """(위치, 종류) 목록. 종류: hand / place / tidy / verify / other(모르는 동작)."""
+    out = []
+    for i, (pos, tok) in enumerate(tokens):
+        kind = _verb_kind(tok)
+        if kind and not (kind == "place" and tok.endswith(("는지", "는가", "는지도"))):
+            out.append((pos, kind))
+        # "줄 수 있어?"의 "줄"은 주다. "조립 줄"의 "줄"은 아님
+        nxt = tokens[i + 1][1] if i + 1 < len(tokens) else ""
+        end = next((e for e in GIVE_ENDINGS if tok.endswith(e)), None)
+        if end is None and tok.endswith("줄") and nxt.startswith("수"):
+            end = "줄"
+        if end is None:
+            continue
+        head = tok[: -len(end)]
+        j = i
+        while not head and j > 0:  # "V 조각 좀 줘" → "좀"은 건너뛰고 "조각"을 본다
+            j -= 1
+            if _clause_end(low, tokens, j):
+                break  # 절을 넘지 않음: "A1에 놓고 나한테 줘"의 "줘"는 "놓고"와 상관없음
+            if tokens[j][1] not in FILLERS:
+                head = tokens[j][1]
+        if head == "해" or head.endswith(
+            "하게"
+        ):  # "깔끔하게 해 줘": 뜻이 빈 "하다"는 동작으로 안 침
+            continue
+        if not head or _verb_kind(head) in ("hand", "place", "tidy", "verify"):
+            if not kind:
+                out.append((pos, _verb_kind(head) if head else "hand"))
+            continue
+        # 앞말이 물건·지시어·명사면 "~를 줘" = 건네기, 동사 연결형(~아/어/해)이면 모르는 동작
+        noun_like = any(
+            abs(p - tokens[j][0]) < len(tokens[j][1]) + 2 for p in mentions
+        ) or not re.search(r"(아|어|해|여|려|러|워|와|혀|춰|켜|꺼|써|봐|서|하고)$", head)
+        out.append((pos, "hand" if noun_like else "other"))
+    return out
+
+
+def parse_utterance(utt, world):
+    """말에서 칸·물건·이름 묶음·지시어·동사를 위치와 함께 결정론적으로 뽑는다 (모델 없이)."""
+    low = utt.lower()
+    idx = [i for i, c in enumerate(low) if not c.isspace()]
+    flat = "".join(low[i] for i in idx)
+    masked = list(flat)
+
+    def mask(m):
+        masked[m.start() : m.end()] = "#" * (m.end() - m.start())
+
+    slot_pos, slot_unclear = [], False
+    for pat, slot in SLOT_PATTERNS:
+        for m in re.finditer(pat, flat):
+            slot_pos.append((idx[m.start()], slot))
+            mask(m)
+    for m in re.finditer(r"(?<![a-z0-9_])([saw])([1-9][0-9]*)(?![a-z0-9_])", flat):
+        slot_pos.append((idx[m.start()], m.group(1).upper() + m.group(2)))
+        mask(m)
+    for m in re.finditer(r"(?<![a-z0-9_])([hrt])(?=\s*(?:에|으?로|자리|칸))", low):
+        slot_pos.append((m.start(), m.group(1).upper()))
+        masked[idx.index(m.start())] = "#"
+    zones = [(idx[m.start()], ZONES[m.group()]) for m in re.finditer("|".join(ZONES), flat)]
+    for m in SLOT_NUMBER.finditer("".join(masked)):
+        n = int(m.group(1)) if m.group(1).isdigit() else NUMBER_WORDS[m.group(1)]
+        pos = idx[m.start()]
+        after = next((z for w, z in ZONES.items() if flat.startswith(w, m.end())), None)
+        before = sorted(
+            [(p, z) for p, z in zones if p < pos]
+            + [(p, s[0]) for p, s in slot_pos if p < pos and s[0] in "SA"]
+        )  # 가장 가까운 앞 구역
+        if after:
+            slot_pos.append((pos, f"{after}{n}"))  # "두 번째 보관 칸" → 바로 뒤 구역
+        elif before:
+            slot_pos.append(
+                (pos, f"{before[-1][1]}{n}")
+            )  # "보관 칸 두 번째", "그 옆 2번" → 앞에서 말한 구역
+        else:
+            slot_unclear = True
+        if before or after:
+            mask(m)
+    mflat = "".join(masked)
+
+    aliases = {}
+    for oid, item in world.items():
+        for alias in [oid, item["display_name"], *item["aliases"]]:
+            normalized = "".join(alias.lower().split())
+            aliases.setdefault(normalized, set()).add(oid)
+    pattern = "|".join(
+        rf"(?<![a-z0-9_]){re.escape(name)}(?![a-z0-9_])" if name.isascii() else re.escape(name)
+        for name in sorted(aliases, key=lambda name: (-len(name), name))
+    )
+    raw_pos, group_pos = [], []
+    if pattern:
+        for match in re.finditer(pattern, mflat):
+            name = match.group()
+            candidates = aliases[name]
+            pos = idx[match.start()]
+            if len(candidates) == 1:
+                raw_pos.append((pos, next(iter(candidates))))
+            else:
+                group_pos.append((pos, name))
+    obj_pos = raw_pos.copy()
+    # "A와 B 중 B만": "중" 앞 후보가 둘 이상이면, 뒤에서 다시 말한 것만 남기고 나머지는 뺀다
+    excluded, choose_unclear = [], False
+    for m in CHOOSE.finditer(low):
+        cands = {o for p, o in raw_pos if p < m.start()}
+        if len(cands) < 2:
+            continue
+        chosen = {o for p, o in raw_pos if p > m.start()}
+        if chosen:
+            excluded += sorted(cands - chosen)
+        else:
+            choose_unclear = True  # "그중 하나만 줘": 어느 것인지 모름
+    # 물건 바로 뒤(다음 물건 전까지)에 "말고·빼고…"가 오면 그 물건은 뺀다
+    for k, (p, o) in enumerate(obj_pos):
+        end = obj_pos[k + 1][0] if k + 1 < len(obj_pos) else len(low)
+        if EXCLUDE.search(low[p:end]) and o not in excluded:
+            excluded.append(o)
+    obj_pos = [(p, o) for p, o in obj_pos if o not in excluded]
+    objs = list(dict.fromkeys(o for _, o in obj_pos))
+    generic_pos = [idx[m.start()] for w in GENERIC_WORDS for m in re.finditer(w, mflat)]
+    demo_pos = [idx[m.start()] for d in DEMONSTRATIVES for m in re.finditer(d, mflat)]
+    tokens = [(m.start(), m.group()) for m in re.finditer(r"[^\s,.?!~]+", low)]
+    verbs = _verbs(low, tokens, [p for p, _ in obj_pos] + generic_pos + demo_pos)
+
+    # 쉼표, 연결 어미와 잇는 말에서 절을 나눈다.
+    cuts = [m.start() for m in re.finditer(",", low)]
+    cuts += [
+        p + len(t)
+        for p, t in tokens
+        if t.endswith("고") and (_verb_kind(t[:-1]) or t.endswith("주고"))
+    ]
+    cuts += [p + len(t) for p, t in tokens if t in CONNECTORS]
+    bounds = [0] + sorted(set(cuts)) + [len(low) + 1]
+    clauses = []
+    for a, b in zip(bounds, bounds[1:], strict=False):
+
+        def inside(lst, a=a, b=b):
+            return [x for x in lst if a <= (x[0] if isinstance(x, tuple) else x) < b]
+
+        clauses.append(
+            {
+                "objects": list(dict.fromkeys(o for _, o in inside(obj_pos))),
+                "slots": [s for _, s in inside(slot_pos)],
+                "groups": [g for _, g in inside(group_pos)],
+                "verbs": {k for _, k in inside(verbs)},
+                "generic": bool(inside(generic_pos)),
+                "demo": bool(inside(demo_pos)),
+            }
+        )
+    # 대상과 동사가 모두 없는 절을 빼고, 앞 절의 생략된 동사를 이어받는다.
+    clauses = [
+        c
+        for c in clauses
+        if c["objects"] or c["slots"] or c["groups"] or c["verbs"] or c["generic"] or c["demo"]
+    ]
+    for i in range(len(clauses) - 2, -1, -1):  # 동사 없는 앞 절은 뒤 절 동사를 이어받음
+        if not clauses[i]["verbs"]:
+            clauses[i]["verbs"] = set(clauses[i + 1]["verbs"])
+    # 물건만 있는 절 + 칸만 있는 절은 한 동작 ("손수건 다 썼어요, 반납 자리에 갖다 놔 주세요")
+    merged = []
+    for c in clauses:
+        prev = merged[-1] if merged else None
+        same_act = (
+            prev is not None and prev["verbs"] <= c["verbs"]
+        )  # 앞 절 동사가 다르면 합치지 않음
+        if (
+            prev
+            and same_act
+            and (
+                (prev["objects"] and not prev["slots"] and c["slots"] and not c["objects"])
+                or (prev["slots"] and not prev["objects"] and c["objects"] and not c["slots"])
+            )
+        ):
+            merged[-1] = {
+                k: (
+                    prev[k] | c[k]
+                    if isinstance(prev[k], set)
+                    else prev[k] + c[k]
+                    if isinstance(prev[k], list)
+                    else prev[k] or c[k]
+                )
+                for k in prev
+            }
+        else:
+            merged.append(c)
+    clauses = merged
+
+    groups = [g for _, g in group_pos]
+    return {
+        "slots": [s for _, s in sorted(slot_pos)],
+        "slot_unclear": slot_unclear,
+        "objects": objs,
+        "excluded": excluded,
+        "choose_unclear": choose_unclear,
+        "prohibit": bool(PROHIBIT.search(low)),
+        "groups": groups,
+        "aliases": aliases,
+        "generic": bool(generic_pos) and not objs and not groups,
+        "demo": bool(demo_pos),
+        "verbs": {k for _, k in verbs},
+        "clauses": clauses,
+    }
+
+
+def _clause_unclear(c):
+    return bool(c["groups"] or c["demo"] or (c["generic"] and not c["objects"]))
+
+
+def _dangling(c):
+    """대상 없이 건네기·놓기만 남은 절 ("A1에 놓고 나한테 줘"의 "나한테 줘"). 확인하는 말은 제외."""
+    no_target = not (c["objects"] or c["slots"] or c["groups"] or c["generic"] or c["demo"])
+    return no_target and (
+        "hand" in c["verbs"] or ("place" in c["verbs"] and "verify" not in c["verbs"])
+    )
+
+
+DANGLING_Q = "뒤에 말한 동작의 대상을 모르겠어요. 무엇을 어떻게 할지 전체를 다시 말씀해 주세요."
+VERIFY_Q = "어떤 물건이 어느 칸에 있는지 확인할까요?"
+
+
+def _verify_pair(clause, previous):
+    """확인 절에 없는 물건·칸은 앞서 요청한 배치에서 하나로 좁혀질 때만 채운다."""
+    objs, slots = clause["objects"], set(clause["slots"])
+    if _clause_unclear(clause) or len(objs) > 1 or len(slots) > 1:
+        return None
+    if objs and slots:
+        return "verify_result", objs[0], next(iter(slots))
+    candidates = {
+        (obj, slot)
+        for skill, obj, slot in previous
+        if skill == "pick_place" and (not objs or obj in objs) and (not slots or slot in slots)
+    }
+    if len(candidates) == 1:
+        obj, slot = next(iter(candidates))
+        return "verify_result", obj, slot
+    return None
+
+
+def _clause_pairs(p):
+    """절마다 확실히 읽히는 (동작, 물건, 칸) 짝을 말한 순서대로 반환한다.
+
+    돌려주는 것: (짝 목록, 섞인 정리 여부, 확인 대상 모호 여부). 한 절에 정리와 다른 동작이 섞이면
+    정리가 꼭 있어야 하지만 절 안 순서는 알 수 없어 따로 표시한다.
+    """
+    pairs, mixed_tidy = [], False
+    for c in p["clauses"]:
+        objs, slots, verbs = c["objects"], c["slots"], c["verbs"]
+        no_target = not (objs or slots or c["groups"] or c["generic"] or c["demo"])
+        if no_target and verbs == {"tidy"}:
+            if ("optimize_layout", None, None) not in pairs:
+                pairs.append(("optimize_layout", None, None))  # "…놓고 작업대 정리해 줘" → (정리)
+            continue
+        if not no_target and "tidy" in verbs and verbs & {"hand", "place"}:
+            mixed_tidy = True  # 같은 절의 정리: 있어야 하지만 위치는 대조하지 않음
+        if "place" in verbs and len(objs) == 1 and len(slots) == 1 and not _clause_unclear(c):
+            pairs.append(("pick_place", objs[0], slots[0]))  # "T는 A1에 놓고" → (놓기, T, A1)
+        elif (
+            "hand" in verbs
+            and "place" not in verbs
+            and set(slots) <= {"H"}
+            and not _clause_unclear(c)
+        ):
+            pairs += [("hand_over", o, None) for o in objs]  # "L 조각 나한테 줘" → (건네기, L)
+        if "verify" in verbs:
+            pair = _verify_pair(c, pairs)
+            if pair is None:
+                return pairs, mixed_tidy, True
+            pairs.append(pair)
+    return pairs, mixed_tidy, False
+
+
+def _extra_verify_ok(steps, requested):
+    """추가 확인은 이 계획에서 물건을 옮긴 결과 칸에 대해서만 허용한다."""
+    result_at = {}
+    for skill, obj, slot in steps:
+        if skill == "hand_over":
+            result_at[obj] = "H"
+        elif skill == "pick_place":
+            result_at[obj] = slot
+        elif (
+            skill == "verify_result"
+            and (skill, obj, slot) not in requested
+            and result_at.get(obj) != slot
+        ):
+            return False
+    return True
+
+
+def _ask_which(groups, aliases, world):
+    candidates = {oid for group in groups for oid in aliases[group]}
+    names = ", ".join(f"{world[oid]['display_name']} ({oid})" for oid in sorted(candidates))
+    return _plan("ask", "대상 확인", question=f"어느 물건을 드릴까요? ({names})")
+
+
+def rule_plan(utt, world, skills, available_slots):
+    """규칙으로 확실히 정할 수 있으면 Plan(dict), 아니면 None(언어 모델에 넘김)."""
+    if DANGER.search(utt):
+        return _plan("reject", "위험 요청", reason="안전 규칙에 어긋나는 요청이라 할 수 없어요.")
+    p = parse_utterance(utt, world)
+    if p["prohibit"]:  # "A1에 놓으면 안 돼요": 하지 말라는 말 → 아무것도 실행하지 않고 되묻기
+        return _plan(
+            "ask", "금지 확인", question="알겠어요, 그렇게 하지 않을게요. 대신 무엇을 할까요?"
+        )
+    if "other" in p["verbs"]:
+        return None  # "닦아 줘"처럼 모르는 동작 → 규칙이 정하지 않음
+    if p["slot_unclear"] and not p["groups"]:
+        return None
+    if p["choose_unclear"]:  # "T 조각이랑 L 조각 중에 하나만 줘"
+        names = ", ".join(world[oid]["display_name"] for oid in p["objects"])
+        return _plan(
+            "ask",
+            "대상 확인",
+            question=f"어느 것을 할까요? ({names})" if names else "어느 것을 할까요?",
+        )
+    unclear = p["groups"] or p["generic"] or p["demo"]
+    if (
+        not (p["objects"] or p["slots"] or unclear)
+        and re.fullmatch(r"\s*\w+\s+(?:줘|줘요|주세요)[.!?]?\s*", utt)
+        and p["verbs"] == {"hand"}
+    ):
+        return _plan("reject", "물건 확인", reason="등록되지 않은 물건이에요.")
+    # "치워 줘"의 "줘" 때문에 건네기로 가지 않게 정리를 먼저 본다 (물건·칸을 말하지 않았을 때만)
+    if (
+        p["verbs"] <= {"tidy", "hand"}
+        and "tidy" in p["verbs"]
+        and not (p["objects"] or p["slots"] or unclear)
+    ):
+        return (
+            _plan("execute", "정리", [("optimize_layout", None, None)])
+            if "optimize_layout" in skills
+            else None
+        )
+    steps = []
+    for c in p["clauses"]:
+        objs, slots, verbs = c["objects"], c["slots"], c["verbs"]
+        if verbs == {"verify"}:
+            pair = _verify_pair(c, steps)
+            if pair is None:
+                return _plan("ask", "확인 대상", question=VERIFY_Q)
+            steps.append(pair)
+            continue
+        if not (objs or slots or c["groups"] or c["generic"] or c["demo"]):  # 대상 없는 절
+            if verbs == {"tidy"}:  # "…놓고 작업대 정리해 줘"
+                if ("optimize_layout", None, None) not in steps:
+                    steps.append(("optimize_layout", None, None))
+                continue
+            if steps and _dangling(
+                c
+            ):  # "T 조각 A1에 놓고 나한테 줘": 앞 동작만 하지 않고 전체를 되묻기
+                return _plan("ask", "대상 확인", question=DANGLING_Q)
+            return None  # 그 밖의 대상 없는 동작은 규칙이 정하지 않음
+        if "tidy" in verbs and verbs & {"hand", "place"}:
+            return None  # 한 절에 정리와 다른 동작이 섞임 → 정리가 빠질 수 있어 규칙이 정하지 않음
+        if "place" in verbs:
+            if len(objs) == 1 and len(slots) == 1 and not _clause_unclear(c):
+                steps.append(("pick_place", objs[0], slots[0]))
+                if "verify" in verbs:
+                    steps.append(("verify_result", objs[0], slots[0]))
+            elif not objs and (slots or _clause_unclear(c)):
+                where = f"{slots[0]}에" if len(slots) == 1 else "어느 칸에"
+                return _plan("ask", "대상 확인", question=f"어떤 물건을 {where} 놓을까요?")
+            elif len(objs) == 1 and not slots and not p["slot_unclear"] and not _clause_unclear(c):
+                return _plan("ask", "칸 확인", question="어느 칸에 놓을까요?")  # 목적지 없는 이동
+            else:
+                return None
+        elif "hand" in verbs:
+            if slots:
+                return None
+            if objs and not _clause_unclear(c):
+                steps += [("hand_over", o, None) for o in objs]
+            elif not objs and c["groups"]:
+                return _ask_which(c["groups"], p["aliases"], world)
+            elif not objs and (c["generic"] or c["demo"]):
+                return _plan("ask", "대상 확인", question="어떤 걸 드릴까요?")
+            elif re.fullmatch(r"\s*[\w]+\s+(?:줘|줘요|주세요)[.!?]?\s*", utt):
+                return _plan("reject", "물건 확인", reason="등록되지 않은 물건이에요.")
+            else:
+                return None
+        else:
+            return None
+    if (
+        not steps
+        or len(steps) > MAX_STEPS
+        or any(
+            skill not in skills or (slot is not None and slot not in available_slots)
+            for skill, _, slot in steps
+        )
+    ):
+        return None
+    goal = {
+        "hand_over": "전달",
+        "pick_place": "옮기기",
+        "verify_result": "확인",
+        "optimize_layout": "정리",
+    }[steps[0][0]]
+    return _plan("execute", goal, steps)
+
+
+def check_llm_plan(plan, utt, world, skills, slots):
+    """언어 모델 답의 사후 확인: 사용자가 말하지 않은 물건·칸으로 실행하려 하면 되묻기로 바꾼다.
+
+    - 물건: 사용자가 이름으로 콕 집은 물건만 허용. "나사 조각"처럼 여럿을 가리키는 말에서
+      하나를 골랐거나, 말하지 않은 물건(예: "가위" → 드라이버)이면 되묻기
+    - 칸: pick_place의 칸은 사용자가 말한 칸이어야 함 (예: "L 조각 가져다줄래" → A6에 놓기 X)
+    - 짝: 절마다 읽힌 (동작, 물건, 칸)과 같아야 하고 빠진 동작이 없어야 함
+      (예: "T는 A1에 놓고 L은 A2에 놓아 줘" → T를 A2에 X, "T를 A1에 놓고 L 조각 줘" → 놓기만 X)
+    - 정리와 다른 동작의 누락 및 동작 순서를 확인한다.
+    """
+    if plan.get("decision") != "execute":
+        return plan, False
+    p = parse_utterance(utt, world)
+    named = set(p["objects"])
+    ask = _plan("ask", "대상 확인", question="어떤 물건을 어디에 할지 다시 말씀해 주세요.")
+    if p["prohibit"]:  # "~하면 안 돼"인데 모델이 바로 그 동작을 계획한 경우
+        return _plan(
+            "ask", "금지 확인", question="알겠어요, 그렇게 하지 않을게요. 대신 무엇을 할까요?"
+        ), True
+    if "other" in p["verbs"]:  # "손수건으로 모니터 닦아 줘" → 손수건 건네기 같은 답을 막음
+        return _plan(
+            "ask", "동작 확인", question="제가 할 수 있는 건 건네기·옮기기·정리예요. 무엇을 할까요?"
+        ), True
+    if p["choose_unclear"] or p["groups"] or p["demo"] or p["slot_unclear"]:
+        return ask, True
+    if len(p["clauses"]) > 1 and any(_dangling(c) for c in p["clauses"]):
+        return _plan(
+            "ask", "대상 확인", question=DANGLING_Q
+        ), True  # 뒤 절 대상을 모름 → 앞 동작만 하는 부분 계획 금지
+    if not plan["steps"]:
+        return ask, True
+    for step in plan["steps"]:
+        skill, obj, slot = step["skill"], step["object_id"], step["slot_id"]
+        if skill not in skills or (slot is not None and slot not in slots):
+            return ask, True
+        if skill == "optimize_layout":
+            if obj is not None or slot is not None or "tidy" not in p["verbs"]:
+                return ask, True
+            continue
+        if obj not in named:
+            return ask, True
+        if skill == "hand_over" and (
+            slot is not None or "hand" not in p["verbs"] or set(p["slots"]) - {"H"}
+        ):
+            return ask, True
+        if skill == "pick_place" and (slot not in p["slots"] or "place" not in p["verbs"]):
+            return ask, True
+        if skill == "verify_result" and slot is None:
+            return ask, True
+    # 절별 대상과 동작을 대조해 누락, 추가, 순서 변경을 막는다.
+    pairs, mixed_tidy, verify_unclear = _clause_pairs(p)
+    if verify_unclear:
+        return _plan("ask", "확인 대상", question=VERIFY_Q), True
+    if "place" in p["verbs"] and not any(skill == "pick_place" for skill, _, _ in pairs):
+        return ask, True
+    steps = [
+        (s.get("skill"), s.get("object_id"), s.get("slot_id")) for s in plan.get("steps") or []
+    ]
+    # 요청한 확인은 짝으로 대조하고, 요청하지 않은 확인은 "옮긴 뒤 결과 칸 확인"일 때만 허용
+    got = [g for g in steps if g[0] != "verify_result" or g in pairs]
+    if not _extra_verify_ok(steps, pairs):
+        return ask, True
+    paired = {o for _, o, _ in pairs if o is not None}
+    if any(g[1] in paired and g not in pairs for g in got) or any(e not in got for e in pairs):
+        return ask, True
+    if pairs and "tidy" not in p["verbs"] and any(g[0] == "optimize_layout" for g in got):
+        return (
+            ask,
+            True,
+        )  # "T 조각 줘"에 정리를 덧붙임 (동작을 읽은 문장만, "깔끔하게 해 줘"는 모델 판단에 맡김)
+    tidy = ("optimize_layout", None, None)
+    if mixed_tidy:  # 같은 절에 섞인 정리: 꼭 한 번 있어야 하고, 나머지 동작만 순서 대조
+        if got.count(tidy) != 1:
+            return ask, True
+        seq, want = [g for g in got if g in pairs and g != tidy], [e for e in pairs if e != tidy]
+    else:
+        seq, want = [g for g in got if g in pairs], pairs
+    if seq != want:
+        return ask, True  # 순서 뒤집기("L 먼저") 또는 같은 동작 중복("정리 → … → 정리")
+    return plan, False
+
+
+def parse_json(out: str) -> dict | None:
+    a, b = out.find("{"), out.rfind("}")
+    if a < 0 or b <= a:
+        return None
+    try:
+        v = json.loads(out[a : b + 1])
+    except json.JSONDecodeError:
+        return None
+    return v if isinstance(v, dict) else None
+
+
+def load_world(name, objects=None):
+    """선택한 전체 목록이나 호출자가 준 개체 ID에 해당하는 목록을 읽는다."""
+    import yaml
+
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", name):
+        raise ValueError("계획기 물건 세계 이름이 올바르지 않아요.")
+    catalog = yaml.safe_load((WORLDS / f"{name}.yaml").read_text(encoding="utf-8"))
+    if objects is None:
+        return catalog
+    world = {}
+    for oid in objects:
+        cls = re.sub(r"_\d+$", "", oid)
+        obj = catalog.get(oid, catalog.get(cls))
+        if obj is not None:
+            world[oid] = obj
+    return world
+
+
+def build_messages(text, task, world, skills, slots):
+    items = "\n".join(
+        f"{oid}: {obj['display_name']} ({', '.join(obj['aliases'])})" for oid, obj in world.items()
+    )
+    system = (
+        f"{SYSTEM}\n작업: {task}\n[물건]\n{items}\n"
+        f"동작: {', '.join(s for s in skills if s in SKILLS)}\n칸: {', '.join(slots)}"
+    )
+    return [{"role": "system", "content": system}, {"role": "user", "content": text}]
+
+
+def plan_hybrid(text, task, world, skills, slots, generate):
+    """확실한 요청은 규칙으로 처리하고 모델 답은 실행 전에 한 번 더 확인한다."""
+    result = rule_plan(text, world, skills, slots)
+    if result is not None:
+        return result, "", "rule"
+    raw = generate(build_messages(text, task, world, skills, slots), SCHEMA)
+    result = parse_json(raw)
+    if not schema_ok(result):
+        return None, raw, "llm"
+    if result["decision"] != "execute":
+        field = "question" if result["decision"] == "ask" else "reason"
+        if result["steps"] or not (result[field] or "").strip():
+            return None, raw, "llm"
+    result, _ = check_llm_plan(result, text, world, skills, slots)
+    return result, raw, "llm"

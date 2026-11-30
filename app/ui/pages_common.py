@@ -14,6 +14,7 @@ import subprocess
 import psutil
 import streamlit as st
 
+from app.core import planner
 from app.hw import robot as rb
 from app.hw import usb_location as ul
 from app.ui import devices as dv
@@ -58,42 +59,51 @@ def _ai():
 
 
 # ---------------- 0-2 물건 ----------------
-def objects_list() -> list[dict]:
+def objects_list(world_name: str | None = None) -> list[dict]:
     ss = st.session_state
-    if "objects" not in ss:
-        ss.objects = [
-            {"id": i, "이름": n, "크기": s, "제자리": h} for i, n, s, h in DEFAULT_OBJECTS
-        ]
-    return ss.objects
+    if world_name is None:
+        world_name = settings.devices_config()["planner_world"]
+    key = "objects" if world_name == "color_blocks" else f"objects_{world_name}"
+    if key not in ss:
+        defaults = DEFAULT_OBJECTS
+        if world_name != "color_blocks":
+            defaults = [
+                (oid, item["display_name"], "small", "")
+                for oid, item in planner.load_world(world_name).items()
+            ]
+        ss[key] = [{"id": i, "이름": n, "크기": s, "제자리": h} for i, n, s, h in defaults]
+    return ss[key]
 
 
 def objects() -> None:
     ss = st.session_state
+    world_name = settings.devices_config()["planner_world"]
+    items = objects_list(world_name)
     st.caption(
         "로봇이 다룰 수 있는 물건 목록입니다. 여기에 없는 물건은 안전 검사 4번에서 거절됩니다. ID 는 고정, 이름 · 크기 · 제자리는 바꿀 수 있습니다."
     )
     ids = [s.id for s in (ss.get("slots") or sl.default_slots()) if s.zone != "handover_zone"]
     edited = st.data_editor(
-        objects_list(),
+        items,
         column_config={
             "id": st.column_config.TextColumn("ID (고정)", disabled=True),
             "크기": st.column_config.SelectboxColumn("크기", options=["small", "big"]),
             "제자리": st.column_config.SelectboxColumn("제자리 칸", options=[""] + ids),
         },
         hide_index=True,
-        key="obj_ed",
+        key=f"obj_ed_{world_name}",
     )
-    ss.objects = [dict(x) for x in edited]
+    items[:] = [dict(x) for x in edited]
     c1, c2, c3 = st.columns([2, 2, 1])
     nid = c1.text_input("새 물건 ID", placeholder="block_purple")
     nname = c2.text_input("이름", placeholder="보라 블록")
     if c3.button("추가", type="primary"):
         if not re.fullmatch(r"[a-z][a-z0-9_]{1,31}", nid.strip()):
             st.error("ID 는 영어 소문자·숫자·_ 로 2~32자 (예: block_purple)")
-        elif any(o["id"] == nid.strip() for o in ss.objects):
+        elif any(o["id"] == nid.strip() for o in items):
             st.error("이미 있는 ID 입니다")
         else:
-            ss.objects.append(
+            items.append(
                 {
                     "id": nid.strip(),
                     "이름": nname.strip() or nid.strip(),
@@ -109,11 +119,11 @@ def objects() -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         data = {
             o["id"]: {"display_name": o["이름"], "size": o["크기"], "home": o["제자리"] or None}
-            for o in ss.objects
+            for o in items
         }
         path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
         st.success(f"저장됨 → {path.relative_to(w.ROOT)} (팀 합의 후 config/objects.yaml 로)")
-    w.save_bar("objects", "물건 등록", "다룰 수 있는 물건 목록", ss.objects, task_id="common")
+    w.save_bar("objects", "물건 등록", "다룰 수 있는 물건 목록", items, task_id="common")
 
 
 # ---------------- 0-3 카메라 보정 (ArUco, D-16) ----------------

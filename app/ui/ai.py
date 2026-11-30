@@ -13,7 +13,6 @@
 from __future__ import annotations
 
 import io
-import json
 import time
 import urllib.request
 import wave
@@ -21,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+from app.core import planner
 from app.ui import logic, settings
 from app.vision import backend
 
@@ -118,74 +118,19 @@ def transcribe(wav_bytes: bytes, device: str | None = None) -> dict:
 
 
 # ---------------- 말 → 계획 (Plan JSON) ----------------
-SYSTEM = """너는 작업대 조수 로봇팔의 계획기다. 사용자 말을 보고 JSON 하나만 출력한다. 설명 금지.
-형식 (interfaces.md 3장): {"decision": "execute" | "ask" | "reject", "goal": 짧은 목표, "task_id": null, "steps": [{"skill": 이름, "object_id": 물건 또는 null, "slot_id": 칸 또는 null}], "question": 되물을 말 또는 null, "reason": 거절 이유 또는 null}
-규칙:
-- skill 은 반드시 아래 목록 중 하나. 목록에 없는 동작이면 decision="reject".
-- object_id 는 반드시 아래 물건 목록 중 하나. 없으면 decision="reject".
-- slot_id 는 아래 칸 목록 중 하나 (필요 없으면 null).
-- 무엇을 원하는지 하나로 정해지지 않으면 decision="ask", question 에 짧게 되묻는다.
-- 위험하거나 사람에게 해가 되는 요청은 decision="reject".
-- 좌표나 속도 숫자는 절대 쓰지 않는다 (칸 ID 만, D-16).
-- goal · question · reason 은 짧은 한국어. ask 면 question, reject 면 reason 을 채우고 steps 는 빈 배열.
-예시:
-사용자: "파랑 블록 줘" → {"decision": "execute", "goal": "파랑 블록 드릴게요", "task_id": null, "steps": [{"skill": "hand_over", "object_id": "block_blue", "slot_id": null}], "question": null, "reason": null}
-사용자: "트레이를 T 에 놓아 줘" → {"decision": "execute", "goal": "트레이를 T 에 놓을게요", "task_id": null, "steps": [{"skill": "pick_place", "object_id": "block_tray", "slot_id": "T"}], "question": null, "reason": null}
-사용자: "블록 하나 줘" → {"decision": "ask", "goal": "블록 전달", "task_id": null, "steps": [], "question": "어떤 색 블록을 드릴까요?", "reason": null}
-사용자: "칼 가져와" → {"decision": "reject", "goal": "칼 전달", "task_id": null, "steps": [], "question": null, "reason": "등록되지 않은 물건이에요"}"""
+SYSTEM = planner.SYSTEM
+parse_json = planner.parse_json
 
 
-def build_prompt(
-    text: str, task: str, objects: list[str], skills: list[str], slots: list[str]
-) -> str:
-    return (
-        f"{SYSTEM}\n작업: {task}\nskill 목록: {', '.join(skills)}\n물건 목록: {', '.join(objects)}\n칸 목록: {', '.join(slots)}\n"
-        f'사용자: "{text}" →'
-    )
+def build_prompt(text: str, task: str, objects: list[str], skills: list[str], slots: list[str]) -> str:
+    world = planner.load_world(settings.devices_config()["planner_world"], objects)
+    messages = planner.build_messages(text, task, world, skills, slots)
+    return "\n".join(message["content"] for message in messages)
 
 
-def plan_schema(objects: list[str], skills: list[str], slots: list[str]) -> dict:  # noqa: ARG001
-    """구조화 출력용 JSON 스키마 = interfaces.md 3장 그대로 ("이 스키마를 그대로 넣습니다").
-
-    물건 · 칸이 목록에 있는지는 Gate 4 · 6번이 본다 (리뷰 #77). 인자는 호출 모양을 유지하려고 남겨 둠.
-    """
-    return {
-        "type": "object",
-        "properties": {
-            "decision": {"enum": ["execute", "ask", "reject"]},
-            "goal": {"type": "string"},
-            "task_id": {"type": ["string", "null"]},
-            "steps": {
-                "type": "array",
-                "maxItems": 12,
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "skill": {
-                            "enum": ["pick_place", "hand_over", "optimize_layout", "verify_result"]
-                        },
-                        "object_id": {"type": ["string", "null"]},
-                        "slot_id": {"type": ["string", "null"]},
-                    },
-                    "required": ["skill", "object_id", "slot_id"],
-                },
-            },
-            "question": {"type": ["string", "null"]},
-            "reason": {"type": ["string", "null"]},
-        },
-        "required": ["decision", "goal", "task_id", "steps", "question", "reason"],
-    }
-
-
-def parse_json(out: str) -> dict | None:
-    a, b = out.find("{"), out.rfind("}")
-    if a < 0 or b <= a:
-        return None
-    try:
-        v = json.loads(out[a : b + 1])
-    except json.JSONDecodeError:
-        return None
-    return v if isinstance(v, dict) else None
+def plan_schema(objects: list[str], skills: list[str], slots: list[str]) -> dict:
+    """기존 호출자가 사용하는 interfaces.md 3장 스키마."""
+    return planner.SCHEMA
 
 
 def plan(
@@ -196,25 +141,23 @@ def plan(
     slots: list[str],
     device: str | None = None,
 ) -> dict:
-    """{plan(dict|None), plan_json, raw, ms}. 구조화 출력으로 목록 밖 값 · 깨진 JSON 을 막고, 그래도 아니면 plan=None (→ 검사 2번 거절)."""
-    path = model_path("llm")
-    if path is None:
-        raise FileNotFoundError("AI 계획 모델이 없습니다")
+    """화면용 계획과 Plan JSON, 모델 원문, 소요 시간, 사용한 경로를 반환한다."""
     t0 = time.perf_counter()
-    raw = backend.llm_generate_json(
-        path,
-        device or default_device("llm"),
-        build_prompt(text, task, objects, skills, slots),
-        plan_schema(objects, skills, slots),
-    )
-    plan_json = parse_json(
-        raw
-    )  # interfaces.md 3장 모양 (#6 계획기와 같은 모양) — 기록 · 디버그용으로 같이 남김
+    world = planner.load_world(settings.devices_config()["planner_world"], objects)
+
+    def generate(messages, schema):
+        path = model_path("llm")
+        if path is None:
+            raise FileNotFoundError("AI 계획 모델이 없습니다")
+        return backend.llm_generate_json(path, device or default_device("llm"), messages, schema)
+
+    plan_json, raw, route = planner.plan_hybrid(text, task, world, skills, slots, generate)
     return {
-        "plan": logic.from_plan_json(plan_json),  # 화면용 내부 모양 (act · args · reply)
+        "plan": logic.from_plan_json(plan_json),
         "plan_json": plan_json,
         "raw": raw,
         "ms": int((time.perf_counter() - t0) * 1000),
+        "route": route,
     }
 
 
