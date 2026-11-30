@@ -55,8 +55,6 @@ GO_MEAN_MM = 10.0  # Issue #5 GO 기준: 평균 오차 10mm 이하
 # 다시 보정한 직후 코너 마커 차이는 약 1~3mm (11/30 측정) → 5mm 면 떨림에는 안 울리고
 # 카메라를 건드린 것(11/30 실제 15~40mm)은 잡는다.
 DRIFT_WARN_MM = 5.0
-# 렌즈 값 보정판 (A4 세로에 6×9칸 × 28mm = 168×252mm). 작업대 마커(4X4)와 다른 사전.
-CHARUCO = {"dictionary": "DICT_5X5_100", "squares": [6, 9], "square_mm": 28.0, "marker_mm": 21.0}
 
 HEADER = """\
 # 카메라 → 작업대 좌표(table, mm) 보정값 — Issue #5. spikes/calibration.py calibrate 가 쓴다.
@@ -438,67 +436,12 @@ def _verify_pages():
     return pages
 
 
-def charuco_board():
-    """렌즈 값(초점거리 · 왜곡) 보정용 ChArUco 판. 작업대 마커와 헷갈리지 않게 다른 사전."""
-    cv2 = _cv2()
-    dic = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, CHARUCO["dictionary"]))
-    return cv2.aruco.CharucoBoard(
-        tuple(CHARUCO["squares"]), CHARUCO["square_mm"], CHARUCO["marker_mm"], dic
-    )
-
-
-def _charuco_page():
-    """A4 세로 한 장: ChArUco 판 + 100mm 눈금 + 안내."""
-    from PIL import Image, ImageDraw, ImageFont
-
-    px_mm = 10
-    cols, rows = CHARUCO["squares"]
-    sq = CHARUCO["square_mm"]
-    w, h = int(cols * sq * px_mm), int(rows * sq * px_mm)
-    img = charuco_board().generateImage((w, h), marginSize=0, borderBits=1)
-    page = Image.new("L", (210 * px_mm, 297 * px_mm), 255)
-    x0, y0 = (210 * px_mm - w) // 2, 22 * px_mm  # 위 22mm 는 안내 글자, 판은 22~274mm
-    page.paste(Image.fromarray(img), (x0, y0))
-    draw = ImageDraw.Draw(page)
-    font_path = Path("C:/Windows/Fonts/malgun.ttf")
-    font = (
-        ImageFont.truetype(str(font_path), 30) if font_path.exists() else ImageFont.load_default()
-    )
-    draw.text(
-        (x0, 8 * px_mm),
-        f"렌즈 보정판 · ChArUco {cols}×{rows}칸 · 칸 {sq:.0f}mm · 마커 {CHARUCO['marker_mm']:.0f}mm"
-        f" · {CHARUCO['dictionary']}",
-        font=font,
-        fill=0,
-    )
-    draw.text(
-        (x0, 13 * px_mm), "실제 크기(100%) 인쇄 · 딱딱한 판에 평평하게 붙이기", font=font, fill=0
-    )
-    y = y0 + h + 8 * px_mm  # 282mm
-    draw.line([(x0, y), (x0 + 100 * px_mm, y)], fill=0, width=4)
-    for x in (x0, x0 + 100 * px_mm):
-        draw.line([(x, y - 25), (x, y + 25)], fill=0, width=4)
-    draw.text((x0 + 104 * px_mm, y - 18), "← 100mm 인지 자로 확인", font=font, fill=0)
-    return page
-
-
 def cmd_markers(args) -> None:
     """A4 한 장에 마커 0~3번 (한 변 50mm) + 100mm 눈금. 254 dpi = 1mm 당 10픽셀.
 
-    --verify: 검증 종이 두 장 (verify 명령용). --charuco: 렌즈 보정판 한 장."""
+    --verify: 검증 종이 두 장 (verify 명령용)."""
     from PIL import Image, ImageDraw, ImageFont
 
-    if args.charuco:
-        page = _charuco_page()
-        LOG_DIR.mkdir(parents=True, exist_ok=True)
-        out = LOG_DIR / "charuco_board_A4.pdf"
-        page.save(out, resolution=254.0)
-        page.save(out.with_suffix(".png"), dpi=(254, 254))
-        print(f"저장: {out}\n      {out.with_suffix('.png')}")
-        print(
-            "인쇄할 때 배율은 '실제 크기(100%)'. 휘지 않게 딱딱한 판(마분지 · 폼보드)에 붙이세요."
-        )
-        return
     if args.verify:
         pages = _verify_pages()
         LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -839,7 +782,6 @@ def main(argv=None) -> None:
     sub = p.add_subparsers(dest="cmd", required=True)
     m = sub.add_parser("markers", help="인쇄할 마커 PDF 만들기")
     m.add_argument("--verify", action="store_true", help="검증 종이 (번호 10~15, 20~25)")
-    m.add_argument("--charuco", action="store_true", help="렌즈 보정판 (높이 보정 1단계)")
     v = sub.add_parser("verify", help="검증 종이로 자동 오차 측정")
     v.add_argument("--cams", default="0,1", help="카메라 번호 (쉼표)")
     v.add_argument("--image", help="카메라 하나일 때 사진 파일")
