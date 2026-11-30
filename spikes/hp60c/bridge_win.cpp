@@ -12,8 +12,8 @@
 // - (#37) 카메라 2대: 카메라마다 공유 메모리를 따로 둔다
 //     0번 카메라: "Local\hp60c_frames"    (1대일 때와 같은 이름 → 기존 코드 그대로 동작)
 //     1번 카메라: "Local\hp60c_frames_1"
-//   번호는 **연결된 순서**다. 상부/측면을 고정하려면 상부를 먼저 꽂는다 (README "카메라 2대").
-//   한 대가 빠지면 그 카메라만 닫고, 다시 꽂으면 빈 번호로 다시 연다.
+//   번호는 포트 표(hp60c_ports.txt)에 적힌 USB 포트로 고정한다. 표에 없는 포트면 **연결된 순서**로
+//   빈 번호를 준다 (README "카메라 2대"). 한 대가 빠지면 그 카메라만 닫고, 다시 꽂으면 다시 연다.
 //
 // 메모리 레이아웃은 Linux 판과 같다 (Python reader 를 그대로 맞춤):
 //   [Header 64 bytes] magic "HP60", rgb_w/h/size, depth_w/h/size, seq(쓰기 순번),
@@ -21,7 +21,8 @@
 //   [RGB   : 1920*1080*3 bytes, BGR uint8]
 //   [Depth : 640*480*2  bytes, uint16 mm]
 //
-// 사용법: hp60c_bridge.exe <configurationfiles 폴더> [최대 카메라 수, 기본 2]
+// 사용법: hp60c_bridge.exe <configurationfiles 폴더> [최대 카메라 수, 기본 2] [포트 표 파일]
+//   포트 표 기본 위치: 실행한 폴더의 hp60c_ports.txt, 없으면 exe 폴더의 hp60c_ports.txt
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -33,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <list>
 #include <mutex>
 #include <string>
@@ -71,6 +73,7 @@ struct CamSlot {
     uint8_t* shm = nullptr;
     uint64_t frame_id = 0;
     std::atomic<uint64_t> cb_count{0};
+    int64_t opened_ms = 0;  // 연 시각. 막 연 카메라는 첫 프레임까지 2~4초 걸려서 "멈춤" 판단에서 뺀다
     std::string shm_name;
     std::string key;  // 물리 카메라 구분용 (USB 포트 위치). 같은 카메라를 두 번 여는 것 방지
 };
@@ -80,6 +83,45 @@ static CamSlot g_cams[MAX_CAMS];
 static int g_max_cams = MAX_CAMS;
 static std::mutex g_cam_mutex;  // onAttached(SDK 스레드)와 main 의 목록 열기가 겹치지 않게
 static std::string g_config_dir;
+static std::string g_pin[MAX_CAMS];  // 번호별 고정 USB 포트 (hp60c_ports.txt). 비면 고정 안 함
+
+static std::string trim(const std::string& s) {
+    size_t a = s.find_first_not_of(" \t\r\n");
+    size_t b = s.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? "" : s.substr(a, b - a + 1);
+}
+
+// 포트 표: 한 줄에 "번호=USB 포트 위치" (bridge 창의 port: 값을 그대로 복사).
+//   0=PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(3)#USB(4)#USB(4)
+// USB 포트 위치에 '#' 이 들어가므로 주석은 줄 맨 앞의 # 만 인정한다.
+static bool loadPortMap(const fs::path& path) {
+    std::ifstream f(path);
+    if (!f) return false;
+    std::string line;
+    while (std::getline(f, line)) {
+        line = trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        int idx = atoi(trim(line.substr(0, eq)).c_str());
+        std::string port = trim(line.substr(eq + 1));
+        if (idx < 0 || idx >= MAX_CAMS || port.empty()) {
+            fprintf(stderr, "[bridge] ports file: ignored line: %s\n", line.c_str());
+            continue;
+        }
+        g_pin[idx] = port;
+    }
+    printf("[bridge] Port map: %s\n", path.string().c_str());
+    for (int i = 0; i < MAX_CAMS; ++i)
+        printf("[bridge]   cam%d <- %s\n", i, g_pin[i].empty() ? "(any port, by plug order)" : g_pin[i].c_str());
+    return true;
+}
+
+// 같거나, 표에 적은 값이 포트 위치의 끝부분이면 같은 포트로 본다 (예: "USB(4)#USB(4)")
+static bool portMatches(const std::string& key, const std::string& pin) {
+    if (pin.empty() || key.size() < pin.size()) return false;
+    return key.compare(key.size() - pin.size(), pin.size(), pin) == 0;
+}
 
 static BOOL WINAPI ctrl_handler(DWORD) { g_running = false; return TRUE; }
 
@@ -192,11 +234,31 @@ static bool startCamera(AS_CAM_PTR cam) {
         return false;
     }
     CamSlot* c = nullptr;
+    int pinned = -1;
     for (int i = 0; i < g_max_cams; ++i)
-        if (!g_cams[i].handle) { c = &g_cams[i]; break; }
-    if (!c) {
-        printf("[bridge] already %d camera(s) open, ignoring another one\n", g_max_cams);
-        return false;
+        if (portMatches(key, g_pin[i])) { pinned = i; break; }
+    if (pinned >= 0) {
+        // 포트 표에 있는 카메라: 그 번호로만 연다
+        if (g_cams[pinned].handle) {
+            printf("[bridge] cam%d slot is busy, cannot open camera on its port (%s)\n", pinned, key.c_str());
+            return false;
+        }
+        c = &g_cams[pinned];
+    } else {
+        // 표에 없는 카메라: 고정되지 않은 빈 번호 먼저, 없으면 아무 빈 번호 (경고)
+        for (int i = 0; i < g_max_cams && !c; ++i)
+            if (!g_cams[i].handle && g_pin[i].empty()) c = &g_cams[i];
+        for (int i = 0; i < g_max_cams && !c; ++i)
+            if (!g_cams[i].handle) c = &g_cams[i];
+        if (!c) {
+            printf("[bridge] already %d camera(s) open, ignoring another one\n", g_max_cams);
+            return false;
+        }
+        if (!g_pin[c->index].empty())
+            printf("[bridge] WARNING: port not in ports file, using cam%d (reserved for %s)\n", c->index,
+                   g_pin[c->index].c_str());
+        printf("[bridge] To pin this camera, add to hp60c_ports.txt:  %d=%s\n", c->index,
+               key.empty() ? "?" : key.c_str());
     }
 
     AS_SDK_CAM_MODEL_E model;
@@ -242,6 +304,8 @@ static bool startCamera(AS_CAM_PTR cam) {
     }
     c->handle = cam;
     c->key = key;
+    c->opened_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
     printf("[bridge] cam%d streaming started -> %s\n", c->index, c->shm_name.c_str());
     return true;
 }
@@ -271,6 +335,7 @@ static void onAttached(AS_CAM_ATTR_S* attr, void*) {
 // 그래서 여기서는 표시만 하고, main 루프가 "분리 직후 프레임이 끊긴 카메라"만 닫는다.
 // 닫힌 칸은 비워 두므로 다시 꽂으면 onAttached 가 같은 번호로 다시 연다. 나머지 카메라는 계속 돈다.
 static std::atomic<int64_t> g_detach_ms{0};
+static constexpr int64_t STARTUP_GRACE_MS = 5000;
 
 static int64_t nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -291,6 +356,16 @@ int main(int argc, char* argv[]) {
         g_max_cams = (n >= 1 && n <= MAX_CAMS) ? n : MAX_CAMS;
     }
     printf("[bridge] Config dir: %s, max cameras: %d\n", g_config_dir.c_str(), g_max_cams);
+    {
+        fs::path ports = argc > 3 ? fs::path(argv[3]) : fs::path("hp60c_ports.txt");
+        if (argc <= 3 && !fs::exists(ports)) {
+            char exe[MAX_PATH] = {};
+            GetModuleFileNameA(nullptr, exe, MAX_PATH);
+            ports = fs::path(exe).parent_path() / "hp60c_ports.txt";
+        }
+        if (!loadPortMap(ports))
+            printf("[bridge] No ports file (%s): camera numbers follow plug order\n", ports.string().c_str());
+    }
 
     for (int i = 0; i < g_max_cams; ++i) {
         g_cams[i].index = i;
@@ -333,7 +408,9 @@ int main(int argc, char* argv[]) {
         auto now = std::chrono::steady_clock::now();
         int64_t ms = nowMs();
 
-        // 분리 이벤트 후 10초 안에, 1.5초 넘게 프레임이 안 오는 카메라만 닫는다
+        // 분리 이벤트 후 10초 안에, 1.5초 넘게 프레임이 안 오는 카메라만 닫는다.
+        // 단, 연 지 5초가 안 된 카메라는 제외 (11/30: 측면을 꽂은 직후 상단을 뽑자, 첫 프레임을
+        // 기다리던 측면까지 "멈춤"으로 보고 닫아 버림)
         {
             std::lock_guard<std::mutex> lock(g_cam_mutex);
             for (int i = 0; i < g_max_cams; ++i) {
@@ -343,7 +420,8 @@ int main(int argc, char* argv[]) {
             int64_t det = g_detach_ms.load();
             if (det && ms - det < 10000) {
                 for (int i = 0; i < g_max_cams; ++i) {
-                    if (g_cams[i].handle && ms - progress_ms[i] > 1500 && progress_ms[i] < det + 1500) {
+                    if (g_cams[i].handle && ms - g_cams[i].opened_ms > STARTUP_GRACE_MS &&
+                        ms - progress_ms[i] > 1500 && progress_ms[i] < det + 1500) {
                         printf("[bridge] cam%d stopped sending frames -> closed (%s). Re-plug to reopen as cam%d.\n",
                                i, g_cams[i].key.c_str(), i);
                         stopCamera(g_cams[i]);
