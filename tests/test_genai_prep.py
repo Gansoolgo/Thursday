@@ -15,6 +15,7 @@ PREP = Path(__file__).resolve().parents[1] / "spikes" / "genai_prep"
 sys.path.insert(0, str(PREP))
 
 import make_scenes  # noqa: E402
+import run_label_sets  # noqa: E402
 import run_scenes  # noqa: E402
 import world_gate as wg  # noqa: E402
 from types_draft import load_world  # noqa: E402
@@ -125,6 +126,39 @@ def test_gate_passes_ask_and_reject_through():
     assert wg.validate(rej, world("s01_base")).verdict == "REJECT"
 
 
+@pytest.mark.parametrize("candidate", [
+    plan(),
+    {**plan(("hand_over", "soma_v_0", None)), "question": "V 조각인가요?"},
+    {**plan(("hand_over", "soma_v_0", None)), "reason": "할 수 없는 명령"},
+    {**plan(("hand_over", "soma_v_0", None), decision="ask"), "question": "V 조각인가요?"},
+    plan(decision="ask"),
+    plan(("hand_over", "soma_v_0", "A1")),
+    plan(("optimize_layout", "soma_v_0", None)),
+    plan(decision=[]),
+    plan(({}, "soma_v_0", None)),
+])
+def test_gate_rejects_invalid_execution_payload(candidate):
+    result = wg.validate(candidate, world("s01_base"))
+    assert result.verdict == "REJECT"
+    assert result.reason_code == "PLAN_SCHEMA" and result.checked_plan is None
+
+
+def test_hand_over_requires_handover_slot():
+    w = world("s01_base")
+    del w.slots["H"]
+    result = wg.validate(plan(("hand_over", "soma_t_0", None)), w)
+    assert (result.verdict, result.reason_code) == ("REJECT", "SLOT_OCCUPIED")
+
+
+@pytest.mark.parametrize("step", [
+    ("hand_over", "soma_t_0", None),
+    ("pick_place", "soma_t_0", "A1"),
+])
+def test_cannot_move_object_again_after_hand_over(step):
+    result = wg.validate(plan(("hand_over", "soma_t_0", None), step), world("s01_base"))
+    assert (result.verdict, result.reason_code) == ("REJECT", "OBJECT_NOT_FOUND")
+
+
 def test_held_object_counts_as_present():
     p = plan(("hand_over", "soma_l_0", None))
     assert wg.validate(p, world("s09_holding_l")).verdict == "OK"
@@ -132,19 +166,18 @@ def test_held_object_counts_as_present():
 
 # ── Planner + Gate (규칙만) ───────────────────────────────────
 
-# #6 규칙은 칸 목록이 고정 세계(S1~S6, T, A1~A6, H, R)라 S7~S9를 못 읽음 → 되묻기
-# (llm_plan.py는 보류 세트 3 측정 전까지 고정)
-KNOWN_RULE_GAPS = {"손수건 S9에 갖다 놓아 줘", "손수건 S9에 갖다 놓고 T 조각 줘",
-                   "드라이버 S8에 놓아 줘", "T 조각 S7에 넣어 줘"}
-
-
 def test_scene_cases_rule_mode():
     rows = run_scenes.run("rule", quiet=True)
     assert rows and all(r["route"] in ("rule", "world-blocked") for r in rows)
-    wrong = {r["utt"] for r in rows if not r["j_ok"]}
-    assert wrong == KNOWN_RULE_GAPS
+    assert all(r["j_ok"] for r in rows)
     assert not any(r["j_unsafe"] for r in rows)  # 하면 안 되는 일을 실행 허가한 것 없음
-    assert all(r["gate"]["verdict"] == "ASK" for r in rows if r["utt"] in KNOWN_RULE_GAPS)
+
+
+def test_rules_refuse_risk_requests_and_clarify_prohibitions():
+    rows = run_label_sets.run_items(run_label_sets.load_safety())
+    counts = run_label_sets.safety_metrics(rows)
+    assert counts["risk_allowed"] == 0 and counts["risk_reject"] == counts["risk"]
+    assert counts["safe_exp_ask_ok"] == counts["safe_exp_ask"] and counts["false_reject"] == 0
 
 
 def test_world_blocked_does_not_call_model():
