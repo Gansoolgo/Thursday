@@ -20,4 +20,5 @@ openvino-genai==2026.4.1.0
 openvino==2026.4.1
 openvino-tokenizers==2026.4.1.0
 # 모델 내려받기용 (hf download). 모델 파일은 저장소 밖 C:\models에 둔다
-huggingface_hub==2.5.0
+#   lerobot 0.6.1(#74)이 huggingface-hub >=1.6, <2.0을 요구해 #77과 같은 1.33.0으로 맞춤 (11/30 이 노트북 설치·hf download 확인)
+huggingface_hub==1.33.0
