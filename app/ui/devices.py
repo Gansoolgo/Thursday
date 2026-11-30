@@ -11,19 +11,86 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import streamlit as st
+import yaml
 
 from app.hw import camera as cm
 from app.hw import robot as rb
 
 ARM_SLOTS = {
-    "follower_a": ("팔로워 A", "follower", "follower"),
-    "leader_a": ("리더 A", "leader", "leader"),
-    "follower_b": ("팔로워 B", "follower", "follower_b"),
-    "leader_b": ("리더 B", "leader", "leader_b"),
+    # (기본 이름, 종류, 보정 id 기본값) — id 는 신재석 11-27 보정 기록과 같게 (config/devices.yaml 이 먼저)
+    "follower_a": ("팔로워 A", "follower", "follower_1"),
+    "leader_a": ("리더 A", "leader", "leader_1"),
+    "follower_b": ("팔로워 B", "follower", "follower_2"),
+    "leader_b": ("리더 B", "leader", "leader_2"),
 }
 CAM_SLOTS = {"left": "1 왼쪽 암", "right": "2 오른쪽 암", "side": "3 측면", "top": "4 위"}
+
+# ---------------- 자리 이름 바꾸기 (Issue #78) ----------------
+# 위 이름은 기본값. 사용자가 0-7 에서 바꾼 이름은 이 PC 의 logs/ 에만 저장 (레포에 안 올라감).
+# 자리 키(left · follower_a …)는 그대로라 기록 파일 형식은 바뀌지 않는다.
+NAMES_PATH = Path("logs/hanbang/names.yaml")
+
+
+def _defaults() -> dict:
+    return {"cameras": dict(CAM_SLOTS), "arms": {k: v[0] for k, v in ARM_SLOTS.items()}}
+
+
+def load_names(path: str | Path = NAMES_PATH) -> dict:
+    """저장된 이름 {"cameras": {자리: 이름}, "arms": {자리: 이름}}. 파일이 없거나 깨지면 빈 값."""
+    out: dict = {"cameras": {}, "arms": {}}
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return out
+    if not isinstance(data, dict):
+        return out
+    for group, slots in _defaults().items():
+        got = data.get(group)
+        if isinstance(got, dict):
+            out[group] = {
+                k: str(v).strip() for k, v in got.items() if k in slots and str(v).strip()
+            }
+    return out
+
+
+def save_names(cams: dict, arms: dict, path: str | Path = NAMES_PATH) -> Path:
+    """이름 저장. 빈 이름 · 모르는 자리 · 기본값과 같은 이름은 저장하지 않는다 (= 기본값 사용)."""
+    data: dict = {}
+    for (group, base), given in zip(_defaults().items(), (cams, arms), strict=True):
+        data[group] = {
+            k: str(v).strip()
+            for k, v in given.items()
+            if k in base and str(v).strip() and str(v).strip() != base[k]
+        }
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def cam_names(path: str | Path = NAMES_PATH) -> dict[str, str]:
+    """카메라 자리 → 보이는 이름 (자리 순서 그대로)."""
+    saved = load_names(path)["cameras"]
+    return {k: saved.get(k) or v for k, v in CAM_SLOTS.items()}
+
+
+def arm_names(path: str | Path = NAMES_PATH) -> dict[str, str]:
+    """로봇팔 자리 → 보이는 이름 (자리 순서 그대로)."""
+    saved = load_names(path)["arms"]
+    return {k: saved.get(k) or v[0] for k, v in ARM_SLOTS.items()}
+
+
+def cam_name(slot: str, path: str | Path = NAMES_PATH) -> str:
+    """카메라 자리의 보이는 이름 (바꾼 이름이 없으면 기본값)."""
+    return load_names(path)["cameras"].get(slot) or CAM_SLOTS.get(slot, slot)
+
+
+def arm_name(slot: str, path: str | Path = NAMES_PATH) -> str:
+    """로봇팔 자리의 보이는 이름 (바꾼 이름이 없으면 기본값)."""
+    return load_names(path)["arms"].get(slot) or ARM_SLOTS.get(slot, (slot,))[0]
 
 
 @dataclass
@@ -204,23 +271,23 @@ def frame(slot: str):
 def status_rows() -> list[dict]:
     reg = registry()
     rows = []
-    for k, (name, role, _) in ARM_SLOTS.items():
+    for k, (_, role, _) in ARM_SLOTS.items():
         a = reg.arms.get(k)
         rows.append(
             {
-                "장치": name,
+                "장치": arm_name(k),
                 "종류": f"SO-101 {role}",
                 "포트": a.port if a else "-",
                 "상태": a.status if a else "연결 안 됨",
                 "메모": a.error if a else "",
             }
         )
-    for k, name in CAM_SLOTS.items():
+    for k in CAM_SLOTS:
         c = reg.cams.get(k)
         src = "-" if c is None else ("HP60C" if c.kind == "hp60c" else f"USB {c.index}")
         rows.append(
             {
-                "장치": f"카메라 {name}",
+                "장치": f"카메라 {cam_name(k)}",
                 "종류": src,
                 "포트": "-",
                 "상태": c.status if c else "연결 안 됨",

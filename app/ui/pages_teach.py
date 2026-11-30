@@ -224,7 +224,7 @@ def _record_tick() -> None:
     if j is not None:
         rec["frames"].append({"t": round(time.time() - rec["t0"], 3), "j": j})
     st.info(
-        f"녹화 중 · {time.time() - rec['t0']:.1f}초 · {len(rec['frames'])} 프레임 ({dv.ARM_SLOTS[rec['slot']][0]})"
+        f"녹화 중 · {time.time() - rec['t0']:.1f}초 · {len(rec['frames'])} 프레임 ({dv.arm_name(rec['slot'])})"
     )
 
 
@@ -253,7 +253,7 @@ def demo() -> None:
                     "ep": ep,
                     "sec": round(sec, 1),
                     "frames": len(rec["frames"]),
-                    "src": dv.ARM_SLOTS[rec["slot"]][0],
+                    "src": dv.arm_name(rec["slot"]),
                     "file": str(path.relative_to(w.ROOT)),
                     "use": True,
                     "memo": "",
@@ -321,7 +321,7 @@ def jhist() -> None:
     slot = c1.selectbox(
         "어느 팔",
         slots or ["-"],
-        format_func=lambda s: dv.ARM_SLOTS[s][0] if s in dv.ARM_SLOTS else "없음",
+        format_func=lambda s: dv.arm_name(s) if s in dv.ARM_SLOTS else "없음",
     )
     memo = c2.text_input("메모", placeholder="블록 위 2cm", key="js_memo")
     who = c3.text_input("누가", "나", key="js_who")
@@ -334,7 +334,7 @@ def jhist() -> None:
                 {
                     "t": w.now(),
                     "who": who or "나",
-                    "src": dv.ARM_SLOTS[slot][0],
+                    "src": dv.arm_name(slot),
                     "j": j,
                     "memo": memo,
                 }

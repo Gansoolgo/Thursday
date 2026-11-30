@@ -41,7 +41,7 @@ def _camera(key: str, prefer: tuple[str, ...] = ("top", "side", "left", "right")
     if not conn:
         st.warning("연결된 카메라가 없습니다 → 0-7 장치 연결")
         return None, None, None, None
-    slot = st.selectbox("카메라", conn, format_func=dv.CAM_SLOTS.get, key=f"cam_{key}")
+    slot = st.selectbox("카메라", conn, format_func=dv.cam_name, key=f"cam_{key}")
     rgb, depth = dv.frame(slot)
     c = cb.load(slot, w.HANBANG_DIR)
     return slot, rgb, depth, (c["H"] if c else None)
@@ -159,7 +159,7 @@ def vision() -> None:
     dets = ai.detect_blocks(rgb, H=H, slots=_slots())
     st.image(
         ai.draw_boxes(rgb, dets),
-        caption=f"{dv.CAM_SLOTS[slot]} · 찾은 블록 {len(dets)}개",
+        caption=f"{dv.cam_name(slot)} · 찾은 블록 {len(dets)}개",
         width=480,
     )
     if st.button("이 결과 기록", type="primary"):

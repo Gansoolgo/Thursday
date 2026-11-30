@@ -137,7 +137,7 @@ def calib() -> None:
         for r in edited
         if r.get("마커 번호") is not None
     }
-    for slot, name in dv.CAM_SLOTS.items():
+    for slot, name in dv.cam_names().items():
         with st.container(border=True):
             prev = cb.load(slot, w.HANBANG_DIR)
             c1, c2 = st.columns([3, 1])
@@ -218,12 +218,12 @@ def run_checks(placeholder=None) -> list[dict]:
     for slot in ("follower_b", "leader_a", "leader_b"):
         a = reg.arms.get(slot)
         if a is not None:
-            add(f"{dv.ARM_SLOTS[slot][0]} 연결", a.ok, a.status)
+            add(f"{dv.arm_name(slot)} 연결", a.ok, a.status)
     cams = [s for s in dv.CAM_SLOTS if dv.cam(s)]
     add(
         "카메라 (1대 이상)",
         bool(cams),
-        ", ".join(dv.CAM_SLOTS[s] for s in cams) or "연결 안 됨 (0-7)",
+        ", ".join(dv.cam_name(s) for s in cams) or "연결 안 됨 (0-7)",
     )
     top = cb.load("top", w.HANBANG_DIR)
     add(
@@ -338,6 +338,38 @@ def load() -> None:
 
 
 # ---------------- 0-7 장치 연결 ----------------
+def _names_editor() -> None:
+    """카메라 · 로봇팔 자리 이름 바꾸기 (Issue #78). 이 PC 의 logs/hanbang/names.yaml 에 저장."""
+    with st.expander("✏️ 카메라 · 로봇팔 이름 바꾸기"):
+        st.caption(
+            "보기 · 점검 · 인식 · 티칭 화면에 이 이름이 보입니다. 비우면 기본 이름. "
+            "이 PC 에만 저장돼요 (logs/hanbang/names.yaml)."
+        )
+        cams, arms = dv.cam_names(), dv.arm_names()
+        with st.form("names_form", border=False):
+            st.markdown("**카메라**")
+            cc = st.columns(len(cams))
+            new_c = {
+                k: col.text_input(dv.CAM_SLOTS[k], v, key=f"nm_cam_{k}")
+                for col, (k, v) in zip(cc, cams.items(), strict=True)
+            }
+            st.markdown("**로봇팔**")
+            ac = st.columns(len(arms))
+            new_a = {
+                k: col.text_input(dv.ARM_SLOTS[k][0], v, key=f"nm_arm_{k}")
+                for col, (k, v) in zip(ac, arms.items(), strict=True)
+            }
+            b1, b2 = st.columns(2)
+            save = b1.form_submit_button("이름 저장", type="primary")
+            reset = b2.form_submit_button("기본 이름으로")
+        if save or reset:
+            dv.save_names({} if reset else new_c, {} if reset else new_a)
+            for k in list(st.session_state):
+                if k.startswith(("nm_cam_", "nm_arm_")):
+                    del st.session_state[k]
+            st.rerun()
+
+
 def devices() -> None:
     ss = st.session_state
     st.caption(
@@ -345,6 +377,7 @@ def devices() -> None:
         "포트는 한 프로그램만 쓸 수 있어요 (ArmStudio · 다른 터미널을 먼저 끄세요)."
     )
     st.dataframe(dv.status_rows(), hide_index=True, width="stretch")
+    _names_editor()
     if st.button("포트 · 카메라 다시 찾기"):
         ss.pop("ports", None)
         ss.pop("usb_cams", None)
@@ -354,7 +387,8 @@ def devices() -> None:
     ports = [p for p, _ in ss.ports]
     if not ports:
         st.info("연결된 COM 포트가 없습니다. USB 를 꽂고 '다시 찾기'.")
-    for slot, (name, role, default_id) in dv.ARM_SLOTS.items():
+    for slot, (_, role, default_id) in dv.ARM_SLOTS.items():
+        name = dv.arm_name(slot)
         a = dv.registry().arms.get(slot)
         with st.container(border=True):
             c1, c2, c3, c4 = st.columns([2, 2, 1, 1])
@@ -401,7 +435,7 @@ def devices() -> None:
         f"usb:{i}": f"USB 카메라 {i}" for i in ss.usb_cams
     }
     cols = st.columns(len(dv.CAM_SLOTS))
-    for col, (slot, name) in zip(cols, dv.CAM_SLOTS.items(), strict=True):
+    for col, (slot, name) in zip(cols, dv.cam_names().items(), strict=True):
         with col:
             src = st.selectbox(name, opts, key=f"camsrc_{slot}", format_func=label.get)
             if st.button("적용", key=f"camapp_{slot}"):

@@ -3,10 +3,10 @@
 # 공통 파일 — 바꾸면 PR 로 올리고 Discord 에 알린다 (config/README.md).
 
 robots:            # 0-7 장치 연결의 기본값. port 를 비워 두면 화면에서 고른다
-  follower_a: {port: null, id: follower}
-  leader_a:   {port: null, id: leader}
-  follower_b: {port: null, id: follower_b}
-  leader_b:   {port: null, id: leader_b}
+  follower_a: {port: null, id: follower_1}
+  leader_a:   {port: null, id: leader_1}
+  follower_b: {port: null, id: follower_2}
+  leader_b:   {port: null, id: leader_2}
 
 cameras:           # 기본 연결: none | usb:<번호> | hp60c
   left: none
