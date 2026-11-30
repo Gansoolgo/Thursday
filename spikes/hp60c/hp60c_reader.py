@@ -1,11 +1,17 @@
 """HP60C 공유 메모리 reader (Windows).
 
-hp60c_bridge.exe 가 쓰는 "Local\\hp60c_frames" 를 열어 RGB(BGR uint8)와 Depth(uint16 mm)를 numpy 로 돌려준다.
+hp60c_bridge.exe 가 쓰는 공유 메모리를 열어 RGB(BGR uint8)와 Depth(uint16 mm)를 numpy 로 돌려준다.
 메모리 레이아웃은 th2102da/hp60c-camera 의 Linux 판과 같다.
 
+카메라 번호(index)는 bridge 에 **연결된 순서**다 (#37).
+    0번: "Local\\hp60c_frames"   (1대일 때와 같은 이름)
+    1번: "Local\\hp60c_frames_1"
+
     from hp60c_reader import CameraReader
-    with CameraReader() as cam:
+    with CameraReader() as cam:            # 0번 카메라
         rgb, depth, fid = cam.read_blocking()
+    with CameraReader(index=1) as cam:     # 1번 카메라
+        ...
 """
 
 from __future__ import annotations
@@ -24,16 +30,25 @@ MAX_DEPTH_SIZE = 640 * 480 * 2
 SHM_TOTAL = HEADER_SIZE + MAX_RGB_SIZE + MAX_DEPTH_SIZE
 
 
+def shm_name(index: int = 0) -> str:
+    """bridge_win.cpp 의 shmNameFor() 와 같은 규칙."""
+    return SHM_NAME if index == 0 else f"{SHM_NAME}_{index}"
+
+
 class CameraReader:
-    def __init__(self, wait_timeout: float = 5.0, copy: bool = True):
+    def __init__(self, wait_timeout: float = 5.0, copy: bool = True, index: int = 0):
         self.copy = copy
+        self.index = index
         # tagname 으로 bridge 가 만든 공유 메모리에 붙는다. bridge 가 없으면 빈 메모리가 생기므로 magic 으로 확인.
-        self._buf = mmap.mmap(-1, SHM_TOTAL, tagname=SHM_NAME, access=mmap.ACCESS_READ)
+        self._buf = mmap.mmap(-1, SHM_TOTAL, tagname=shm_name(index), access=mmap.ACCESS_READ)
         deadline = time.monotonic() + wait_timeout
         while self._magic() != SHM_MAGIC:
             if time.monotonic() > deadline:
                 self.close()
-                raise TimeoutError("bridge 프레임이 없습니다. hp60c_bridge.exe 를 먼저 실행하세요.")
+                raise TimeoutError(
+                    f"{index}번 카메라 프레임이 없습니다. hp60c_bridge.exe 를 먼저 실행하고, "
+                    f"카메라가 {index + 1}대 이상 연결됐는지 bridge 창에서 확인하세요."
+                )
             time.sleep(0.05)
 
     def __enter__(self):

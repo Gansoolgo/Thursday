@@ -21,21 +21,25 @@ bridge 코드는 외부 저장소 `th2102da/hp60c-camera`(MIT, Linux용)를 Wind
 | `bridge_win.cpp` | SDK → 공유 메모리 (C++) |
 | `make_def.py` | SDK DLL에서 연결용 `.lib` 재료 만들기 (제조사가 `.lib`를 안 줌) |
 | `build.ps1` | 빌드 한 번에 |
-| `hp60c_reader.py` | Python에서 `rgb, depth = cam.read()` |
+| `hp60c_reader.py` | Python에서 `rgb, depth = cam.read()` (`index=1`이면 1번 카메라) |
+| `depth_camera.py` | 두 대 보기·간섭 측정·결과 비교, `read_frames(cam_id)` (#37) |
 | `view_rgbd.py` | 컬러·깊이 나란히 보기, 마우스 위치 거리(mm) |
 | `camera_view.py` | **SDK 없이** 컬러만 보기 + 판 모서리 클릭으로 설치 위치 맞추기 |
 
 ## 처음 한 번: 준비
 
 ### 1단계. SDK 헤더 (4개 파일)
-- `th2102da/hp60c-camera` 저장소의 `sdk/libs/include/` 안 `.h` 파일 4개를 **`spikes/hp60c/sdk_include/`** 에 넣습니다.
-- 그 저장소는 private입니다. 접근이 필요하면 팀 채널에 GitHub 계정을 알려 초대를 받으세요.
+- **공개 드라이브에서 받을 수 있습니다 (11/27 확인, private 저장소 권한 필요 없음).**
+  2단계와 같은 Yahboom 드라이브의 `0.VM_File/5.DataSheet/demo.zip` (약 27MB) 안
+  `windows/libs/include/` 의 `as_camera_sdk_api.h`, `as_camera_sdk_def.h`, `common.h`, `Logger.h` 를
+  **`spikes/hp60c/sdk_include/`** 에 넣습니다. (Windows판 헤더라 DLL과 버전도 맞음)
+- 또는 `th2102da/hp60c-camera`(private) 저장소의 `sdk/libs/include/` 를 써도 됩니다.
 - `sdk_include/`는 `.gitignore`로 제외되어 있어 실수로 커밋되지 않습니다.
 
 ### 2단계. Windows SDK (뷰어에 들어 있음)
 1. 판매처(Yahboom) 공유 드라이브 `E41_NUWA_HP60C_DepthCamera` → `0.VM_File/7.SoftWare/Windows Software.zip` (129MB)을 받습니다.
    (드라이브 링크: [Yahboom HP60C GitHub](https://github.com/YahboomTechnology/Nuwa-HP60C-Depth-Camera)의 `Annex_Download_Link.txt`)
-2. **영어로만 된 경로**에 풉니다: `C:\hp60c`. 안의 `.7z`도 같은 곳에 풉니다 (반디집·7-Zip, 또는 `tar -xf 파일.7z`).
+2. **영어로만 된 경로**에 풉니다: `C:\hp60c`. 안의 `.7z`도 같은 곳에 풉니다 (반디집·7-Zip, 또는 PowerShell의 `tar -xf 파일.7z`. Git Bash의 `tar`는 7z를 못 풂).
    → `C:\hp60c\RelWithDebInfo\AngstrongCameraSdk.dll` 이 생기면 됩니다.
    SDK가 한글·중국어 경로를 싫어합니다.
 3. (선택) `AngstrongViewer.exe`로 깊이가 나오는지 먼저 확인. 서명 없는 프로그램이라 백신 검사 권장.
@@ -77,6 +81,57 @@ with CameraReader() as cam:
     # rgb: BGR uint8 (480, 640, 3) / depth: uint16 mm (480, 640), 0 = 깊이 없음
 ```
 
+## 카메라 2대 (#37)
+
+bridge가 카메라를 **최대 2대**까지 열고, 카메라마다 공유 메모리를 따로 둡니다.
+
+| 번호 | 공유 메모리 | Python |
+|---|---|---|
+| 0번 | `Local\hp60c_frames` (1대일 때와 같음) | `CameraReader()` 또는 `read_frames(0)` |
+| 1번 | `Local\hp60c_frames_1` | `CameraReader(index=1)` 또는 `read_frames(1)` |
+
+- 번호는 **연결된 순서**입니다. **상부 카메라를 먼저 꽂으면 0번 = 상부**로 고정됩니다. bridge 창에 카메라마다 USB 포트 위치(`port: ...USB(3)`)가 나오니 어느 포트가 몇 번인지 확인할 수 있습니다.
+- 한 대가 뽑히면 **그 카메라만** 닫히고 나머지는 계속 돕니다. 다시 꽂으면 같은 번호로 다시 열립니다.
+- 꽂혀 있는데 `cam1 -`(안 열림)로 나오면: 그 카메라를 다시 꽂고, 그래도 안 되면 **bridge를 껐다 다시 실행**하세요 (11/27: 다시 꽂아도 SDK가 못 알아챈 적이 있고, 재실행하면 두 대 모두 잡힘).
+- bridge는 같은 카메라를 두 번 열지 않도록 USB 포트 위치로 구분합니다 (같은 카메라를 다시 열면 Windows가 원래 스트림을 끊음).
+- 1대만 쓰려면: `hp60c_bridge.exe <configurationfiles> 1`
+- **USB 포트를 나눠 꽂으세요.** 두 대 모두 USB 2.0이라 한 허브에 몰면 대역폭이 모자랄 수 있습니다.
+
+```powershell
+cd spikes\hp60c
+python depth_camera.py view                 # 두 대 나란히 (위: 0번, 아래: 1번), 카메라별 fps. s: 저장
+```
+
+### 간섭 시험 순서
+
+구조광 카메라 두 대가 같은 곳을 비추면 깊이에 구멍·떨림이 생길 수 있습니다. 같은 영역(ROI)을 한 대일 때와 두 대일 때 비교합니다.
+
+1. **0번(상부)만 꽂고** bridge 실행
+2. 작업대 영역을 정해서 측정 (마지막 줄에 `--roi x,y,w,h`가 나옴, 적어 두기)
+   ```powershell
+   python depth_camera.py measure --cam 0 --label single --pick-roi
+   ```
+3. **1번(측면)을 꽂음** → bridge 창에 `cam1 streaming started`가 나오면
+   ```powershell
+   python depth_camera.py measure --cam 0 --label dual --roi <2번에서 나온 값>
+   ```
+4. 반대로도: 1번 기준으로 같은 순서 (0번을 뽑은 상태로 1번만 → 0번 추가)
+5. 비교
+   ```powershell
+   python depth_camera.py compare logs\hp60c\cam0_single_<시각>.json logs\hp60c\cam0_dual_<시각>.json
+   ```
+
+| 지표 | 뜻 |
+|---|---|
+| `hole_ratio` | ROI 안 깊이 없음(0) 비율, 프레임 평균. **간섭의 핵심 지표** |
+| `hole_ratio_max` | 가장 나빴던 프레임의 구멍 비율 |
+| `mean_depth_mm` | 유효 픽셀 평균 깊이. 두 대일 때 크게 바뀌면 값이 틀어진 것 |
+| `temporal_noise_mm` | 떨림: 80% 이상 프레임에서 유효한 픽셀의 시간 표준편차 평균 |
+| `stable_pixel_ratio` | 80% 이상 프레임에서 유효했던 픽셀 비율 |
+| `fps` | 측정 중 받은 프레임 속도 |
+
+결과 JSON은 `logs/hp60c/`(Git 제외)에 저장됩니다. 숫자는 실험 기록과 `results-m1.md`에 옮깁니다.
+
 ## 컬러만 볼 때 (SDK 필요 없음)
 ```powershell
 python camera_view.py --list                    # HP60C 번호 찾기 (장치 이름 "ASJ ZNX_NVT")
@@ -99,5 +154,5 @@ bridge는 쓰기 전에 홀수, 다 쓴 뒤 짝수로 올리고, reader는 복�
 ## 주의
 - **카메라는 한 프로그램만** 쓸 수 있습니다. bridge·뷰어·`camera_view.py`를 동시에 못 씀.
 - 프로그램이 멈춰 카메라를 계속 잡고 있으면: 작업 관리자에서 python을 끄고 카메라를 다시 꽂기.
-- 아직 안 된 것: 다시 꽂지 않고 연결, **두 대 동시**(bridge는 지금 1대만), 두 대의 적외선 간섭 시험.
+- 아직 안 된 것: 다시 꽂지 않고 연결, 두 대 동시 연결과 적외선 간섭 **실측** (코드는 있음, 위 "카메라 2대").
 - SDK 헤더는 Linux판(2023-03), DLL은 Windows판(v1.2.13)입니다. 지금 쓰는 함수는 문제없었지만 다른 기능을 쓸 때는 구조 차이를 확인하세요.
