@@ -90,7 +90,15 @@ bridge가 카메라를 **최대 2대**까지 열고, 카메라마다 공유 메�
 | 0번 | `Local\hp60c_frames` (1대일 때와 같음) | `CameraReader()` 또는 `read_frames(0)` |
 | 1번 | `Local\hp60c_frames_1` | `CameraReader(index=1)` 또는 `read_frames(1)` |
 
-- 번호는 **연결된 순서**입니다. **상부 카메라를 먼저 꽂으면 0번 = 상부**로 고정됩니다. bridge 창에 카메라마다 USB 포트 위치(`port: ...USB(3)`)가 나오니 어느 포트가 몇 번인지 확인할 수 있습니다.
+- 번호는 **USB 포트로 고정**합니다 (권장: **0번 = 상단, 1번 = 측면**). `hp60c_ports.example.txt`를 `C:\hp60c\bridge\hp60c_ports.txt`로 복사하고, 내 PC의 포트 위치로 고칩니다.
+  ```
+  0=PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(3)#USB(4)#USB(4)
+  1=PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(3)#USB(4)#USB(3)
+  ```
+  - 포트 위치는 bridge 창의 `port: ...` 줄에 나옵니다. 표에 없는 포트에 꽂으면 `To pin this camera, add to hp60c_ports.txt: 1=...` 줄이 나오니 그대로 복사하면 됩니다.
+  - 표가 없거나 표에 없는 포트면 예전처럼 **꽂은 순서**로 번호를 받습니다.
+  - **케이블을 다른 구멍에 꽂으면 포트 위치가 바뀝니다.** 꽂는 자리를 정해 두고 테이프로 표시하세요.
+  - bridge 시작할 때 `Port map:`과 `cam0 <- ...` 줄로 표를 제대로 읽었는지 확인할 수 있습니다.
 - 한 대가 뽑히면 **그 카메라만** 닫히고 나머지는 계속 돕니다. 다시 꽂으면 같은 번호로 다시 열립니다.
 - 꽂혀 있는데 `cam1 -`(안 열림)로 나오면: 그 카메라를 다시 꽂고, 그래도 안 되면 **bridge를 껐다 다시 실행**하세요 (11/27: 다시 꽂아도 SDK가 못 알아챈 적이 있고, 재실행하면 두 대 모두 잡힘).
 - bridge는 같은 카메라를 두 번 열지 않도록 USB 포트 위치로 구분합니다 (같은 카메라를 다시 열면 Windows가 원래 스트림을 끊음).
@@ -106,7 +114,7 @@ python depth_camera.py view                 # 두 대 나란히 (위: 0번, 아�
 
 구조광 카메라 두 대가 같은 곳을 비추면 깊이에 구멍·떨림이 생길 수 있습니다. 같은 영역(ROI)을 한 대일 때와 두 대일 때 비교합니다.
 
-1. **0번(상부)만 꽂고** bridge 실행
+1. **0번(상단)만 꽂고** bridge 실행
 2. 작업대 영역을 정해서 측정. 컬러 화면에서 **점을 찍어 다각형**으로 고릅니다 (왼쪽 클릭 추가, 오른쪽 클릭·Backspace 되돌리기, ENTER 완료, ESC 취소). 마지막 줄에 `--roi x1,y1,x2,y2,...`가 나오니 적어 두기
    ```powershell
    python depth_camera.py measure --cam 0 --label single --pick-roi

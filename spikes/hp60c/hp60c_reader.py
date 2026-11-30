@@ -3,7 +3,7 @@
 hp60c_bridge.exe 가 쓰는 공유 메모리를 열어 RGB(BGR uint8)와 Depth(uint16 mm)를 numpy 로 돌려준다.
 메모리 레이아웃은 th2102da/hp60c-camera 의 Linux 판과 같다.
 
-카메라 번호(index)는 bridge 에 **연결된 순서**다 (#37).
+카메라 번호(index)는 bridge 의 포트 표(hp60c_ports.txt)로 고정한다. 표가 없으면 연결된 순서 (#37).
     0번: "Local\\hp60c_frames"   (1대일 때와 같은 이름)
     1번: "Local\\hp60c_frames_1"
 
