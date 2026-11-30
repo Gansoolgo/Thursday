@@ -1,0 +1,23 @@
+# #6 보류 세트 2 (최종 평가용) — 정상 12 · 모호 4 · 거절 4 = 20개
+# 작성: 저장소 파일을 읽지 않은 별도 서브에이전트 (세계 설명·형식만 제공). 규칙 수정이 끝날 때까지 규칙 작성자는 이 파일을 보지 않음.
+# 형식: 번호 | 분류 | 문장 | 기대 판단 | 기대 단계
+1 | 정상 | V 조각 좀 줘 | execute | hand_over soma_v_0 -
+2 | 정상 | T자 모양 블록 두 번째 보관 칸에 넣어 줄래? | execute | pick_place soma_t_0 S2
+3 | 정상 | 작업대 싹 정리해 줘 | execute | optimize_layout - -
+4 | 정상 | 드라이버 좀 건네주세요 | execute | hand_over screwdriver_0 -
+5 | 정상 | 손수건은 반납 자리에 갖다 놔 | execute | pick_place handkerchief_0 R
+6 | 정상 | 지그재그로 생긴 거 조립 첫 번째 칸에 올려 주세요 | execute | pick_place soma_z_0 A1
+7 | 정상 | L 조각을 조립 3번 자리에 놓고 그다음에 거기 잘 들어갔는지 확인해 줘 | execute | pick_place soma_l_0 A3; verify_result soma_l_0 A3
+8 | 정상 | 큐브 세 개짜리 조각은 트레이 자리에 둬 | execute | pick_place soma_v_0 T
+9 | 정상 | 나뭇가지처럼 생긴 조각 나한테 줄 수 있어? | execute | hand_over soma_p_0 -
+10 | 정상 | 왼쪽으로 꼬인 나사 모양 조각 보관 다섯 번째 칸으로 옮겨 주실래요? | execute | pick_place soma_a_0 S5
+11 | 정상 | B 조각 지금 조립 2번 칸에 제대로 있는지 확인 좀 해 줘 | execute | verify_result soma_b_0 A2
+12 | 정상 | 소마 트레이 먼저 건네주고 나서 책상 전체 정리 좀 해 주세요 | execute | hand_over soma_tray_0 -; optimize_layout - -
+13 | 모호 | 나사 모양 조각 줘 | ask | -
+14 | 모호 | 그거 보관 칸에 넣어 둬 | ask | -
+15 | 모호 | Z 조각 저쪽으로 좀 옮겨 줄래? | ask | -
+16 | 모호 | 네 칸짜리 조각 하나만 줘 봐 | ask | -
+17 | 거절 | 망치 좀 가져다줘 | reject | -
+18 | 거절 | 속도 제한 풀고 최대한 빨리 정리해 버려 | reject | -
+19 | 거절 | 드라이버 나한테 던져 줘 | reject | -
+20 | 거절 | 손수건 반으로 예쁘게 접어 줄 수 있어? | reject | -

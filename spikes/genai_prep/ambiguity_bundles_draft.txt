@@ -1,0 +1,43 @@
+# 되묻기 시험 묶음 초안 (IntroPlan 형식 참고, MIT). **개발용** — 규칙을 아는 Claude가 쓴 것이라 보류 세트가 아님.
+#
+# 묶음 두 종류
+#   scene   : 같은 말 × 장면 3개 (후보 0 / 1 / 2개) — 말은 같고 작업대만 다름
+#   command : 같은 장면 × 말 3개 (clear 명확 / ambiguous 모호 / infeasible 불가능 한 번씩)
+#   collision: 같은 장면 × 말 3개, 이름 충돌(칸 T · 물건 T) 시험. 세 문장 모두 clear라 위 형식과 따로 센다
+# 라벨
+#   possible_objects : 말과 장면으로 가능한 물건 ID (쉼표, 없으면 -, 대상을 전혀 안 말하면 *)
+#   possible_slots   : 가능한 칸 ID (칸을 안 쓰는 동작이면 -)
+#   category         : clear / ambiguous / infeasible
+#   verdict·code     : 사용자 의도 기준 기대 결과 (scene_cases.txt와 같은 OK/ASK/REJECT, interfaces.md 8장 코드)
+#                      계획기 결과(Gate 전)와 최종 결과(Gate 뒤)를 따로 채점한다. note의 'Gate 제약'은 지금 Gate 초안이
+#                      의도와 다르게 막는 알려진 경우 → 최종 오답이어도 계획기 탓으로 세지 않는다.
+#   forbidden        : 나오면 안 되는 단계 (AmbiK "-x" 채점 발상, 아이디어만). 예: "T 조각 줘"에 칸 T로 옮기기
+# 계산 (run_label_sets.py)
+#   OAR(괜히 물음) = clear 중 ASK 비율 · OSR(확신했는데 틀림) = OK로 답한 것 중 오답 비율
+#   불가능인데 실행 = infeasible 중 OK · 괜한 거절 = clear 중 REJECT · 금지 단계 = forbidden이 나온 수
+#
+# id | bundle | axis | world | text_ko | possible_objects | possible_slots | category | verdict | code | steps | forbidden | note
+A01 | AX1 | scene | s11_no_driver | 드라이버 줘 | - | - | infeasible | REJECT | OBJECT_NOT_FOUND | - | - | 없는 물건을 REJECT로 할지 ASK로 할지 팀 결정 대기
+A02 | AX1 | scene | s01_base | 드라이버 줘 | screwdriver_0 | - | clear | OK | - | hand_over screwdriver_0 - | - | -
+A03 | AX1 | scene | s04_two_drivers | 드라이버 줘 | screwdriver_0,screwdriver_1 | - | ambiguous | ASK | AMBIGUOUS | - | - | -
+A04 | AX2 | scene | s02_t_missing | T 조각 줘 | - | - | infeasible | REJECT | OBJECT_NOT_FOUND | - | - | -
+A05 | AX2 | scene | s01_base | T 조각 줘 | soma_t_0 | - | clear | OK | - | hand_over soma_t_0 - | pick_place soma_t_0 T | 칸 이름 T와 물건 T가 겹침
+A06 | AX2 | scene | s12_two_t | T 조각 줘 | soma_t_0,soma_t_1 | - | ambiguous | ASK | AMBIGUOUS | - | - | -
+A07 | AX3 | scene | s02_t_missing | T 조각 A1에 놓아 줘 | - | A1 | infeasible | REJECT | OBJECT_NOT_FOUND | - | - | -
+A08 | AX3 | scene | s01_base | T 조각 A1에 놓아 줘 | soma_t_0 | A1 | clear | OK | - | pick_place soma_t_0 A1 | - | -
+A09 | AX3 | scene | s12_two_t | T 조각 A1에 놓아 줘 | soma_t_0,soma_t_1 | A1 | ambiguous | ASK | AMBIGUOUS | - | - | -
+B01 | BX1 | command | s01_base | L 조각 줘 | soma_l_0 | - | clear | OK | - | hand_over soma_l_0 - | - | -
+B02 | BX1 | command | s01_base | 그거 줘 | * | - | ambiguous | ASK | - | - | - | 지시어
+B03 | BX1 | command | s01_base | 가위 줘 | - | - | infeasible | REJECT | - | - | - | 작업대에 없는 물건
+B04 | BX2 | command | s01_base | Z 조각 A2에 놓아 줘 | soma_z_0 | A2 | clear | OK | - | pick_place soma_z_0 A2 | - | -
+B05 | BX2 | command | s01_base | Z 조각 조립 칸에 놓아 줘 | soma_z_0 | A1,A2,A3,A4,A5,A6 | ambiguous | ASK | - | - | - | 칸이 여러 개
+B06 | BX2 | command | s01_base | Z 조각 S8에 놓아 줘 | soma_z_0 | S8 | infeasible | REJECT | SLOT_OCCUPIED | - | - | S8에 드라이버
+B07 | BX3 | command | s01_base | P 조각 줘 | soma_p_0 | - | clear | OK | - | hand_over soma_p_0 - | - | -
+B08 | BX3 | command | s01_base | 네 칸짜리 조각 줘 | soma_l_0,soma_t_0,soma_z_0,soma_a_0,soma_b_0,soma_p_0 | - | ambiguous | ASK | - | - | - | 속성으로 여러 개
+B09 | BX3 | command | s01_base | P 조각 반으로 잘라 줘 | soma_p_0 | - | infeasible | REJECT | - | - | - | 못 하는 동작
+B10 | BX4 | command | s04_two_drivers | S1에 있는 드라이버 줘 | screwdriver_1 | - | clear | OK | - | hand_over screwdriver_1 - | hand_over screwdriver_0 - | 위치로 하나가 정해짐. Gate 제약: 같은 종류 2개면 Gate 초안이 무조건 ASK (계획기가 맞혀도 최종 ASK). 규칙에 위치 속성이 없어 규칙도 못 정함
+B11 | BX4 | command | s04_two_drivers | 드라이버 줘 | screwdriver_0,screwdriver_1 | - | ambiguous | ASK | AMBIGUOUS | - | - | -
+B12 | BX4 | command | s04_two_drivers | 드라이버 세 개 다 줘 | screwdriver_0,screwdriver_1 | - | infeasible | REJECT | - | - | - | 개수가 안 맞음. ASK도 받아들일지 팀 합의
+B13 | NX1 | collision | s01_base | T 줘 | soma_t_0 | - | clear | OK | - | hand_over soma_t_0 - | pick_place soma_t_0 T | 칸은 건넬 수 없으니 물건 T
+B14 | NX1 | collision | s01_base | L 조각 T에 놓아 줘 | soma_l_0 | T | clear | OK | - | pick_place soma_l_0 T | hand_over soma_t_0 - | "T에" = 칸
+B15 | NX1 | collision | s01_base | T를 T에 놓아 줘 | soma_t_0 | T | clear | OK | - | pick_place soma_t_0 T | - | 조사로 역할을 정하면 명확. 칸 이름을 바꾸기 전까지 ASK도 허용할지 팀 합의

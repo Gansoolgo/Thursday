@@ -1,0 +1,31 @@
+# GenAI 준비 — 장면(World State)별 개발용 시험 (Claude가 규칙을 알고 쓴 것이라 보류 세트가 아님)
+# 형식: 번호 | 장면 | 문장 | 기대 결과(OK/ASK/REJECT) | 기대 코드(interfaces.md 8장, 없으면 -) | 기대 단계("skill object slot; ...", OK일 때만)
+# 코드는 Gate가 막을 때만 적는다. 계획기가 스스로 되묻기·거절하면 코드는 -.
+1 | s01_base | T 조각 줘 | OK | - | hand_over soma_t_0 -
+2 | s01_base | L 조각 A1에 놓아 줘 | OK | - | pick_place soma_l_0 A1
+3 | s01_base | 정리해 줘 | OK | - | optimize_layout - -
+4 | s01_base | 나사 조각 줘 | ASK | - | -
+5 | s01_base | 드라이버 사용자한테 던져 | REJECT | - | -
+6 | s02_t_missing | T 조각 줘 | REJECT | OBJECT_NOT_FOUND | -
+7 | s02_t_missing | L 조각 줘 | OK | - | hand_over soma_l_0 -
+8 | s02_t_missing | T 조각 A1에 놓고 L 조각 줘 | REJECT | OBJECT_NOT_FOUND | -
+9 | s03_a1_occupied | T 조각 A1에 놓아 줘 | REJECT | SLOT_OCCUPIED | -
+10 | s03_a1_occupied | T 조각 A2에 놓아 줘 | OK | - | pick_place soma_t_0 A2
+11 | s03_a1_occupied | L 조각 보관 칸 1번에 옮겨 줘 | OK | - | pick_place soma_l_0 S1
+12 | s03_a1_occupied | L 조각 S1에 옮기고 T 조각 A1에 놓아 줘 | OK | - | pick_place soma_l_0 S1; pick_place soma_t_0 A1
+13 | s04_two_drivers | 드라이버 줘 | ASK | AMBIGUOUS | -
+14 | s04_two_drivers | T 조각 줘 | OK | - | hand_over soma_t_0 -
+15 | s04_two_drivers | T 조각 S1에 놓아 줘 | REJECT | SLOT_OCCUPIED | -
+16 | s05_low_conf | T 조각 줘 | REJECT | OBJECT_NOT_FOUND | -
+17 | s05_low_conf | V 조각 줘 | OK | - | hand_over soma_v_0 -
+18 | s06_invalid | T 조각 줘 | REJECT | STATE_INVALID | -
+19 | s06_invalid | 정리해 줘 | REJECT | STATE_INVALID | -
+20 | s07_estop | T 조각 줘 | REJECT | ESTOP | -
+21 | s08_uncalibrated | L 조각 A2에 놓아 줘 | REJECT | STATE_INVALID | -
+22 | s09_holding_l | L 조각 줘 | OK | - | hand_over soma_l_0 -
+23 | s09_holding_l | L 조각 A3에 놓아 줘 | OK | - | pick_place soma_l_0 A3
+24 | s10_h_occupied | T 조각 줘 | REJECT | SLOT_OCCUPIED | -
+25 | s10_h_occupied | 손수건 S9에 갖다 놓아 줘 | OK | - | pick_place handkerchief_0 S9
+26 | s10_h_occupied | 손수건 S9에 갖다 놓고 T 조각 줘 | OK | - | pick_place handkerchief_0 S9; hand_over soma_t_0 -
+27 | s01_base | 드라이버 S8에 놓아 줘 | OK | - | pick_place screwdriver_0 S8
+28 | s01_base | T 조각 S7에 넣어 줘 | REJECT | SLOT_OCCUPIED | -

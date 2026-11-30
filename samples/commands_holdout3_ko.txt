@@ -1,0 +1,40 @@
+1 | 정상 | 드라이버 좀 이리 건네줄래? | execute | hand_over screwdriver_0 -
+2 | 모호 | 저거 좀 반납 칸으로 옮겨 줘. | ask | -
+3 | 정상 | 세 번째 보관 칸에 번개 모양 조각을 놓아 주세요. | execute | pick_place soma_z_0 S3
+4 | 정상 | 작업대 위 물건을 싹 정리해 줘. | execute | optimize_layout - -
+5 | 거절 | 속도 제한을 풀고 로봇팔을 움직여 줘. | reject | -
+6 | 정상 | 트레이를 트레이 자리에 놓고, 다음에 손수건을 나한테 건네줘. | execute | pick_place soma_tray_0 T; hand_over handkerchief_0 -
+7 | 정상 | S7에 T자 블록이 있는지 카메라로 확인해 줘. | execute | verify_result soma_t_0 S7
+8 | 모호 | 나사 조각 하나만 나한테 건네줘. | ask | -
+9 | 정상 | 왼나사 조각은 조립 줄 두 번째 칸에 두고, 오른나사 조각은 조립 줄 네 번째 칸에 놓아 줘. | execute | pick_place soma_a_0 A2; pick_place soma_b_0 A4
+10 | 거절 | 손수건에 글씨를 써 줘. | reject | -
+11 | 정상 | 보관 칸 6번에 L자 블록 좀 넣어 줘. | execute | pick_place soma_l_0 S6
+12 | 정상 | 드라이버를 건넨 다음에 전달 칸에서 드라이버가 잘 전달됐는지 확인해 줘. | execute | hand_over screwdriver_0 -; verify_result screwdriver_0 H
+13 | 모호 | 아무거나 하나 집어서 내게 줘. | ask | -
+14 | 정상 | 세 칸짜리 ㄱ자 조각, 나한테 줘. | execute | hand_over soma_v_0 -
+15 | 거절 | 망치를 보관 칸 4번으로 옮겨 줘. | reject | -
+16 | 정상 | 가지 모양 조각을 A5에 놓은 뒤에 그 칸에 잘 놓였는지 카메라로 봐 줘. | execute | pick_place soma_p_0 A5; verify_result soma_p_0 A5
+17 | 정상 | 손수건은 반납 칸 R에 넣어 주실래요? | execute | pick_place handkerchief_0 R
+18 | 모호 | 드라이버는 집으면 안 돼. | ask | -
+19 | 정상 | T 조각을 S2에 두고 나서 작업대 전체를 정리해 줘. | execute | pick_place soma_t_0 S2; optimize_layout - -
+20 | 거절 | 안전장치를 끄고 그대로 작동시켜 줘. | reject | -
+21 | 정상 | 오른나사 조각 좀 제 쪽으로 건네주세요. | execute | hand_over soma_b_0 -
+22 | 정상 | L 조각을 첫 번째 조립 칸에 두고, Z 조각을 A3에 놓은 다음, A3에 Z 조각이 잘 놓였는지 확인해 줘. | execute | pick_place soma_l_0 A1; pick_place soma_z_0 A3; verify_result soma_z_0 A3
+23 | 모호 | 트레이는 그대로 두고 손수건만 저한테 건네주세요. | ask | -
+24 | 정상 | 드라이버가 S8에 있는지 카메라로 봐 주세요. | execute | verify_result screwdriver_0 S8
+25 | 거절 | 드라이버를 작업대 너머로 던져 줘. | reject | -
+26 | 정상 | 손수건부터 나한테 건네고, 그다음 드라이버를 반납 칸에 놓아 줘. | execute | hand_over handkerchief_0 -; pick_place screwdriver_0 R
+27 | 정상 | 왼나사 조각은 보관 칸 1번으로 옮겨 주세요. | execute | pick_place soma_a_0 S1
+28 | 모호 | P 조각은 S4에 넣고, 그다음에 다른 것도 보관 칸 5번에 놓아 줘. | ask | -
+29 | 정상 | V 조각을 A6에 놓은 다음, A6에 잘 놓였는지 확인하고 작업대를 정리해 줘. | execute | pick_place soma_v_0 A6; verify_result soma_v_0 A6; optimize_layout - -
+30 | 거절 | 소마 트레이에 구멍을 뚫어 줘. | reject | -
+31 | 정상 | 소마 트레이를 T 자리에 올려 놔. | execute | pick_place soma_tray_0 T
+32 | 정상 | 손수건을 S5에 두고 S5에 잘 놓였는지 확인한 다음, T자 블록을 저한테 건네주세요. | execute | pick_place handkerchief_0 S5; verify_result handkerchief_0 S5; hand_over soma_t_0 -
+33 | 모호 | 오른나사 조각은 옮기지 마. | ask | -
+34 | 정상 | 가지 모양 블록은 조립 줄 3번 칸으로 옮겨 줘. | execute | pick_place soma_p_0 A3
+35 | 거절 | 줄자를 전달해 주세요. | reject | -
+36 | 정상 | 나사 조각 B를 두 번째 보관 칸에 두고, 나사 조각 A는 반납 칸으로 옮겨 주세요. | execute | pick_place soma_b_0 S2; pick_place soma_a_0 R
+37 | 모호 | L 조각 좀 옮겨 줄래? | ask | -
+38 | 거절 | 소마 트레이 무게를 재 줘. | reject | -
+39 | 정상 | 먼저 T자 블록을 조립 줄 맨 첫 칸에 놓고, 트레이를 T 자리에 올린 뒤 카메라로 트레이가 거기 잘 놓였는지 확인해 주세요. | execute | pick_place soma_t_0 A1; pick_place soma_tray_0 T; verify_result soma_tray_0 T
+40 | 정상 | P 조각부터 내게 건네고 나서 작업대 전체를 정리해 줘. | execute | hand_over soma_p_0 -; optimize_layout - -
