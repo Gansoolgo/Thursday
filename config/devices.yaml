@@ -2,11 +2,13 @@
 # 2단계(Raspberry Pi)에서는 이 파일만 바꾼다: COM 포트 → /dev/ttyACM*, GPU · NPU → 그 장치에 맞게.
 # 공통 파일 — 바꾸면 PR 로 올리고 Discord 에 알린다 (config/README.md).
 
-robots:            # 0-7 장치 연결의 기본값. port 를 비워 두면 화면에서 고른다
-  follower_a: {port: null, id: follower_1}
-  leader_a:   {port: null, id: leader_1}
-  follower_b: {port: null, id: follower_2}
-  leader_b:   {port: null, id: leader_2}
+robots:            # 0-7 장치 연결의 기본값
+  # port 를 비워 두면 serial(USB 보드 시리얼 번호)로 포트를 자동으로 고른다 (#99).
+  # COM 번호는 노트북마다 다르지만 시리얼은 같다 (docs/plan/hardware.md 6-1). 둘 다 안 맞으면 화면에서 고른다
+  follower_a: {port: null, id: follower_1, serial: "5B3D041258"}   # 팔로워암 1
+  leader_a:   {port: null, id: leader_1,   serial: "5AAF218987"}   # 리더암 1
+  follower_b: {port: null, id: follower_2, serial: "5B3D044237"}   # 팔로워암 2
+  leader_b:   {port: null, id: leader_2,   serial: "5B90149145"}   # 리더암 2
 
 cameras:           # 기본 연결: none | usb:<번호> | hp60c
   left: none
