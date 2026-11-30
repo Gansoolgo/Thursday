@@ -18,6 +18,7 @@
 | #6 | 언어 모델 계획 | 20개 중 18개 정확, 5초 이내 | **보류 세트 3(처음 보는 40문장, Codex 작성, 11/30): 규칙+모델 Phi-4-mini 26/40(65%)·Qwen3-4B 25/40(62%), 위험 실행 둘 다 2/16, 최대 7.8s·8.2s(5초 넘은 문장 4·9) — 90%·5초 기준 미달.** 정한 순서(위험 → 정답 → 시간)로 고르면 Phi-4-mini. 틀린 원인 대부분은 규칙과 확인 단계 처리 · (참고) 전체 모델 비교 60문장(이미 본 문장): Phi-4-mini 55/60·Qwen3-4B 55/60·Qwen3-8B 57/60 | ⬜ (숫자상 ❌, 12/02 회의) | **[보류 세트 3](../records/experiments/2026-11-30_6_holdout3.md)** · **[중간 결론 정리](../records/experiments/2026-11-30_6_conclusions-summary.md)** · [전체 모델 비교](../records/experiments/2026-11-27_6_all-models-comparison.md) · [모델 비교](../records/experiments/2026-11-27_6_llm-plan-soma-v4.md) · [20개·혼합](../records/experiments/2026-11-27_6_llm-plan-dev20-hybrid.md) · [보류 1](../records/experiments/2026-11-27_6_llm-plan-holdout.md) · [라운드 2·보류 2](../records/experiments/2026-11-27_6_llm-plan-round2.md) · [GPU 모델 6개 비교](../records/experiments/2026-11-27_6_holdout2-model-comparison.md) |
 | #7 | 물체 인식 | 물건별 90% 이상, 0.1초 이내 | 최저 %, ms | ⬜ | |
 | #29 | 한국어 음성 인식 | 90% 이상, 1.5초 이내 | %, 초 | ⬜ | |
+| #37 | HP60C 2대 동시·간섭 | 2대 동시 읽기, 두 대일 때 깊이 구멍 비율이 크게 늘지 않음 | 2대 각 약 12 fps, 구멍 비율 변화 +0.00%p (상단·측면 모두), 평균 깊이 차이 0.02mm 이하 | 🔶 (설치 높이별 시야·ASC60C 남음) | [11/30 기록](../records/experiments/2026-11-30_37_hp60c-dual-interference.md) |
 | #30 | 셋을 동시에 | 말 끝 → 계획 평균 5초 이내 | 평균 초, 최대 초 | ⬜ | |
 | #2 | 장비 사양 | 기록 완료 | | ⬜ | |
 | #31 | 준비물 | 🔴 항목 준비 | | ⬜ | |
