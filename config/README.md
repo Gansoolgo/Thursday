@@ -4,6 +4,7 @@
 |---|---|---|---|
 | `objects.yaml` | 다룰 수 있는 물건 목록 | 박휘성 | [interfaces.md](../docs/interfaces.md) 2장 |
 | `slots.yaml` | 칸 위치 (보정 결과, 커팅 매트 좌표계 mm) | 박휘성 | 2장 |
+| `calibration/` | SO-101 리더·팔로워 캘리브레이션 값 (LeRobot) | 경로 안내는 [calibration/README.md](calibration/README.md) | LeRobot 형식 |
 | (예정) 팔별 베이스 위치 | 매트 기준 팔 2대 위치·방향 (#5 보정) | 박휘성·구경윤 | 0장, D-16 |
 
 - 공통 파일입니다. 바꾸면 **PR로 올리고 Discord에 알립니다** ([CONTRIBUTING.md](../CONTRIBUTING.md) 6장).
