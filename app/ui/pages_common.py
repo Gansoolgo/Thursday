@@ -214,7 +214,7 @@ def run_checks(placeholder=None) -> list[dict]:
 
     reg = dv.registry()
     fa = reg.arms.get("follower_a")
-    add("로봇 팔로워 A 연결 · 보정", bool(fa and fa.ok), fa.status if fa else "연결 안 됨 (0-7)")
+    add("로봇 팔로워 1 연결 · 보정", bool(fa and fa.ok), fa.status if fa else "연결 안 됨 (0-7)")
     for slot in ("follower_b", "leader_a", "leader_b"):
         a = reg.arms.get(slot)
         if a is not None:
@@ -461,9 +461,9 @@ def devices() -> None:
         if i is None:
             return p
         who = owner.get(i.serial.upper()) if i.serial else None
-        return " · ".join(
-            x for x in (p, i.description, i.serial + (f" ({who})" if who else "")) if x
-        )
+        if who:  # 아는 팔: 이름을 앞에 (칸이 좁아 뒤쪽은 잘림). 설명은 4대가 같아(CH343) 뺌
+            return f"{p} · {who} · {i.serial}"
+        return " · ".join(x for x in (p, i.description, i.serial) if x)
 
     if not ports:
         st.info("연결된 COM 포트가 없습니다. USB 를 꽂고 '다시 찾기'.")

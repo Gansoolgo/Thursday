@@ -1,7 +1,7 @@
 # ruff: noqa: E501  — 안내 문장(한글)이 길어서 이 파일만 줄 길이 검사를 풉니다 (spikes/ 와 같은 이유)
 """Thursday 한방 — 연결된 실제 장치 모음 (Issue #69).
 
-로봇팔 4개 자리(팔로워 A·B, 리더 A·B)와 카메라 4개 자리(왼쪽 암 · 오른쪽 암 · 측면 · 위)를
+로봇팔 4개 자리(팔로워 1·2, 리더 1·2)와 카메라 4개 자리(왼쪽 암 · 오른쪽 암 · 측면 · 위)를
 Streamlit 이 다시 그려도 끊기지 않게 한 곳에 모아 둔다 (st.cache_resource = 프로그램 전체에서 하나).
 장치가 없으면 값 대신 None → 화면은 "연결 안 됨" 을 보여 준다 (가짜 값 없음).
 """
@@ -21,10 +21,10 @@ from app.hw import robot as rb
 
 ARM_SLOTS = {
     # (기본 이름, 종류, 보정 id 기본값) — id 는 신재석 11-27 보정 기록과 같게 (config/devices.yaml 이 먼저)
-    "follower_a": ("팔로워 A", "follower", "follower_1"),
-    "leader_a": ("리더 A", "leader", "leader_1"),
-    "follower_b": ("팔로워 B", "follower", "follower_2"),
-    "leader_b": ("리더 B", "leader", "leader_2"),
+    "follower_a": ("팔로워 1", "follower", "follower_1"),
+    "leader_a": ("리더 1", "leader", "leader_1"),
+    "follower_b": ("팔로워 2", "follower", "follower_2"),
+    "leader_b": ("리더 2", "leader", "leader_2"),
 }
 CAM_SLOTS = {"left": "1 왼쪽 암", "right": "2 오른쪽 암", "side": "3 측면", "top": "4 위"}
 
