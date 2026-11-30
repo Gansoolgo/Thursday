@@ -1,7 +1,7 @@
 """HP60C 2대 시험: 동시 보기, 간섭 측정, 결과 비교 (#37).
 
 먼저 다른 창에서 bridge 를 켜 둔다:  C:\\hp60c\\bridge\\hp60c_bridge.exe C:\\hp60c\\bridge\\configurationfiles
-카메라 번호는 bridge 의 포트 표(hp60c_ports.txt)로 고정한다 (권장: 0번 = 상단, 1번 = 측면).
+카메라 번호는 bridge 의 포트 표(hp60c_ports.txt)로 고정한다 (권장: 0번 = 정면, 1번 = 측면).
 표가 없으면 연결된 순서. README "카메라 2대" 참고.
 
     python depth_camera.py view                         # 두 대 나란히 (컬러 | 깊이), 카메라별 fps

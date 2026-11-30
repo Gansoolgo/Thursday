@@ -90,7 +90,7 @@ bridge가 카메라를 **최대 2대**까지 열고, 카메라마다 공유 메�
 | 0번 | `Local\hp60c_frames` (1대일 때와 같음) | `CameraReader()` 또는 `read_frames(0)` |
 | 1번 | `Local\hp60c_frames_1` | `CameraReader(index=1)` 또는 `read_frames(1)` |
 
-- 번호는 **USB 포트로 고정**합니다 (권장: **0번 = 상단, 1번 = 측면**). `hp60c_ports.example.txt`를 `C:\hp60c\bridge\hp60c_ports.txt`로 복사하고, 내 PC의 포트 위치로 고칩니다.
+- 번호는 **USB 포트로 고정**합니다 (권장: **0번 = 정면, 1번 = 측면**). `hp60c_ports.example.txt`를 `C:\hp60c\bridge\hp60c_ports.txt`로 복사하고, 내 PC의 포트 위치로 고칩니다.
   ```
   0=PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(3)#USB(4)#USB(4)
   1=PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(3)#USB(4)#USB(3)
@@ -115,7 +115,7 @@ python depth_camera.py view                 # 두 대 나란히 (위: 0번, 아�
 
 구조광 카메라 두 대가 같은 곳을 비추면 깊이에 구멍·떨림이 생길 수 있습니다. 같은 영역(ROI)을 한 대일 때와 두 대일 때 비교합니다.
 
-1. **0번(상단)만 꽂고** bridge 실행
+1. **0번(정면)만 꽂고** bridge 실행
 2. 작업대 영역을 정해서 측정. 컬러 화면에서 **점을 찍어 다각형**으로 고릅니다 (왼쪽 클릭 추가, 오른쪽 클릭·Backspace 되돌리기, ENTER 완료, ESC 취소). 마지막 줄에 `--roi x1,y1,x2,y2,...`가 나오니 적어 두기
    ```powershell
    python depth_camera.py measure --cam 0 --label single --pick-roi
