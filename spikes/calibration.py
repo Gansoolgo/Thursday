@@ -297,9 +297,7 @@ def camera_h(index: int, cfg: dict | None = None) -> np.ndarray:
 def pixel_to_table(
     u: float, v: float, cam: int = 0, cfg: dict | None = None
 ) -> tuple[float, float, float]:
-    """픽셀 → 작업대 (x, y, z) mm (interfaces.md Vision 함수). 지금은 매트 평면이라 z = 0.
-
-    높이가 있는 물건(블록 윗면 등)은 깊이 값으로 따로 보정해야 한다 (#5 다음 단계)."""
+    """픽셀 → 작업대 (x, y, z) mm (interfaces.md Vision 함수). 매트 표면의 점 (z = 0)."""
     x, y = apply_h(camera_h(cam, cfg), [[u, v]])[0]
     return float(x), float(y), 0.0
 
