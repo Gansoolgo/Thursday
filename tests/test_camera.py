@@ -63,3 +63,37 @@ def test_usb_camera_asks_mjpg_after_size(monkeypatch):
     assert c.open() == "연결됨"
     assert cv2.CAP_PROP_FOURCC in calls
     assert calls.index(cv2.CAP_PROP_FOURCC) > calls.index(cv2.CAP_PROP_FRAME_HEIGHT)
+
+
+def test_usb_cameras_never_open_at_the_same_time(monkeypatch):
+    """DirectShow 는 동시에 열면 프로세스가 죽는다 (0xC0000374) → 여는 일은 한 번에 하나만."""
+    import threading
+    import time
+
+    import cv2
+
+    state = {"now": 0, "max": 0}
+    guard = threading.Lock()
+
+    class FakeCap:
+        def __init__(self, index, backend):
+            with guard:
+                state["now"] += 1
+                state["max"] = max(state["max"], state["now"])
+            time.sleep(0.01)  # 여는 데 걸리는 시간 — 겹칠 틈을 줌
+            with guard:
+                state["now"] -= 1
+
+        def isOpened(self):
+            return False
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", FakeCap)
+    threads = [threading.Thread(target=cm.list_usb_cameras, args=(3,)) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert state["max"] == 1
