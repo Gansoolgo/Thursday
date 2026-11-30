@@ -107,3 +107,30 @@ def test_connect_failure_is_a_status_not_a_crash():
     arm = rb.SO101Arm("COM_DOES_NOT_EXIST")
     assert arm.connect() == "연결 실패"
     assert arm.error
+
+
+def test_steps_start_and_end_gently():
+    """S 곡선 (#96): 처음 · 마지막 걸음이 가운데 걸음보다 작다 → 출발 · 정지가 툭 끊기지 않음."""
+    steps = rb.steps_toward([0] * 6, [27, 0, 0, 0, 0, 0], speed_pct=30)
+    d = [b[0] - a[0] for a, b in zip([[0] * 6] + steps, steps, strict=False)]
+    assert d[0] < d[len(d) // 2] and d[-1] < d[len(d) // 2]
+    assert all(x > 0 for x in d)  # 뒤로 가지 않음
+
+
+def test_moves_keep_a_steady_tick(monkeypatch):
+    """걸음 간격이 명령 보내는 시간만큼 늘어나지 않는다 (#96)."""
+    import time as _t
+
+    arm = connected_arm()
+    sent = []
+    orig = arm.dev.send_action
+
+    def slow_send(a):
+        _t.sleep(0.02)  # 버스가 느린 척
+        sent.append(_t.perf_counter())
+        return orig(a)
+
+    arm.dev.send_action = slow_send
+    assert arm.move_joints([9, 0, 0, 0, 0, 0], speed_pct=30) == "SUCCESS"
+    gaps = [b - a for a, b in zip(sent, sent[1:], strict=False)]
+    assert gaps and max(gaps) < rb.TICK_S + 0.015

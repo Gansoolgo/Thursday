@@ -93,6 +93,107 @@ def arm_name(slot: str, path: str | Path = NAMES_PATH) -> str:
     return load_names(path)["arms"].get(slot) or ARM_SLOTS.get(slot, (slot,))[0]
 
 
+# ---------------- 장치 일꾼 (Issue #96) ----------------
+# 화면(Streamlit)이 장치를 직접 읽으면 USB 카메라가 다음 프레임을 기다리는 동안 3D · 모터 갱신까지 밀린다.
+# 장치마다 일꾼 스레드가 계속 읽어 "마지막 값" 만 들고 있고, 화면은 그 값만 가져간다 (기다림 없음).
+# 브라우저 탭이 여러 개여도 장치는 일꾼 한 번만 읽는다.
+
+
+class CamWorker(threading.Thread):
+    """카메라 한 대를 계속 읽어 마지막 (rgb, depth) 를 들고 있는 일꾼."""
+
+    def __init__(self, cam, idle_s: float = 0.01):
+        super().__init__(daemon=True)
+        self.cam, self.idle_s = cam, idle_s
+        self._latest: tuple = (None, None)
+        self.t = 0.0
+        self._lock = threading.Lock()
+        self._run = True
+
+    def run(self) -> None:
+        while self._run:
+            try:
+                rgb, depth = self.cam.read()
+            except Exception:  # 카메라가 뽑혀도 일꾼은 죽지 않음
+                rgb, depth = None, None
+            if rgb is None and depth is None:
+                time.sleep(0.05)
+                continue
+            with self._lock:
+                self._latest, self.t = (rgb, depth), time.time()
+            time.sleep(
+                self.idle_s
+            )  # HP60C 는 read 가 바로 돌아와서 쉬어 줌 (USB 는 read 가 기다림)
+
+    def latest(self) -> tuple:
+        with self._lock:
+            return self._latest
+
+    def stop(self) -> None:
+        self._run = False
+
+
+class ArmWorker(threading.Thread):
+    """팔 한 대의 관절값을 hz 번/초 읽어 두는 일꾼."""
+
+    def __init__(self, arm, hz: float = 30.0):
+        super().__init__(daemon=True)
+        self.arm, self.period = arm, 1.0 / hz
+        self._j: list[float] | None = None
+        self.t = 0.0
+        self._run = True
+
+    def run(self) -> None:
+        nxt = time.perf_counter()
+        while self._run:
+            j = self.arm.read_joints() if self.arm.ok else None
+            if j is not None:
+                self._j, self.t = j, time.time()
+            nxt += self.period
+            time.sleep(max(0.0, nxt - time.perf_counter()))
+            nxt = max(nxt, time.perf_counter() - self.period)  # 밀리면 따라잡으려 몰아치지 않음
+
+    def joints(self) -> list[float] | None:
+        # 1초 넘게 못 읽었으면 '모름' (끊긴 팔 값을 계속 보여 주지 않음)
+        return self._j if self._j is not None and time.time() - self.t < 1.0 else None
+
+    def stop(self) -> None:
+        self._run = False
+
+
+class TeleopWorker(threading.Thread):
+    """원격조작: 리더 관절값 → 팔로워를 hz 번/초 (화면 갱신과 따로). is_on() 이 False 거나 팔로워가 정지면 안 보냄."""
+
+    def __init__(self, leader_joints, follower, is_on, hz: float = 30.0):
+        super().__init__(daemon=True)
+        self.leader_joints, self.follower, self.is_on = leader_joints, follower, is_on
+        self.period = 1.0 / hz
+        self.msg = "대기"
+        self._run = True
+
+    def run(self) -> None:
+        nxt = time.perf_counter()
+        while self._run:
+            if not self.is_on():
+                self.msg = "꺼짐"
+            elif self.follower.stopped:
+                self.msg = "정지 상태"
+            else:
+                j = self.leader_joints()
+                if j is None:
+                    self.msg = "리더 읽기 실패"
+                elif self.follower.send_joints(j):
+                    self.msg = "원격조작 중"
+                else:
+                    self.msg = "팔로워 명령 실패"
+            nxt += self.period
+            time.sleep(max(0.0, nxt - time.perf_counter()))
+            nxt = max(nxt, time.perf_counter() - self.period)
+
+    def stop(self) -> None:
+        self._run = False
+
+
 @dataclass
 class Registry:
     arms: dict[str, rb.SO101Arm] = field(default_factory=dict)
@@ -101,6 +202,9 @@ class Registry:
     frames: dict[str, tuple] = field(default_factory=dict)  # 마지막 화면 (rgb, depth, 시각)
     teleop: dict[str, bool] = field(default_factory=dict)
     motion: dict | None = None  # 지금 움직이는 중인 동작 (별도 스레드)
+    cam_workers: dict[str, CamWorker] = field(default_factory=dict)
+    arm_workers: dict[str, ArmWorker] = field(default_factory=dict)
+    teleop_workers: dict[str, TeleopWorker] = field(default_factory=dict)
 
 
 @st.cache_resource
@@ -129,17 +233,30 @@ def connect_arm(slot: str, port: str, arm_id: str) -> rb.SO101Arm:
         old = reg.arms.pop(slot, None)
         if old is not None:
             old.close()
+        _stop_arm_worker(reg, slot)
         arm = rb.SO101Arm(port, ARM_SLOTS[slot][1], arm_id)
         arm.connect()
         reg.arms[slot] = arm
+        if arm.ok:  # 관절값은 일꾼이 30번/초 읽어 둠 (#96)
+            w = ArmWorker(arm)
+            w.start()
+            reg.arm_workers[slot] = w
     return arm
+
+
+def _stop_arm_worker(reg: Registry, slot: str) -> None:
+    w = reg.arm_workers.pop(slot, None)
+    if w is not None:
+        w.stop()
 
 
 def disconnect_arm(slot: str) -> None:
     reg = registry()
     with reg.lock:
+        _stop_arm_worker(reg, slot)
+        pair = slot.rsplit("_", 1)[-1]
+        reg.teleop.pop(pair, None)
         arm = reg.arms.pop(slot, None)
-        reg.teleop.pop(slot, None)
         if arm is not None:
             arm.close()
 
@@ -150,8 +267,11 @@ def arm(slot: str) -> rb.SO101Arm | None:
 
 
 def joints(slot: str) -> list[float] | None:
-    a = arm(slot)
-    return None if a is None else a.read_joints()
+    """마지막으로 읽은 관절값 (일꾼이 들고 있음 — 화면은 기다리지 않음)."""
+    if arm(slot) is None:
+        return None
+    w = registry().arm_workers.get(slot)
+    return w.joints() if w is not None else arm(slot).read_joints()
 
 
 def motors(slot: str) -> list[rb.MotorStatus] | None:
@@ -176,8 +296,35 @@ def release_all() -> None:
         a.release_stop()
 
 
+def teleop_set(pair: str, on: bool) -> str:
+    """원격조작 켜기 · 끄기 (pair = "a" | "b"). 켜면 일꾼이 화면과 따로 30번/초 리더 → 팔로워 (#96)."""
+    reg = registry()
+    lead, fol = arm(f"leader_{pair}"), arm(f"follower_{pair}")
+    if on and (lead is None or fol is None):
+        reg.teleop[pair] = False
+        return "리더 · 팔로워가 둘 다 연결돼야 합니다"
+    reg.teleop[pair] = on
+    w = reg.teleop_workers.get(pair)
+    if on and (w is None or not w.is_alive() or w.follower is not fol):
+        if w is not None:
+            w.stop()
+
+        def leader_joints(slot=f"leader_{pair}"):
+            return joints(slot)
+
+        w = TeleopWorker(leader_joints, fol, lambda: bool(registry().teleop.get(pair)))
+        w.start()
+        reg.teleop_workers[pair] = w
+    return teleop_msg(pair)
+
+
+def teleop_msg(pair: str) -> str:
+    w = registry().teleop_workers.get(pair)
+    return "꺼짐" if w is None or not registry().teleop.get(pair) else w.msg
+
+
 def teleop_step(pair: str) -> str:
-    """원격조작 한 번: 리더 관절값 → 팔로워 (pair = "a" | "b"). 사람이 켰을 때만 화면이 반복해서 부름."""
+    """(옛 방식, 테스트 · 호환용) 원격조작 한 번. 화면은 이제 teleop_set 을 쓴다."""
     lead, fol = arm(f"leader_{pair}"), arm(f"follower_{pair}")
     if lead is None or fol is None:
         return "리더 · 팔로워가 둘 다 연결돼야 합니다"
@@ -253,6 +400,10 @@ def connect_cam(slot: str, source: str) -> object | None:
     """source = "none" | "usb:<번호>" | "hp60c:<번호>" ("hp60c" 만 쓰면 0번)."""
     reg = registry()
     with reg.lock:
+        w = reg.cam_workers.pop(slot, None)
+        if w is not None:
+            w.stop()
+            w.join(timeout=1.0)  # 읽는 중에 닫지 않게
         old = reg.cams.pop(slot, None)
         if old is not None:
             old.close()
@@ -263,6 +414,10 @@ def connect_cam(slot: str, source: str) -> object | None:
         cam = cm.HP60CCamera(int(num or 0)) if kind == "hp60c" else cm.USBCamera(int(num))
         cam.open()
         reg.cams[slot] = cam
+        if cam.status == "연결됨":  # 화면은 일꾼이 계속 읽어 둠 (#96)
+            w = CamWorker(cam)
+            w.start()
+            reg.cam_workers[slot] = w
     return cam
 
 
@@ -272,12 +427,11 @@ def cam(slot: str):
 
 
 def frame(slot: str):
-    """(rgb, depth_mm) 실제 화면. 연결 안 됐으면 (None, None)."""
-    c = cam(slot)
-    if c is None:
+    """(rgb, depth_mm) 마지막 화면 (일꾼이 들고 있음 — 화면은 기다리지 않음). 연결 안 됐으면 (None, None)."""
+    if cam(slot) is None:
         return None, None
-    with registry().lock:
-        rgb, depth = c.read()
+    w = registry().cam_workers.get(slot)
+    rgb, depth = w.latest() if w is not None else cam(slot).read()
     if rgb is not None or depth is not None:
         registry().frames[slot] = (rgb, depth, time.time())
     return rgb, depth
