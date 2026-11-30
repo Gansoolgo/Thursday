@@ -13,6 +13,8 @@
     python spikes/calibration.py markers              # 인쇄할 마커 PDF (logs/calibration/)
     python spikes/calibration.py calibrate --cam 0    # 0 = 정면, 1 = 측면. 보정값 저장
     python spikes/calibration.py check --cam 0        # 클릭 → 자로 잰 값 입력 → 오차 표
+    python spikes/calibration.py verify               # 검증 종이로 자동 오차 측정
+    python spikes/calibration.py health               # 보정이 아직 맞는지 (틀어지면 경고)
     (카메라 대신 사진으로: --image 사진.png)
 
 계산 부분(fit_* · pixel_to_table · 저장)은 numpy 만 써서 테스트에서 OpenCV 없이 돈다.
@@ -49,6 +51,10 @@ DEFAULT_MARKERS = {
     "centers_mm": {0: [0.0, 0.0], 1: [530.0, 0.0], 2: [530.0, 380.0], 3: [0.0, 380.0]},
 }
 GO_MEAN_MM = 10.0  # Issue #5 GO 기준: 평균 오차 10mm 이하
+# 보정 틀어짐 경고: 코너 마커 중심이 저장된 보정으로 정답에서 이만큼 넘게 벗어나면 경고.
+# 다시 보정한 직후 코너 마커 차이는 약 1~3mm (11/30 측정) → 5mm 면 떨림에는 안 울리고
+# 카메라를 건드린 것(11/30 실제 15~40mm)은 잡는다.
+DRIFT_WARN_MM = 5.0
 
 HEADER = """\
 # 카메라 → 작업대 좌표(table, mm) 보정값 — Issue #5. spikes/calibration.py calibrate 가 쓴다.
@@ -223,6 +229,26 @@ def sheet_errors(table_mm: dict[int, np.ndarray]) -> list[dict]:
         pred = src @ r.T + t
         for i, p, q in zip(ids, pred, dst, strict=True):
             out.append({"sheet": s, "id": i, "true_x": p[0], "true_y": p[1], "x": q[0], "y": q[1]})
+    return out
+
+
+def drift_check(detected: dict, h, markers: dict, warn_mm: float = DRIFT_WARN_MM) -> dict:
+    """저장된 보정이 아직 맞는지: 보이는 코너 마커 중심을 보정으로 바꿔 정답 위치와 비교.
+
+    status: "ok" (모두 warn_mm 이하) · "warn" (하나라도 넘음 = 카메라나 매트가 움직였음)
+            · "unknown" (코너 마커가 2개 미만으로 보임, 팔·손에 가려졌을 수 있음 → 판단 안 함)"""
+    centers = {int(k): v for k, v in markers["centers_mm"].items()}
+    seen = sorted(i for i in centers if i in detected)
+    errs = {}
+    for i in seen:
+        p = apply_h(h, [marker_center(detected[i])])[0]
+        errs[i] = round(float(np.linalg.norm(p - np.asarray(centers[i], float))), 1)
+    out = {"seen": seen, "missing": sorted(set(centers) - set(seen)), "err_mm": errs}
+    if len(seen) < 2:
+        return {**out, "status": "unknown", "mean_mm": None, "max_mm": None}
+    vals = list(errs.values())
+    out.update(mean_mm=round(float(np.mean(vals)), 1), max_mm=round(float(np.max(vals)), 1))
+    out["status"] = "ok" if out["max_mm"] <= warn_mm else "warn"
     return out
 
 
@@ -700,6 +726,57 @@ def cmd_verify(args) -> None:
         print(f"저장: {out}")
 
 
+def _health_once(cams: list[int], cfg: dict, frames: int, warn_mm: float) -> bool:
+    """카메라마다 drift_check 한 번. 경고가 없으면 True."""
+    all_ok = True
+    for cam in cams:
+        name = CAM_LABELS.get(cam, cam)
+        try:
+            h = camera_h(cam, cfg)
+        except LookupError as e:
+            print(f"⚠ {e}")
+            all_ok = False
+            continue
+        src = Source(cam, None)
+        try:
+            det, _ = average_detections(src, cfg["markers"]["dictionary"], frames)
+        finally:
+            src.close()
+        r = drift_check(det, h, cfg["markers"], warn_mm)
+        per = " ".join(f"{i}번 {e}" for i, e in r["err_mm"].items())
+        hidden = f" · 안 보임 {r['missing']}" if r["missing"] else ""
+        if r["status"] == "ok":
+            print(f"✅ {name}: 보정 맞음 (코너 마커 최대 {r['max_mm']}mm · {per}{hidden})")
+        elif r["status"] == "warn":
+            all_ok = False
+            print(
+                f"⚠ {name}: 보정이 틀어졌어요. 코너 마커가 최대 {r['max_mm']}mm 벗어남 ({per}{hidden}). "
+                f"카메라·매트가 움직였는지 보고 다시 보정하세요:"
+                f" python spikes/calibration.py calibrate --cam {cam}"
+            )
+        else:
+            all_ok = False
+            print(f"❔ {name}: 코너 마커가 2개 미만으로 보여 판단 못함 (보인 번호 {r['seen']})")
+    return all_ok
+
+
+def cmd_health(args) -> None:
+    """저장된 보정이 아직 맞는지 확인 (코너 마커 0~3번). 문제 있으면 종료 코드 1.
+
+    --watch 초: 그 간격으로 계속 확인 (Ctrl+C 로 끝냄)."""
+    cfg = load_config()
+    cams = [int(c) for c in args.cams.split(",")]
+    if not args.watch:
+        sys.exit(0 if _health_once(cams, cfg, args.frames, args.warn_mm) else 1)
+    try:
+        while True:
+            print(time.strftime("[%H:%M:%S]"))
+            _health_once(cams, cfg, args.frames, args.warn_mm)
+            time.sleep(args.watch)
+    except KeyboardInterrupt:
+        pass
+
+
 def main(argv=None) -> None:
     p = argparse.ArgumentParser(description="카메라 → 작업대 좌표 보정 (#5)")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -709,6 +786,11 @@ def main(argv=None) -> None:
     v.add_argument("--cams", default="0,1", help="카메라 번호 (쉼표)")
     v.add_argument("--image", help="카메라 하나일 때 사진 파일")
     v.add_argument("--frames", type=int, default=30)
+    hp = sub.add_parser("health", help="저장된 보정이 아직 맞는지 확인 (틀어지면 경고)")
+    hp.add_argument("--cams", default="0,1", help="카메라 번호 (쉼표)")
+    hp.add_argument("--frames", type=int, default=10, help="평균할 프레임 수")
+    hp.add_argument("--warn-mm", type=float, default=DRIFT_WARN_MM, help="경고 기준 mm")
+    hp.add_argument("--watch", type=float, default=0, help="이 간격(초)으로 계속 확인")
     for name in ("calibrate", "check"):
         s = sub.add_parser(name)
         s.add_argument("--cam", type=int, default=0, help="0 = 정면, 1 = 측면")
@@ -720,6 +802,7 @@ def main(argv=None) -> None:
     args = p.parse_args(argv)
     cmds = {"markers": cmd_markers, "calibrate": cmd_calibrate, "check": cmd_check}
     cmds["verify"] = cmd_verify
+    cmds["health"] = cmd_health
     cmds[args.cmd](args)
 
 

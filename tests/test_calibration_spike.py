@@ -105,6 +105,24 @@ def test_sheet_errors_needs_three_markers_per_sheet():
     assert cal.sheet_errors({10: np.array(layout[10]), 11: np.array(layout[11])}) == []
 
 
+def test_drift_check_ok_then_warns_when_camera_moved():
+    res = cal.fit_from_markers(_detected(noise_px=0.3), cal.DEFAULT_MARKERS)
+    r = cal.drift_check(_detected(), res["H"], cal.DEFAULT_MARKERS)
+    assert r["status"] == "ok" and r["seen"] == [0, 1, 2, 3] and r["max_mm"] < 2
+    # 카메라가 살짝 움직임 = 화면이 오른쪽으로 12px 밀림 → 저장된 보정으로는 틀어져 보여야 함
+    moved = {i: c + [12.0, 0.0] for i, c in _detected().items()}
+    r = cal.drift_check(moved, res["H"], cal.DEFAULT_MARKERS)
+    assert r["status"] == "warn" and r["max_mm"] > cal.DRIFT_WARN_MM
+
+
+def test_drift_check_unknown_when_corners_hidden():
+    res = cal.fit_from_markers(_detected(), cal.DEFAULT_MARKERS)
+    r = cal.drift_check(_detected(drop=(1, 2, 3)), res["H"], cal.DEFAULT_MARKERS)
+    assert r["status"] == "unknown" and r["missing"] == [1, 2, 3]
+    # 2개만 보여도 판단은 한다 (팔이 일부를 가린 경우)
+    assert cal.drift_check(_detected(drop=(1, 2)), res["H"], cal.DEFAULT_MARKERS)["status"] == "ok"
+
+
 def test_error_summary_go_rule():
     s = cal.error_summary([[0, 0], [10, 0]], [[3, 4], [10, 12]])
     assert s == {"n": 2, "mean_mm": 8.5, "max_mm": 12.0, "go": True}
