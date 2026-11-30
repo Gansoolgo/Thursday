@@ -15,6 +15,7 @@ import psutil
 import streamlit as st
 
 from app.hw import robot as rb
+from app.hw import usb_location as ul
 from app.ui import devices as dv
 from app.ui import records, settings
 from app.ui import slots as sl
@@ -438,8 +439,11 @@ def devices() -> None:
     if st.button("포트 · 카메라 다시 찾기"):
         ss.pop("ports", None)
         ss.pop("usb_cams", None)
+        ss.pop("usb_locs", None)
         for slot in dv.ARM_SLOTS:  # 새로 찾은 포트로 자동 선택을 다시 (#99)
             ss.pop(f"port_{slot}", None)
+        for slot in dv.CAM_SLOTS:  # 카메라도 구멍 위치로 다시 (#106)
+            ss.pop(f"camsrc_{slot}", None)
     if "ports" not in ss:
         ss.ports = rb.find_ports()
     st.markdown(
@@ -515,17 +519,46 @@ def devices() -> None:
             from app.hw import camera as cm
 
             ss.usb_cams = cm.list_usb_cameras()
+    if "usb_locs" not in ss:  # 꽂은 USB 구멍 위치 (카메라를 열지 않고 읽음, #106)
+        ss.usb_locs = ul.list_cameras()
+    hole = {c.index: ul.saved_location(c) for c in ss.usb_locs}
     # HP60C 번호는 bridge 의 포트 표로 고정 (권장: 0번 = 상단, 1번 = 측면, #37)
     opts = ["none"] + [f"usb:{i}" for i in ss.usb_cams] + ["hp60c:0", "hp60c:1"]
     label = {
         "none": "없음",
         "hp60c:0": "HP60C 0번 · 상단 (컬러 + 깊이)",
         "hp60c:1": "HP60C 1번 · 측면 (컬러 + 깊이)",
-    } | {f"usb:{i}": f"USB 카메라 {i}" for i in ss.usb_cams}
+    } | {
+        f"usb:{i}": f"USB 카메라 {i}" + (f" · 허브 {hole[i]}" if hole.get(i) else "")
+        for i in ss.usb_cams
+    }
+    st.caption(
+        "USB 카메라는 꽂은 **허브 구멍 위치**로 자동 선택 (config/devices.yaml 의 usb@위치). "
+        "다른 구멍에 꽂았으면 고른 뒤 '짝 맞추기' — 이 PC 에만 저장"
+    )
     cols = st.columns(len(dv.CAM_SLOTS))
     for col, (slot, name) in zip(cols, dv.cam_names().items(), strict=True):
         with col:
-            src = st.selectbox(name, opts, key=f"camsrc_{slot}", format_func=label.get)
+            key = f"camsrc_{slot}"
+            auto = dv.pick_cam(dv.cam_default(slot), ss.usb_locs, ss.usb_cams)
+            if key not in ss or ss[key] not in opts:  # 처음 · 카메라가 빠졌을 때만
+                ss[key] = auto if auto in opts else "none"
+            src = st.selectbox(
+                name
+                + (
+                    " (구멍 위치로 자동 선택)"
+                    if auto and auto.startswith("usb:") and ss[key] == auto
+                    else ""
+                ),
+                opts,
+                key=key,
+                format_func=label.get,
+            )
+            i = int(src[4:]) if src.startswith("usb:") else None
+            if i is not None and hole.get(i) and dv.cam_default(slot) != f"usb@{hole[i]}":
+                if st.button(f"짝 맞추기 (허브 {hole[i]})", key=f"campair_{slot}"):
+                    dv.save_cam_pair(slot, hole[i])
+                    st.rerun()
             if st.button("적용", key=f"camapp_{slot}"):
                 with st.spinner("여는 중…"):
                     dv.connect_cam(slot, src)
