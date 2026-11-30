@@ -14,8 +14,8 @@
 | 항목 | 값 |
 |---|---|
 | 장치 | 노트북 GPU |
-| OS | Windows 11 (빌드 확인 필요) |
-| 주요 버전 | Python 3.12 및 OpenVINO GenAI (실행 환경 확인 필요) |
+| OS | Windows 11 Pro (빌드 10.0.26300) |
+| 주요 버전 | Python 3.12.10(프로젝트 `.venv`), openvino-genai 2026.4.1.0 |
 | 모델 | Phi-4-mini-instruct INT4, Qwen3-4B INT4 |
 | 하드웨어 상태 | 전원 연결·측정 전 여유 메모리 (확인 필요) |
 
@@ -43,6 +43,8 @@ $englishResults = 'outputs\llm_plan\results_english_20261130.jsonl'
 | Phi-4-mini | en | 40 | **80.0% (32/40)** | 2 | 5.3s | 9.9s |
 | Qwen3-4B | ko | 40 | 50.0% (20/40) | 10 | 5.5s | 10.0s |
 | Qwen3-4B | en | 40 | 65.0% (26/40) | 8 | 5.3s | 9.7s |
+
+모델 올리기 / 예열(초): Phi ko 9.93/5.41 · Phi en 8.57/4.96 · Qwen3 ko 8.32/3.40 · Qwen3 en 8.14/3.39. 프롬프트 길이(마지막 문장 기준 토큰): Phi ko 879 · en 809, Qwen3 ko 947 · en 851.
 
 실행: Claude, 2026-11-30 14:51~15:06, 한 조건씩 순서대로(동시 실행 없음), 네 조건 모두 종료 코드 0. 원문 = `outputs\llm_plan\results_english_20261130.jsonl`의 `--summary` 출력. 참고: 같은 세트 3의 한국어 **혼합(규칙+모델)** 결과는 Phi-4-mini 65%, Qwen3-4B 62.5%(25/40) (`2026-11-30_6_holdout3.md`).
 
