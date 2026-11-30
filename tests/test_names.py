@@ -53,3 +53,12 @@ def test_default_calibration_ids_match_team_record():
         "leader_b": "leader_2",
     }
     assert {v[2] for v in dv.ARM_SLOTS.values()} == set(ids.values())
+
+
+def test_names_file_is_under_repo_from_any_folder(tmp_path, monkeypatch):
+    """다른 폴더에서 켜도 이름 파일은 저장소 logs/hanbang 에 (폴더마다 따로 생기지 않게)."""
+    from app.ui import settings
+
+    monkeypatch.chdir(tmp_path)
+    assert dv.NAMES_PATH.is_absolute()
+    assert dv.NAMES_PATH == settings.ROOT / "logs" / "hanbang" / "names.yaml"

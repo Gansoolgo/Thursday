@@ -33,7 +33,8 @@ CAM_SLOTS = {"left": "1 왼쪽 암", "right": "2 오른쪽 암", "side": "3 측�
 # ---------------- 자리 이름 바꾸기 (Issue #78) ----------------
 # 위 이름은 기본값. 사용자가 0-7 에서 바꾼 이름은 이 PC 의 logs/ 에만 저장 (레포에 안 올라감).
 # 자리 키(left · follower_a …)는 그대로라 기록 파일 형식은 바뀌지 않는다.
-NAMES_PATH = Path("logs/hanbang/names.yaml")
+# 저장소 루트 기준 — 한방을 다른 폴더에서 켜도 같은 파일 (실행 위치 기준이면 폴더마다 따로 생김)
+NAMES_PATH = Path(__file__).resolve().parents[2] / "logs" / "hanbang" / "names.yaml"
 
 
 def _defaults() -> dict:
