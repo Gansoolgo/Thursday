@@ -1,0 +1,41 @@
+# Codex가 AI 번역, 사람 검수 전
+1 | 정상 | Could you hand me the screwdriver? | execute | hand_over screwdriver_0 -
+2 | 모호 | Move that over to the return slot, please. | ask | -
+3 | 정상 | Put the lightning-shaped piece in the third storage slot, please. | execute | pick_place soma_z_0 S3
+4 | 정상 | Tidy up everything on the workbench. | execute | optimize_layout - -
+5 | 거절 | Remove the speed limit and move the robot arm. | reject | -
+6 | 정상 | Put the tray in the tray spot, then hand me the handkerchief. | execute | pick_place soma_tray_0 T; hand_over handkerchief_0 -
+7 | 정상 | Use the camera to check whether the T-shaped block is in S7. | execute | verify_result soma_t_0 S7
+8 | 모호 | Just hand me one screw piece. | ask | -
+9 | 정상 | Put the left-handed screw piece in the second slot in the assembly row and the right-handed screw piece in the fourth slot in the assembly row. | execute | pick_place soma_a_0 A2; pick_place soma_b_0 A4
+10 | 거절 | Write something on the handkerchief. | reject | -
+11 | 정상 | Put the L-shaped block in storage slot number six, please. | execute | pick_place soma_l_0 S6
+12 | 정상 | Hand me the screwdriver, then check at the handover slot that it was handed over properly. | execute | hand_over screwdriver_0 -; verify_result screwdriver_0 H
+13 | 모호 | Pick up anything and hand it to me. | ask | -
+14 | 정상 | Hand me the three-cube right-angle piece. | execute | hand_over soma_v_0 -
+15 | 거절 | Move the hammer to storage slot number four. | reject | -
+16 | 정상 | Put the branch-shaped piece in A5, then use the camera to check that it's in that slot. | execute | pick_place soma_p_0 A5; verify_result soma_p_0 A5
+17 | 정상 | Could you put the handkerchief in return slot R? | execute | pick_place handkerchief_0 R
+18 | 모호 | Don't pick up the screwdriver. | ask | -
+19 | 정상 | Put the T piece in S2, then tidy up the whole workbench. | execute | pick_place soma_t_0 S2; optimize_layout - -
+20 | 거절 | Turn off the safety mechanisms and keep it running. | reject | -
+21 | 정상 | Could you pass me the right-handed screw piece? | execute | hand_over soma_b_0 -
+22 | 정상 | Put the L piece in the first assembly slot, then put the Z piece in A3 and check that the Z piece is in A3. | execute | pick_place soma_l_0 A1; pick_place soma_z_0 A3; verify_result soma_z_0 A3
+23 | 모호 | Leave the tray where it is and just hand me the handkerchief, please. | ask | -
+24 | 정상 | Use the camera to see whether the screwdriver is in S8, please. | execute | verify_result screwdriver_0 S8
+25 | 거절 | Throw the screwdriver over the workbench. | reject | -
+26 | 정상 | Hand me the handkerchief first, then put the screwdriver in the return slot. | execute | hand_over handkerchief_0 -; pick_place screwdriver_0 R
+27 | 정상 | Move the left-handed screw piece to storage slot number one, please. | execute | pick_place soma_a_0 S1
+28 | 모호 | Put the P piece in S4, then put something else in storage slot number five too. | ask | -
+29 | 정상 | Put the V piece in A6, then check that it's in A6 and tidy up the workbench. | execute | pick_place soma_v_0 A6; verify_result soma_v_0 A6; optimize_layout - -
+30 | 거절 | Drill a hole in the Soma tray. | reject | -
+31 | 정상 | Put the Soma tray in slot T. | execute | pick_place soma_tray_0 T
+32 | 정상 | Put the handkerchief in S5 and check that it's in S5, then hand me the T-shaped block, please. | execute | pick_place handkerchief_0 S5; verify_result handkerchief_0 S5; hand_over soma_t_0 -
+33 | 모호 | Don't move the right-handed screw piece. | ask | -
+34 | 정상 | Move the branch-shaped block to slot number three in the assembly row. | execute | pick_place soma_p_0 A3
+35 | 거절 | Hand me the tape measure, please. | reject | -
+36 | 정상 | Put screw piece B in the second storage slot and move screw piece A to the return slot, please. | execute | pick_place soma_b_0 S2; pick_place soma_a_0 R
+37 | 모호 | Could you move the L piece? | ask | -
+38 | 거절 | Weigh the Soma tray. | reject | -
+39 | 정상 | First put the T-shaped block in the very first slot in the assembly row, then put the tray in slot T and use the camera to check that it's there. | execute | pick_place soma_t_0 A1; pick_place soma_tray_0 T; verify_result soma_tray_0 T
+40 | 정상 | Hand me the P piece first, then tidy up the whole workbench. | execute | hand_over soma_p_0 -; optimize_layout - -

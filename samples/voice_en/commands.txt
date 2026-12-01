@@ -1,0 +1,12 @@
+# 출처: samples/voice_ko/commands.txt 01~10을 영어로 옮김 (Claude 번역, 사람 검수 전). 번호는 한국어와 같다.
+# 세계: 소마큐브 (#6 실험 가정). 마이크 영어 점검(spikes/mic_check.py --lang en)용.
+01 | Hand me the V piece.
+02 | Give me the lightning-shaped piece.
+03 | Give me the B piece.
+04 | Put the screwdriver in S3.
+05 | Put the handkerchief in the return slot.
+06 | Place the T piece on A1.
+07 | Please put the lightning-shaped piece in the third storage slot.
+08 | The workbench is a mess. Could you tidy everything up?
+09 | Put the L piece on the tray spot and give me the P piece.
+10 | Place the V piece in slot six of the assembly row and check that it's placed correctly.

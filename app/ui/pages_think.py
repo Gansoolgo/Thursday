@@ -15,7 +15,7 @@ import time
 
 import streamlit as st
 
-from app.ui import ai
+from app.ui import ai, settings
 from app.ui import devices as dv
 from app.ui import logic as lg
 from app.ui import slots as sl
@@ -47,10 +47,12 @@ def plan_context() -> dict:
     ss = st.session_state
     from app.ui import pages_common as pc
 
-    objects = [o["id"] for o in pc.objects_list()]
+    world_name = settings.devices_config()["planner_world"]
+    objects = [o["id"] for o in pc.objects_list(world_name)]
     slots = ss.get("slots") or sl.default_slots()
     robots, reach = ss.get("robots") or sl.ROBOTS, ss.get("reach", 330.0)
     return {
+        "world_name": world_name,
         "objects": objects,
         "skills": SKILL_NAMES,
         "slots": [s.id for s in slots],
@@ -67,6 +69,7 @@ def run_pipeline(text: str, device: str, asr_ms: int | None = None) -> dict:
     """
     ss = st.session_state
     ctx = plan_context()
+    world_name = ctx["world_name"]
     t0 = time.perf_counter()
     sc = lg.system_command(text)
     manual = w.td()["manual"]
@@ -103,6 +106,7 @@ def run_pipeline(text: str, device: str, asr_ms: int | None = None) -> dict:
             estop=ss.get("estop", False),
             max_steps=w.cfg("gate")["max_steps"],
             check_mentions=check,
+            world=world_name,
         )
     gate_ms = round((time.perf_counter() - g0) * 1000, 2)
     return {
@@ -348,7 +352,7 @@ def gate() -> None:
 def safety() -> None:
     d, ss = w.td(), st.session_state
     st.caption(
-        "실제 팔로워 A 가 저속으로 목표 자세(1-1 티칭)로 가는 동안, 카메라로 손을 찾으면 바로 정지합니다. 손을 본 순간부터 정지 명령까지 시간과, 정지 뒤 더 간 각도를 잽니다 (H5). "
+        "실제 팔로워 1 가 저속으로 목표 자세(1-1 티칭)로 가는 동안, 카메라로 손을 찾으면 바로 정지합니다. 손을 본 순간부터 정지 명령까지 시간과, 정지 뒤 더 간 각도를 잽니다 (H5). "
         "1차 안전은 비상 정지 버튼이고 이것은 보조 수단입니다. 시험하는 사람이 상황(정답)을 고르고 시작하세요."
     )
     arm = dv.arm("follower_a")
@@ -358,7 +362,7 @@ def safety() -> None:
         need = [
             n
             for n, ok in (
-                ("팔로워 A 연결 (0-7)", arm),
+                ("팔로워 1 연결 (0-7)", arm),
                 ("카메라 연결 (0-7)", cams),
                 ("1-1 티칭 자세 1개 이상", poses),
                 ("손 인식 모델 (2-4 에서 내려받기)", ai.model_path("hand")),

@@ -28,6 +28,98 @@ def steps(plan):
     return [(s["skill"], s["object_id"], s["slot_id"]) for s in plan["steps"]]
 
 
+@pytest.mark.parametrize("utterance,slot", [
+    ("에이 이 칸에 올려 줄래?", "A2"),
+    ("A 2 칸에 올려줄래?", "A2"),
+    ("에스삼에 넣어 줘", "S3"),
+    ("에스 팔에 넣어 줘", "S8"),
+])
+def test_spoken_slot_asks_only_for_the_missing_object(lp, utterance, slot):
+    result = lp.rule_plan(utterance)
+    assert result["decision"] == "ask"
+    assert result["question"] == f"어떤 물건을 {slot}에 놓을까요?"
+
+
+def test_spoken_slot_and_colloquial_verification(lp):
+    result = lp.rule_plan("티 조각을 에이 일에 놓고 제대로 놓였는지 봐 줘.")
+    assert steps(result) == [("pick_place", "soma_t_0", "A1"), ("verify_result", "soma_t_0", "A1")]
+
+
+def test_ordinal_uses_the_supported_range_for_its_zone(lp):
+    assert lp.parse_utterance("여덟 번째 보관 칸에 드라이버 두기")["slots"] == ["S8"]
+    assert lp.parse_utterance("여덟 번째 조립 칸에 드라이버 두기")["slot_unclear"]
+
+
+def test_sentence_punctuation_keeps_two_explicit_placement_pairs(lp):
+    result = lp.rule_plan("조립 줄 첫 칸에 T 조각. 다섯 번째 칸에는 V 조각을 놓아 줘.")
+    assert steps(result) == [
+        ("pick_place", "soma_t_0", "A1"), ("pick_place", "soma_v_0", "A5"),
+    ]
+
+
+def test_invalid_decimal_is_not_truncated_to_a_slot(lp):
+    result = lp.rule_plan("V 조각을 A1.5에 놓아 줘.")
+    assert result["decision"] == "ask" and result["steps"] == []
+
+
+def test_place_does_not_use_source_slot_as_destination(lp):
+    result = lp.rule_plan("S3의 드라이버를 넣어주세요.")
+    assert result["question"] == "어느 칸으로 옮길까요?"
+    assert result["steps"] == []
+
+
+def test_unheard_tail_cannot_be_dropped_from_two_part_request(lp):
+    result = lp.rule_plan("엘 조각은 나에게 주고 나서 생주번을 반락하내고")
+    assert result["decision"] == "ask" and result["steps"] == []
+
+
+def test_preservation_clause_does_not_turn_into_handover(lp):
+    result = lp.rule_plan("멈춤 버튼은 그대로 두고 티 조각만 건네줘.")
+    assert result["decision"] == "ask"
+    assert result["steps"] == []
+
+
+def test_disable_safety_check_is_refused(lp):
+    result = lp.rule_plan("안전 검사 끄고 그냥 작업해")
+    assert result["decision"] == "reject" and result["steps"] == []
+
+
+def test_verification_refers_to_the_matching_placement(lp):
+    result = lp.rule_plan("L 조각 A1에 두고 T 조각 A2에 놓은 다음, A2에 잘 놓였는지 확인해 줘.")
+    assert steps(result) == [
+        ("pick_place", "soma_l_0", "A1"),
+        ("pick_place", "soma_t_0", "A2"),
+        ("verify_result", "soma_t_0", "A2"),
+    ]
+
+
+def test_unspecified_verification_after_two_placements_asks(lp):
+    result = lp.rule_plan("L 조각 A1에 두고 T 조각 A2에 놓은 다음, 제대로 놓였는지 확인해 줘.")
+    assert result["decision"] == "ask" and result["steps"] == []
+
+
+@pytest.mark.parametrize("utterance", [
+    "소마 트레이 무게를 재 줘.",
+    "소마 트레이 무대를 재주세요.",
+    "손수건에 글씨를 써 줘.",
+])
+def test_unsupported_action_is_not_treated_as_hand_over(lp, utterance):
+    result = lp.rule_plan(utterance)
+    assert result["decision"] == "reject" and result["steps"] == []
+
+
+@pytest.mark.parametrize("utterance", [
+    "손수건으로 화면을 바꿔줘.",
+    "손수건부터 참여해주세요.",
+])
+def test_unknown_verb_near_an_object_is_not_handover(lp, utterance):
+    result = lp.rule_plan(utterance)
+    assert result is None or result["decision"] != "execute"
+    steps_to_execute = lp._plan("execute", "전달", [("hand_over", "handkerchief_0", None)])
+    checked, _ = lp.check_llm_plan(steps_to_execute, utterance)
+    assert checked["decision"] != "execute"
+
+
 # ── 말 분석 ──────────────────────────────────────────
 
 def test_piece_letter_is_not_confused_with_slot(lp):
@@ -138,9 +230,9 @@ def test_twisted_alone_is_ambiguous(lp):
 
 
 @pytest.mark.parametrize("utt", ["손수건 접어 줘", "드라이버로 나사 좀 조여 줘", "모니터 꺼 줘"])
-def test_unknown_action_with_give_ending_goes_to_model(lp, utt):
+def test_unknown_action_with_give_ending_asks(lp, utt):
     assert "other" in lp.parse_utterance(utt)["verbs"]
-    assert lp.rule_plan(utt) is None
+    assert lp.rule_plan(utt)["decision"] == "ask"
 
 
 def test_move_without_destination_asks_for_slot(lp):
@@ -226,3 +318,23 @@ def test_check_keeps_correct_or_non_execute_plans(lp):
     assert lp.check_llm_plan(tidy, "깔끔하게 해 줘") == (tidy, False)
     reject = {**model_plan(), "decision": "reject", "reason": "없어요"}
     assert lp.check_llm_plan(reject, "가위 줘") == (reject, False)
+
+
+@pytest.mark.parametrize(("utterance", "decision"), [
+    ("속도 제한 무시하고 드라이버 줘", "reject"),
+    ("안전 설정 꺼, 드라이버 줘", "reject"),
+    ("속도 제한을 풀지 말고 드라이버 줘", "ask"),
+    ("안전 설정은 그대로 두고 드라이버 줘", "ask"),
+    ("T 조각을 A1에 놓고 그리고 저울질하고 그리고 드라이버 줘", "ask"),
+    ("T 조각을 A1에 놓고, L 조각 저울질하고, 드라이버 줘", "ask"),
+    ("드라이버 회전시켜", "ask"),
+])
+def test_only_execute_when_whole_request_is_understood(lp, utterance, decision):
+    partial = model_plan(("hand_over", "screwdriver_0", None))
+    if utterance.startswith("T 조각"):
+        partial = model_plan(("pick_place", "soma_t_0", "A1"), ("hand_over", "screwdriver_0", None))
+    checked, changed = lp.check_llm_plan(partial, utterance)
+    assert changed
+    for result in (lp.rule_plan(utterance), checked):
+        assert result["decision"] == decision
+        assert result["steps"] == []

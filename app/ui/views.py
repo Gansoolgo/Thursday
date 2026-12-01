@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import io
 import re
-import shutil
 from pathlib import Path
 
 import streamlit as st
@@ -20,6 +19,7 @@ from PIL import Image
 
 from app.hw import camera as cm
 from app.ui import devices as dv
+from app.ui import photo_store as ps
 from app.ui import widgets as w
 
 LIM = {"load_w": 60, "load_d": 85, "temp_w": 55, "temp_d": 65}  # 모터 주의 · 위험 기준
@@ -78,11 +78,14 @@ def _three() -> None:
                 rows.append(row)
             st.dataframe(rows, hide_index=True, width="stretch")
             if ss.get("preview"):
-                st.caption("3D 의 팔로워 A 는 미리보기 자세입니다 (실제 팔은 안 움직임)")
+                st.caption("3D 의 팔로워 1 는 미리보기 자세입니다 (실제 팔은 안 움직임)")
                 if st.button("미리보기 끄기"):
                     ss.preview = None
                     st.rerun()
             for pair in ("a", "b"):
+                # ■ 정지 중이거나 원격조작이 꺼졌으면 토글도 끔 — '정지 풀기' 뒤에 저절로 다시 켜지지 않게 (#116)
+                if ss.get("estop", False) or not reg.teleop.get(pair):
+                    ss.pop(f"tele_{pair}", None)
                 if dv.arm(f"leader_{pair}") and dv.arm(f"follower_{pair}"):
                     on = st.toggle(
                         f"원격조작 {pair.upper()} (리더 → 팔로워)",
@@ -95,6 +98,32 @@ def _three() -> None:
                         dv.teleop_set(pair, want)  # 원격조작은 일꾼이 화면과 따로 30번/초 (#96)
                     if on:
                         st.caption(dv.teleop_msg(pair))
+            _torque_controls()
+
+
+def _torque_controls() -> None:
+    """팔마다 토크 주기 · 풀기 (#116). 팔로워를 풀면 떨어지니 '손으로 받치고 있음' 확인 뒤에만."""
+    arms = [(s, n, dv.arm(s)) for s, n in dv.arm_names().items()]
+    arms = [(s, n, a) for s, n, a in arms if a is not None]
+    if not arms:
+        return
+    st.markdown("**토크** — ■ 정지하면 리더는 저절로 풀려요")
+    for slot, name, a in arms:
+        state = {True: "켜짐", False: "꺼짐"}.get(a.torque_on, "모름")
+        c1, c2, c3 = st.columns([3, 2, 2])
+        c1.caption(f"{name} · 토크 {state}")
+        if c2.button("토크 주기", key=f"tq_on_{slot}", disabled=a.torque_on is True):
+            dv.set_torque(slot, True)
+            st.rerun()
+        need_hold = a.role == "follower" and a.torque_on is not False
+        sure = (
+            st.checkbox(f"{name}: 팔을 손으로 받치고 있음 (풀면 떨어짐)", key=f"tq_sure_{slot}")
+            if need_hold
+            else True
+        )
+        if c3.button("토크 풀기", key=f"tq_off_{slot}", disabled=a.torque_on is False or not sure):
+            dv.set_torque(slot, False)
+            st.rerun()
 
 
 @st.fragment(run_every=0.5)
@@ -173,6 +202,16 @@ def _cams() -> None:
             st.error("폴더 이름은 한글·영어·숫자·_·- 로 1~40자 (띄어쓰기 대신 _ )")
         base = w.HANBANG_DIR / "photos" / ss.task / folder.strip() if ok_folder else None
         snap_all = c2.button("● 연결된 카메라 모두 촬영", disabled=not ok_folder)
+        # 구글 드라이브 폴더: 이 PC 에 기억 (#114) — 한방을 다시 켜도 그대로
+        if "drive_dir" not in ss:
+            ss.drive_dir = ps.load_drive_dir()
+        drive = c3.text_input(
+            "구글 드라이브 폴더 (Drive 데스크톱 앱 경로) — 촬영하면 PC 다음 여기로 자동 복사",
+            placeholder=r"G:\내 드라이브\Thursday",
+            key="drive_dir",
+        ).strip()
+        if drive != ps.load_drive_dir():
+            ps.save_drive_dir(drive)
         shots = []
         cols = st.columns(len(dv.CAM_SLOTS))
         for col, (slot, name) in zip(cols, dv.cam_names().items(), strict=True):
@@ -194,32 +233,34 @@ def _cams() -> None:
                     if depth is not None:
                         shots.append((f"{slot}D", cm.depth_to_rgb(depth)))
         if shots and base:
-            base.mkdir(parents=True, exist_ok=True)
-            for sid, img in shots:
-                n = len(list(base.glob(f"{sid}_*.png"))) + 1
-                (base / f"{sid}_{n:03d}.png").write_bytes(_png(img))
-            st.toast(f"{len(shots)}장 저장 → {base.relative_to(w.ROOT)}")
+            # ① PC 에 먼저 저장 → ② 드라이브로 바로 복사 (#114). 드라이브가 안 돼도 PC 는 그대로
+            res = ps.save_shots(
+                base, [(sid, _png(img)) for sid, img in shots], drive, ss.task, folder.strip()
+            )
+            msg = f"{len(res['local'])}장 PC 저장"
+            if res["copied"]:
+                msg += f" · 드라이브 {res['copied']}장"
+            st.toast(msg)
+            if res["error"]:
+                st.warning(res["error"])
         if base and base.exists():
+            stat = ps.drive_status(base, drive, ss.task, folder.strip())
             files = sorted(base.glob("*.png"))
-            st.caption(f"{base.relative_to(w.ROOT)} · {len(files)}장 (레포에 올리지 않음)")
+            st.caption(
+                f"{base.relative_to(w.ROOT)} · PC {stat['local']}장"
+                + (f" · 드라이브 {stat['drive']}장" if drive else " · 드라이브 경로 없음")
+                + " (레포에 올리지 않음)"
+            )
             if files:
                 st.image(
                     [str(f) for f in files[-8:]], caption=[f.name for f in files[-8:]], width=100
                 )
-            drive = c3.text_input(
-                "구글 드라이브 폴더 (Drive 데스크톱 앱 경로)",
-                placeholder=r"G:\내 드라이브\Thursday",
-                key="drive_dir",
-            )
-            if st.button("구글 드라이브 폴더로 복사", disabled=not files):
-                root = Path(drive.strip()) if drive.strip() else None
-                if root is None or not root.exists():
-                    st.error(
-                        "드라이브 폴더가 없습니다. Google Drive 데스크톱 앱을 켜고 그 폴더 경로를 넣어 주세요 (로그인은 각자 직접)."
-                    )
-                else:
-                    dst = root / "data" / ss.task / folder.strip()
-                    dst.mkdir(parents=True, exist_ok=True)
-                    for f in files:
-                        shutil.copy2(f, dst / f.name)
-                    st.success(f"{len(files)}장 복사 → {dst}")
+            if drive and stat["missing"]:
+                if st.button(f"못 올린 사진 {len(stat['missing'])}장 드라이브로 올리기"):
+                    n = ps.upload_missing(base, drive, ss.task, folder.strip())
+                    if n:
+                        st.success(f"{n}장 올림 → {ps.drive_dest(drive, ss.task, folder.strip())}")
+                    else:
+                        st.error(
+                            "드라이브 폴더가 없습니다. Google Drive 데스크톱 앱을 켜고 그 폴더 경로를 넣어 주세요 (로그인은 각자 직접)."
+                        )

@@ -1,7 +1,7 @@
 # ruff: noqa: E501  — 안내 문장(한글)이 길어서 이 파일만 줄 길이 검사를 풉니다 (spikes/ 와 같은 이유)
 """Thursday 한방 — 연결된 실제 장치 모음 (Issue #69).
 
-로봇팔 4개 자리(팔로워 A·B, 리더 A·B)와 카메라 4개 자리(왼쪽 암 · 오른쪽 암 · 측면 · 위)를
+로봇팔 4개 자리(팔로워 1·2, 리더 1·2)와 카메라 4개 자리(왼쪽 암 · 오른쪽 암 · 측면 · 위)를
 Streamlit 이 다시 그려도 끊기지 않게 한 곳에 모아 둔다 (st.cache_resource = 프로그램 전체에서 하나).
 장치가 없으면 값 대신 None → 화면은 "연결 안 됨" 을 보여 준다 (가짜 값 없음).
 """
@@ -18,20 +18,23 @@ import yaml
 
 from app.hw import camera as cm
 from app.hw import robot as rb
+from app.hw import usb_location as ul
+from app.ui import settings
 
 ARM_SLOTS = {
     # (기본 이름, 종류, 보정 id 기본값) — id 는 신재석 11-27 보정 기록과 같게 (config/devices.yaml 이 먼저)
-    "follower_a": ("팔로워 A", "follower", "follower_1"),
-    "leader_a": ("리더 A", "leader", "leader_1"),
-    "follower_b": ("팔로워 B", "follower", "follower_2"),
-    "leader_b": ("리더 B", "leader", "leader_2"),
+    "follower_a": ("팔로워 1", "follower", "follower_1"),
+    "leader_a": ("리더 1", "leader", "leader_1"),
+    "follower_b": ("팔로워 2", "follower", "follower_2"),
+    "leader_b": ("리더 2", "leader", "leader_2"),
 }
 CAM_SLOTS = {"left": "1 왼쪽 암", "right": "2 오른쪽 암", "side": "3 측면", "top": "4 위"}
 
 # ---------------- 자리 이름 바꾸기 (Issue #78) ----------------
 # 위 이름은 기본값. 사용자가 0-7 에서 바꾼 이름은 이 PC 의 logs/ 에만 저장 (레포에 안 올라감).
 # 자리 키(left · follower_a …)는 그대로라 기록 파일 형식은 바뀌지 않는다.
-NAMES_PATH = Path("logs/hanbang/names.yaml")
+# 저장소 루트 기준 — 한방을 다른 폴더에서 켜도 같은 파일 (실행 위치 기준이면 폴더마다 따로 생김)
+NAMES_PATH = Path(__file__).resolve().parents[2] / "logs" / "hanbang" / "names.yaml"
 
 
 def _defaults() -> dict:
@@ -91,6 +94,52 @@ def cam_name(slot: str, path: str | Path = NAMES_PATH) -> str:
 def arm_name(slot: str, path: str | Path = NAMES_PATH) -> str:
     """로봇팔 자리의 보이는 이름 (바꾼 이름이 없으면 기본값)."""
     return load_names(path)["arms"].get(slot) or ARM_SLOTS.get(slot, (slot,))[0]
+
+
+# ---------------- 손목 카메라를 USB 구멍 위치로 (Issue #106) ----------------
+# config/devices.yaml cameras 의 "usb@<허브 안 위치>" (예: usb@4.4) → 지금의 OpenCV 번호로 미리 고름.
+# 0-7 "짝 맞추기" 로 바꾼 위치는 이 PC 의 logs/ 에만 저장 (레포에 안 올라감), config 보다 먼저.
+CAM_PAIRS_PATH = Path(__file__).resolve().parents[2] / "logs" / "hanbang" / "cam_pairs.yaml"
+
+
+def load_cam_pairs(path: str | Path = CAM_PAIRS_PATH) -> dict[str, str]:
+    """이 PC 에 저장한 {카메라 자리: 허브 안 위치}. 파일이 없거나 깨지면 빈 값."""
+    try:
+        data = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    except (OSError, yaml.YAMLError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: str(v).strip() for k, v in data.items() if k in CAM_SLOTS and str(v).strip()}
+
+
+def save_cam_pair(slot: str, location: str, path: str | Path = CAM_PAIRS_PATH) -> Path:
+    """카메라 자리 ↔ 허브 안 위치 저장. 위치가 빈 값이면 지움 (= config 기본값 사용)."""
+    pairs = load_cam_pairs(path)
+    if slot in CAM_SLOTS:
+        if str(location).strip():
+            pairs[slot] = str(location).strip()
+        else:
+            pairs.pop(slot, None)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(pairs, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    return path
+
+
+def cam_default(slot: str, path: str | Path = CAM_PAIRS_PATH) -> str:
+    """카메라 자리의 기본 연결: 이 PC 짝 맞추기 → config/devices.yaml → "none"."""
+    loc = load_cam_pairs(path).get(slot)
+    return f"usb@{loc}" if loc else settings.camera_default(slot)
+
+
+def pick_cam(default: str, cams: list[ul.CameraLoc], usb_found: list[int]) -> str | None:
+    """0-7 카메라 칸의 기본값. "usb@4.4" 는 그 위치의 카메라가 하나 있고 열릴 때만 "usb:<번호>"."""
+    default = str(default or "").strip()
+    if default.startswith("usb@"):
+        i = ul.find_index(cams, default[4:])
+        return f"usb:{i}" if i is not None and i in usb_found else None
+    return default if default and default != "none" else None
 
 
 # ---------------- 장치 일꾼 (Issue #96) ----------------
@@ -162,9 +211,14 @@ class ArmWorker(threading.Thread):
 
 
 class TeleopWorker(threading.Thread):
-    """원격조작: 리더 관절값 → 팔로워를 hz 번/초 (화면 갱신과 따로). is_on() 이 False 거나 팔로워가 정지면 안 보냄."""
+    """원격조작: 리더 관절값 → 팔로워를 hz 번/초 (화면 갱신과 따로). is_on() 이 False 거나 팔로워가 정지면 안 보냄.
 
-    def __init__(self, leader_joints, follower, is_on, hz: float = 30.0):
+    leader_joints 는 매 박자 리더를 **직접** 읽는 함수여야 한다 (#110 — 다른 일꾼이 읽어 둔 값을 쓰면
+    박자가 어긋나 같은 목표를 두 번 보내고 다음엔 두 칸 건너뛰어 팔로워가 멈칫-툭 움직였음).
+    hz 60 = LeRobot lerobot-teleoperate 기본값. 모터 가속도가 최대라 목표를 촘촘히 보내야 부드럽다.
+    """
+
+    def __init__(self, leader_joints, follower, is_on, hz: float = 60.0):
         super().__init__(daemon=True)
         self.leader_joints, self.follower, self.is_on = leader_joints, follower, is_on
         self.period = 1.0 / hz
@@ -173,8 +227,14 @@ class TeleopWorker(threading.Thread):
 
     def run(self) -> None:
         nxt = time.perf_counter()
+        was_on, n, t_win, last_send, max_gap = False, 0, time.perf_counter(), None, 0.0
         while self._run:
-            if not self.is_on():
+            on = self.is_on()
+            if on and not was_on and hasattr(self.follower, "teleop_reset"):
+                self.follower.teleop_reset()  # 켤 때마다 팔로워 지금 위치에서 출발 (#110)
+                last_send, max_gap = None, 0.0
+            was_on = on
+            if not on:
                 self.msg = "꺼짐"
             elif self.follower.stopped:
                 self.msg = "정지 상태"
@@ -183,9 +243,17 @@ class TeleopWorker(threading.Thread):
                 if j is None:
                     self.msg = "리더 읽기 실패"
                 elif self.follower.send_joints(j):
-                    self.msg = "원격조작 중"
+                    now = time.perf_counter()
+                    if last_send is not None:
+                        max_gap = max(max_gap, now - last_send)
+                    last_send, n = now, n + 1
                 else:
                     self.msg = "팔로워 명령 실패"
+            now = time.perf_counter()
+            if now - t_win >= 1.0:  # 1초마다 실제로 몇 번 보냈는지 화면에 (끊기면 숫자로 보임)
+                if on and not self.follower.stopped and n:
+                    self.msg = f"원격조작 중 · 초당 {n / (now - t_win):.0f}번 · 가장 긴 빈틈 {max_gap * 1000:.0f} ms"
+                n, t_win, max_gap = 0, now, 0.0
             nxt += self.period
             time.sleep(max(0.0, nxt - time.perf_counter()))
             nxt = max(nxt, time.perf_counter() - self.period)
@@ -284,11 +352,24 @@ def any_arm() -> bool:
 
 
 def stop_all() -> None:
-    """■ 정지: 연결된 모든 팔로워를 그 자리에 세운다."""
+    """■ 정지: 팔로워는 그 자리에 세우고(토크 유지 — 떨어지지 않게), 리더는 토크를 풀어 사람이 자유롭게 (#116)."""
     reg = registry()
+    reg.teleop.clear()  # 원격조작 먼저 끔
     for a in reg.arms.values():
-        a.stop()
-    reg.teleop.clear()
+        if a.role == "follower":
+            a.stop()
+        else:
+            a.torque(False)
+
+
+def set_torque(slot: str, on: bool) -> bool:
+    """팔 하나 토크 주기 · 풀기 (#116). 팔로워 토크를 풀면 그 쌍의 원격조작도 끈다."""
+    a = arm(slot)
+    if a is None:
+        return False
+    if a.role == "follower" and not on:
+        registry().teleop[slot.rsplit("_", 1)[-1]] = False
+    return a.torque(on)
 
 
 def release_all() -> None:
@@ -297,7 +378,7 @@ def release_all() -> None:
 
 
 def teleop_set(pair: str, on: bool) -> str:
-    """원격조작 켜기 · 끄기 (pair = "a" | "b"). 켜면 일꾼이 화면과 따로 30번/초 리더 → 팔로워 (#96)."""
+    """원격조작 켜기 · 끄기 (pair = "a" | "b"). 켜면 일꾼이 화면과 따로 60번/초 리더 → 팔로워 (#96 · #110)."""
     reg = registry()
     lead, fol = arm(f"leader_{pair}"), arm(f"follower_{pair}")
     if on and (lead is None or fol is None):
@@ -310,7 +391,8 @@ def teleop_set(pair: str, on: bool) -> str:
             w.stop()
 
         def leader_joints(slot=f"leader_{pair}"):
-            return joints(slot)
+            a = arm(slot)  # 매 박자 리더를 직접 읽음 (캐시 아님, #110)
+            return None if a is None else a.read_joints()
 
         w = TeleopWorker(leader_joints, fol, lambda: bool(registry().teleop.get(pair)))
         w.start()

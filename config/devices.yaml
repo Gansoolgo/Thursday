@@ -2,15 +2,19 @@
 # 2단계(Raspberry Pi)에서는 이 파일만 바꾼다: COM 포트 → /dev/ttyACM*, GPU · NPU → 그 장치에 맞게.
 # 공통 파일 — 바꾸면 PR 로 올리고 Discord 에 알린다 (config/README.md).
 
-robots:            # 0-7 장치 연결의 기본값. port 를 비워 두면 화면에서 고른다
-  follower_a: {port: null, id: follower_1}
-  leader_a:   {port: null, id: leader_1}
-  follower_b: {port: null, id: follower_2}
-  leader_b:   {port: null, id: leader_2}
+robots:            # 0-7 장치 연결의 기본값
+  # port 를 비워 두면 serial(USB 보드 시리얼 번호)로 포트를 자동으로 고른다 (#99).
+  # COM 번호는 노트북마다 다르지만 시리얼은 같다 (docs/plan/hardware.md 6-1). 둘 다 안 맞으면 화면에서 고른다
+  follower_a: {port: null, id: follower_1, serial: "5B3D041258"}   # 팔로워암 1
+  leader_a:   {port: null, id: leader_1,   serial: "5AAF218987"}   # 리더암 1
+  follower_b: {port: null, id: follower_2, serial: "5B3D044237"}   # 팔로워암 2
+  leader_b:   {port: null, id: leader_2,   serial: "5B90149145"}   # 리더암 2
 
-cameras:           # 기본 연결: none | usb:<번호> | hp60c
-  left: none
-  right: none
+cameras:           # 기본 연결: none | usb:<번호> | usb@<허브 안 구멍 위치> | hp60c
+  # 손목 카메라는 이름 · 시리얼이 같아 번호가 바뀜 → 꽂은 허브 구멍 위치로 찾는다 (#106).
+  # 위치는 노트북 쪽 첫 번호를 뺀 값 = 어느 노트북 · 어느 쪽 구멍이든 같음. 허브 테이프 배정표(hardware.md 6-2)와 같게
+  left: usb@4.4    # 팔로워 1 손목 (회색 집게) — 허브 안쪽 4-4번 (11/30 구경윤 노트북 확인, #106)
+  right: usb@1     # 팔로워 2 손목 (노란 고무 집게) — 허브 1번 (11/30 확인, #106)
   side: none
   top: none
 
@@ -22,3 +26,5 @@ models:            # Hugging Face 모델 이름 또는 로컬 폴더 경로 (모
   asr: OpenVINO/whisper-small-int8-ov
   llm: OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov
   hand: https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task
+
+planner_world: color_blocks  # config/worlds/의 물건 목록 (소마큐브: soma)

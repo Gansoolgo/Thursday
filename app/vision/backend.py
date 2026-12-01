@@ -39,13 +39,28 @@ def whisper_transcribe(
 
 
 def llm_generate_json(
-    model_dir: Path, device: str, prompt: str, schema: dict | None, max_new_tokens: int = 160
+    model_dir: Path,
+    device: str,
+    prompt: str | list[dict[str, str]],
+    schema: dict | None,
+    max_new_tokens: int = 160,
 ) -> str:
     """언어 모델 출력 글자. schema 가 있으면 구조화 출력으로 그 JSON 모양만 나오게 한다."""
     import openvino_genai as og
 
     pipe = _get(f"llm:{model_dir}:{device}", lambda: og.LLMPipeline(str(model_dir), device))
+    use_messages = isinstance(prompt, list)
+    if use_messages:
+        tokenizer = pipe.get_tokenizer()
+        try:
+            prompt = tokenizer.apply_chat_template(
+                prompt, add_generation_prompt=True, extra_context={"enable_thinking": False}
+            )
+        except TypeError:
+            prompt = tokenizer.apply_chat_template(prompt, add_generation_prompt=True)
     cfg = og.GenerationConfig()
+    if use_messages:
+        cfg.apply_chat_template = False
     cfg.max_new_tokens, cfg.do_sample = max_new_tokens, False
     if schema is not None and hasattr(og, "StructuredOutputConfig"):
         cfg.structured_output_config = og.StructuredOutputConfig(json_schema=json.dumps(schema))

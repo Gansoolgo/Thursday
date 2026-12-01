@@ -1,0 +1,51 @@
+# D-14 색 블록 세계. 크기는 실측값 확인 전이라 비워 둔다.
+block_blue:
+  display_name: 파랑 블록
+  aliases: [파랑, 파란, 파란색]
+  size_mm: null
+  graspable: true
+block_yellow:
+  display_name: 노랑 블록
+  aliases: [노랑, 노란, 노란색]
+  size_mm: null
+  graspable: true
+block_red:
+  display_name: 빨강 블록
+  aliases: [빨강, 빨간, 빨간색]
+  size_mm: null
+  graspable: true
+block_green:
+  display_name: 초록 블록
+  aliases: [초록, 초록색, 녹색]
+  size_mm: null
+  graspable: true
+block_orange:
+  display_name: 주황 블록
+  aliases: [주황, 주황색, 오렌지]
+  size_mm: null
+  graspable: true
+block_white:
+  display_name: 하양 블록
+  aliases: [하양, 하얀, 하얀색, 흰색, 흰 블록, 백색]
+  size_mm: null
+  graspable: true
+block_tray:
+  display_name: 블록 트레이
+  aliases: [트레이, 쟁반, 블록 상자, 부품 박스]
+  size_mm: null
+  graspable: true
+resistor_case:
+  display_name: 저항 케이스
+  aliases: [저항]
+  size_mm: null
+  graspable: true
+cloth:
+  display_name: 손수건
+  aliases: [천]
+  size_mm: null
+  graspable: true
+test_stick:
+  display_name: 시험 막대
+  aliases: [막대]
+  size_mm: null
+  graspable: true

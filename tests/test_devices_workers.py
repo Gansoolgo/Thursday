@@ -108,3 +108,95 @@ def test_teleop_runs_fast_and_stops_on_flag_or_estop():
         assert len(fol.sent) == n_off
     finally:
         t.stop()
+
+
+class MovingLeader(FakeArm):
+    """사람이 계속 움직이는 리더: 읽을 때마다 시간에 따라 값이 바뀜."""
+
+    def __init__(self):
+        super().__init__("leader")
+        self.t0 = time.perf_counter()
+
+    def read_joints(self):
+        self.reads += 1
+        x = round((time.perf_counter() - self.t0) * 20.0, 3)  # 초당 20도
+        return [x] * 6
+
+
+def test_teleop_reads_leader_every_tick_without_repeats():
+    """#110: 매 박자 리더를 직접 읽어 보냄 → 반복 · 건너뛰기 없음, 초당 약 60번."""
+    reg = dv.registry()
+    lead, fol = MovingLeader(), FakeArm("follower")
+    reg.arms["leader_a"], reg.arms["follower_a"] = lead, fol
+    try:
+        dv.teleop_set("a", True)
+        time.sleep(1.0)
+        dv.teleop_set("a", False)
+        sent = [s[0] for s in fol.sent]
+        assert len(sent) >= 45  # 초당 약 60번 (테스트 PC 여유 두고)
+        assert lead.reads >= len(sent)  # 보낼 때마다 리더를 새로 읽음 (캐시 아님)
+        steps = [b - a for a, b in zip(sent, sent[1:], strict=False)]
+        assert all(s > 0 for s in steps)  # 같은 값 두 번 보내지 않음
+        assert max(steps) < 3 * (sum(steps) / len(steps))  # 두세 칸 건너뛰기 없음
+    finally:
+        dv.teleop_set("a", False)
+        w = reg.teleop_workers.pop("a", None)
+        if w is not None:
+            w.stop()
+        reg.arms.pop("leader_a", None)
+        reg.arms.pop("follower_a", None)
+        reg.teleop.pop("a", None)
+
+
+class TorqueArm(FakeArm):
+    def __init__(self, role):
+        super().__init__(role)
+        self.torque_calls, self.stop_calls = [], 0
+        self.torque_on = role == "follower"
+
+    def torque(self, on):
+        self.torque_calls.append(on)
+        self.torque_on = on
+        return True
+
+    def stop(self):
+        self.stop_calls += 1
+        self.stopped = True
+
+
+def _put_arms():
+    reg = dv.registry()
+    arms = {k: TorqueArm("leader" if k.startswith("leader") else "follower") for k in dv.ARM_SLOTS}
+    for k, a in arms.items():
+        reg.arms[k] = a
+    return reg, arms
+
+
+def _clear(reg):
+    for k in dv.ARM_SLOTS:
+        reg.arms.pop(k, None)
+    reg.teleop.clear()
+
+
+def test_estop_frees_leaders_and_holds_followers():
+    """#116: ■ 정지 → 리더 토크 풀기 (사람이 자유롭게), 팔로워는 그 자리 유지(토크 그대로)."""
+    reg, arms = _put_arms()
+    try:
+        dv.stop_all()
+        assert arms["leader_a"].torque_calls == [False] and arms["leader_b"].torque_calls == [False]
+        assert arms["follower_a"].stop_calls == 1 and arms["follower_a"].torque_calls == []
+    finally:
+        _clear(reg)
+
+
+def test_set_torque_and_follower_off_turns_teleop_off():
+    reg, arms = _put_arms()
+    try:
+        reg.teleop["a"] = True
+        assert dv.set_torque("leader_a", True) is True and arms["leader_a"].torque_on is True
+        assert dv.set_torque("follower_a", False) is True
+        assert arms["follower_a"].torque_on is False
+        assert not reg.teleop.get("a")  # 팔로워 토크를 풀면 그 쌍 원격조작은 꺼짐
+        assert dv.set_torque("없는자리", True) is False
+    finally:
+        _clear(reg)
