@@ -1,4 +1,4 @@
-# 인터페이스 규격 (초안 v0.1)
+# 인터페이스 규격 (초안 v0.2)
 
 > **📌 3줄 요약**
 > - 모듈끼리 주고받는 **데이터 형식과 함수 모양**의 약속. 코드 짜기 전에 내 모듈 부분을 꼭 읽습니다.
@@ -7,6 +7,7 @@
 > 📖 낯선 말은 👉 [용어집](glossary.md)
 
 > 상태: **초안 — 팀 합의 전** (Issue [#8](https://github.com/Gansoolgo/Thursday/issues/8)). 12/02 GO/NO-GO 회의에서 확정합니다.
+> v0.2: 11/30 회의 결정([D-18](plan/decisions.md), 9장 9-1 · 9-2)을 1~8장 본문에 반영했습니다. 본문에서 **⏳ 미정**은 아직 정하지 않은 값이고, **🧭**는 방향만 정한 항목입니다. 9-3 안건(19~25번)은 반영하지 않았습니다.
 > 목적: 4명이 모듈을 따로 개발해도 M3에서 그대로 합쳐지도록, 모듈 사이에 주고받는 **데이터 형식과 함수 모양**을 먼저 정합니다.
 > 이 문서의 Python 코드는 규격을 설명하는 예시입니다. 실제 코드는 `app/core/types.py`에 이 문서와 똑같이 만듭니다.
 
@@ -31,6 +32,8 @@
 | 길이 단위 | **mm** (float) |
 | 각도 단위 | **도(deg)** |
 | 좌표계 | **작업대 좌표계 `table`** *(D-16)*: 원점 = **커팅 매트 모서리에 붙인 ArUco 마커 중심**, x·y = 매트 가장자리 방향, z = 위(매트 표면이 0). 오른손 좌표계. 어느 모서리를 원점으로 하고 x를 어느 쪽으로 둘지는 #5 보정 때 정해 여기에 적는다. 로봇팔 2대와 카메라 2대가 모두 이 좌표계 하나를 쓴다. 팔마다 "매트 기준 베이스 위치"는 보정값(`config/`)으로 둔다 |
+| 작업대 구역 | *(D-18)* 매트 가운데 **빨간 테이프 선**으로 나눔: 팔 쪽 = **로봇 구역**, 반대쪽 = **사람 구역**, 선을 따라 있는 띠 = **건넴 띠**. 선 좌표·띠 폭(mm)은 ⏳ 미정 → `config/zones.yaml` |
+| 팔 ID | 팔 2대를 키로 구분 (7번). 키 이름은 ⏳ 미정 — `"A"` · `"B"` (9-2 7번) 또는 `"arm1"` · `"arm2"` (9-3 24번) |
 | 픽셀 좌표 | 카메라 이미지 기준 (u, v), 왼쪽 위가 (0, 0). 모듈 밖으로는 내보내지 않고 Vision 안에서 `table`로 변환 |
 | 시간 | `time.time()` 실수 초 (Unix time). 화면 표시만 사람이 읽는 형식 |
 | ID | 소문자 + 숫자 + `_` (예: `block_blue`, `S3`, `A1`, `H`) |
@@ -53,9 +56,10 @@ class ObjectInfo:
 
 @dataclass
 class Slot:
-    id: str               # "S1".."S9" 보관, "W1".."W4" 작업, "H" 전달
-    zone: str             # "storage" | "work" | "assembly" | "handover"
+    id: str               # 칸 ID. 블럭 칸 1~8 · 전달 칸의 ID 형식은 ⏳ 미정 (아래 "칸" 참고)
+    zone: str             # "storage" | "work" | "assembly" | "handover"  ("handover" = 전달 칸)
     center_mm: tuple[float, float, float]
+    size_mm: tuple[float, float]   # 칸 크기 (x 길이, y 길이). 배치 최적화가 씀 (6장)
     occupied_by: str | None   # ObjectInfo.id 또는 None
 
 @dataclass
@@ -63,6 +67,12 @@ class RobotState:
     state: str            # "IDLE" | "MOVING" | "HOLD" | "ESTOP" | "DISCONNECTED"
     calibrated: bool
     holding: str | None   # 그리퍼에 쥔 ObjectInfo.id
+
+@dataclass
+class HandInfo:           # 카메라에 보인 사람 손 하나 (D-18 · 9번)
+    pose_mm: tuple[float, float, float]  # table 좌표 손 중심
+    still: bool           # 멈춘 손인가 (기준은 아래 규칙)
+    zone: str             # "human" | "handover_band" | "robot"  (빨간 선 기준, 0장)
 
 @dataclass
 class SafetyState:
@@ -75,15 +85,28 @@ class WorldState:
     timestamp: float
     objects: list[ObjectInfo]
     slots: dict[str, Slot]
-    robot: RobotState
+    robots: dict[str, RobotState]   # 팔 2대. 키 = 팔 ID (0장, ⏳ 미정)
+    hands: list[HandInfo]           # 보이는 손. 없으면 빈 목록
     safety: SafetyState
     valid: bool           # 카메라·보정이 정상이라 믿을 수 있는 상태인지
 ```
 
+> **바뀐 점 (D-18):** `robot` 하나 → `robots` (팔 2대, 7번), `hands` 추가 (9번), `Slot.size_mm` 추가 (18번).
+> 작업이 몇 단계인지 · 사람이 쓰는 중인 물건은 World State에 넣지 않습니다 (10번 → 5장 `TaskProgress`). World State는 **카메라가 본 그 순간**만 담습니다.
+
+**칸 (D-18 작업대)**
+- 블럭 놓는 칸 **1~8번 8칸**(로봇 구역) + **전달 칸** 1개(사람 구역 오른쪽). 반납 칸 R은 없앴습니다 (D-13 → D-18). 다 쓴 블럭은 전달 칸에 두고 "정리해".
+- 전달 칸 = 로봇 → 사람 건네기 + 사람 → 로봇 돌려주기를 같이 하는 칸. `zone: "handover"`.
+- ⏳ 미정: 칸 1~8의 ID 형식과 `zone` 값, 전달 칸 ID (지금 코드는 `"H"`). 칸 개수·크기는 9장 2번(보류). 정해질 때까지 예시는 지금 코드가 쓰는 `S1` · `A1` · `H`를 씁니다.
+- 건넴 띠는 칸이 아니라 **영역**이라 `slots`에 넣지 않고 `config/zones.yaml`에 둡니다.
+
 **규칙**
-- `confidence`가 기준값(초안 0.6) 미만인 물건은 `objects`에 넣지 않습니다. 기준값은 Vision 담당이 M1 결과로 정합니다.
+- `confidence`가 기준값(**임시 0.6**) 미만인 물건은 `objects`에 넣지 않습니다. 숫자는 #7 학습 뒤 "오인식 0이 되는 가장 낮은 값"으로 정하고, 물건 종류별로 덮어쓸 수 있습니다 (`config/vision.yaml`, 3번).
+- **칸 상태(`occupied_by`, `slot_id`)는 3프레임 연속 같은 결과일 때만 바꿉니다** (3번). 손이 칸을 잠깐 가린 것을 사건으로 착각하지 않게 하려는 것입니다.
 - 같은 종류가 여러 개면 `id` 끝에 `_0`, `_1`을 붙입니다.
 - 로봇이 움직이는 중에 찍은 프레임은 `valid=False`로 둡니다. 계획과 결과 확인에는 `valid=True`만 씁니다.
+- **멈춘 손(`still`)** = 0.5초 동안 20mm 이내로 움직인 손. 시작값이며 시험하면서 조정합니다 (설정값, 9번).
+- 손 `zone`은 빨간 선 기준 3구역입니다. 각 구역에서 로봇이 하는 일은 5장 "손이 보일 때"를 따릅니다.
 
 **JSON 예시**
 
@@ -96,15 +119,21 @@ class WorldState:
      "pose_mm": [180.0, 60.0, 20.0], "yaw_deg": null, "slot_id": "A1"}
   ],
   "slots": {
-    "A1": {"id": "A1", "zone": "assembly", "center_mm": [180.0, 60.0, 0.0], "occupied_by": "block_blue_0"},
-    "H":  {"id": "H", "zone": "handover", "center_mm": [220.0, -120.0, 0.0], "occupied_by": null}
+    "A1": {"id": "A1", "zone": "assembly", "center_mm": [180.0, 60.0, 0.0], "size_mm": [20.0, 36.0], "occupied_by": "block_blue_0"},
+    "H":  {"id": "H", "zone": "handover", "center_mm": [220.0, -120.0, 0.0], "size_mm": [44.0, 44.0], "occupied_by": null}
   },
-  "robot": {"state": "IDLE", "calibrated": true, "holding": null},
+  "robots": {
+    "A": {"state": "IDLE", "calibrated": true, "holding": null},
+    "B": {"state": "MOVING", "calibrated": true, "holding": "block_yellow_0"}
+  },
+  "hands": [
+    {"pose_mm": [300.0, 120.0, 80.0], "still": true, "zone": "handover_band"}
+  ],
   "safety": {"estop": false, "human_in_zone": false},
   "valid": true
 }
 ```
-> 숫자는 설명용 가짜 값입니다. 실제 칸 좌표는 M1 실측 후 `config/slots.yaml`에 넣습니다.
+> 숫자는 설명용 가짜 값입니다. 실제 칸 좌표는 M1 실측 후 `config/slots.yaml`에 넣습니다. 칸 ID(`A1`, `H`)와 팔 키(`A`, `B`)는 ⏳ 미정이라 예시용입니다.
 
 ## 2. 설정 파일: 물건·칸·작업 설명서
 
@@ -125,16 +154,30 @@ block_tray:
   graspable: true
 ```
 
+> D-18: 실제 공구 대신 **블럭에 도구 이름표**를 붙여 씁니다 (예: 파랑 블럭 = 드라이버). 이름표는 이 파일의 `display_name` · `aliases`에 적습니다. 필드 모양은 그대로입니다.
+
+### `config/zones.yaml` — 칸이 아닌 영역 (D-18 · 7 · 8 · 16번)
+
+```yaml
+red_line: ...        # 빨간 선 위치 (mm)           ⏳ 미정
+handover_band: ...   # 선을 따라 있는 건넴 띠 (폭 mm) ⏳ 미정
+shared: []           # 두 팔이 같이 들어갈 수 있는 공유 구역 (사각형 목록)  ⏳ 매트 배치 후
+```
+
+> 형식(사각형인지, 선 + 폭인지)은 매트 배치 후 정합니다. 코드는 이 파일에서 읽고 숫자를 코드에 쓰지 않습니다.
+
 ### `config/slots.yaml` — 칸 위치 (보정 결과)
 
 ```yaml
-S1: {zone: storage, center_mm: [150, 100, 0]}
-T:  {zone: work, center_mm: [250, 60, 0]}       # 트레이 자리
-A1: {zone: assembly, center_mm: [180, 60, 0]}   # 조립 줄 (사용자 쪽)
-H:  {zone: handover, center_mm: [220, -120, 0]}
+S1: {zone: storage, center_mm: [150, 100, 0], size_mm: [40, 40]}
+T:  {zone: work, center_mm: [250, 60, 0], size_mm: [70, 90]}       # 트레이 자리
+A1: {zone: assembly, center_mm: [180, 60, 0], size_mm: [20, 36]}   # 조립 줄 (사용자 쪽)
+H:  {zone: handover, center_mm: [220, -120, 0], size_mm: [44, 44]} # 전달 칸
 ```
 
-### `tasks/<task_id>.yaml` — 작업 설명서
+> 칸 ID · 개수는 ⏳ 미정입니다 (1장 "칸"). D-18 작업대(칸 1~8 + 전달 칸)로 정해지면 이 예시를 바꿉니다. 반납 칸 R은 없앴습니다.
+
+### `tasks/<task_id>.yaml` — 작업 설명서 (D-18 · 12번)
 
 ```yaml
 task_id: block_a
@@ -142,11 +185,33 @@ name: 블록 작업 A안
 domain: assembly             # assembly | household ...
 required_objects: [block_tray, block_blue, block_yellow, block_orange, block_red, block_green, block_white]
 layout_hint: 사용자 쪽 칸(A1)부터 먼 쪽으로 순서대로 놓는다   # 자연어, LLM이 참고만 함
+setup:                       # 시작할 때 옮길 것
+  - {move: block_tray, to: T}
+steps:                       # 순서와 목표 칸
+  - {id: 1, uses: [block_blue],   target_slot: A1}
+  - {id: 2, uses: [block_yellow], target_slot: A2}
+after:                       # 선택: 선후관계. 없으면 steps 순서대로
+  2: [1]                     # 2번은 1번 뒤에만
 ```
 
-> 블록 작업에 필요한 `steps`의 `target_slot`, `setup`, 선후관계(`after`)는 아직 이 형식에 없습니다. 초안은 [workspace.md](plan/workspace.md) 4장, 반영은 #8에서 합니다.
+순서가 고정되지 않는 작업(손수건)은 `steps` 항목에 선택 필드 `skill` · `when` · `repeat`를 씁니다.
 
-**규칙:** `required_objects`의 모든 값은 `objects.yaml`에 있어야 합니다. 시작할 때 검사해서 없으면 실행하지 않습니다.
+```yaml
+steps:
+  - {id: 1, skill: unfold_corner, when: 접힌 모서리가 있을 때만, repeat: 접힌 모서리 수만큼}
+  - {id: 2, skill: fold_half, repeat: 2}
+```
+
+| 필드 | 필수 | 뜻 |
+|---|---|---|
+| `setup[]{move, to}` | 선택 | 작업 시작 때 물건을 칸으로 옮김 |
+| `steps[]{id, uses, target_slot}` | `id` 필수 | 단계. `uses` = 그 단계에 쓰는 물건, `target_slot` = 놓을 칸 |
+| `steps[].skill` · `when` · `repeat` | 선택 | 순서가 고정되지 않는 작업용 |
+| `after` | 선택 | 단계 id → 먼저 끝나야 하는 단계 id 목록 |
+
+> 예시의 물건 · 칸 · 손수건 단계는 [workspace.md](plan/workspace.md) 4장 초안 값입니다. `when` · `repeat`를 사람 말로 둘지 정해진 값으로 둘지는 손수건 Skill(#39) 때 정합니다.
+
+**규칙:** `required_objects`의 모든 값은 `objects.yaml`에 있어야 합니다. *(v0.2 제안, 12/02 확인)* `uses` · `setup.move`도 `required_objects` 안에 있어야 하고, `target_slot` · `setup.to`는 `slots.yaml`에 있어야 합니다. 시작할 때 검사해서 없으면 실행하지 않습니다.
 
 ## 3. Plan: LLM 출력 형식
 
@@ -200,7 +265,10 @@ LLM은 아래 JSON **만** 출력합니다. OpenVINO GenAI의 JSON schema 제약
 
 **규칙**
 - 스키마는 **형식**만 보장합니다. 존재하는 물건인지, 칸이 비었는지 같은 **의미 검사는 Safety Gate가** 합니다.
-- LLM에 넣는 입력: 사용자 말, World State 요약(물건 id·칸만), 등록된 작업 설명서 목록, Skill 목록. 좌표는 넣지 않습니다.
+- **`skill` 목록은 고정하지 않고 Skill Registry(5장)에서 만들어 넣습니다** (D-18 · 15번). 위 4개는 지금 등록된 목록입니다. 새 Skill(예: 손수건 `unfold_corner` · `fold_half`, #39 뒤)은 Registry에 한 줄 추가하면 스키마에 들어갑니다.
+- **Plan에는 팔을 넣지 않습니다** (7번). 어느 팔이 할지는 ActionManager가 정합니다 (5장 "팔 2대").
+- `hand_over`는 `slot_id: null`입니다. 손 위로 줄지 전달 칸에 놓을지는 Skill이 실행할 때 정합니다 (14번).
+- LLM에 넣는 입력: 사용자 말, World State 요약(물건 id·칸만), 작업 진행 요약(`TaskProgress`, 5장), 등록된 작업 설명서 목록, Skill 목록. 좌표 · 손 위치는 넣지 않습니다.
 
 ## 4. Gate 판정
 
@@ -217,16 +285,19 @@ class GateDecision:
 
 | # | 검사 | 실패 시 |
 |---|---|---|
-| 1 | 비상 정지 눌림 / World State `valid=False` / 로봇 미보정 | REJECT |
+| 1 | 비상 정지 눌림 / World State `valid=False` / 쓸 팔이 모두 미보정 | REJECT |
 | 2 | Plan이 스키마에 맞는가 | REJECT (`PLAN_SCHEMA`) |
 | 3 | `skill`이 Registry에 있는가 | REJECT (`UNKNOWN_SKILL`) |
 | 4 | `object_id`가 지금 World State에 있는가 | REJECT (`OBJECT_NOT_FOUND`) |
 | 5 | 같은 종류가 여러 개인데 사용자가 특정하지 않았는가 | ASK (`AMBIGUOUS`) |
 | 6 | 목표 칸이 존재하고 비어 있는가 | REJECT (`SLOT_OCCUPIED`) |
-| 7 | 목표 좌표가 작업 가능 범위 안인가 | REJECT (`OUT_OF_REACH`) |
+| 7 | 목표 좌표가 작업 가능 범위 안인가 (**닿는 팔이 하나라도 있는가**) | REJECT (`OUT_OF_REACH`) |
 | 8 | 단계 수 ≤ 12, 재시도 예산 남음 | REJECT (`BUDGET_EXCEEDED`) |
+| 9 | (각 단계 실행 직전) 목표가 **다른 팔이 예약한 공유 구역**인가 (7번) | 기다렸다 다시 검사 (`ARM_CONFLICT`) |
 
-LLM은 Gate 규칙을 바꿀 수 없습니다. 규칙은 코드와 `config/safety.yaml`에만 있습니다.
+- 1~8은 Plan을 받았을 때 한 번, 9는 팔이 예약 상태가 계속 바뀌므로 단계마다 실행 직전에 봅니다.
+- **확인 · 자동 모드와 상관없이 Gate는 똑같이 검사합니다** (11번). 모드는 "실행 전에 사람에게 묻는가"만 바꿉니다 (5장).
+- LLM은 Gate 규칙을 바꿀 수 없습니다. 규칙은 코드와 `config/safety.yaml`에만 있습니다.
 
 ## 5. Skill과 실행 결과
 
@@ -241,19 +312,74 @@ class Skill(Protocol):
 class SkillResult:
     status: str               # "SUCCESS" | "FAILED" | "UNAVAILABLE" | "HOLD"
     failure_code: str | None
-    observations: dict        # 예: {"placed_slot": "H", "duration_s": 6.2}
+    observations: dict        # 예: {"placed_on": "H", "arm": "A", "duration_s": 6.2}
     started_at: float
     finished_at: float
 ```
 
+**Skill Registry (D-18 · 15번):** 등록된 Skill 목록표는 한 곳에만 둡니다. Plan 스키마의 `skill` 목록(3장)과 Gate 3번 검사가 모두 이 표를 씁니다. 새 동작 = 표에 한 줄.
+
 | Skill | 사용하는 칸 | 하는 일 | 성공 판정 |
 |---|---|---|---|
 | `pick_place` | object_id, slot_id | 물건을 집어 목표 칸에 놓음 | 행동 후 World State에서 물건이 목표 칸에 있음 |
-| `hand_over` | object_id | 물건을 전달 위치 `H`에 놓음 | 물건이 `H`에 있음 |
+| `hand_over` | object_id | 물건을 사람에게 건넴: **멈춘 손이 건넴 띠에 있으면 손 위로, 없으면 약 3초(설정값) 기다린 뒤 전달 칸에** (14번) | 손 위: 사람이 받음 / 전달 칸: 물건이 전달 칸에 있음. 어디로 줬는지 `observations["placed_on"]` = `"hand"` 또는 전달 칸 ID |
 | `optimize_layout` | 없음 | 배치 최적화를 돌려 pick_place 목록으로 펼침 | 배정표 생성 |
 | `verify_result` | object_id, slot_id | 지정한 물건이 지정 칸에 있는지 확인 | 일치 |
 
-`ask_user`는 Skill이 아니라 Plan의 `decision: "ask"`로 처리합니다.
+- `ask_user`는 Skill이 아니라 Plan의 `decision: "ask"`로 처리합니다.
+- 손 위 건네기의 "사람이 받음"을 무엇으로 판정할지는 ⏳ 미정입니다 (#38).
+- **양팔 Skill (17번):** 두 팔이 같은 물건을 같이 잡는 동작(예: 손수건 `fold_half`)은 Skill 하나로 묶습니다. 시작할 때 **두 팔과 필요한 구역을 한꺼번에 예약**하고, 그 안에서 두 팔을 같이 제어합니다.
+
+### 팔 2대 배정 (D-18 · 7번)
+
+Plan에는 팔이 없습니다. ActionManager가 단계마다 아래 순서로 팔을 고릅니다.
+
+1. 목표 칸에 **닿는 팔만** 후보
+2. 둘 다 쉬고 있으면 **더 가까운 팔**
+3. 가까운 팔이 일하는 중이면 **쉬고 있는 다른 팔**이 대신
+4. 닿는 팔이 모두 일하는 중이면 먼저 끝나는 팔을 기다림
+
+- 다음 블록을 다른 팔이 미리 집는 것도 이 규칙으로 합니다.
+- **공유 구역**(두 팔이 같이 들어갈 수 있는 곳, `config/zones.yaml`)에는 **한 번에 한 팔만** 들어갑니다. 들어가기 전에 예약하고, 못 하면 기다립니다 (Gate 9번, `ARM_CONFLICT`).
+
+### 작업 진행 상태 (D-18 · 10번)
+
+카메라가 본 것(World State)과 프로그램이 기억하는 것을 나눕니다. 진행 상태는 **ActionManager가 갖고**, Planner 입력에는 요약해서 넣습니다.
+
+```python
+@dataclass
+class TaskProgress:
+    task_id: str | None
+    current_step: int | None   # 지금 단계 id (tasks/*.yaml의 steps[].id)
+    done_steps: list[int]
+    in_use: list[str]          # 사람이 쓰는 중인 물건 ObjectInfo.id
+    mode: str                  # "confirm" | "auto" (아래)
+```
+
+### 확인 · 자동 모드 (D-18 · 11번)
+
+**누가 먼저 시작했나**로 나눕니다. 켜면 확인 모드(`"confirm"`)입니다.
+
+| 일 | 확인 모드 | 자동 모드 |
+|---|---|---|
+| 사람이 시킨 일 | 바로 실행 | 바로 실행 |
+| 로봇이 먼저 하는 일: 미리 꺼내기 | 묻고 실행 | 바로 실행 |
+| 로봇이 먼저 하는 일: 정리 | 묻고 실행 | 바로 실행 + 알림 |
+| 로봇이 먼저 하는 일: 사람에게 건네기 | 묻고 실행 | **묻고 실행** |
+
+Gate는 모드와 상관없이 똑같이 검사합니다 (4장).
+
+### 손이 보일 때 (D-18 · 16번, 🧭 방향만)
+
+1장 `HandInfo.zone` 기준으로 합니다.
+
+| 손이 있는 곳 | 로봇 |
+|---|---|
+| 사람 구역 | 무시하고 계속 일함 |
+| 건넴 띠 · 멈춘 손 | 건네기 신호 (`hand_over`가 손 위로 줌) |
+| 로봇 구역 | **손 가까운 팔만 멈춤**, 먼 팔은 계속. 멈춘 팔은 손이 3프레임 연속 안 보이면 다시 움직임 |
+
+⏳ 미정: 빨간 선 좌표 · 건넴 띠 폭, "가까운 팔"의 거리 기준. 안전의 1차 수단(비상 정지 · 저속)은 그대로입니다.
 
 ### 로봇 하드웨어 계층 (Robotics 담당, mock 필수)
 
@@ -267,7 +393,8 @@ class RobotArm(Protocol):
     def state(self) -> RobotState: ...
 ```
 
-`MockRobotArm`을 같이 만들어, 로봇이 없어도 다른 팀원이 전체 흐름을 테스트할 수 있게 합니다.
+- `RobotArm` 구현은 **팔마다 하나**입니다 (팔 ID → `RobotArm`, 7번).
+- `MockRobotArm`을 같이 만들어, 로봇이 없어도 다른 팀원이 전체 흐름을 테스트할 수 있게 합니다. Mock도 팔 2대를 만들 수 있어야 합니다.
 
 ## 6. 사용 기록과 배치 최적화
 
@@ -294,16 +421,21 @@ class LayoutRequest:
     free_slots: list[Slot]             # 쓸 수 있는 보관 칸
     usage_stats: dict[str, float]      # cls → 점수 (사용 빈도 등)
     next_task_id: str | None           # 다음에 할 작업 (있으면 가중치)
+    alpha: float                       # 사용 기록 가중치 (D-02 융합)
+    beta: float                        # 공간 효율 가중치
 
 @dataclass
 class LayoutResult:
     assignment: dict[str, str]         # ObjectInfo.id → Slot.id
     cost_before: float                 # 정리 전 예상 꺼내기 거리 합
     cost_after: float                  # 정리 후 예상 꺼내기 거리 합
-    method: str                        # "usage_greedy" | "fixed_home" (비교용)
+    method: str                        # "fixed_home" | "usage_only" | "space_only" | "fusion"
 ```
 
-비교군 `fixed_home`(물건마다 정해진 자리)도 같은 형식으로 결과를 내서 바로 비교합니다. 비용 함수(거리를 무엇으로 볼지)는 #16에서 정합니다.
+- **🧭 방향만 (D-18 · 18번):** 주고받는 형식은 위와 같고, 내용은 단계적으로 만듭니다. 0단계 제자리(`fixed_home`) → 1단계 자주 쓰는 블럭을 빨간 선 가까이 → 2단계 크기까지 (점수 = 쓴 횟수 × 거리 + 안 맞으면 벌점).
+- 물건 크기는 `objects.yaml`의 `size_mm`, 칸 크기는 `Slot.size_mm`(1장)을 씁니다.
+- 비교군 4개(`method`)를 같은 형식으로 결과를 내서 바로 비교합니다 (D-02). 비용 함수(거리를 무엇으로 볼지)는 #16에서 정합니다.
+- 배치 변경은 "정리해" · 작업 끝에 **제안하고 확인받은 뒤** 실행합니다.
 
 ## 7. 모듈 함수 규격
 
@@ -315,8 +447,26 @@ class LayoutResult:
 | SafetyGate | `validate(plan, world)` | → `GateDecision` | GenAI |
 | LayoutOptimizer | `assign(request)` | `LayoutRequest` → `LayoutResult` | Robotics |
 | Skill | `execute(step, world)` | → `SkillResult` | Robotics |
-| ActionManager | `handle(utterance)` | 사용자 말 → 최종 응답 문장 (FSM 실행) | System |
+| Voice | `listen()` | 없음 → `Utterance` | ⏳ 미정 |
+| ActionManager | `handle(utterance)` | `Utterance` → 최종 응답 문장 (FSM 실행) | System |
 | UsageLog | `append(event)`, `stats()` | 사건 기록 / 통계 | System |
+
+### 음성 입력 (D-18 · 13번)
+
+음성과 텍스트 백업이 같은 모양으로 들어옵니다. `ActionManager.handle()`의 입력은 문자열이 아니라 `Utterance`입니다.
+
+```python
+@dataclass
+class Utterance:
+    text: str
+    source: str               # "voice" | "text"
+    stt_confidence: float | None   # 음성 인식 자신감. 텍스트면 None
+    started_at: float         # 말 시작 시각
+    finished_at: float        # 말 끝 시각 (말 끝 → 계획 시간 측정용, #30)
+```
+
+- 사람이 먼저 시킬 때는 **"Thursday, ~"**로 부릅니다. 로봇이 물어본 뒤에는 몇 초 동안 **이름 없이 대답**(대답 종류만)합니다. **"멈춰"는 이름 없이 언제나** 들립니다.
+- M2는 **버튼을 누르는 동안만 듣기**로 합니다. 소음 속 "Thursday" 인식은 #29에서 재고 M3에 추가합니다.
 
 ```mermaid
 sequenceDiagram
@@ -349,19 +499,22 @@ sequenceDiagram
 | `UNKNOWN_SKILL` | 등록 안 된 Skill | REJECT |
 | `OBJECT_NOT_FOUND` | 물건이 안 보임 | 사용자에게 알림 |
 | `AMBIGUOUS` | 후보 여러 개 | ASK |
-| `SLOT_OCCUPIED` | 목표 칸이 차 있음 | 재계획 |
-| `OUT_OF_REACH` | 작업 범위 밖 | REJECT |
+| `SLOT_OCCUPIED` | 목표 칸이 차 있음 | 재계획 (1회) |
+| `OUT_OF_REACH` | 작업 범위 밖 (닿는 팔이 없음) | REJECT |
+| `ARM_CONFLICT` | 다른 팔이 예약한 공유 구역 | 기다렸다 다시 검사 (5장 "팔 2대") |
 | `GRASP_FAILED` | 집기 실패 | 재시도 (최대 2회) |
 | `PLACE_MISMATCH` | 놓았는데 다른 칸에 있음 | 재시도 (최대 2회) |
 | `TIMEOUT` | 동작 시간 초과 | 정지 후 HOLD |
-| `BUDGET_EXCEEDED` | 단계·재시도 한도 초과 | HOLD |
+| `BUDGET_EXCEEDED` | 단계·재시도 한도 초과 | HOLD + 사람에게 알림 |
+
+**재시도 한도 (D-18 · 6번):** `GRASP_FAILED` · `PLACE_MISMATCH`는 Skill당 2회 재시도(총 3번 시도), `SLOT_OCCUPIED`는 재계획 1회, `PLAN_SCHEMA`는 재생성 1회. **Plan 하나의 재시도 합계는 최대 5회**이고, 넘으면 `BUDGET_EXCEEDED`. 값은 `config/safety.yaml`에 둡니다. 실패가 자주 나면 횟수를 늘리지 말고 원인을 고칩니다.
 
 ## 9. 합의가 필요한 질문
 
 **11/30 회의에서 9-1 · 9-2를 정했습니다 → [D-18](plan/decisions.md).** 9-3은 다음 회의. ✅ = 확정 ([D-16](plan/decisions.md) · [D-18](plan/decisions.md)). 💡 = **추천 답** (신재석 정리, 회의 전 초안 — 확정 아님).
 회의에서는 💡마다 "그대로 / 고침 / 보류" 중 하나만 고르면 되게 썼습니다. 확정된 것만 1~8장 본문에 반영합니다. ❓ = 추천 답을 못 정함 (담당 의견 필요).
 
-> **11/30 회의 결과:** 9-1 3 · 6번 그대로, 9-2는 그대로 7 · 10 · 12 · 14 · 15 · 17 / **고침 8 · 9 · 11 · 13** / 방향만 16 · 18. 고친 것은 아래 표의 ✏️ 줄, 자세한 내용은 [D-18](plan/decisions.md). 1~8장 본문 반영은 다음 PR.
+> **11/30 회의 결과:** 9-1 3 · 6번 그대로, 9-2는 그대로 7 · 10 · 12 · 14 · 15 · 17 / **고침 8 · 9 · 11 · 13** / 방향만 16 · 18. 고친 것은 아래 표의 ✏️ 줄, 자세한 내용은 [D-18](plan/decisions.md). **1~8장 본문에 반영함 (v0.2).**
 
 ### 9-1. 원래 질문 6개
 
@@ -403,4 +556,4 @@ sequenceDiagram
 | 24 | 팔 이름 (11/30, 한방 #100) | 💡 | **팔은 번호(1 · 2).** 7번의 `robots` 키를 `"A"` · `"B"` 대신 **`"arm1"` · `"arm2"`**로 (한방 화면 이름 "팔로워 1 · 2"와 같음). [slots.py](../app/ui/slots.py)의 `ROBOTS` 키도 같이 고침 | 한방은 팔 이름을 숫자로 바꿨음 (#100). `"A"`는 조립 칸 A1~A6과 글자가 겹쳐 로그 · 말에서 헷갈림 (예: "A 팔로 A1에 놓아") |
 | 25 | 건넨 뒤 H 칸이 빈다고 볼지 (#102 · #89) | 💡 | **Plan 검사(Gate) 때는 비는 것으로 보고**(지금 #102 방식), **실행 직전에 ActionManager가 H가 실제로 비었는지 다시 봄** → 아직 차 있으면 기다림 (사람이 가져갈 때까지) | 한 문장에 건네기가 두 번이면 두 번째는 사람이 첫 물건을 가져간 뒤에만 가능. 가정은 계획 단계에만 두고, 실행은 카메라가 본 것만 믿음 (10번과 같은 원칙) |
 
-> 다음: 9-1 · 9-2 결정(D-18)을 1 · 5 · 6장(필요하면 3 · 4 · 8장) 본문에 반영 → 12/03 `app/core/types.py` · Mock · `samples/`. 9-3은 다음 회의에서 정해 D-19로.
+> 다음: 9-1 · 9-2 결정(D-18)은 1~8장 본문에 반영함 (v0.2) → 12/02 회의에서 본문 확정 · ⏳ 미정 값 결정 → 12/03 `app/core/types.py` · Mock · `samples/`. 9-3은 다음 회의에서 정해 D-19로.
