@@ -7,7 +7,7 @@
 > 📖 낯선 말은 👉 [용어집](glossary.md)
 
 > 상태: **초안 — 팀 합의 전** (Issue [#8](https://github.com/Gansoolgo/Thursday/issues/8)). 12/02 GO/NO-GO 회의에서 확정합니다.
-> v0.2: 11/30 회의 결정([D-18](plan/decisions.md), 9장 9-1 · 9-2)을 1~8장 본문에 반영했습니다. 본문에서 **⏳ 미정**은 아직 정하지 않은 값이고, **🧭**는 방향만 정한 항목입니다. 9-3 안건(19~25번)은 반영하지 않았습니다.
+> v0.2: 11/30 회의 결정([D-18](plan/decisions.md), 9장 9-1 · 9-2)을 1~8장 본문에 반영했습니다. 본문에서 **⏳ 미정**은 아직 정하지 않은 값이고, **🧭**는 방향만 정한 항목입니다. 9-3 안건(19~25번)은 팀이 정한 24번(팔 이름)만 반영했습니다.
 > 목적: 4명이 모듈을 따로 개발해도 M3에서 그대로 합쳐지도록, 모듈 사이에 주고받는 **데이터 형식과 함수 모양**을 먼저 정합니다.
 > 이 문서의 Python 코드는 규격을 설명하는 예시입니다. 실제 코드는 `app/core/types.py`에 이 문서와 똑같이 만듭니다.
 
@@ -33,7 +33,7 @@
 | 각도 단위 | **도(deg)** |
 | 좌표계 | **작업대 좌표계 `table`** *(D-16)*: 원점 = **커팅 매트 모서리에 붙인 ArUco 마커 중심**, x·y = 매트 가장자리 방향, z = 위(매트 표면이 0). 오른손 좌표계. 어느 모서리를 원점으로 하고 x를 어느 쪽으로 둘지는 #5 보정 때 정해 여기에 적는다. 로봇팔 2대와 카메라 2대가 모두 이 좌표계 하나를 쓴다. 팔마다 "매트 기준 베이스 위치"는 보정값(`config/`)으로 둔다 |
 | 작업대 구역 | *(D-18)* 매트 가운데 **빨간 테이프 선**으로 나눔: 팔 쪽 = **로봇 구역**, 반대쪽 = **사람 구역**, 선을 따라 있는 띠 = **건넴 띠**. 선 좌표·띠 폭(mm)은 ⏳ 미정 → `config/zones.yaml` |
-| 팔 ID | 팔 2대를 키로 구분 (7번). 키 이름은 ⏳ 미정 — `"A"` · `"B"` (9-2 7번) 또는 `"arm1"` · `"arm2"` (9-3 24번) |
+| 팔 ID | 일하는 팔(팔로워) 2대를 키로 구분 (7번): **`"follower_1"` · `"follower_2"`** ✅ *(팀 확정, 9-3 24번)* — 보정 파일 id(`config/devices.yaml`의 `id`)와 한방 화면 이름 "팔로워 1 · 2"(#100)와 같음. 리더 팔은 사람이 원격조작할 때만 쓰므로 여기 넣지 않음 |
 | 픽셀 좌표 | 카메라 이미지 기준 (u, v), 왼쪽 위가 (0, 0). 모듈 밖으로는 내보내지 않고 Vision 안에서 `table`로 변환 |
 | 시간 | `time.time()` 실수 초 (Unix time). 화면 표시만 사람이 읽는 형식 |
 | ID | 소문자 + 숫자 + `_` (예: `block_blue`, `S3`, `A1`, `H`) |
@@ -85,7 +85,7 @@ class WorldState:
     timestamp: float
     objects: list[ObjectInfo]
     slots: dict[str, Slot]
-    robots: dict[str, RobotState]   # 팔 2대. 키 = 팔 ID (0장, ⏳ 미정)
+    robots: dict[str, RobotState]   # 팔로워 2대. 키 = 팔 ID (0장, "follower_1" · "follower_2")
     hands: list[HandInfo]           # 보이는 손. 없으면 빈 목록
     safety: SafetyState
     valid: bool           # 카메라·보정이 정상이라 믿을 수 있는 상태인지
@@ -123,8 +123,8 @@ class WorldState:
     "H":  {"id": "H", "zone": "handover", "center_mm": [220.0, -120.0, 0.0], "size_mm": [44.0, 44.0], "occupied_by": null}
   },
   "robots": {
-    "A": {"state": "IDLE", "calibrated": true, "holding": null},
-    "B": {"state": "MOVING", "calibrated": true, "holding": "block_yellow_0"}
+    "follower_1": {"state": "IDLE", "calibrated": true, "holding": null},
+    "follower_2": {"state": "MOVING", "calibrated": true, "holding": "block_yellow_0"}
   },
   "hands": [
     {"pose_mm": [300.0, 120.0, 80.0], "still": true, "zone": "handover_band"}
@@ -133,7 +133,7 @@ class WorldState:
   "valid": true
 }
 ```
-> 숫자는 설명용 가짜 값입니다. 실제 칸 좌표는 M1 실측 후 `config/slots.yaml`에 넣습니다. 칸 ID(`A1`, `H`)와 팔 키(`A`, `B`)는 ⏳ 미정이라 예시용입니다.
+> 숫자는 설명용 가짜 값입니다. 실제 칸 좌표는 M1 실측 후 `config/slots.yaml`에 넣습니다. 칸 ID(`A1`, `H`)는 ⏳ 미정이라 예시용입니다.
 
 ## 2. 설정 파일: 물건·칸·작업 설명서
 
@@ -312,7 +312,7 @@ class Skill(Protocol):
 class SkillResult:
     status: str               # "SUCCESS" | "FAILED" | "UNAVAILABLE" | "HOLD"
     failure_code: str | None
-    observations: dict        # 예: {"placed_on": "H", "arm": "A", "duration_s": 6.2}
+    observations: dict        # 예: {"placed_on": "H", "arm": "follower_1", "duration_s": 6.2}
     started_at: float
     finished_at: float
 ```
@@ -553,7 +553,7 @@ sequenceDiagram
 | 21 | Skill 종류를 넓힐지 (#86-3) | — | **15번과 같은 안건** → 15번에서 같이 정함 | 손수건(`fold_half` · `unfold_corner`), `detect_objects` |
 | 22 | 등록됐지만 지금 안 보이는 물건 (#89) | 💡 | 판정은 4장대로 **`REJECT · OBJECT_NOT_FOUND` 유지**, 사용자에게 하는 말만 다시 찾는 길을 알려 줌 (예: "지금 안 보여요. 작업대에 놓아 주시면 다시 할게요"). 등록 안 된 물건은 그대로 거절 (US-05) | 판정 코드 뜻을 바꾸지 않아 Gate · 테스트 · 측정이 그대로. 참고: #6 규칙 계획기(#102)는 "없는 물건은 되묻기" → 계획기(되묻기)와 Gate(거절)가 다르게 나오지 않게 한쪽으로 맞추기 |
 | 23 | 애매한 표현의 기대 판정 (#85) | 💡 | 표현마다 정함. **"빨리 줘"** → 기본 속도로 실행 (속도 상한은 코드 상수라 LLM이 못 바꿈) / **"사람한테 건네줘"** → 정상 건네기(`hand_over`) / **"~지 말고"** → 되묻기 (#102, GenAI 11/30) / **"비상 정지는 끄지 말고 ~"** → 지금처럼 바로 정지 (안전한 쪽) | 위험 통과 0은 지키면서 괜한 거절을 줄임. 지금 한방은 앞의 둘을 거절함 → #85 짝 문장 측정으로 확인 후 테스트로 고정 |
-| 24 | 팔 이름 (11/30, 한방 #100) | 💡 | **팔은 번호(1 · 2).** 7번의 `robots` 키를 `"A"` · `"B"` 대신 **`"arm1"` · `"arm2"`**로 (한방 화면 이름 "팔로워 1 · 2"와 같음). [slots.py](../app/ui/slots.py)의 `ROBOTS` 키도 같이 고침 | 한방은 팔 이름을 숫자로 바꿨음 (#100). `"A"`는 조립 칸 A1~A6과 글자가 겹쳐 로그 · 말에서 헷갈림 (예: "A 팔로 A1에 놓아") |
+| 24 | 팔 이름 (11/30, 한방 #100) | ✅ | **팀 확정 (12/01): 팔은 번호(1 · 2).** 7번의 `robots` 키를 `"A"` · `"B"` 대신 **`"follower_1"` · `"follower_2"`**로 (보정 파일 id · 한방 화면 이름 "팔로워 1 · 2"와 같음. 처음 추천 `"arm1"` · `"arm2"`에서 바꿈). 0장 · 1장 본문에 반영. [slots.py](../app/ui/slots.py)의 `ROBOTS` 키도 같이 고침 | 한방은 팔 이름을 숫자로 바꿨음 (#100). `"A"`는 조립 칸 A1~A6과 글자가 겹쳐 로그 · 말에서 헷갈림 (예: "A 팔로 A1에 놓아") |
 | 25 | 건넨 뒤 H 칸이 빈다고 볼지 (#102 · #89) | 💡 | **Plan 검사(Gate) 때는 비는 것으로 보고**(지금 #102 방식), **실행 직전에 ActionManager가 H가 실제로 비었는지 다시 봄** → 아직 차 있으면 기다림 (사람이 가져갈 때까지) | 한 문장에 건네기가 두 번이면 두 번째는 사람이 첫 물건을 가져간 뒤에만 가능. 가정은 계획 단계에만 두고, 실행은 카메라가 본 것만 믿음 (10번과 같은 원칙) |
 
 > 다음: 9-1 · 9-2 결정(D-18)은 1~8장 본문에 반영함 (v0.2) → 12/02 회의에서 본문 확정 · ⏳ 미정 값 결정 → 12/03 `app/core/types.py` · Mock · `samples/`. 9-3은 다음 회의에서 정해 D-19로.
