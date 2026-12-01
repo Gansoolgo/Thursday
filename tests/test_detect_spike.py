@@ -159,3 +159,14 @@ def test_arm_buttons_hit():
     assert dt.arm_hit((x0 + x1) // 2, (y0 + y1) // 2) == 0
     assert dt.arm_hit((u0 + u1) // 2, (v0 + v1) // 2) == 1
     assert dt.arm_hit(5, 5) is None
+
+
+def test_parse_rot_and_rotate_180():
+    assert dt.parse_rot("right=180, top=90") == {"right": 180, "top": 90}
+    assert dt.parse_rot("") == {}
+    with pytest.raises(ValueError):
+        dt.parse_rot("right=45")
+    img = np.arange(6, dtype=np.uint8).reshape(2, 3)
+    assert (dt.rotate(img, 180) == img[::-1, ::-1]).all()
+    assert dt.rotate(img, 90).shape == (3, 2) and dt.rotate(img, 90)[0, 0] == img[1, 0]  # 시계 방향
+    assert dt.rotate(img, 0) is img

@@ -3,6 +3,7 @@
 쓰기 (저장소 맨 위 폴더에서, 시스템 Python: opencv-python · Pillow · PyYAML):
     python spikes/detect.py record                 # 창이 뜸: ● 시작 · Ⅱ 일시정지 · ■ 완료·저장
     python spikes/detect.py record --fps 10 --cams top=hp60c:0,side=hp60c:1,left=usb@4.4,right=usb@1
+    python spikes/detect.py record --cams left=usb:3,right=usb:4 --rot right=180   # 거꾸로 단 카메라
 
 - 카메라 4대 = 위(정면, HP60C 0) · 측면(HP60C 1) · 왼쪽 손목 · 오른쪽 손목 (USB).
   손목 카메라는 config/devices.yaml 의 usb@<허브 구멍 위치> (이 PC 에서 0-7 짝 맞추기로 바꿨으면 그 값).
@@ -67,6 +68,24 @@ def parse_cams(text: str) -> dict[str, str]:
             raise ValueError(f"형식: 자리=연결 (자리는 {', '.join(SLOTS)}): {part!r}")
         out[slot.strip()] = src.strip()
     return out
+
+
+def parse_rot(text: str) -> dict[str, int]:
+    """ "right=180,top=90" → {"right": 180, "top": 90}. 시계 방향 각도 (0 · 90 · 180 · 270)."""
+    out = {}
+    for part in filter(None, (p.strip() for p in (text or "").split(","))):
+        slot, sep, deg = part.partition("=")
+        slot, deg = slot.strip(), deg.strip()
+        if not sep or slot not in SLOTS or deg not in ("0", "90", "180", "270"):
+            raise ValueError(f"형식: 자리=각도 (0 · 90 · 180 · 270): {part!r}")
+        out[slot] = int(deg)
+    return out
+
+
+def rotate(img: np.ndarray, deg: int) -> np.ndarray:
+    """시계 방향으로 deg 도 돌린 화면 (카메라를 거꾸로 달았을 때)."""
+    k = (deg // 90) % 4
+    return np.ascontiguousarray(np.rot90(img, -k)) if k else img
 
 
 def default_sources(config: dict, pairs: dict | None = None) -> dict[str, str]:
@@ -322,9 +341,9 @@ def connect_follower(slot: str):
 class Feed(threading.Thread):
     """카메라 한 대를 계속 읽어 마지막 화면(BGR)과 받은 시각을 들고 있음."""
 
-    def __init__(self, slot: str, source: str):
+    def __init__(self, slot: str, source: str, rot: int = 0):
         super().__init__(daemon=True, name=f"feed-{slot}")
-        self.slot, self.source = slot, source
+        self.slot, self.source, self.rot = slot, source, rot
         self.cam, self.status, self.error = None, "연결 안 됨", ""
         self._lock, self._frame, self._t = threading.Lock(), None, 0.0
         self._stop = threading.Event()
@@ -364,7 +383,7 @@ class Feed(threading.Thread):
                 time.sleep(0.01)
                 continue
             with self._lock:
-                self._frame, self._t = rgb[:, :, ::-1].copy(), time.time()
+                self._frame, self._t = rotate(rgb[:, :, ::-1], self.rot).copy(), time.time()
 
     def latest(self) -> tuple[np.ndarray | None, float]:
         with self._lock:
@@ -463,7 +482,8 @@ def cmd_record(args) -> None:
 
     sources = default_sources(_read_yaml(DEVICES_YAML), _read_yaml(CAM_PAIRS))
     sources.update(parse_cams(args.cams))
-    feeds = {s: Feed(s, sources[s]) for s in SLOTS}
+    rots = parse_rot(args.rot)
+    feeds = {s: Feed(s, sources[s], rots.get(s, 0)) for s in SLOTS}
     for s in ("top", "side", "left", "right"):  # USB 카메라는 한 번에 하나씩 연다 (app/hw 잠금)
         print(f"{SLOT_LABELS[s]} ({sources[s]}): {feeds[s].open()} {feeds[s].error}")
 
@@ -496,7 +516,9 @@ def cmd_record(args) -> None:
     def do(action: str | None) -> None:
         if action == "start" and rec.state == "idle":
             live = [s for s in SLOTS if feeds[s].status == "연결됨"]
-            path = rec.start({s: sources[s] for s in live})
+            path = rec.start(
+                {s: sources[s] + (f" rot{rots[s]}" if rots.get(s) else "") for s in live}
+            )
             miss = [SLOT_LABELS[s] for s in SLOTS if s not in live]
             state["msg"] = f"저장 폴더: {path.relative_to(ROOT)}" + (
                 f" · 빠진 카메라: {', '.join(miss)}" if miss else ""
@@ -551,6 +573,9 @@ def main(argv=None) -> None:
     r = sub.add_parser("record", help="카메라 4대 동시 녹화 (시작 · 일시정지 · 완료·저장)")
     r.add_argument("--fps", type=float, default=10.0, help="녹화 박자 (HP60C 는 약 12 fps)")
     r.add_argument("--cams", default="", help="자리=연결 덮어쓰기, 예: left=usb:2,top=hp60c:0")
+    r.add_argument(
+        "--rot", default="", help="자리=시계 방향 회전, 예: right=180 (거꾸로 단 카메라)"
+    )
     args = p.parse_args(argv)
     {"record": cmd_record}[args.cmd](args)
 
