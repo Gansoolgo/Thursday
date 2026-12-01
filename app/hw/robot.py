@@ -125,6 +125,7 @@ class SO101Arm:
         self.error = ""
         self.stopped = False
         self._teleop_goal: list[float] | None = None  # 원격조작에서 마지막으로 보낸 목표
+        self.torque_on: bool | None = None  # 마지막으로 정한 토크 상태 (#116). 모르면 None
         self.lock = threading.RLock()  # 화면 갱신 · 이동 스레드가 같은 버스를 동시에 쓰지 않게
 
     # ---------- 연결 ----------
@@ -169,6 +170,8 @@ class SO101Arm:
             )
         else:
             self.status, self.error = "연결됨", ""
+            # LeRobot connect: 팔로워는 토크 켬, 리더는 토크 끔 (손으로 움직이게)
+            self.torque_on = self.role == "follower"
         return self.status
 
     @property
@@ -292,10 +295,21 @@ class SO101Arm:
     def release_stop(self) -> None:
         self.stopped = False
 
-    def torque(self, on: bool) -> None:
+    def torque(self, on: bool) -> bool:
+        """토크 켜기 · 끄기 (#116). 버스 잠금 안에서 — 관절 읽기 일꾼 · 원격조작과 동시에 쓰지 않게.
+
+        팔로워 토크를 끄면 팔이 떨어진다 → 화면은 '손으로 받치고 있음' 확인 뒤에만 부른다.
+        """
         if self.dev is None:
-            return
-        (self.bus.enable_torque if on else self.bus.disable_torque)()
+            return False
+        try:
+            with self.lock:
+                (self.bus.enable_torque if on else self.bus.disable_torque)()
+            self.torque_on = on
+            return True
+        except Exception as e:
+            self.error = f"토크 {'켜기' if on else '끄기'} 실패: {e}"
+            return False
 
     def close(self) -> None:
         """연결 끊기 (토크는 유지 — 끄려면 먼저 대기 자세 후 torque(False))."""

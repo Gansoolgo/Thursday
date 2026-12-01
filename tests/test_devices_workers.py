@@ -146,3 +146,57 @@ def test_teleop_reads_leader_every_tick_without_repeats():
         reg.arms.pop("leader_a", None)
         reg.arms.pop("follower_a", None)
         reg.teleop.pop("a", None)
+
+
+class TorqueArm(FakeArm):
+    def __init__(self, role):
+        super().__init__(role)
+        self.torque_calls, self.stop_calls = [], 0
+        self.torque_on = role == "follower"
+
+    def torque(self, on):
+        self.torque_calls.append(on)
+        self.torque_on = on
+        return True
+
+    def stop(self):
+        self.stop_calls += 1
+        self.stopped = True
+
+
+def _put_arms():
+    reg = dv.registry()
+    arms = {k: TorqueArm("leader" if k.startswith("leader") else "follower") for k in dv.ARM_SLOTS}
+    for k, a in arms.items():
+        reg.arms[k] = a
+    return reg, arms
+
+
+def _clear(reg):
+    for k in dv.ARM_SLOTS:
+        reg.arms.pop(k, None)
+    reg.teleop.clear()
+
+
+def test_estop_frees_leaders_and_holds_followers():
+    """#116: ■ 정지 → 리더 토크 풀기 (사람이 자유롭게), 팔로워는 그 자리 유지(토크 그대로)."""
+    reg, arms = _put_arms()
+    try:
+        dv.stop_all()
+        assert arms["leader_a"].torque_calls == [False] and arms["leader_b"].torque_calls == [False]
+        assert arms["follower_a"].stop_calls == 1 and arms["follower_a"].torque_calls == []
+    finally:
+        _clear(reg)
+
+
+def test_set_torque_and_follower_off_turns_teleop_off():
+    reg, arms = _put_arms()
+    try:
+        reg.teleop["a"] = True
+        assert dv.set_torque("leader_a", True) is True and arms["leader_a"].torque_on is True
+        assert dv.set_torque("follower_a", False) is True
+        assert arms["follower_a"].torque_on is False
+        assert not reg.teleop.get("a")  # 팔로워 토크를 풀면 그 쌍 원격조작은 꺼짐
+        assert dv.set_torque("없는자리", True) is False
+    finally:
+        _clear(reg)
