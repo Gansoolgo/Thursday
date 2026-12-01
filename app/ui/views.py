@@ -82,10 +82,8 @@ def _three() -> None:
                 if st.button("미리보기 끄기"):
                     ss.preview = None
                     st.rerun()
+            sync_teleop_toggles(ss, reg, estop=ss.get("estop", False))
             for pair in ("a", "b"):
-                # ■ 정지 중이거나 원격조작이 꺼졌으면 토글도 끔 — '정지 풀기' 뒤에 저절로 다시 켜지지 않게 (#116)
-                if ss.get("estop", False) or not reg.teleop.get(pair):
-                    ss.pop(f"tele_{pair}", None)
                 if dv.arm(f"leader_{pair}") and dv.arm(f"follower_{pair}"):
                     on = st.toggle(
                         f"원격조작 {pair.upper()} (리더 → 팔로워)",
@@ -99,6 +97,20 @@ def _three() -> None:
                     if on:
                         st.caption(dv.teleop_msg(pair))
             _torque_controls()
+
+
+def sync_teleop_toggles(ss, reg, estop: bool) -> None:
+    """원격조작 토글 맞추기 (#119).
+
+    시스템이 원격조작을 끈 순간(■ 정지 · 팔로워 토크 풀기 → reg.teleop_epoch 증가)이나 정지 중에만
+    토글을 지워서 '정지 풀기' 뒤에 저절로 다시 켜지지 않게 한다 (#116 의도).
+    사람이 토글을 켠 바로 그 다시 그리기에서는 지우지 않는다 (#117 버그: 켜자마자 꺼짐).
+    """
+    seen = ss.get("tele_epoch")
+    if estop or (seen is not None and seen != reg.teleop_epoch):
+        for pair in ("a", "b"):
+            ss.pop(f"tele_{pair}", None)
+    ss["tele_epoch"] = reg.teleop_epoch
 
 
 def _torque_controls() -> None:
