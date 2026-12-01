@@ -15,7 +15,7 @@ import time
 
 import streamlit as st
 
-from app.ui import ai
+from app.ui import ai, settings
 from app.ui import devices as dv
 from app.ui import logic as lg
 from app.ui import slots as sl
@@ -47,10 +47,12 @@ def plan_context() -> dict:
     ss = st.session_state
     from app.ui import pages_common as pc
 
-    objects = [o["id"] for o in pc.objects_list()]
+    world_name = settings.devices_config()["planner_world"]
+    objects = [o["id"] for o in pc.objects_list(world_name)]
     slots = ss.get("slots") or sl.default_slots()
     robots, reach = ss.get("robots") or sl.ROBOTS, ss.get("reach", 330.0)
     return {
+        "world_name": world_name,
         "objects": objects,
         "skills": SKILL_NAMES,
         "slots": [s.id for s in slots],
@@ -67,6 +69,7 @@ def run_pipeline(text: str, device: str, asr_ms: int | None = None) -> dict:
     """
     ss = st.session_state
     ctx = plan_context()
+    world_name = ctx["world_name"]
     t0 = time.perf_counter()
     sc = lg.system_command(text)
     manual = w.td()["manual"]
@@ -103,6 +106,7 @@ def run_pipeline(text: str, device: str, asr_ms: int | None = None) -> dict:
             estop=ss.get("estop", False),
             max_steps=w.cfg("gate")["max_steps"],
             check_mentions=check,
+            world=world_name,
         )
     gate_ms = round((time.perf_counter() - g0) * 1000, 2)
     return {
