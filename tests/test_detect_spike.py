@@ -97,3 +97,65 @@ def test_recorder_skips_missing_camera_and_finish_while_paused(tmp_path):
     assert r["videos"] == ["cam_top.mp4"] and r["record_s"] == pytest.approx(0.5)
     assert r["pauses_s"] == [[0.5, 2.0]]
     assert rec.finish() is None  # 이미 끝남
+
+
+class FakeArm:
+    """SO101Arm 모양 (토크 · stop 순서를 기록)."""
+
+    def __init__(self, ok=True):
+        self.ok, self.torque_on, self.error, self.calls = ok, True, "", []
+
+    def stop(self):
+        self.calls.append("stop")
+
+    def torque(self, on):
+        self.calls.append(("torque", on))
+        self.torque_on = on
+        return True
+
+    def release_stop(self):
+        self.calls.append("release")
+
+    def close(self):
+        self.calls.append("close")
+
+
+def test_arm_torque_off_needs_second_press_within_time():
+    arm = FakeArm()
+    c = dt.ArmCtl("follower_a", lambda slot: arm)
+    assert c.label(0) == "팔로워 1 연결"
+    c.press(now=0.0)  # 1번째: 연결만 (토크는 안 건드림)
+    assert c.connected and arm.calls == []
+    c.press(now=1.0)  # 2번째: 확인 요청만 — 아직 안 꺼짐
+    assert arm.torque_on is True and "한 번 더" in c.label(2.0)
+    c.press(now=1.0 + dt.CONFIRM_S + 0.5)  # 시간이 지나면 다시 확인 요청부터
+    assert arm.torque_on is True
+    c.press(now=1.0 + dt.CONFIRM_S + 1.0)  # 시간 안에 한 번 더 → 꺼짐
+    assert arm.torque_on is False and c.label(10) == "팔로워 1 토크 켜기"
+
+
+def test_arm_torque_on_holds_position_first():
+    arm = FakeArm()
+    arm.torque_on = False
+    c = dt.ArmCtl("follower_b", lambda slot: arm)
+    c.press(now=0.0)
+    c.press(now=0.1)  # 켜기는 확인 없이 바로, 단 목표 = 지금 위치 먼저
+    assert arm.calls == ["stop", ("torque", True), "release"] and arm.torque_on is True
+    c.close()
+    assert arm.calls[-1] == "close" and ("torque", False) not in arm.calls  # 닫아도 토크 유지
+
+
+def test_arm_connect_failure_keeps_button_as_connect():
+    bad = FakeArm(ok=False)
+    bad.error = "포트 못 찾음"
+    c = dt.ArmCtl("follower_a", lambda slot: bad)
+    assert "연결 실패 포트 못 찾음" in c.press(now=0.0)
+    assert c.label(0) == "팔로워 1 연결" and bad.calls == []
+
+
+def test_arm_buttons_hit():
+    (x0, y0, x1, y1), (u0, v0, u1, v1) = dt.arm_buttons(2)
+    assert x1 < u0 and u1 <= dt.TILE_W * 2
+    assert dt.arm_hit((x0 + x1) // 2, (y0 + y1) // 2) == 0
+    assert dt.arm_hit((u0 + u1) // 2, (v0 + v1) // 2) == 1
+    assert dt.arm_hit(5, 5) is None
