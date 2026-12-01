@@ -96,3 +96,47 @@ def test_table_target_through_mount():
     p = m.to_base((60, 200, 12.5))
     yaw = m.yaw_to_base(20)
     check(solve_ik(p, yaw), *p, yaw)
+
+
+# ---------------- 팔별 보정 (12/01 짚기 점) ----------------
+from app.skills.ik import CALIB_MAT, mat_to_joints  # noqa: E402
+
+TOUCH = {  # 매트 눈금 (x, y, z) → 그때 읽은 관절값 5개
+    "follower_1": [
+        ((300, 265, 0), (-53.6, 53.6, -39.8, 64.1, -51.2)),
+        ((100, 350, 0), (-25.5, -15.9, 53.3, 62.0, -51.1)),
+        ((200, 300, 0), (-43.6, 14.3, 23.6, 53.8, -51.5)),
+        ((150, 320, 50), (-36.0, 2.2, 14.8, 80.1, 53.6)),
+    ],
+    "follower_2": [
+        ((300, 265, 0), (46.9, 34.8, -2.4, 44.7, 40.4)),
+        ((500, 350, 0), (9.8, -22.0, 63.0, 55.3, 40.4)),
+        ((400, 300, 0), (36.4, 23.5, 14.9, 63.4, 40.4)),
+        ((450, 320, 50), (27.4, -5.3, 24.3, 80.4, 33.7)),
+    ],
+}
+
+
+@pytest.mark.parametrize("arm", sorted(TOUCH))
+def test_calibration_explains_touch_points(arm):
+    # 보정값을 넣은 FK 로 읽은 관절값을 계산하면, 실제 짚은 점에서 15mm 안 (12/01 맞춤 오차 6~13mm)
+    c = CALIB_MAT[arm]
+    for p_mat, q in TOUCH[arm]:
+        got = fk(q, offsets_deg=c.offsets_deg)[:3, 3]
+        assert np.linalg.norm(got - c.mount.to_base(p_mat)) < 15, (arm, p_mat)
+
+
+def test_pan_axis_mount_puts_axis_in_front():
+    m = CALIB_MAT["follower_1"].mount
+    assert m.to_base((63.4, 455.3, 0))[:2] == pytest.approx((38.8353, 0), abs=1e-6)
+    m2 = ArmMount.from_pan_axis(100, 50, 90, table_y_is_left=False)
+    assert m2.to_base((100, 50))[:2] == pytest.approx((38.8353, 0), abs=1e-6)
+
+
+@pytest.mark.parametrize(("arm", "x"), [("follower_1", 200), ("follower_2", 400)])
+def test_mat_to_joints_reaches_storage_area(arm, x):
+    r = mat_to_joints(arm, x, 300, 30, 0)
+    assert r is not None
+    c = CALIB_MAT[arm]
+    got = fk(r.q_deg, offsets_deg=c.offsets_deg)[:3, 3]
+    assert np.linalg.norm(got - c.mount.to_base((x, 300, 30))) < 1.0

@@ -57,11 +57,16 @@ def _tf(xyz, rot) -> np.ndarray:
 _FIXED = tuple(_tf(np.array(xyz) * 1000.0, _rpy(*rpy)) for xyz, rpy in _JOINTS)  # mm
 
 
-def fk(q_deg, tcp_mm=TCP_MM) -> np.ndarray:
-    """관절 5개(도) → TCP 자세 (4x4, 팔 받침 좌표 mm). 3열 = 집게 z 축(손가락 반대쪽)."""
+def fk(q_deg, tcp_mm=TCP_MM, offsets_deg=None) -> np.ndarray:
+    """관절 5개(도) → TCP 자세 (4x4, 팔 받침 좌표 mm). 3열 = 집게 z 축(손가락 반대쪽).
+
+    q_deg 는 한방 화면 · LeRobot 이 읽는 관절값. offsets_deg 는 팔마다 보정값:
+    URDF 각도 = 읽은 값 + 보정 (보정 안 한 팔은 None).
+    """
+    off = np.zeros(5) if offsets_deg is None else np.asarray(offsets_deg, dtype=float)
     m = np.eye(4)
-    for fixed, q in zip(_FIXED, q_deg, strict=True):
-        m = m @ fixed @ _tf((0.0, 0.0, 0.0), _rpy(0.0, 0.0, math.radians(q)))
+    for fixed, q, o in zip(_FIXED, q_deg, off, strict=True):
+        m = m @ fixed @ _tf((0.0, 0.0, 0.0), _rpy(0.0, 0.0, math.radians(q + o)))
     return m @ _tf(tcp_mm, np.eye(3))
 
 
@@ -83,8 +88,8 @@ class IKResult:
     yaw_err_deg: float  # 닫히는 방향 오차 (180° 대칭)
 
 
-def _residual(q, target, yaw, tcp, w_rot) -> np.ndarray:
-    m = fk(q, tcp)
+def _residual(q, target, yaw, tcp, w_rot, off=None) -> np.ndarray:
+    m = fk(q, tcp, off)
     z = m[:3, 2]
     th = math.radians(_closing_yaw(m) - yaw)
     # 위치(mm) 3 + 집게 z 축이 위(+z)를 보도록 2 + 닫히는 방향 2.
@@ -94,10 +99,10 @@ def _residual(q, target, yaw, tcp, w_rot) -> np.ndarray:
     return np.concatenate([m[:3, 3] - target, w_rot * z[:2], rot])
 
 
-def _solve_from(q0, target, yaw, tcp, iters=200, w_rot=200.0):
+def _solve_from(q0, target, yaw, tcp, off=None, iters=200, w_rot=200.0):
     q = np.clip(np.array(q0, dtype=float), QMIN, QMAX)
     lam = 1.0
-    r = _residual(q, target, yaw, tcp, w_rot)
+    r = _residual(q, target, yaw, tcp, w_rot, off)
     cost = float(r @ r)
     for _ in range(iters):
         if cost < 1e-6:
@@ -107,12 +112,12 @@ def _solve_from(q0, target, yaw, tcp, iters=200, w_rot=200.0):
             d = np.zeros(5)
             d[k] = 1e-3
             jac[:, k] = (
-                _residual(q + d, target, yaw, tcp, w_rot)
-                - _residual(q - d, target, yaw, tcp, w_rot)
+                _residual(q + d, target, yaw, tcp, w_rot, off)
+                - _residual(q - d, target, yaw, tcp, w_rot, off)
             ) / 2e-3
         step = np.linalg.solve(jac.T @ jac + lam * np.eye(5), -jac.T @ r)
         qn = np.clip(q + step, QMIN, QMAX)
-        rn = _residual(qn, target, yaw, tcp, w_rot)
+        rn = _residual(qn, target, yaw, tcp, w_rot, off)
         cn = float(rn @ rn)
         if cn < cost:
             q, r, cost, lam = qn, rn, cn, max(lam / 3.0, 1e-6)
@@ -130,14 +135,17 @@ def solve_ik(
     seed_deg=None,
     tol_mm: float = 1.0,
     tol_deg: float = 1.0,
+    offsets_deg=None,
 ) -> IKResult | None:
     """TCP 를 target_mm(팔 받침 좌표)에 두고 집게를 수직 아래로, 손가락이 closing_yaw_deg 방향으로
     닫히게 하는 관절 각도. 범위 안에서 못 맞추면 None (닿지 않거나 그 자세로 갈 수 없음).
 
     seed_deg: 지금 관절값(5개)을 주면 그 근처 해를 먼저 찾는다 (팔이 덜 움직이게).
+    offsets_deg: 팔마다 보정값 (fk 참고). 돌려주는 q_deg 는 한방에 그대로 넣는 관절값.
     """
     target = np.asarray(target_mm, dtype=float)
-    pan = math.degrees(math.atan2(target[1], target[0]))
+    off = offsets_deg
+    pan = math.degrees(math.atan2(target[1], target[0])) - (0.0 if off is None else off[0])
     seeds = [list(seed_deg)] if seed_deg is not None else []
     for lift, elbow, flex in (
         (-30, 30, 90),
@@ -150,8 +158,8 @@ def solve_ik(
             seeds.append([pan, lift, elbow, flex, roll])
     best, best_score = None, (2, math.inf)
     for s in seeds:
-        q = _solve_from(s, target, closing_yaw_deg, tcp_mm)
-        m = fk(q, tcp_mm)
+        q = _solve_from(s, target, closing_yaw_deg, tcp_mm, off)
+        m = fk(q, tcp_mm, off)
         pos = float(np.linalg.norm(m[:3, 3] - target))
         tilt = math.degrees(math.acos(max(-1.0, min(1.0, m[2, 2]))))
         yaw_err = abs(_wrap180(_closing_yaw(m) - closing_yaw_deg))
@@ -171,7 +179,8 @@ def solve_ik(
 class ArmMount:
     """팔 받침이 작업대 어디에 놓였나 (작업대 좌표, mm).
 
-    x_mm, y_mm: 받침 원점(어깨 회전축 바로 아래 바닥)
+    x_mm, y_mm: 받침 원점 (URDF base_link — 어깨 회전축보다 PAN_AXIS_MM 뒤). 회전축 위치를 재면
+        from_pan_axis() 로 만든다
     forward_deg: 팔 앞(+x)이 작업대에서 가리키는 방향 — 작업대 +x 에서 +y 쪽으로 잰 각도
     table_y_is_left: 작업대 x → y 가 위에서 봐서 반시계 방향이면 True.
         카메라 보정 좌표계(y = 사용자 쪽, 원점 = 로봇 쪽 왼쪽 마커)는 시계 방향이라 False.
@@ -197,3 +206,75 @@ class ArmMount:
         y = yaw_table_deg if self.table_y_is_left else -yaw_table_deg
         f = self.forward_deg if self.table_y_is_left else -self.forward_deg
         return _wrap180(y - f)
+
+    @classmethod
+    def from_pan_axis(
+        cls, axis_x_mm, axis_y_mm, forward_deg, table_y_is_left=True, z_mm=0.0
+    ) -> ArmMount:
+        """어깨 회전축 위치로 만든다 (받침 원점은 축에서 팔 뒤쪽으로 PAN_AXIS_MM)."""
+        f = math.radians(forward_deg)  # 작업대 +x 에서 +y 쪽으로 잰 각도라 방향 벡터는 (cos, sin)
+        return cls(
+            axis_x_mm - PAN_AXIS_MM * math.cos(f),
+            axis_y_mm - PAN_AXIS_MM * math.sin(f),
+            forward_deg,
+            table_y_is_left,
+            z_mm,
+        )
+
+
+PAN_AXIS_MM = 38.8353  # URDF: 어깨 회전축은 받침 원점에서 앞으로 이만큼
+
+
+# ---------------- 팔별 보정 (2026-12-01 짚기 점 4개로 맞춘 임시 값) ----------------
+# 좌표 = 매트 눈금 (x 왼→오, y 사람 쪽→로봇 쪽, 위에서 봐서 반시계). docs 실험 기록 참고.
+# 손으로 팔로워를 옮겨 손가락 끝을 매트 위 점 4곳(1곳은 높이 50mm)에 대고 읽은 관절값으로 맞춤.
+# 남은 오차 약 6~13mm. 실제 팔로 다시 확인하기 전까지 저속 · 목표 위 여유 높이로만 쓴다.
+@dataclass(frozen=True)
+class ArmCalib:
+    mount: ArmMount
+    offsets_deg: tuple[float, float, float, float, float]  # pan, lift, elbow, wrist_flex, roll
+
+
+CALIB_MAT = {
+    "follower_1": ArmCalib(
+        ArmMount.from_pan_axis(63.4, 455.3, -93.72, True, -37.1), (0.0, -7.31, -13.46, 18.59, 0.0)
+    ),
+    "follower_2": ArmCalib(
+        ArmMount.from_pan_axis(518.3, 449.8, -90.68, True, -12.7), (0.0, -8.03, -5.71, 9.06, 0.0)
+    ),
+}
+
+
+def mat_to_joints(arm_id: str, x_mm, y_mm, z_mm, yaw_deg, seed_deg=None) -> IKResult | None:
+    """매트 눈금 좌표(mm) · 닫히는 방향(°, 매트 x 축 기준) → 그 팔의 관절값 (한방에 넣는 값)."""
+    c = CALIB_MAT[arm_id]
+    p = c.mount.to_base((x_mm, y_mm, z_mm))
+    return solve_ik(p, c.mount.yaw_to_base(yaw_deg), seed_deg=seed_deg, offsets_deg=c.offsets_deg)
+
+
+def main(argv=None) -> None:
+    """확인용: python -m app.skills.ik follower_1 200 300 60 0  → 한방 자세 상세에 넣을 관절값.
+
+    계산만 한다 (팔을 움직이지 않음).
+    """
+    import argparse
+
+    ap = argparse.ArgumentParser(description="매트 좌표 → 관절값 (계산만)")
+    ap.add_argument("arm", choices=sorted(CALIB_MAT))
+    ap.add_argument("x", type=float, help="매트 눈금 x (mm)")
+    ap.add_argument("y", type=float, help="매트 눈금 y (mm)")
+    ap.add_argument("z", type=float, help="손가락 끝 높이 (매트 위 mm)")
+    ap.add_argument("yaw", type=float, nargs="?", default=0.0, help="닫히는 방향 (°)")
+    a = ap.parse_args(argv)
+    r = mat_to_joints(a.arm, a.x, a.y, a.z, a.yaw)
+    if r is None:
+        print("못 갑니다 (닿지 않거나 집게를 수직으로 세울 수 없음)")
+        return
+    names = ["1 받침", "2 어깨", "3 팔꿈치", "4 손목 꺾기", "5 손목 돌리기"]
+    for n, v in zip(names, r.q_deg, strict=True):
+        print(f"{n}: {v:.1f}")
+    print("6 그리퍼 %: (지금 값 그대로)")
+
+
+if __name__ == "__main__":
+    main()
