@@ -60,19 +60,45 @@ def draft_md(
     source: str = "",
     method: str = "",
 ) -> str:
-    """실험 기록 초안(마크다운). 비운 칸은 모두 "(확인 필요)"."""
-    table = "\n".join(f"| {name} | {value} |" for name, value in (rows or [])) or f"| {TBD} | |"
+    """실험 기록 초안(마크다운). 비운 칸은 모두 "(확인 필요)".
+
+    양식이 바뀌면 이 글자도 같이 고친다 (tests/test_records.py 가 제목을 확인한다).
+    """
+    table = (
+        "\n".join(f"| {name} | {value} | {TBD} |" for name, value in (rows or []))
+        or f"| {TBD} | | |"
+    )
     return f"""# 실험 기록: {title}
 
-- **날짜:** {date.today().isoformat()}
-- **작성자:** {TBD}
-- **관련 Issue:** # {TBD}
-- **결과 한 줄:** {TBD}
+결론: {TBD}
 
-## 1. 목적
+- 결과: 성공 / 부분 성공 / 실패 {TBD}
+- 날짜: {date.today().isoformat()}
+- 작성자: {TBD}
+- 관련 Issue: # {TBD}
+
+## 1. 무엇을 알고 싶었나
 {purpose or TBD}
 
-## 2. 환경
+## 2. 결과
+| 지표 | 값 | 기준 |
+|---|---|---|
+{table}
+
+- 원본 기록: {source or TBD}
+- 사진·영상: (공유 폴더 경로 {TBD})
+
+## 3. 잘 안 된 것과 원인
+{TBD}
+
+## 4. 다음 할 일
+- {TBD}
+
+---
+
+## 부록
+
+### 환경
 | 항목 | 값 |
 |---|---|
 | 장치 | {TBD} |
@@ -81,22 +107,9 @@ def draft_md(
 | 모델 | {TBD} |
 | 하드웨어 상태 | {TBD} |
 
-## 3. 방법
+### 방법
 {method or "Thursday 한방에서 시험 " + TBD}
 
-## 4. 결과
-| 지표 | 값 |
-|---|---|
-{table}
-
-- 원본 기록: {source or TBD}
-- 사진·영상: (공유 폴더 경로 {TBD})
-
-## 5. 잘 안 된 것과 원인
+### 에러 원문과 자세한 숫자
 {TBD}
-
-## 6. 결론과 다음 할 일
-- **결론:** {TBD}
-- **다음:** {TBD}
-- results-m1.md / decisions.md 반영: 안 함
 """
