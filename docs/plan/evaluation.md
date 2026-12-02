@@ -5,8 +5,8 @@
 > - 비교군은 **"규칙 기반 로봇"** — 같은 로봇·같은 Skill·같은 Safety Gate를 쓰되, 정해진 명령어와 고정 순서로만 동작. 공정하게 비교하기 위함입니다.
 > - M4(12/15~17)는 3일뿐이라 **필수 측정만** 합니다. 기록은 처음부터 자동으로 쌓이게 만들어(`logs/trials.jsonl`), 시험만 돌리면 표가 나오게 합니다.
 >
-> 관련: [vision.md](../vision.md) 가설 · [decisions.md](decisions.md) · [workspace.md](workspace.md) · Issue #19·#20
-> 📖 낯선 말은 👉 [용어집](../glossary.md)
+> 관련: [vision.md](vision.md) 가설 · [decisions.md](decisions.md) · [workspace.md](workspace.md) · Issue #19·#20
+> 📖 낯선 말은 👉 [용어집](../guide/glossary.md)
 
 ---
 
@@ -130,7 +130,7 @@
 
 | 시기 | 측정 |
 |---|---|
-| M1 (~12/02) | 기술 검증 수치 (#3~#7, #29, #30) → [results-m1.md](results-m1.md) |
+| M1 (~12/02) | 기술 검증 수치 (#3~#7, #29, #30) → [results-m1.md](../records/m1/results-m1.md) |
 | M2 (12/03~09) | 로그 형식 코드에 넣기, H3 시뮬레이션, Skill별 20회 |
 | M3 (12/10~14) | H4·H5 첫 측정 (문제 찾기용), 명령 개발 세트로 튜닝 |
 | **M4 (12/15~17)** | **최종 측정:** H1·H2(보류 세트)·H4·H5·시나리오 완주·속도. 결과 표·그래프 |

@@ -13,16 +13,19 @@
 
 | 무엇을 | 어디에 | 언제 | 양식 |
 |---|---|---|---|
-| **결정과 이유** | [plan/decisions.md](plan/decisions.md) | 팀이 무언가를 정했을 때 | 문서 안 표 |
-| **실험 기록** (시도·실패 포함) | `docs/records/experiments/` | 무언가를 시험해 봤을 때 | [실험 기록 양식](records/templates/experiment.md) |
-| **데이터 카드** (사진·녹음 등) | `docs/records/data/` | 데이터를 모으거나 바꿨을 때 | [데이터 카드 양식](records/templates/data-card.md) |
-| **M1 결과 숫자** | [plan/results-m1.md](plan/results-m1.md) | M1 Issue를 끝낼 때 | 표에 숫자만 채우기 |
-| **반복 시험 기록** | `logs/trials.jsonl` (자동) | M2부터 코드가 기록 | [평가 계획](plan/evaluation.md) 4장 |
+| **지금 상태 (현황)** | [status.md](../status.md) | 매일 17시, 현황 담당자만 | `status-update` 스킬 |
+| **결정과 이유** | [plan/decisions.md](../plan/decisions.md) | 팀이 무언가를 정했을 때 | 문서 안 표 |
+| **결정을 바꾼 이력** | [records/decisions-log.md](../records/decisions-log.md) | 결정을 바꿨을 때 | 표에 한 줄 |
+| **팀 확인 전 제안** | `docs/plan/proposals/` | 결정을 바꾸자고 제안할 때 | 날짜_내용.md |
+| **실험 기록** (시도·실패 포함) | `docs/records/experiments/` | 무언가를 시험해 봤을 때 | [실험 기록 양식](../records/templates/experiment.md) |
+| **데이터 카드** (사진·녹음 등) | `docs/records/data/` | 데이터를 모으거나 바꿨을 때 | [데이터 카드 양식](../records/templates/data-card.md) |
+| **M1 결과 숫자** | [records/m1/results-m1.md](../records/m1/results-m1.md) | M1 Issue를 끝낼 때 | 표에 숫자만 채우기 |
+| **반복 시험 기록** | `logs/trials.jsonl` (자동) | M2부터 코드가 기록 | [평가 계획](../plan/evaluation.md) 4장 |
 | **환경·버전** | 실험 기록 "환경" 칸 + `requirements.txt` | 설치·버전이 바뀔 때 | — |
 | **Issue 결과 요약** | Issue 맨 아래 "결과 기록" + 댓글 | Issue를 닫을 때 | 템플릿에 있음 |
 | **무엇을 바꿨나** | PR 본문, 커밋 메시지 | PR 올릴 때 | PR 템플릿 |
 | **AI 사용** | PR 본문 "AI 도구 사용" 칸 | PR 올릴 때 | PR 템플릿 |
-| **돌아보기(회고)** | [workflow.md](workflow.md) 7장 | 2~3일 묶음 마지막 날 | 표 |
+| **돌아보기(회고)** | [records/retros.md](../records/retros.md) | 2~3일 묶음 마지막 날 | 표에 한 줄 ([방법](workflow.md) 7장) |
 | **사진·영상·녹음·모델 파일** | **팀 공유 폴더** (저장소 아님) | 찍거나 만들 때 | 아래 3장 |
 
 ## 2. 기록할 때 지킬 것 5가지

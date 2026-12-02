@@ -5,7 +5,7 @@
 > - 노트북 값은 Windows 명령으로 읽은 결과입니다. 실물을 봐야 아는 칸은 `(확인 필요)`로 남겼습니다.
 > - 확인 방법: 팀원 1명이 이 표를 실물과 대조합니다.
 >
-> 관련: [Issue #2](https://github.com/Gansoolgo/Thursday/issues/2) · [results-m1.md](results-m1.md) · [materials.md](materials.md)
+> 관련: [Issue #2](https://github.com/Gansoolgo/Thursday/issues/2) · [results-m1.md](../records/m1/results-m1.md) · [materials.md](materials.md)
 
 ---
 

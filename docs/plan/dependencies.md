@@ -5,8 +5,8 @@
 > - 위험 12개마다 **조기 신호**(이게 보이면 위험)와 **대비책**, **판단 날짜**를 정했습니다. 판단 날짜에 안 되면 고민하지 말고 대비책으로 갑니다.
 > - 늦어지면 **줄이는 순서**도 미리 정했습니다. 음성 → 준비 → 건네기 → 마무리 정리 → 안전은 끝까지 지킵니다.
 >
-> 관련: [workflow.md](../workflow.md) GO/NO-GO · [decisions.md](decisions.md) · [스프린트 보드](https://github.com/orgs/Gansoolgo/projects/1)
-> 📖 낯선 말은 👉 [용어집](../glossary.md)
+> 관련: [workflow.md](../guide/workflow.md) GO/NO-GO · [decisions.md](decisions.md) · [스프린트 보드](https://github.com/orgs/Gansoolgo/projects/1)
+> 📖 낯선 말은 👉 [용어집](../guide/glossary.md)
 
 ---
 

@@ -1,12 +1,12 @@
 # M1 팀별 실행 순서 (11/28 ~ 12/03)
 
 > **📌 3줄 요약**
-> - **하드웨어 팀**(구경윤·신재석, 로봇)과 **소프트웨어 팀**(박휘성 Vision·김효신 GenAI)으로 나눕니다. System 일은 나눠 맡습니다 ([D-11](decisions.md)).
+> - **하드웨어 팀**(구경윤·신재석, 로봇)과 **소프트웨어 팀**(박휘성 Vision·김효신 GenAI)으로 나눕니다. System 일은 나눠 맡습니다 ([D-11](../../plan/decisions.md)).
 > - 날짜별로 **누가 무엇을 어떤 순서로** 하는지 적었습니다. 위에서부터 차례로 하면 됩니다.
 > - 가장 중요한 것: **11/28 로봇 연결(#3)** 과 **준비물 구매(#31)**. 둘 중 하나라도 늦으면 나머지가 다 밀립니다.
 >
-> 관련: [dependencies.md](dependencies.md) 의존 관계·대비책 · [workflow.md](../workflow.md) GO/NO-GO · [results-m1.md](results-m1.md) · [스프린트 보드](https://github.com/orgs/Gansoolgo/projects/1)
-> 📖 낯선 말은 👉 [용어집](../glossary.md)
+> 관련: [dependencies.md](../../plan/dependencies.md) 의존 관계·대비책 · [workflow.md](../../guide/workflow.md) GO/NO-GO · [results-m1.md](results-m1.md) · [스프린트 보드](https://github.com/orgs/Gansoolgo/projects/1)
+> 📖 낯선 말은 👉 [용어집](../../guide/glossary.md)
 
 ---
 
@@ -44,7 +44,7 @@
 5. 되면 팔 2대 모두 같은 방식으로 확인 ([#40](https://github.com/Gansoolgo/Thursday/issues/40))
 6. 설치 명령을 `docs/plan/setup-robot.md`에 적기
 
-> 👉 **저녁까지 안 되면 바로 Discord에 알리기.** 대안(모터 직접 제어 / WSL / 다른 PC)으로 넘어갑니다 ([dependencies.md](dependencies.md) R1).
+> 👉 **저녁까지 안 되면 바로 Discord에 알리기.** 대안(모터 직접 제어 / WSL / 다른 PC)으로 넘어갑니다 ([dependencies.md](../../plan/dependencies.md) R1).
 
 **신재석**
 
@@ -62,7 +62,7 @@
 
 **신재석: [#8](https://github.com/Gansoolgo/Thursday/issues/8) 인터페이스 준비**
 
-1. [interfaces.md](../interfaces.md) 9장 "합의가 필요한 질문" 6개 읽기
+1. [interfaces.md](../../interfaces.md) 9장 "합의가 필요한 질문" 6개 읽기
 2. 질문마다 **추천 답**을 미리 써 두기 → 12/02 회의에서는 정하기만 하면 되게
 3. 비상 정지용 전원 스위치 준비 (#31 🟡 항목, #13 대비)
 
@@ -87,7 +87,7 @@
 ### 로봇 같이 쓰기
 
 - 로봇은 **하드웨어 팀이 먼저**, 12/01은 박휘성과 함께 씁니다.
-- 쓰기 전에 Discord에 `로봇 14:00~15:00 (#5)`처럼 남깁니다 ([CONTRIBUTING.md](../../CONTRIBUTING.md) 6장).
+- 쓰기 전에 Discord에 `로봇 14:00~15:00 (#5)`처럼 남깁니다 ([CONTRIBUTING.md](../../../CONTRIBUTING.md) 6장).
 - 시험 순서는 **mock → 저속·제한 동작 → 정상 속도**. 움직이는 중에는 작업 영역에 손을 넣지 않습니다.
 
 ---
@@ -149,6 +149,6 @@
 ## 4. 모두 공통
 
 - 무언가 해 보면 **그 Issue에 댓글로 숫자 한 줄**. 예: "20번 중 15번 성공", "Windows에서 포트를 못 찾음"
-- 끝나면 AI에게 "#번호 기록 써 줘" → 양식에 맞춘 초안을 확인 ([records.md](../records.md))
+- 끝나면 AI에게 "#번호 기록 써 줘" → 양식에 맞춘 초안을 확인 ([records.md](../../guide/records.md))
 - 매일 Discord 한 줄: 어제 한 것 / 오늘 할 것 / 막힌 것
 - **30분 이상 혼자 막히면** 바로 물어보기

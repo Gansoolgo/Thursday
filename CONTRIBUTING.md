@@ -5,8 +5,8 @@
 > - 병합 조건은 **CI 통과 + 다른 팀원 1명 승인**. **병합 버튼은 PR을 올린 사람이 아니라 승인한 팀원이 누릅니다.**
 > - **어떻게** 개발할지(어떤 AI, 어떤 방식)는 각자 자유. 팀이 맞추는 건 Issue·브랜치·PR·인터페이스뿐입니다.
 >
-> Git 명령과 실수 복구는 👉 [Git 실전 가이드](docs/git-guide.md) · AI 활용은 👉 [AI에게 일 맡기는 법](docs/ai-guide.md)
-> 📖 낯선 말은 👉 [용어집](docs/glossary.md)
+> Git 명령과 실수 복구는 👉 [Git 실전 가이드](docs/guide/git-guide.md) · AI 활용은 👉 [AI에게 일 맡기는 법](docs/guide/ai-guide.md)
+> 📖 낯선 말은 👉 [용어집](docs/guide/glossary.md)
 
 ---
 
@@ -20,7 +20,7 @@
 5. PR 열기           본문에 "Closes #10", 체크리스트 채우기
 6. 병합              CI 통과 + 팀원 1명 승인 → **승인한 팀원이** Squash and merge → 브랜치 삭제
 7. Discord에 한 줄   "#10 병합했어요: hand_over 완성"
-8. 기록              시험했으면 실험 기록, 데이터 모았으면 데이터 카드  (docs/records.md)
+8. 기록              시험했으면 실험 기록, 데이터 모았으면 데이터 카드  (docs/guide/records.md)
 +  이식성            장치·경로는 config/에서, 하드웨어·추론 코드는 app/hw/·app/vision/에만  (D-17)
 ```
 

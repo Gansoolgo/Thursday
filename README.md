@@ -14,8 +14,9 @@
 | 나는… | 이 순서로 읽으세요 | 시간 |
 |---|---|---|
 | **처음 보는 사람** (강사님 등) | 이 README → [시스템 아키텍처](docs/architecture.md) 1장 그림 | 5분 |
-| **팀원, 첫날** | 이 README → [협업 규칙](CONTRIBUTING.md) → [Git 실전 가이드](docs/git-guide.md) → [AI에게 일 맡기는 법](docs/ai-guide.md) | 30분 |
-| **용어가 어렵다면** | 📖 [용어집](docs/glossary.md) — 스프린트, PR, 브랜치 같은 말을 쉽게 풀어 둠 | 필요할 때 |
+| **팀원, 매일** | [현황](docs/status.md) 한 장 | 3분 |
+| **팀원, 첫날** | 이 README → [협업 규칙](CONTRIBUTING.md) → [Git 실전 가이드](docs/guide/git-guide.md) → [AI에게 일 맡기는 법](docs/guide/ai-guide.md) | 30분 |
+| **용어가 어렵다면** | 📖 [용어집](docs/guide/glossary.md) — 스프린트, PR, 브랜치 같은 말을 쉽게 풀어 둠 | 필요할 때 |
 | **팀원, 코드 짜기 전** | [인터페이스 규격](docs/interfaces.md)에서 내 모듈 부분 → 맡은 Issue | 10분 |
 | **AI 도구** | [AGENTS.md](AGENTS.md) (Claude Code는 자동으로 읽음) | — |
 
@@ -70,36 +71,47 @@ flowchart LR
 
 ## 문서 지도
 
-**📘 무엇을 왜 만드나 (기획)**
+문서는 세 종류로 나눠 둡니다. 매일 볼 것은 현황 한 장입니다.
+
+### 지금 맞는 것 (바뀌면 고쳐 씀)
 
 | 문서 | 한 줄 |
 |---|---|
-| [vision.md](docs/vision.md) | 문제, 가설, 성공 기준, 하지 않을 것 |
-| [usecases.md](docs/usecases.md) | 사용자가 하는 일 그림, 시나리오 5개, 유저 스토리 12개 |
-
-**📐 어떻게 만드나 (설계)**
-
-| 문서 | 한 줄 |
-|---|---|
+| [status.md](docs/status.md) | 현황: 정해진 것, 진행 중, 막힌 것, 정할 것. 매일 17시 갱신 |
+| [plan/decisions.md](docs/plan/decisions.md) | 결정 기록: 무엇을 왜 정했나 (D-번호) |
+| [plan/proposals/](docs/plan/proposals/) | 팀 확인 전인 변경 제안 |
 | [architecture.md](docs/architecture.md) | 전체 구조·장치 배치·UML(클래스·시퀀스·상태) |
-| [interfaces.md](docs/interfaces.md) | 모듈끼리 주고받는 데이터 형식 — **코드 짜기 전 필독** (초안, 12/02 확정) |
+| [interfaces.md](docs/interfaces.md) | 모듈끼리 주고받는 데이터 형식. 코드 짜기 전 필독 |
+| [plan/vision.md](docs/plan/vision.md) | 문제, 가설, 성공 기준, 하지 않을 것 |
+| [plan/usecases.md](docs/plan/usecases.md) | 사용자가 하는 일 그림, 시나리오 5개, 유저 스토리 12개 |
+| [plan/workspace.md](docs/plan/workspace.md) | 시연 물건 · 작업대 칸 배치 · 작업 설명서 초안 |
+| [plan/hardware.md](docs/plan/hardware.md) | 장비 사양과 팀 공용 연결 방법 |
+| [plan/evaluation.md](docs/plan/evaluation.md) | 평가 계획: 가설 H1~H5, 비교군, 시험 횟수, 기록 형식 |
+| [plan/dependencies.md](docs/plan/dependencies.md) | 의존 관계·핵심 경로, 위험과 대비책, 범위 줄이는 순서 |
+| [plan/materials.md](docs/plan/materials.md) | 준비물 목록 |
 
-**🤝 어떻게 같이 일하나 (협업)**
+### 기록 (날짜가 붙고, 다시 고치지 않음. 필요할 때 찾아 읽음)
+
+| 문서 | 한 줄 |
+|---|---|
+| [records/experiments/](docs/records/experiments/) | 실험 기록 (시도·실패 포함) |
+| [records/data/](docs/records/data/) | 데이터 카드 (사진·녹음 등) |
+| [records/m1/](docs/records/m1/) | M1 팀 계획과 결과 |
+| [records/research/](docs/records/research/) | 엣지 AI 장치 조사, 두뇌 장치 비교 |
+| [records/decisions-log.md](docs/records/decisions-log.md) | 결정이 언제, 왜 바뀌었나 |
+| [records/retros.md](docs/records/retros.md) | 회고 기록 (묶음마다 한 줄) |
+
+### 안내 (거의 안 바뀜)
 
 | 문서 | 한 줄 |
 |---|---|
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 팀 규칙: Issue → 브랜치 → PR → 리뷰 → 병합 |
-| [git-guide.md](docs/git-guide.md) | Git·GitHub 실전: 처음 세팅, 하루 흐름, 실수 복구 |
-| [ai-guide.md](docs/ai-guide.md) | AI에게 일을 정확히 맡겨 수정을 줄이는 법, 복사용 프롬프트 |
-| [workflow.md](docs/workflow.md) | 일정, 일하는 방식(2~3일씩 반복), 12/02 판정 기준 |
-| [glossary.md](docs/glossary.md) | 📖 **용어집**: 낯선 말을 쉽게 |
-| [records.md](docs/records.md) | 📝 **기록 가이드**: 실험·데이터·결과를 어디에 어떻게 남기나 (양식 포함) |
-| [plan/decisions.md](docs/plan/decisions.md) | **결정 기록**: 무엇을 왜 정했나 |
-| [plan/edge-devices.md](docs/plan/edge-devices.md) | 엣지 AI 장치 20종 조사 (두뇌 장치 선택 근거) |
-| [plan/workspace.md](docs/plan/workspace.md) | 시연 물건 9종 · 작업대 칸 배치 · 작업 설명서 초안 |
-| [plan/materials.md](docs/plan/materials.md) | 준비물 목록 (언제까지, 얼마, 어떻게) |
-| [plan/evaluation.md](docs/plan/evaluation.md) | 평가 계획: 가설 H1~H5, 비교군, 시험 횟수, 기록 형식 |
-| [plan/dependencies.md](docs/plan/dependencies.md) | 의존 관계·핵심 경로, 위험 12개와 대비책, 범위 줄이는 순서, 날짜별 점검 |
+| [guide/git-guide.md](docs/guide/git-guide.md) | Git·GitHub 실전: 처음 세팅, 하루 흐름, 실수 복구 |
+| [guide/ai-guide.md](docs/guide/ai-guide.md) | AI에게 일을 정확히 맡겨 수정을 줄이는 법, 복사용 프롬프트 |
+| [guide/workflow.md](docs/guide/workflow.md) | 일정, 일하는 방식(2~3일씩 반복) |
+| [guide/records.md](docs/guide/records.md) | 기록 가이드: 실험·데이터를 어디에 어떻게 남기나 |
+| [guide/writing-rules.md](docs/guide/writing-rules.md) | 문서 쓰기 규칙: 결론 먼저, 한 문장에 한 가지 |
+| [guide/glossary.md](docs/guide/glossary.md) | 용어집: 낯선 말을 쉽게 |
 | [AGENTS.md](AGENTS.md) | AI 도구가 지킬 공통 규칙 |
 
 ## 일정
@@ -125,7 +137,7 @@ flowchart LR
 
 ## 현재 상태
 
-🟡 **출발 준비 단계.** 코드와 하드웨어 검증 결과는 아직 없습니다. 설계는 M1 결과에 따라 바뀔 수 있습니다.
+[docs/status.md](docs/status.md)를 보세요. 매일 17시에 갱신합니다.
 
 ## AI 도구 사용 공개
 
