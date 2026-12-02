@@ -12,4 +12,4 @@
 - 형식은 [interfaces.md](../docs/interfaces.md) 1장 · 3장, 읽는 코드는 `app/core/types.py`: `WorldState.from_dict(json.load(f))`.
 - 칸 ID(`S1` · `H`)와 물건 ID는 ⏳ 미정이라 예시용입니다. 숫자도 설명용 가짜 값입니다.
 - 로봇 없이 시험할 때는 `app/hw/mock_robot.py`의 `make_mock_arms()`를 씁니다.
-- 녹음·사진 원본은 여기 두지 않고 팀 공유 폴더에 둡니다 ([records.md](../docs/records.md) 3장).
+- 녹음·사진 원본은 여기 두지 않고 팀 공유 폴더에 둡니다 ([writing.md](../docs/guide/writing.md#큰-파일은-공유-폴더에)).

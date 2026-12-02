@@ -14,7 +14,7 @@ labels: story
 - [ ] 
 
 ## 관련 문서
-<!-- docs/usecases.md 시나리오, docs/interfaces.md 장 번호 -->
+<!-- docs/plan/usecases.md 시나리오, docs/interfaces.md 장 번호 -->
 
 
 ## 나눈 작업 Issue

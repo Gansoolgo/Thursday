@@ -194,10 +194,15 @@ class ArmWorker(threading.Thread):
 
     def run(self) -> None:
         nxt = time.perf_counter()
+        t_tq = 0.0
         while self._run:
             j = self.arm.read_joints() if self.arm.ok else None
             if j is not None:
                 self._j, self.t = j, time.time()
+            # 1초마다 모터의 실제 토크 상태 (원격조작 · 정지 · 다른 프로그램이 바꿔도 화면이 맞게, 12/02)
+            if self.arm.ok and hasattr(self.arm, "read_torque") and time.time() - t_tq >= 1.0:
+                self.arm.read_torque()
+                t_tq = time.time()
             nxt += self.period
             time.sleep(max(0.0, nxt - time.perf_counter()))
             nxt = max(nxt, time.perf_counter() - self.period)  # 밀리면 따라잡으려 몰아치지 않음
