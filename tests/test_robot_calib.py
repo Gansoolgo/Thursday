@@ -252,3 +252,48 @@ def test_buttons_layout_and_hit():
     assert tool.hit_button(rects, (x0 + x1) // 2, (y0 + y1) // 2) == 2
     assert tool.hit_button(rects, 3, 540) is None  # 버튼 사이 틈
     assert tool.hit_button(rects, x0 + 1, 100) is None  # 카메라 화면 쪽
+
+
+class FakeArm:
+    def __init__(self):
+        self.torque_on, self.calls = True, []
+
+    def read_joints(self):
+        return [1, 2, 3, 4, 5, 50]
+
+    def stop(self):
+        self.calls.append("stop")
+
+    def release_stop(self):
+        self.calls.append("release")
+
+    def torque(self, on):
+        self.torque_on = on
+        self.calls.append(f"torque {on}")
+        return True
+
+    def close(self):
+        self.calls.append("close")
+
+
+def test_torque_connects_only_when_pressed():
+    """팔은 사람이 [팔 연결] 을 누를 때만 연결 (연결하면 LeRobot 이 토크를 켜므로)."""
+    made = []
+
+    def connect(arm_id):
+        made.append(arm_id)
+        return FakeArm(), ""
+
+    tq = tool.Torque("follower_1", connect)
+    assert made == [] and tq.arm is None and tq.joints() is None and tq.label() == "팔 연결 [t]"
+    assert "연결됨" in tq.press() and made == ["follower_1"]
+    assert "한 번 더" in tq.press()  # 끄기는 두 번
+    assert "꺼짐" in tq.press() and tq.torque_on is False
+    assert "켜짐" in tq.press() and tq.arm.calls[-3:] == ["stop", "torque True", "release"]
+    tq.close()
+    assert tq.arm.calls[-1] == "close"
+
+
+def test_torque_connect_failure_message():
+    tq = tool.Torque("follower_1", lambda _a: (None, "팔 포트를 못 찾았습니다"))
+    assert tq.press() == "팔 포트를 못 찾았습니다" and tq.arm is None

@@ -235,33 +235,57 @@ def _read_yaml(path: Path) -> dict:
 
 
 def connect_arm(arm_id: str):
-    """config/devices.yaml 에서 id 가 arm_id 인 팔로워를 시리얼로 찾아 연결 (토크 켜짐)."""
+    """config/devices.yaml 에서 id 가 arm_id 인 팔로워를 시리얼로 찾아 연결. (팔, 오류 글).
+
+    LeRobot 은 연결할 때 팔로워 토크를 켠다 → 사람이 [팔 연결] 을 누를 때만 부른다."""
     from app.hw import robot as rb
 
     robots = _read_yaml(DEVICES_YAML).get("robots") or {}
     cfg = next((v for v in robots.values() if (v or {}).get("id") == arm_id), None)
     if cfg is None:
-        sys.exit(f"config/devices.yaml robots 에 id {arm_id} 가 없습니다")
+        return None, f"config/devices.yaml robots 에 id {arm_id} 가 없습니다"
     arm = rb.SO101Arm(port="", role="follower", arm_id=arm_id)
     port = rb.pick_port(rb.find_ports(), cfg.get("port"), cfg.get("serial"))
     if not port:
-        sys.exit(f"팔 포트를 못 찾았습니다 (시리얼 {cfg.get('serial')})")
+        return (
+            None,
+            f"팔 포트를 못 찾았습니다 (시리얼 {cfg.get('serial')}) — 한방이 잡고 있지 않은지",
+        )
     arm.port = port
     status = arm.connect()
     if not arm.ok:
-        sys.exit(f"팔 연결: {status} {arm.error}")
-    return arm
+        return None, f"팔 연결: {status} {arm.error}"
+    return arm, ""
 
 
 class Torque:
-    """t 키: 켜져 있으면 3초 안에 두 번 → 끄기, 꺼져 있으면 한 번 → 그 자리에서 켜기."""
+    """[t] 버튼 하나: 처음 = 팔 연결(토크 켜짐), 켜져 있으면 3초 안에 두 번 → 끄기,
+    꺼져 있으면 한 번 → 그 자리에서 켜기. 팔은 사람이 누를 때만 연결한다."""
 
-    def __init__(self, arm):
-        self.arm, self.until = arm, 0.0
+    def __init__(self, arm_id: str, connect=connect_arm):
+        self.arm_id, self.connect, self.arm, self.until = arm_id, connect, None, 0.0
+
+    @property
+    def torque_on(self):
+        return None if self.arm is None else self.tq.torque_on
+
+    def label(self) -> str:
+        if self.arm is None:
+            return "팔 연결 [t]"
+        return "토크 켜기 [t]" if self.tq.torque_on is False else "토크 끄기 [t]×2"
+
+    def joints(self):
+        return None if self.arm is None else self.arm.read_joints()
 
     def press(self) -> str:
         now = time.time()
-        if self.arm.torque_on is False:
+        if self.arm is None:
+            arm, err = self.connect(self.arm_id)
+            if arm is None:
+                return err
+            self.arm = arm
+            return "팔 연결됨 (토크 켜짐). 손으로 옮기려면 팔을 받치고 [토크 끄기] 두 번"
+        if self.tq.torque_on is False:
             self.arm.stop()  # 목표 = 지금 자리 → 켜도 튀지 않음
             ok = self.arm.torque(True)
             self.arm.release_stop()
@@ -270,7 +294,11 @@ class Torque:
             self.until = 0.0
             return "토크 꺼짐 — 손으로 움직이세요" if self.arm.torque(False) else self.arm.error
         self.until = now + CONFIRM_S
-        return f"팔이 떨어집니다! 손으로 받치고 {CONFIRM_S:.0f}초 안에 t 한 번 더"
+        return f"팔이 떨어집니다! 손으로 받치고 {CONFIRM_S:.0f}초 안에 한 번 더"
+
+    def close(self) -> None:
+        if self.arm is not None:
+            self.arm.close()  # 토크는 그대로
 
 
 def read_q(arm) -> tuple[float, ...] | None:
@@ -485,23 +513,22 @@ def cmd_collect(args) -> None:
     print("카메라 보정:", ", ".join(f"{c}번 = {t}" for c, t in h_src.items()))
     win = CalibWindow(f"robot_calib collect {args.arm}", {c: cal.Source(c, None) for c in cams}, hs)
     cam_rows: list[dict] = []
-    arm = connect_arm(args.arm)
-    tq = Torque(arm)
+    tq = Torque(args.arm)  # 팔은 [팔 연결] 을 누를 때 연결
     ses = Session(args.arm, args.box_mm)
     prev = rc.load(args.arm)  # 있으면 그리퍼 끝 위치를 화면에 그림 (보라 +)
-    msg = "① 팔을 치운 채 [마커 찍기]"
+    msg = "① 팔을 치운 채 [마커 찍기] → [팔 연결]"
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     out_path = LOG_DIR / f"{datetime.now():%Y%m%d_%H%M%S}_{args.arm}.json"
     try:
         while not win.closed():
-            q = mean_joints([arm.read_joints()])
+            q = mean_joints([tq.joints()])
             cur = ses.current()
             n_xyz = sum(p.kind == "xyz" for p in ses.points)
             n_box = sum(p.label.startswith("box") for p in ses.points)
             n_mat = len(ses.points) - n_xyz - n_box
-            torque_off = arm.torque_on is False
+            torque_off = tq.torque_on is False
             lines = [
-                f"{args.arm} · 토크 {TORQUE_TEXT.get(arm.torque_on, '?')} · 모은 점: 마커 {n_xyz} · "
+                f"{args.arm} · 토크 {TORQUE_TEXT.get(tq.torque_on, '?')} · 모은 점: 마커 {n_xyz} · "
                 f"상자 {n_box} · 매트 {n_mat}   (카메라 보정: {h_src[cams[0]]})",
                 "지금 마커: "
                 + (
@@ -519,7 +546,7 @@ def cmd_collect(args) -> None:
             ]
             buttons = [
                 ("m", "마커 찍기 [m]", not ses.order),
-                ("t", "토크 켜기 [t]" if torque_off else "토크 끄기 [t]×2", False),
+                ("t", tq.label(), tq.arm is None),
                 (" ", "점 저장 [Space]", cur is not None and torque_off),
                 ("n", "건너뛰기 [n]", False),
                 ("b", f"상자 윗면 [b]{'' if args.box_mm else ' (높이 없음)'}", False),
@@ -540,11 +567,11 @@ def cmd_collect(args) -> None:
             elif k == "t":
                 msg = tq.press()
             elif k == " ":
-                qq = read_q(arm)
+                qq = read_q(tq.arm) if tq.arm else None
                 p = ses.record_marker(qq) if qq else None
                 msg = f"저장 {p.label} {qq}" if p else "저장 못 함 (마커 없음 또는 관절 못 읽음)"
             elif k in ("b", "z"):
-                qq = read_q(arm)
+                qq = read_q(tq.arm) if tq.arm else None
                 p = ses.record_height(qq, box=k == "b") if qq else None
                 msg = f"저장 {p.label} 높이 {p.target_mm[2]:.0f}" if p else "저장 못 함 (--box-mm?)"
             elif k == "n":
@@ -564,7 +591,7 @@ def cmd_collect(args) -> None:
                 )
     finally:
         win.close()
-        arm.close()  # 토크는 그대로
+        tq.close()  # 토크는 그대로
     print(f"점 {len(ses.points)}개 저장: {out_path}" if ses.points else "저장한 점 없음")
 
 
@@ -591,14 +618,13 @@ def cmd_check(args) -> None:
     cams = parse_ids(args.cams)
     hs = {c: camera_h(c)[0] for c in cams}
     win = CalibWindow(f"robot_calib check {args.arm}", {c: cal.Source(c, None) for c in cams}, hs)
-    arm = connect_arm(args.arm)
-    tq = Torque(arm)
+    tq = Torque(args.arm)  # 팔은 [팔 연결] 을 누를 때 연결
     marks: dict[int, tuple[float, float]] = {}
     rows: list[dict] = []
     msg = "① 팔을 치운 채 [마커 찍기] → 그리퍼 끝을 마커 중심에 대고 [오차 기록]"
     try:
         while not win.closed():
-            q = mean_joints([arm.read_joints()])
+            q = mean_joints([tq.joints()])
             tip = _tip(calib, q)
             near = None
             if tip is not None and marks:
@@ -606,14 +632,14 @@ def cmd_check(args) -> None:
             lines = [
                 f"{args.arm} 그리퍼 끝: "
                 + (f"({tip[0]:.0f}, {tip[1]:.0f}, {tip[2]:.0f}) mm" if tip is not None else "?")
-                + f" · 토크 {TORQUE_TEXT.get(arm.torque_on, '?')}",
+                + f" · 토크 {TORQUE_TEXT.get(tq.torque_on, '?')}",
                 f"가까운 마커 {near} · 기록 {len(rows)}개",
                 msg,
                 "빨간 원 = 가장 가까운 마커 · 보라 + = 보정값으로 계산한 그리퍼 끝",
             ]
             buttons = [
                 ("m", "마커 찍기 [m]", not marks),
-                ("t", "토크 켜기 [t]" if arm.torque_on is False else "토크 끄기 [t]×2", False),
+                ("t", tq.label(), tq.arm is None),
                 (" ", "오차 기록 [Space]", near is not None),
                 ("q", "끝 [q]", False),
             ]
@@ -626,14 +652,14 @@ def cmd_check(args) -> None:
             elif k == "t":
                 msg = tq.press()
             elif k == " " and near is not None:
-                qq = read_q(arm)
+                qq = read_q(tq.arm) if tq.arm else None
                 t = calib.tcp_table(qq)
                 d = t - np.array([*marks[near], 0.0])
                 rows.append({"id": near, "xy": float(np.hypot(d[0], d[1])), "z": float(d[2])})
                 msg = f"마커 {near}: 평면 {rows[-1]['xy']:.1f} mm, 높이 {d[2]:+.1f} mm"
     finally:
         win.close()
-        arm.close()
+        tq.close()
     if rows:
         xy = [r["xy"] for r in rows]
         print(f"확인 {len(rows)}점: 평면 평균 {np.mean(xy):.1f} · 최대 {np.max(xy):.1f} mm")
