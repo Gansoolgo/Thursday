@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "record_status": "template",
+  "session_id": null,
+  "captured_at": null,
+  "source_drive_folder_url": null,
+  "setup": {
+    "calibration_id": null,
+    "table": {
+      "frame": "table",
+      "size_mm": [600, 450],
+      "origin_aruco_id": null,
+      "axis_definition": null
+    },
+    "approximate_arm_spacing_mm": 410,
+    "arms": {
+      "left": {"follower_id": null, "base_xyz_mm": null, "base_rpy_deg": null, "gripper_tcp_ref": null},
+      "right": {"follower_id": null, "base_xyz_mm": null, "base_rpy_deg": null, "gripper_tcp_ref": null}
+    },
+    "obstacle_map_ref": null,
+    "cameras": [
+      {"camera_id": null, "intrinsics_ref": null, "camera_to_table_ref": null, "depth_scale_mm": null}
+    ]
+  },
+  "frames": [
+    {
+      "frame_id": null,
+      "camera_id": null,
+      "timestamp_ms": null,
+      "rgb_ref": null,
+      "depth_ref": null,
+      "annotations": [
+        {"piece_id": null, "mask_ref": null, "center_xyz_mm": null, "orientation_rpy_deg": null, "visibility": null, "label_source": null, "review_status": null}
+      ]
+    }
+  ],
+  "attempts": [
+    {
+      "attempt_id": null,
+      "piece_id": null,
+      "arm_side": null,
+      "before_frame_ids": [],
+      "after_frame_ids": [],
+      "grasp": {"tcp_xyz_mm": null, "tcp_rpy_deg": null, "jaw_width_mm": null, "joint_angles_deg": null},
+      "checks": {"pose_solution_found": null, "collision_free_path": null},
+      "outcome": null,
+      "failure_reason": null,
+      "review_status": null
+    }
+  ],
+  "collection_notes_ko": [
+    "촬영 세션별로 이 템플릿을 복사한다. 자료 없음이나 미확인 값은 null로 둔다. 410mm는 사용자 보고 근삿값이며 베이스 좌표의 정답 라벨로 사용하지 않는다.",
+    "원본 RGB, 깊이, 카메라 내부 보정, 작업대 변환과 라벨 파일은 Drive 세션 폴더에 두고 경로나 파일 ID를 기록한다. 좌표는 docs/interfaces.md의 table 기준 mm를 사용하고 RPY는 도 단위 ZYX 순서로 기록한다.",
+    "조각별 마스크는 비전 학습에 사용한다. 위치와 방향은 실측 또는 검토된 라벨을 사용하고 가려져 확인이 어려우면 null로 둔다. 조각 ID를 유지한다. 초록은 soma_b_0, 보라는 soma_p_0이다.",
+    "집기 시도는 성공, 실패, 판단 보류를 구분한다. 예: success, slip, missed, blocked, not_attempted. 시뮬레이션 판정과 실제 결과를 구분하고 성공은 실제 집어 든 뒤 확인한다.",
+    "학습과 평가는 연속 프레임 단위가 아닌 촬영 세션 단위로 분리한다. 보정이 바뀐 세션은 별도 calibration_id를 붙인다."
+  ]
+}
