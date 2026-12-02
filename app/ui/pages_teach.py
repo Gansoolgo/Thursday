@@ -71,7 +71,7 @@ def teach() -> None:
             d["poses"].append(
                 {
                     "n": name.strip(),
-                    "j": [round(v, 1) for v in j],
+                    "j": w.clamp_joints(j),
                     "spd": None,
                     "memo": "",
                     "runs": [],
@@ -138,12 +138,13 @@ def teach() -> None:
     left, right = st.columns(2)
     with left, st.form(f"pose_{i}"):
         nn = st.text_input("이름", p["n"])
+        shown = w.clamp_joints(p["j"])  # 범위 밖으로 저장된 옛 자세도 화면이 멈추지 않게
         vals = [
             st.number_input(
                 w.JL[k],
                 float(w.JMIN[k]),
                 float(w.JMAX[k]),
-                float(p["j"][k]),
+                shown[k],
                 1.0,
                 key=f"pj_{i}_{k}",
             )
@@ -157,7 +158,7 @@ def teach() -> None:
             if nn.strip() and nn.strip() != p["n"]:
                 ch.append(f'이름 "{p["n"]}" → "{nn.strip()}"')
                 p["n"] = nn.strip()
-            nj = [round(v, 1) for v in w.clamp_joints(vals)]
+            nj = w.clamp_joints(vals)
             ch += [
                 f"관절 {k + 1}: {a} → {b}"
                 for k, (a, b) in enumerate(zip(p["j"], nj, strict=True))
@@ -195,7 +196,7 @@ def teach() -> None:
         if st.button("지금 팔 자세로 덮어쓰기", key=f"ow_{i}", disabled=not ok):
             j = dv.joints(FOLLOWER)
             if j is not None:
-                old, p["j"] = p["j"], [round(v, 1) for v in j]
+                old, p["j"] = p["j"], w.clamp_joints(j)
                 p["edits"].insert(
                     0, {"t": w.now(), "m": f"지금 팔 자세로 덮어씀 ({old} → {p['j']})"}
                 )
@@ -383,7 +384,7 @@ def jhist() -> None:
             d["poses"].append(
                 {
                     "n": x["memo"] or f"관절값 {x['t']}",
-                    "j": list(x["j"]),
+                    "j": w.clamp_joints(x["j"]),
                     "spd": None,
                     "memo": "",
                     "runs": [],

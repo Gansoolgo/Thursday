@@ -1,0 +1,50 @@
+# 소마 큐브 분할 학습 데이터 v1 (#7) — 어느 영상에 어떤 조각이 찍혔나.
+# 영상은 logs/detect/videos/<clip>/cam_<자리>.mp4 (spikes/detect.py record 로 녹화, 저장소에 안 올림).
+
+empty_mat: 20261201_113350_empty_mat   # 빈 매트 (위·측면에서 늘 같은 색인 곳 = 테이프 · 로봇 받침을 뺄 때)
+
+# 조각 하나만 찍은 영상. wrist: false 면 손목 카메라 화면은 안 씀 (키보드가 찍힘)
+single:
+  soma_z:
+    - {clip: "20261201_120745"}
+    - {clip: "20261201_120605", wrist: false}
+    - {clip: "20261201_120611", wrist: false}
+    - {clip: "20261201_120615", wrist: false}
+    - {clip: "20261201_120620", wrist: false}
+    - {clip: "20261201_120623", wrist: false}
+    - {clip: "20261201_120626", wrist: false}
+    - {clip: "20261201_120628", wrist: false}
+    - {clip: "20261201_120634", wrist: false}
+    - {clip: "20261201_120637", wrist: false}
+    - {clip: "20261201_120640", wrist: false}
+    - {clip: "20261201_120642", wrist: false}
+    - {clip: "20261201_120649", wrist: false}
+    - {clip: "20261201_120652", wrist: false}
+    - {clip: "20261201_120655", wrist: false}
+    - {clip: "20261201_120657", wrist: false}
+    - {clip: "20261201_120700", wrist: false}
+    - {clip: "20261201_120703", wrist: false}
+    - {clip: "20261201_120705", wrist: false}
+    - {clip: "20261201_120734"}
+    - {clip: "20261201_120738"}
+    - {clip: "20261201_120740"}
+    - {clip: "20261201_120742"}
+  soma_l: [{clip: "20261201_121007"}]
+  soma_b: [{clip: "20261201_121203"}]
+  soma_a: [{clip: "20261201_121326"}]
+  soma_t: [{clip: "20261201_121440"}, {clip: "20261201_153740"}]
+  soma_v: [{clip: "20261201_153450"}]   # 11:48 빨강 영상 9개는 블록이 테이프 위라 못 씀
+  soma_p: [{clip: "20261201_153613"}]   # 보라 (흰색에서 바꾼 뒤)
+
+# 7조각이 섞인 영상. 보이는 조각을 하나라도 못 따면 그 장면은 뺌.
+# swap_top_side: 12/02 영상은 bridge 가 위·측면 번호를 바꿔 잡은 채 녹화됨 → 라벨할 때 맞바꿈
+mixed:
+  - {clip: "20261201_153935"}
+  - {clip: "20261202_093430", swap_top_side: true}
+  - {clip: "20261202_093645", swap_top_side: true}
+  - {clip: "20261202_094100", swap_top_side: true}
+  - {clip: "20261202_094303", swap_top_side: true}
+
+# 사람이 보고 뺀 구간
+exclude:
+  - {clip: "20261202_093430", cam: right, frames: [100, 140], why: "갈색 A 아래쪽이 깊은 그늘이라 윤곽이 반만 잡힘"}

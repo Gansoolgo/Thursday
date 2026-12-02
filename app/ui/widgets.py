@@ -29,8 +29,15 @@ def now() -> str:
     return time.strftime("%H:%M:%S")
 
 
-def clamp_joints(j: list[float]) -> list[int]:
-    return [int(round(max(lo, min(hi, v)))) for v, lo, hi in zip(j, JMIN, JMAX, strict=True)]
+def clamp_joints(j: list[float]) -> list[float]:
+    """관절값을 허용 범위 안으로 자르고 0.1 단위로 맞춘다.
+
+    접힌 팔은 범위를 조금 넘게 읽힐 수 있다 (예: 어깨 -100.6). 소수점은 IK 값 때문에 남긴다.
+    """
+    return [
+        round(max(float(lo), min(float(hi), float(v))), 1)
+        for v, lo, hi in zip(j, JMIN, JMAX, strict=True)
+    ]
 
 
 def _new_task_data(task: str) -> dict:

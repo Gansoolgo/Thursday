@@ -9,13 +9,27 @@ from app.hw import robot as rb
 
 
 class FakeBus:
+    """STS3215 흉내: 토크를 꺼도 목표 위치(Goal_Position)를 쓰면 그 모터 토크가 다시 켜짐.
+
+    (12/02 리더 2 로 실측)
+    """
+
     def __init__(self):
         self.pos = {n: 0.0 for n in rb.JOINTS}
         self.written = []
+        self.tq = {n: 1 for n in rb.JOINTS}
+
+    def enable_torque(self):
+        self.tq = {n: 1 for n in rb.JOINTS}
+
+    def disable_torque(self):
+        self.tq = {n: 0 for n in rb.JOINTS}
 
     def sync_read(self, name, normalize=True):
         if name == "Present_Position":
             return dict(self.pos)
+        if name == "Torque_Enable":
+            return dict(self.tq)
         if name == "Present_Load":
             return {n: 1024 + 300 for n in rb.JOINTS}  # 방향 비트 + 30 %
         if name == "Present_Temperature":
@@ -26,6 +40,9 @@ class FakeBus:
 
     def sync_write(self, name, values):
         self.written.append((name, dict(values)))
+        if name == "Goal_Position":
+            for n in values:
+                self.tq[n] = 1
 
 
 class FakeDev:
@@ -51,6 +68,16 @@ def connected_arm():
 def test_clamp_and_load_decode():
     assert rb.clamp([999, -999, 0, 0, 0, 150]) == [110.0, -100.0, 0.0, 0.0, 0.0, 100.0]
     assert rb.decode_load(1024 + 300) == 30.0
+
+
+def test_load_decode_negative_is_small_not_99_percent():
+    # 12/02 실측: 움직이는 동안 원래 값 -36 · -68 → 예전 코드는 98.8 % · 95.6 % 로 읽어 팔을 세웠다
+    assert rb.decode_load(-28) == 2.8
+    assert rb.decode_load(-36) == 3.6
+    assert rb.decode_load(-68) == 6.8
+    assert rb.decode_load(44) == 4.4
+    assert rb.decode_load(0) == 0.0
+    assert rb.decode_load(-2000) == 100.0  # 이상한 값도 100 % 를 넘지 않게
 
 
 def test_steps_are_small_and_end_at_target():
@@ -259,8 +286,9 @@ def test_torque_runs_inside_bus_lock_and_remembers_state():
             SpyLock.held = False
 
     arm.lock = SpyLock()
-    arm.bus.enable_torque = lambda: seen.append(("on", SpyLock.held))
-    arm.bus.disable_torque = lambda: seen.append(("off", SpyLock.held))
+    on_, off_ = arm.bus.enable_torque, arm.bus.disable_torque
+    arm.bus.enable_torque = lambda: (seen.append(("on", SpyLock.held)), on_())
+    arm.bus.disable_torque = lambda: (seen.append(("off", SpyLock.held)), off_())
     assert arm.torque(False) is True and arm.torque_on is False
     assert arm.torque(True) is True and arm.torque_on is True
     assert seen == [("off", True), ("on", True)]  # 둘 다 잠금 안에서 (관절 읽기 일꾼과 안 겹침)
@@ -269,3 +297,57 @@ def test_torque_runs_inside_bus_lock_and_remembers_state():
 def test_torque_without_connection_is_false():
     arm = rb.SO101Arm("COM_NONE")
     assert arm.torque(True) is False
+
+
+# ---- 실제 토크 상태 (12/02: 화면은 '꺼짐' 인데 팔이 안 풀림) ----
+def test_torque_state_is_read_from_motors_not_remembered():
+    arm = connected_arm()
+    arm.torque_on = False  # 기억한 값이 틀려도
+    assert arm.read_torque() is True and arm.torque_on is True  # 모터에서 읽은 값이 이김
+    arm.bus.tq["gripper"] = 0
+    assert arm.read_torque() is None and arm.torque_motors == [1, 1, 1, 1, 1, 0]  # 일부만
+
+
+def test_torque_off_is_checked_by_reading_back():
+    arm = connected_arm()
+    assert arm.torque(False) is True and arm.bus.tq == {n: 0 for n in rb.JOINTS}
+    arm.bus.disable_torque = lambda: None  # 쓰기가 안 먹힌 모터 버스
+    arm.bus.enable_torque()
+    assert arm.torque(False) is False and "토크 끄기" in arm.error and arm.torque_on is True
+
+
+def test_estop_does_not_turn_torque_back_on_for_a_released_follower():
+    arm = connected_arm()
+    arm.torque(False)
+    arm.stop()  # ■ 정지: 목표 위치를 쓰면 STS3215 는 토크가 다시 켜짐 → 풀린 팔에는 쓰지 않음
+    assert arm.bus.tq == {n: 0 for n in rb.JOINTS} and arm.stopped
+    arm.torque(True)
+    arm.bus.tq["gripper"] = 0  # 그리퍼만 풀려 있으면
+    arm.stop()
+    goal = [v for k, v in arm.bus.written if k == "Goal_Position"][-1]
+    assert "gripper" not in goal and "elbow_flex" in goal  # 켜진 모터만 그 자리 유지
+    assert arm.bus.tq["gripper"] == 0
+
+
+# ---- 연결 실패 때 포트 닫기 (12/02: 전원 꺼진 팔로워 → 실패 → 전원 켜도 '포트 사용 중') ----
+def test_failed_connect_closes_the_port(monkeypatch):
+    import lerobot.robots.so_follower as sf
+
+    closed = []
+
+    class FakePort:
+        def closePort(self):  # noqa: N802 — LeRobot(scservo) 이름 그대로
+            closed.append(True)
+
+    class FakeFollower:
+        def __init__(self, cfg):
+            self.bus = type("B", (), {"port_handler": FakePort()})()
+
+        def connect(self, calibrate=False):
+            # 포트는 열렸는데 모터가 대답 안 함
+            raise RuntimeError("Missing motor IDs: 1 2 3 4 5 6")
+
+    monkeypatch.setattr(sf, "SOFollower", FakeFollower)
+    arm = rb.SO101Arm("COM_TEST")
+    assert arm.connect() == "연결 실패" and "Missing motor" in arm.error
+    assert closed == [True] and arm.dev is None  # 포트를 놓아서 전원 켜고 다시 [연결] 가능

@@ -51,8 +51,15 @@ def clamp(j: list[float]) -> list[float]:
 
 
 def decode_load(raw: int) -> float:
-    """STS3215 Present_Load: 10번 비트 = 방향, 0~1000 = 0~100 %. 방향 없이 크기(%)만."""
-    return round((int(raw) & 0x3FF) / 10.0, 1)
+    """STS3215 Present_Load → 부하 크기(%). 0~1000 = 0~100 %, 방향은 버린다.
+
+    값이 두 모양으로 온다: 10번 비트 = 방향(1024 + 크기), 또는 LeRobot 이 부호를 풀어 준 음수.
+    음수를 그대로 & 0x3FF 하면 -28 → 996 = 99.6 % 가 되어 멀쩡한 팔을 '위험'으로 세운다
+    (12/02 실측: 움직이는 동안 원래 값 -36 · -68, 실제 부하 3~7 %).
+    """
+    v = int(raw)
+    mag = -v if v < 0 else (v & 0x3FF)
+    return round(min(mag, 1000) / 10.0, 1)
 
 
 def steps_toward(cur: list[float], target: list[float], speed_pct: float) -> list[list[float]]:
@@ -125,7 +132,8 @@ class SO101Arm:
         self.error = ""
         self.stopped = False
         self._teleop_goal: list[float] | None = None  # 원격조작에서 마지막으로 보낸 목표
-        self.torque_on: bool | None = None  # 마지막으로 정한 토크 상태 (#116). 모르면 None
+        self.torque_on: bool | None = None  # 모터에서 읽은 토크 상태 (#116 · 12/02). 일부/모름 None
+        self.torque_motors: list[int] | None = None  # 모터 6개 토크 값 (1 켜짐 · 0 꺼짐)
         self.lock = threading.RLock()  # 화면 갱신 · 이동 스레드가 같은 버스를 동시에 쓰지 않게
 
     # ---------- 연결 ----------
@@ -159,6 +167,12 @@ class SO101Arm:
             return self.status
         except Exception as e:  # 포트 없음 · 다른 프로그램이 사용 중 · 모터 응답 없음
             self.status, self.error = "연결 실패", f"{type(e).__name__}: {e}"
+            # LeRobot 은 포트를 연 뒤 모터 확인에 실패하면 포트를 안 닫음 → 한방이 계속 잡고 있어
+            # 전원을 켜고 다시 [연결] 해도 '포트 사용 중' 이 됐음 (12/02). 여기서 놓아 준다
+            try:
+                self.dev.bus.port_handler.closePort()
+            except Exception:
+                pass
             self.dev = None
             return self.status
         if not self.dev.is_calibrated:
@@ -280,36 +294,70 @@ class SO101Arm:
             return False
 
     def stop(self) -> None:
-        """그 자리 유지 (목표 = 지금 위치). 연결이 없거나 끊겨도 에러 없이 끝난다."""
+        """그 자리 유지 (목표 = 지금 위치). 연결이 없거나 끊겨도 에러 없이 끝난다.
+
+        STS3215 는 토크를 꺼도 목표 위치를 받으면 그 모터 토크가 저절로 다시 켜진다 (12/02 실측).
+        그래서 **토크가 켜진 모터에만** 목표를 쓴다
+        — 사람이 풀어 둔 팔로워가 ■ 정지로 다시 굳지 않게.
+        """
         self.stopped = True
         self._teleop_goal = None
         if self.dev is None or self.role != "follower":
             return
         try:
             with self.lock:
+                tq = self.bus.sync_read("Torque_Enable", normalize=False)
                 pos = self.bus.sync_read("Present_Position")
-                self.bus.sync_write("Goal_Position", pos)
+                hold = {n: v for n, v in pos.items() if tq.get(n)}
+                if hold:
+                    self.bus.sync_write("Goal_Position", hold)
         except Exception:
             pass
 
     def release_stop(self) -> None:
         self.stopped = False
 
+    def read_torque(self) -> bool | None:
+        """모터에서 실제 토크 상태를 읽는다 (기억한 값이 아니라).
+
+        모두 켜짐 True · 모두 꺼짐 False · 일부/못 읽음 None.
+
+        torque_motors 에 모터 6개 값(1 · 0)을 남긴다. 관절 읽기 일꾼이 1초마다 부른다."""
+        if self.dev is None:
+            return None
+        try:
+            with self.lock:
+                tq = self.bus.sync_read("Torque_Enable", normalize=False)
+        except Exception:
+            return self.torque_on
+        self.torque_motors = [int(tq[n]) for n in JOINTS]
+        s = sum(self.torque_motors)
+        self.torque_on = True if s == len(JOINTS) else False if s == 0 else None
+        return self.torque_on
+
     def torque(self, on: bool) -> bool:
         """토크 켜기 · 끄기 (#116). 버스 잠금 안에서 — 관절 읽기 일꾼 · 원격조작과 동시에 쓰지 않게.
 
+        쓴 뒤 모터에서 **다시 읽어** 정말 바뀌었는지 확인한다
+        (화면이 '꺼짐' 인데 안 풀리는 일 막기).
         팔로워 토크를 끄면 팔이 떨어진다 → 화면은 '손으로 받치고 있음' 확인 뒤에만 부른다.
         """
         if self.dev is None:
             return False
+        word = "켜기" if on else "끄기"
         try:
             with self.lock:
                 (self.bus.enable_torque if on else self.bus.disable_torque)()
-            self.torque_on = on
-            return True
         except Exception as e:
-            self.error = f"토크 {'켜기' if on else '끄기'} 실패: {e}"
+            self.error = f"토크 {word} 실패: {e}"
+            self.read_torque()
             return False
+        if self.read_torque() is not on:
+            self.error = f"토크 {word} 확인 실패: 모터 값 {getattr(self, 'torque_motors', '?')}"
+            return False
+        if self.error.startswith("토크"):
+            self.error = ""
+        return True
 
     def close(self) -> None:
         """연결 끊기 (토크는 유지 — 끄려면 먼저 대기 자세 후 torque(False))."""

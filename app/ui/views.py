@@ -18,6 +18,7 @@ import streamlit.components.v1 as components
 from PIL import Image
 
 from app.hw import camera as cm
+from app.ui import cam_window as cw
 from app.ui import devices as dv
 from app.ui import photo_store as ps
 from app.ui import widgets as w
@@ -119,12 +120,18 @@ def _torque_controls() -> None:
     arms = [(s, n, a) for s, n, a in arms if a is not None]
     if not arms:
         return
-    st.markdown("**토크** — ■ 정지하면 리더는 저절로 풀려요")
+    st.markdown(
+        "**토크** (모터에서 1초마다 읽은 실제 상태) — ■ 정지: 리더는 풀림, 팔로워는 켜진 모터만 그 자리 유지"
+    )
     for slot, name, a in arms:
-        state = {True: "켜짐", False: "꺼짐"}.get(a.torque_on, "모름")
+        motors = getattr(a, "torque_motors", None)
+        state = {True: "켜짐", False: "꺼짐"}.get(
+            a.torque_on, f"일부 {sum(motors)}/6 켜짐" if motors else "모름"
+        )
         c1, c2, c3 = st.columns([3, 2, 2])
         c1.caption(f"{name} · 토크 {state}")
-        if c2.button("토크 주기", key=f"tq_on_{slot}", disabled=a.torque_on is True):
+        # 상태가 틀릴 수 있어도 늘 누를 수 있게 (예전: 기억한 상태로 버튼을 막아 '안 먹힘')
+        if c2.button("토크 주기", key=f"tq_on_{slot}"):
             dv.set_torque(slot, True)
             st.rerun()
         need_hold = a.role == "follower" and a.torque_on is not False
@@ -133,9 +140,11 @@ def _torque_controls() -> None:
             if need_hold
             else True
         )
-        if c3.button("토크 풀기", key=f"tq_off_{slot}", disabled=a.torque_on is False or not sure):
+        if c3.button("토크 풀기", key=f"tq_off_{slot}", disabled=not sure):
             dv.set_torque(slot, False)
             st.rerun()
+        if a.error.startswith("토크"):
+            st.error(f"{name}: {a.error}")
 
 
 @st.fragment(run_every=0.5)
@@ -178,7 +187,10 @@ def _motors() -> None:
                 hide_index=True,
                 width="stretch",
                 column_config={
-                    "부하 %": st.column_config.ProgressColumn("부하 %", min_value=0, max_value=100)
+                    # format 을 안 주면 "percent" 로 추정해 2.4 를 240% 로 보여 준다 → 값 그대로
+                    "부하 %": st.column_config.ProgressColumn(
+                        "부하 %", min_value=0, max_value=100, format="%.1f%%"
+                    )
                 },
             )
             if any(b.endswith("위험") for b in bad):
@@ -224,6 +236,27 @@ def _cams() -> None:
         ).strip()
         if drive != ps.load_drive_dir():
             ps.save_drive_dir(drive)
+        # 카메라 크게 보기 (시안): 4대 한 창을 따로 실행 → 약 30번/초 · 창 아래 사진 촬영 · 녹화
+        target = cw.Target(w.HANBANG_DIR / "photos", ss.task, folder.strip(), drive)
+        b1, b2 = st.columns([1, 3])
+        if cw.is_open():
+            if b1.button("📺 카메라 창 끄기"):
+                cw.close()
+            b2.caption(
+                "카메라 창이 켜져 있어요 (카메라는 창이 쓰는 중 → 한방 화면엔 안 나옴). "
+                "녹화 중이면 창의 [닫기] 로 끄세요."
+            )
+        else:
+            if b1.button("📺 카메라 크게 보기"):
+                for slot in dv.CAM_SLOTS:  # 카메라 하나는 프로그램 하나만 → 한방이 먼저 놓음
+                    if dv.registry().cams.get(slot) is not None:
+                        dv.connect_cam(slot, "none")
+                cw.launch(target)
+                st.toast("카메라 창을 띄웠어요 (작업 표시줄 'Thursday camera', 몇 초 걸림)")
+            b2.caption(
+                f"4대 한 창 · 사진 촬영 · 녹화 → {target.base.relative_to(w.ROOT)} "
+                "(누르면 한방이 잡은 카메라는 놓아요. 다시 쓰려면 0-7 에서 [적용])"
+            )
         shots = []
         cols = st.columns(len(dv.CAM_SLOTS))
         for col, (slot, name) in zip(cols, dv.cam_names().items(), strict=True):
