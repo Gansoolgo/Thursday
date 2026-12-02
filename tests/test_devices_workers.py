@@ -234,3 +234,30 @@ def test_teleop_toggle_cleared_after_estop_or_follower_torque_off():
         assert "tele_b" not in ss
     finally:
         _clear(reg)
+
+
+def test_arm_worker_refreshes_real_torque_state():
+    """12/02: 화면 토크 상태가 기억한 값이라 틀렸음 → 일꾼이 모터에서 실제 값을 읽어 둔다."""
+
+    class TqArm(FakeArm):
+        def __init__(self):
+            super().__init__("follower")
+            self.tq_reads = 0
+            self.torque_on = False  # 화면이 기억한 값 (틀림)
+
+        def read_torque(self):
+            self.tq_reads += 1
+            self.torque_on = True  # 실제 모터는 켜져 있음
+            return True
+
+    arm = TqArm()
+    w = dv.ArmWorker(arm, hz=50)
+    w.start()
+    try:
+        assert _wait(lambda: arm.tq_reads >= 1)
+        assert arm.torque_on is True
+        time.sleep(0.3)
+        assert arm.tq_reads == 1  # 관절은 50번/초, 토크는 1초에 한 번만
+    finally:
+        w.stop()
+        w.join(timeout=1)

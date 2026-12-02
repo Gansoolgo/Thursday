@@ -119,12 +119,18 @@ def _torque_controls() -> None:
     arms = [(s, n, a) for s, n, a in arms if a is not None]
     if not arms:
         return
-    st.markdown("**토크** — ■ 정지하면 리더는 저절로 풀려요")
+    st.markdown(
+        "**토크** (모터에서 1초마다 읽은 실제 상태) — ■ 정지: 리더는 풀림, 팔로워는 켜진 모터만 그 자리 유지"
+    )
     for slot, name, a in arms:
-        state = {True: "켜짐", False: "꺼짐"}.get(a.torque_on, "모름")
+        motors = getattr(a, "torque_motors", None)
+        state = {True: "켜짐", False: "꺼짐"}.get(
+            a.torque_on, f"일부 {sum(motors)}/6 켜짐" if motors else "모름"
+        )
         c1, c2, c3 = st.columns([3, 2, 2])
         c1.caption(f"{name} · 토크 {state}")
-        if c2.button("토크 주기", key=f"tq_on_{slot}", disabled=a.torque_on is True):
+        # 상태가 틀릴 수 있어도 늘 누를 수 있게 (예전: 기억한 상태로 버튼을 막아 '안 먹힘')
+        if c2.button("토크 주기", key=f"tq_on_{slot}"):
             dv.set_torque(slot, True)
             st.rerun()
         need_hold = a.role == "follower" and a.torque_on is not False
@@ -133,9 +139,11 @@ def _torque_controls() -> None:
             if need_hold
             else True
         )
-        if c3.button("토크 풀기", key=f"tq_off_{slot}", disabled=a.torque_on is False or not sure):
+        if c3.button("토크 풀기", key=f"tq_off_{slot}", disabled=not sure):
             dv.set_torque(slot, False)
             st.rerun()
+        if a.error.startswith("토크"):
+            st.error(f"{name}: {a.error}")
 
 
 @st.fragment(run_every=0.5)
