@@ -522,11 +522,11 @@ def _cal_apply(inv, x, y) -> tuple[int, int]:
     return int(p[0] / p[2]), int(p[1] / p[2])
 
 
-def _tip(calib, q):
+def _tip(calib, q, fk=None):
     if calib is None or q is None:
         return None
     try:
-        return calib.tcp_table(q)
+        return calib.tcp_table(q, fk)
     except RuntimeError:  # 순운동학 없음 (#126 병합 전)
         return None
 
@@ -682,6 +682,8 @@ def cmd_check(args) -> None:
     calib = rc.load(args.arm)
     if calib is None:
         sys.exit(f"{args.arm} 보정값이 없습니다 (fit --save 먼저)")
+    fk = load_fk(args.ik_py) if args.ik_py else None
+    _tip(calib, (0, 0, 0, 0, 0), fk) if fk else rc.default_fk()  # 순운동학이 없으면 여기서 알림
     ids = parse_ids(args.ids)
     cams = parse_ids(args.cams)
     hs = {c: camera_h(c)[0] for c in cams}
@@ -693,7 +695,7 @@ def cmd_check(args) -> None:
     try:
         while not win.closed():
             q = mean_joints([tq.joints()])
-            tip = _tip(calib, q)
+            tip = _tip(calib, q, fk)
             near = None
             if tip is not None and marks:
                 near = min(marks, key=lambda i: np.hypot(*(np.array(marks[i]) - tip[:2])))
@@ -721,7 +723,7 @@ def cmd_check(args) -> None:
                 msg = tq.press()
             elif k == " " and near is not None:
                 qq = read_q(tq.arm) if tq.arm else None
-                t = calib.tcp_table(qq)
+                t = calib.tcp_table(qq, fk)
                 d = t - np.array([*marks[near], 0.0])
                 rows.append({"id": near, "xy": float(np.hypot(d[0], d[1])), "z": float(d[2])})
                 msg = f"마커 {near}: 평면 {rows[-1]['xy']:.1f} mm, 높이 {d[2]:+.1f} mm"
@@ -755,6 +757,7 @@ def main(argv=None) -> None:
     )
     f.add_argument("--save", action="store_true", help="config/robot_calibration.yaml 에 저장")
     k = sub.add_parser("check", help="보정 확인: 끝을 마커에 대고 오차 재기")
+    k.add_argument("--ik-py", help="순운동학 파일 (PR #126 병합 전)")
     k.add_argument("--arm", default="follower_1")
     for s in (c, k):
         s.add_argument(

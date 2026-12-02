@@ -299,7 +299,8 @@ def summarize(calib: ArmCalibration, points: Sequence[TouchPoint], fk: FkFn | No
 # ---------------- 파일 ----------------
 HEADER = """\
 # 카메라 작업대 좌표(table, mm) ↔ 팔 받침 좌표 보정값 — Issue #9. spikes/robot_calib.py fit 이 쓴다.
-# 작업대 좌표는 config/camera_calibration.yaml 과 같음 (원점 = ArUco 0번, y = 사용자 쪽).
+# 작업대 좌표는 config/camera_calibration.yaml 과 같음
+#   (원점 = 매트 격자 로봇 쪽 왼쪽 모서리, y = 사용자 쪽, 위에서 봐서 반시계).
 # x_mm · y_mm: 팔 받침 원점(URDF base_link) 위치, z_mm: 받침 원점 높이, forward_deg: 팔 앞 방향
 #   (작업대 +x 에서 +y 쪽으로 잰 각도), offsets_deg: URDF 각도 = 읽은 관절값 + 보정.
 # 모양은 app/skills/ik.py ArmMount · ArmCalib 와 같음. 팔이나 카메라를 옮기면 다시 보정.
