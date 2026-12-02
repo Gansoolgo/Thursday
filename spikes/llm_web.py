@@ -329,10 +329,21 @@ def tab_world():
     st.markdown("**칸 읽기**: `S1~S6`·`A1~A6` 그대로, ‘보관/조립’ + 숫자·서수(3번, 두 번째, 첫째), 구역을 빼면 앞 구역을 이어받음, 트레이 자리=T · 반납=R · 전달 자리=H")
 
 
+def tab_soma_pick():
+    st.caption("팀 촬영 사진의 인식 결과와 모의 집기 목표를 확인합니다.")
+    st.info("실물 집기는 보류 중입니다. 깊이, 작업대 보정, 손목 자세가 확인되어야 실측 목표를 계산할 수 있습니다.")
+    replay = ROOT / "outputs" / "soma_four_camera_pick_replay.html"
+    if not replay.is_file():
+        st.warning("소마큐브 재생 파일이 없습니다. 팀 촬영 자료와 모델을 준비한 뒤 재생 파일을 생성해 주세요.")
+        st.code(r".venv\Scripts\python.exe -m spikes.build_soma_four_camera_replay", language="powershell")
+        return
+    st.iframe(replay.read_text(encoding="utf-8"), height=1050)
+
+
 def render():
     cfg = sidebar()
     panels = st.tabs(
-        ["대화", "명령 실행", "시험 평가", "모델 비교", "자료 수집", "세계·규칙"],
+        ["대화", "명령 실행", "시험 평가", "모델 비교", "자료 수집", "세계·규칙", "소마큐브 집기"],
         key="genai_tab", on_change="rerun",
     )
     dialogue, *other_panels = panels
@@ -357,7 +368,7 @@ def render():
     genai_chat_web.suspend_voice()
     pages = (
         lambda: tab_run(cfg), lambda: tab_eval(cfg), tab_results,
-        lambda: genai_chat_web.collect(SESSION_DIR), tab_world,
+        lambda: genai_chat_web.collect(SESSION_DIR), tab_world, tab_soma_pick,
     )
     for panel, show in zip(other_panels, pages, strict=True):
         if panel.open:
