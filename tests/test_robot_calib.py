@@ -242,3 +242,13 @@ def test_camera_h_prefers_local(tmp_path):
     assert np.allclose(h, two) and src.startswith("이 PC")
     h, src = tool.camera_h(1, team, local)  # 측면은 이 PC 값이 없으니 팀 값
     assert np.allclose(h, eye) and src.startswith("팀")
+
+
+def test_buttons_layout_and_hit():
+    rects = tool.button_rects(4, 1120, 516, 56)
+    assert len(rects) == 4 and rects[0][0] == 8 and rects[-1][2] <= 1120 - 8
+    assert all(r[1] == 524 and r[3] == 564 for r in rects)
+    x0, y0, x1, y1 = rects[2]
+    assert tool.hit_button(rects, (x0 + x1) // 2, (y0 + y1) // 2) == 2
+    assert tool.hit_button(rects, 3, 540) is None  # 버튼 사이 틈
+    assert tool.hit_button(rects, x0 + 1, 100) is None  # 카메라 화면 쪽

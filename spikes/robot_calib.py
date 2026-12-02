@@ -9,7 +9,7 @@
        python spikes/robot_calib.py collect --arm follower_1 --cams 0,1 --box-mm 50
    - m          : 팔을 치운 채 마커 위치 찍기 (카메라 → 작업대 좌표)
    - t          : 토크 끄기(3초 안에 두 번, 팔을 손으로 받칠 것) · 켜기(한 번, 그 자리 유지)
-   - 스페이스   : 그리퍼를 닫고 끝을 "지금 마커" 중심에 댄 채 누름 → 관절 각도 저장
+   - 스페이스 (또는 버튼): 그리퍼를 닫고 끝을 "지금 마커" 중심에 댄 채 누름 → 관절 각도 저장
    - n          : 지금 마커 건너뛰기 (팔이 안 닿음)
    - b          : 그리퍼 끝을 높이 잰 상자 윗면에 대고 누름 (높이만 아는 점)
    - z          : 그리퍼 끝을 매트 아무 곳에 대고 누름 (높이 0)
@@ -329,23 +329,136 @@ def cams_text(rows: list[dict]) -> str:
     return t + (f", 차이 커서 위 카메라만: {bad}" if bad else "")
 
 
-def _draw(bgr, lines: list[str], marks: dict, h, highlight=None, tip=None):
-    import cv2
+# ---------------- 화면 (위 · 측면 나란히 + 상태 글 + 버튼) ----------------
+TILE_W, TILE_H = 560, 420  # 카메라 한 칸
+TEXT_H, BTN_H = 96, 56  # 상태 글 줄 · 버튼 줄 높이
+CAM_NAMES = {0: "위 (0번)", 1: "측면 (1번)"}
+FONT_PATH = Path(r"C:\Windows\Fonts\malgun.ttf")
 
-    out = bgr.copy()
-    inv = np.linalg.inv(h)
-    for i, (x, y) in marks.items():
-        u, v = _cal_apply(inv, x, y)
-        col = (0, 0, 255) if i == highlight else (0, 200, 0)
-        cv2.circle(out, (u, v), 6 if i == highlight else 3, col, 2)
-        cv2.putText(out, str(i), (u + 6, v - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1)
-    if tip is not None:
-        u, v = _cal_apply(inv, tip[0], tip[1])
-        cv2.drawMarker(out, (u, v), (255, 0, 255), cv2.MARKER_CROSS, 18, 2)
-    for k, t in enumerate(lines):
-        cv2.putText(out, t, (8, 20 + 20 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3)
-        cv2.putText(out, t, (8, 20 + 20 * k), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-    return out
+
+def button_rects(n: int, width: int, y0: int, h: int = BTN_H, gap: int = 8):
+    """버튼 n 개를 한 줄에 같은 폭으로: [(x0, y0, x1, y1), ...]."""
+    w = (width - gap * (n + 1)) / n
+    return [
+        (int(gap + k * (w + gap)), y0 + gap, int(gap + k * (w + gap) + w), y0 + h - gap)
+        for k in range(n)
+    ]
+
+
+def hit_button(rects, x: int, y: int) -> int | None:
+    for k, (x0, y0, x1, y1) in enumerate(rects):
+        if x0 <= x <= x1 and y0 <= y <= y1:
+            return k
+    return None
+
+
+class CalibWindow:
+    """위 · 측면 카메라를 나란히 보여 주고, 마커 · 그리퍼 끝을 그리고, 버튼 · 키를 받는다."""
+
+    def __init__(self, title: str, srcs: dict, hs: dict):
+        import cv2
+
+        self.cv2, self.title, self.srcs, self.hs = cv2, title, srcs, hs
+        self.cams = list(srcs)
+        self.width = TILE_W * len(self.cams)
+        self.btn_y0 = TILE_H + TEXT_H
+        self.last = {c: None for c in self.cams}
+        self.click: str | None = None
+        self.rects: list = []
+        self.keys: list[str] = []
+        from PIL import ImageFont
+
+        self.font = ImageFont.truetype(str(FONT_PATH), 17) if FONT_PATH.exists() else None
+        self.font_b = ImageFont.truetype(str(FONT_PATH), 18) if FONT_PATH.exists() else None
+        cv2.namedWindow(title)
+        cv2.setMouseCallback(title, self._on_mouse)
+
+    def _on_mouse(self, event, x, y, flags, param):
+        if event == self.cv2.EVENT_LBUTTONUP:
+            k = hit_button(self.rects, x, y)
+            if k is not None:
+                self.click = self.keys[k]
+
+    def _tile(self, cam: int, marks: dict, done: set, highlight, tip):
+        cv2 = self.cv2
+        rgb = self.srcs[cam].read()
+        if rgb is not None:
+            self.last[cam] = rgb
+        rgb = self.last[cam]
+        if rgb is None:
+            return np.zeros((TILE_H, TILE_W, 3), np.uint8)
+        img = rgb[:, :, ::-1].copy()
+        inv = np.linalg.inv(self.hs[cam])
+        for i, (x, y) in marks.items():
+            u, v = _cal_apply(inv, x, y)
+            if i == highlight:
+                cv2.circle(img, (u, v), 14, (0, 0, 255), 3)
+                cv2.circle(img, (u, v), 3, (0, 0, 255), -1)
+            else:
+                col = (150, 150, 150) if i in done else (0, 200, 0)
+                cv2.circle(img, (u, v), 6, col, 2)
+            cv2.putText(img, str(i), (u + 9, v - 9), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 3)
+            cv2.putText(
+                img, str(i), (u + 9, v - 9), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1
+            )
+        if tip is not None:
+            u, v = _cal_apply(inv, tip[0], tip[1])
+            cv2.drawMarker(img, (u, v), (255, 0, 255), cv2.MARKER_CROSS, 22, 2)
+        return cv2.resize(img, (TILE_W, TILE_H))
+
+    def show(self, lines, buttons, marks=None, done=None, highlight=None, tip=None) -> str | None:
+        """한 장 그리고 눌린 키를 돌려준다 (버튼 클릭도 같은 키로). buttons = [(키, 글, 강조)]."""
+        from PIL import Image, ImageDraw
+
+        cv2 = self.cv2
+        marks, done = marks or {}, done or set()
+        tiles = [self._tile(c, marks, done, highlight, tip) for c in self.cams]
+        canvas = np.full((TILE_H + TEXT_H + BTN_H, self.width, 3), 32, np.uint8)
+        canvas[:TILE_H] = np.hstack(tiles)
+        self.keys = [b[0] for b in buttons]
+        self.rects = button_rects(len(buttons), self.width, self.btn_y0)
+        for (x0, y0, x1, y1), (_, _, on) in zip(self.rects, buttons, strict=True):
+            cv2.rectangle(canvas, (x0, y0), (x1, y1), (60, 120, 200) if on else (80, 80, 80), -1)
+        pil = Image.fromarray(canvas[:, :, ::-1])
+        d = ImageDraw.Draw(pil)
+        for k, c in enumerate(self.cams):
+            d.text(
+                (k * TILE_W + 8, 6),
+                CAM_NAMES.get(c, f"{c}번"),
+                font=self.font_b,
+                fill=(255, 255, 0),
+            )
+        for k, t in enumerate(lines[:4]):
+            d.text((10, TILE_H + 6 + 22 * k), t, font=self.font, fill=(235, 235, 235))
+        for (x0, y0, x1, y1), (_, label, _) in zip(self.rects, buttons, strict=True):
+            tw = d.textlength(label, font=self.font) if self.font else 6 * len(label)
+            d.text(
+                ((x0 + x1 - tw) / 2, (y0 + y1) / 2 - 11),
+                label,
+                font=self.font,
+                fill=(255, 255, 255),
+            )
+        cv2.imshow(self.title, np.asarray(pil)[:, :, ::-1])
+        k = cv2.waitKey(30) & 0xFF
+        if self.click is not None:
+            key, self.click = self.click, None
+            return key
+        if k == 27:
+            return "q"
+        if k == 255:
+            return None
+        return chr(k)
+
+    def closed(self) -> bool:
+        try:
+            return self.cv2.getWindowProperty(self.title, self.cv2.WND_PROP_VISIBLE) < 1
+        except Exception:
+            return True
+
+    def close(self) -> None:
+        self.cv2.destroyAllWindows()
+        for s in self.srcs.values():
+            s.close()
 
 
 def _cal_apply(inv, x, y) -> tuple[int, int]:
@@ -363,62 +476,80 @@ def _tip(calib, q):
 
 
 def cmd_collect(args) -> None:
-    import cv2
-
     cal = _calib_tools()
     ids = parse_ids(args.ids)
     cams = parse_ids(args.cams)
-    srcs = {c: cal.Source(c, None) for c in cams}
-    src, (h, _) = srcs[cams[0]], camera_h(cams[0])  # 화면은 첫 카메라(위)
-    h_src = {c: camera_h(c)[1] for c in cams}
+    hs, h_src = {}, {}
+    for c in cams:
+        hs[c], h_src[c] = camera_h(c)
     print("카메라 보정:", ", ".join(f"{c}번 = {t}" for c, t in h_src.items()))
+    win = CalibWindow(f"robot_calib collect {args.arm}", {c: cal.Source(c, None) for c in cams}, hs)
     cam_rows: list[dict] = []
     arm = connect_arm(args.arm)
     tq = Torque(arm)
     ses = Session(args.arm, args.box_mm)
-    prev = rc.load(args.arm)  # 있으면 그리퍼 끝 위치를 화면에 그림
-    msg = "m: 팔을 치운 채 마커 찍기"
+    prev = rc.load(args.arm)  # 있으면 그리퍼 끝 위치를 화면에 그림 (보라 +)
+    msg = "① 팔을 치운 채 [마커 찍기]"
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     out_path = LOG_DIR / f"{datetime.now():%Y%m%d_%H%M%S}_{args.arm}.json"
     try:
-        while True:
-            rgb = src.read()
-            if rgb is None:
-                time.sleep(0.03)
-                continue
+        while not win.closed():
             q = mean_joints([arm.read_joints()])
             cur = ses.current()
             n_xyz = sum(p.kind == "xyz" for p in ses.points)
-            n_z = len(ses.points) - n_xyz
+            n_box = sum(p.label.startswith("box") for p in ses.points)
+            n_mat = len(ses.points) - n_xyz - n_box
+            torque_off = arm.torque_on is False
             lines = [
-                f"{args.arm}  토크: {TORQUE_TEXT.get(arm.torque_on, '?')}"
-                f"  점: 마커 {n_xyz} · 높이 {n_z}",
-                f"지금 마커: {cur if cur is not None else '없음'}"
-                + (f" ({ses.targets[cur][0]:.0f}, {ses.targets[cur][1]:.0f}) mm" if cur else ""),
+                f"{args.arm} · 토크 {TORQUE_TEXT.get(arm.torque_on, '?')} · 모은 점: 마커 {n_xyz} · "
+                f"상자 {n_box} · 매트 {n_mat}   (카메라 보정: {h_src[cams[0]]})",
+                "지금 마커: "
+                + (
+                    f"{cur}번 ({ses.targets[cur][0]:.0f}, {ses.targets[cur][1]:.0f}) mm"
+                    " — 빨간 원 중심에 그리퍼 끝을 대고 [점 저장]"
+                    if cur is not None
+                    else (
+                        "없음 (다 찍었거나 마커를 아직 안 찍음)"
+                        if ses.order
+                        else "마커를 먼저 찍으세요"
+                    )
+                ),
                 msg,
+                "초록 = 남은 마커 · 회색 = 찍은 마커 · 빨간 원 = 지금 마커 · 보라 + = 지금 그리퍼 끝 (보정값 있을 때)",
             ]
-            view = _draw(rgb[:, :, ::-1], lines, ses.targets, h, cur, _tip(prev, q))
-            cv2.imshow("robot_calib collect", view)
-            k = cv2.waitKey(30) & 0xFF
-            if k in (ord("q"), 27):
+            buttons = [
+                ("m", "마커 찍기 [m]", not ses.order),
+                ("t", "토크 켜기 [t]" if torque_off else "토크 끄기 [t]×2", False),
+                (" ", "점 저장 [Space]", cur is not None and torque_off),
+                ("n", "건너뛰기 [n]", False),
+                ("b", f"상자 윗면 [b]{'' if args.box_mm else ' (높이 없음)'}", False),
+                ("z", "매트 [z]", False),
+                ("u", "지우기 [u]", False),
+                ("q", "저장하고 끝 [q]", False),
+            ]
+            done = {
+                int(p.label[1:]) for p in ses.points if p.label[1:].isdigit() and p.label[0] == "m"
+            }
+            k = win.show(lines, buttons, ses.targets, done, cur, _tip(prev, q))
+            if k == "q":
                 break
-            if k == ord("m"):
-                found, cam_rows, _ = _snapshot_all(cal, srcs, ids, args.max_diff_mm)
+            if k == "m":
+                found, cam_rows, _ = _snapshot_all(cal, win.srcs, ids, args.max_diff_mm)
                 ses.set_targets(found, ids)
                 msg = cams_text(cam_rows)
-            elif k == ord("t"):
+            elif k == "t":
                 msg = tq.press()
-            elif k == ord(" "):
+            elif k == " ":
                 qq = read_q(arm)
                 p = ses.record_marker(qq) if qq else None
                 msg = f"저장 {p.label} {qq}" if p else "저장 못 함 (마커 없음 또는 관절 못 읽음)"
-            elif k in (ord("b"), ord("z")):
+            elif k in ("b", "z"):
                 qq = read_q(arm)
-                p = ses.record_height(qq, box=k == ord("b")) if qq else None
+                p = ses.record_height(qq, box=k == "b") if qq else None
                 msg = f"저장 {p.label} 높이 {p.target_mm[2]:.0f}" if p else "저장 못 함 (--box-mm?)"
-            elif k == ord("n"):
+            elif k == "n":
                 msg = f"건너뜀 → 다음 {ses.skip()}"
-            elif k == ord("u"):
+            elif k == "u":
                 p = ses.undo()
                 msg = f"지움 {p.label}" if p else "지울 점 없음"
             if ses.points:
@@ -432,9 +563,7 @@ def cmd_collect(args) -> None:
                     json.dumps(ses.to_json(meta), ensure_ascii=False, indent=1), encoding="utf-8"
                 )
     finally:
-        cv2.destroyAllWindows()
-        for s in srcs.values():
-            s.close()
+        win.close()
         arm.close()  # 토크는 그대로
     print(f"점 {len(ses.points)}개 저장: {out_path}" if ses.points else "저장한 점 없음")
 
@@ -454,57 +583,56 @@ def cmd_fit(args) -> None:
 
 def cmd_check(args) -> None:
     """보정값으로 계산한 그리퍼 끝을 화면에 그림. 마커 중심에 대고 스페이스 → 오차 기록."""
-    import cv2
-
     cal = _calib_tools()
     calib = rc.load(args.arm)
     if calib is None:
         sys.exit(f"{args.arm} 보정값이 없습니다 (fit --save 먼저)")
     ids = parse_ids(args.ids)
     cams = parse_ids(args.cams)
-    srcs = {c: cal.Source(c, None) for c in cams}
-    src, (h, _) = srcs[cams[0]], camera_h(cams[0])
+    hs = {c: camera_h(c)[0] for c in cams}
+    win = CalibWindow(f"robot_calib check {args.arm}", {c: cal.Source(c, None) for c in cams}, hs)
     arm = connect_arm(args.arm)
     tq = Torque(arm)
     marks: dict[int, tuple[float, float]] = {}
     rows: list[dict] = []
-    msg = "m: 팔을 치운 채 마커 찍기 → 끝을 마커 중심에 대고 스페이스"
+    msg = "① 팔을 치운 채 [마커 찍기] → 그리퍼 끝을 마커 중심에 대고 [오차 기록]"
     try:
-        while True:
-            rgb = src.read()
-            if rgb is None:
-                time.sleep(0.03)
-                continue
+        while not win.closed():
             q = mean_joints([arm.read_joints()])
             tip = _tip(calib, q)
             near = None
             if tip is not None and marks:
                 near = min(marks, key=lambda i: np.hypot(*(np.array(marks[i]) - tip[:2])))
             lines = [
-                f"{args.arm} 끝: "
-                + (f"({tip[0]:.0f}, {tip[1]:.0f}, {tip[2]:.0f}) mm" if tip is not None else "?"),
-                f"가까운 마커 {near}  기록 {len(rows)}개",
+                f"{args.arm} 그리퍼 끝: "
+                + (f"({tip[0]:.0f}, {tip[1]:.0f}, {tip[2]:.0f}) mm" if tip is not None else "?")
+                + f" · 토크 {TORQUE_TEXT.get(arm.torque_on, '?')}",
+                f"가까운 마커 {near} · 기록 {len(rows)}개",
                 msg,
+                "빨간 원 = 가장 가까운 마커 · 보라 + = 보정값으로 계산한 그리퍼 끝",
             ]
-            cv2.imshow("robot_calib check", _draw(rgb[:, :, ::-1], lines, marks, h, near, tip))
-            k = cv2.waitKey(30) & 0xFF
-            if k in (ord("q"), 27):
+            buttons = [
+                ("m", "마커 찍기 [m]", not marks),
+                ("t", "토크 켜기 [t]" if arm.torque_on is False else "토크 끄기 [t]×2", False),
+                (" ", "오차 기록 [Space]", near is not None),
+                ("q", "끝 [q]", False),
+            ]
+            k = win.show(lines, buttons, marks, set(r["id"] for r in rows), near, tip)
+            if k == "q":
                 break
-            if k == ord("m"):
-                marks, cam_rows, _ = _snapshot_all(cal, srcs, ids, args.max_diff_mm)
+            if k == "m":
+                marks, cam_rows, _ = _snapshot_all(cal, win.srcs, ids, args.max_diff_mm)
                 msg = cams_text(cam_rows)
-            elif k == ord("t"):
+            elif k == "t":
                 msg = tq.press()
-            elif k == ord(" ") and near is not None:
+            elif k == " " and near is not None:
                 qq = read_q(arm)
                 t = calib.tcp_table(qq)
                 d = t - np.array([*marks[near], 0.0])
                 rows.append({"id": near, "xy": float(np.hypot(d[0], d[1])), "z": float(d[2])})
                 msg = f"마커 {near}: 평면 {rows[-1]['xy']:.1f} mm, 높이 {d[2]:+.1f} mm"
     finally:
-        cv2.destroyAllWindows()
-        for s in srcs.values():
-            s.close()
+        win.close()
         arm.close()
     if rows:
         xy = [r["xy"] for r in rows]
