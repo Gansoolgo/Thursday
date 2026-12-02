@@ -331,6 +331,10 @@ def tab_world():
 
 def tab_soma_pick():
     st.caption("팀 촬영 사진의 인식 결과와 모의 집기 목표를 확인합니다.")
+    st.caption(
+        "변경 가능 · 작업판(매트) 치수와 ArUco 마커 좌표는 시연용입니다. "
+        "팀 보정값이 바뀌면 재생 화면에서 배치 JSON을 불러와 갱신할 수 있습니다."
+    )
     st.info("실물 집기는 보류 중입니다. 깊이, 작업대 보정, 손목 자세가 확인되어야 실측 목표를 계산할 수 있습니다.")
     replay = ROOT / "outputs" / "soma_four_camera_pick_replay.html"
     if not replay.is_file():
