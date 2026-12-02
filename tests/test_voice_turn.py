@@ -149,3 +149,15 @@ def test_stop_is_an_exact_request_not_a_word_inside_another_sentence():
 def test_stop_accepts_shared_project_aliases(utterance):
     turn = VoiceTurn()
     assert turn.accept(utterance, 0, 1) == VoiceInput(utterance, stop=True)
+
+
+@pytest.mark.parametrize("phase", ["command", "answer"])
+def test_new_wake_word_is_accepted_after_previous_window_expires(phase):
+    turn = VoiceTurn(timeout_s=2)
+    if phase == "command":
+        turn.accept("Thursday", 0, 1)
+    else:
+        turn.question_started("q1")
+        turn.question_finished("q1", 1)
+    assert turn.accept("Thursday, 초록 조각 줘", 4, 5) == VoiceInput("초록 조각 줘")
+    assert turn.state is Listening.WAKE

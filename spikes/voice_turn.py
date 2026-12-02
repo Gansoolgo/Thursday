@@ -74,7 +74,9 @@ class VoiceTurn:
         if self.state in (Listening.COMMAND, Listening.ANSWER):
             if started_at < self._listen_from:
                 return None
-            if finished_at > self._deadline:
+            if started_at > self._deadline:
+                self.reset()
+            elif finished_at > self._deadline:
                 self.reset()
                 return None
         if self.state is Listening.SPEAKING:
