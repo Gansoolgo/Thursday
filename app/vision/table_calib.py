@@ -224,6 +224,29 @@ def detect(rgb: np.ndarray, dictionary: str = "DICT_4X4_50") -> dict[int, np.nda
     return {int(i): c.reshape(4, 2) for i, c in zip(ids.ravel(), corners, strict=True)}
 
 
+def overlay(rgb: np.ndarray, detected: dict, cfg: dict, slot: str) -> np.ndarray:
+    """화면 위 표시: 찾은 마커 = 초록 테두리 + 번호, 보정이 기대하는 코너 마커 자리 = 빨간 +.
+
+    초록과 빨강이 겹치면 보정이 맞고, 떨어져 있으면 카메라가 밀린 것."""
+    import cv2
+
+    img = np.ascontiguousarray(rgb).copy()
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    for i, c in detected.items():
+        p = np.asarray(c, float).reshape(4, 2).astype(np.int32)
+        cv2.polylines(img, [p], True, (0, 220, 0), 2)
+        cv2.putText(img, str(i), (int(p[0][0]), int(p[0][1]) - 6), font, 0.7, (0, 220, 0), 2)
+    cam = cfg.get("cameras", {}).get(CAM_KEY.get(slot, ""))
+    if cam and "H" in cam:
+        inv = np.linalg.inv(np.asarray(cam["H"], float))  # mm → 픽셀
+        for i, mm in _centers(cfg.get("markers") or DEFAULT_MARKERS).items():
+            u, v = apply_h(inv, [mm])[0]
+            if -50 < u < img.shape[1] + 50 and -50 < v < img.shape[0] + 50:
+                cv2.drawMarker(img, (int(u), int(v)), (255, 40, 40), cv2.MARKER_CROSS, 26, 3)
+                cv2.putText(img, str(i), (int(u) + 8, int(v) + 22), font, 0.6, (255, 40, 40), 2)
+    return img
+
+
 def grab(read_frame, frames: int = 10, timeout_s: float = 3.0) -> dict[int, np.ndarray]:
     """read_frame() → rgb 를 여러 번 읽어 마커 검출을 평균 (떨림 줄이기)."""
     dets, t0 = [], time.time()

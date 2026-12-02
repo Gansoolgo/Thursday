@@ -86,3 +86,11 @@ def test_average_detections_keeps_markers_seen_in_any_frame():
     avg = tc.average([a, b])
     assert sorted(avg) == [0, 1, 2]
     assert np.allclose(avg[1], (a[1] + b[1]) / 2)
+
+
+def test_overlay_draws_without_changing_size():
+    h = tc.recalibrate(_seen(), MARKERS)["H"]
+    rgb = np.zeros((480, 640, 3), np.uint8)
+    out = tc.overlay(rgb, _seen(ids=(0, 1)), _cfg(h), "top")
+    assert out.shape == rgb.shape and out.any()  # 무언가 그려짐
+    assert not rgb.any()  # 원래 그림은 그대로
