@@ -284,7 +284,7 @@ D-05를 정하기 전에 비교한 내용(장치 비교표, 구성 방식 A·B·
 - **안전 조건:** 건넴 구역 밖의 손에는 가지 않는다 / 가는 중에 손이 움직이면 정지 / 저속 / 손에 닿지 않게 몇 cm 위에서 놓는다. Safety Gate와 비상 정지는 그대로 적용한다.
 - **확인할 것:** 공중에 있는 손의 3D 위치를 깊이 카메라로 읽을 수 있는지, 위치 오차.
 
-> 반영한 문서: [workspace.md](workspace.md), [usecases.md](usecases.md) S2·S4, [vision.md](vision.md), [evaluation.md](evaluation.md) H1·H4·H5, [architecture.md](../architecture.md) 7장, [workflow.md](../guide/workflow.md) M4, [materials.md](materials.md), [results-m1.md](../records/m1/results-m1.md) #7.
+> 반영한 문서: [workspace.md](workspace.md), [usecases.md](usecases.md) S2·S4, [vision.md](vision.md), [evaluation.md](evaluation.md) H1·H4·H5, [architecture.md](../architecture.md) 7장, [dependencies.md](dependencies.md#4-일정) M4, [materials.md](materials.md), [results-m1.md](../records/m1/results-m1.md) #7.
 
 
 ## 이력

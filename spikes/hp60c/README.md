@@ -5,7 +5,7 @@
 > - 제조사 SDK는 독점 라이선스라 **저장소에 없습니다.** 아래 1~2단계로 각자 받아서 빌드합니다 (처음 한 번 약 30분).
 > - 깊이가 필요 없고 **컬러만** 보려면 SDK 없이 `camera_view.py`만 쓰면 됩니다.
 >
-> 시험 기록: [2026-11-27_37_hp60c-windows.md](../../docs/records/experiments/2026-11-27_37_hp60c-windows.md) · 결정: [D-15](../../docs/plan/decisions.md)
+> 시험 기록: [HP60C 실험 기록](../../docs/records/experiments/2026-11-30_37_hp60c.md#카메라-1대-열기) · 결정: [D-15](../../docs/plan/decisions.md)
 
 ## 구조
 

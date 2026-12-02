@@ -49,7 +49,7 @@ gh pr list --state open --limit 1000 --json number,title,headRefName,isDraft,aut
 
 `docs/status.md`의 틀을 유지한다: 결론 한 줄 / 기준·모은 시각·갱신 / 정해진 것 / 진행 중 / 막힌 것 / 정할 것.
 
-- [문서 쓰기 규칙](../../../docs/guide/writing-rules.md)을 따른다. 빈 줄을 빼고 30줄을 넘기지 않는다.
+- [문서 쓰기 규칙](../../../docs/guide/writing.md#2-쓰기-규칙)을 따른다. 빈 줄을 빼고 30줄을 넘기지 않는다.
 - 해결된 "막힌 것"은 지운다. 정해진 "정할 것"은 "정해진 것"으로 옮긴다.
 - 진행 중은 열린 PR 하나에 한 줄: `무엇 (담당, #번호, Draft/리뷰 대기)`. 보드는 읽지 않는다.
 - 각 줄 끝에 근거 링크(Issue 번호, 실험 기록, D-번호)를 단다.
