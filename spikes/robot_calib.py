@@ -267,12 +267,12 @@ class Torque:
 
     @property
     def torque_on(self):
-        return None if self.arm is None else self.tq.torque_on
+        return None if self.arm is None else self.arm.torque_on
 
     def label(self) -> str:
         if self.arm is None:
             return "팔 연결 [t]"
-        return "토크 켜기 [t]" if self.tq.torque_on is False else "토크 끄기 [t]×2"
+        return "토크 켜기 [t]" if self.arm.torque_on is False else "토크 끄기 [t]×2"
 
     def joints(self):
         return None if self.arm is None else self.arm.read_joints()
@@ -285,7 +285,7 @@ class Torque:
                 return err
             self.arm = arm
             return "팔 연결됨 (토크 켜짐). 손으로 옮기려면 팔을 받치고 [토크 끄기] 두 번"
-        if self.tq.torque_on is False:
+        if self.arm.torque_on is False:
             self.arm.stop()  # 목표 = 지금 자리 → 켜도 튀지 않음
             ok = self.arm.torque(True)
             self.arm.release_stop()
