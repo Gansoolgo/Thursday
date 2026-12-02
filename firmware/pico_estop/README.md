@@ -52,9 +52,17 @@
 | `HB` | heartbeat (살아 있음) |
 | `HBTIMEOUT 500` | heartbeat 가 500ms 넘게 없으면 정지 (0 = 끔, 처음 `HB` 를 받은 뒤부터 검사) |
 | `STOP 이유` | 노트북이 정지를 건다 (풀기는 못 함) |
-| `STATUS` | 상태 · 팔별 숫자 |
+| `STATUS` | 상태 · 팔별 숫자 · 루프 한 바퀴 최대 시간 (`LOOP max_us`) |
+| `BOOTSEL` | 펌웨어 다시 올리기용 BOOTSEL 모드로 (정지 상태에서만). 뒤이어 `picotool load -x pico_estop.uf2` |
 
 Pico가 보내는 줄: `STATE RUN` · `STATE STOP reasons=BUTTON since_ms=…` · `HOLD arm=follower_1 ok=6/6 us=1234` (원인 → 정지 명령 전송 끝까지 µs) · `RELEASE_BLOCKED BUTTON`.
+
+## 알아 둘 것 (12/02 실제 Pico 2 W 에서 확인)
+
+- **기판 LED(무선 칩)는 처음 켤 때 약 0.5초 걸린다.** 워치독(0.2초)을 켠 뒤 처음 켜면 워치독이 Pico 를 계속 다시 켜서 USB 가 붙었다 끊긴다 → 워치독 전에 한 번 켜 둔다 (`main.c`).
+- 비상 정지 버튼을 안 꽂으면 GP14 가 열린 것으로 보고 **켜자마자 정지 상태**다 (설계대로).
+- 서보 기판 없이 켜면 정지 때 모터를 못 세움: `HOLD … ok=0/6` (팔 하나 약 18ms 시도).
+- 이 노트북에서 COM 번호: 팔로워 1 = USB 인터페이스 `x.0`, 팔로워 2 = `x.2`, 제어 = `x.4` (COM 번호는 PC 마다 다름 → 인터페이스 번호로 찾는다).
 
 ## 빌드 · 올리기
 

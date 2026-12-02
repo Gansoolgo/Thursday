@@ -27,6 +27,7 @@
 #include "hardware/sync.h"
 #include "hardware/uart.h"
 #include "hardware/watchdog.h"
+#include "pico/bootrom.h"
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 #include "tusb.h"
@@ -105,6 +106,7 @@ static void on_uart1(void) { uart_rx_irq(&chans[1]); }
 
 // ---------------- 정지 상태 ----------------
 static estop_t es;
+static uint32_t loop_max_us;  // 메인 루프 한 바퀴 최대 시간
 static volatile bool g_stopped;          // true 면 쓰기 명령을 막는다 (인터럽트에서 바로 켬)
 static volatile uint32_t isr_reasons;    // 인터럽트가 알아챈 원인
 static volatile uint32_t isr_t_us;       // 그 시각
@@ -273,6 +275,7 @@ static void report_status(void) {
                     (unsigned long)c->rx_overflow, (unsigned)c->hold_ok, (unsigned long)c->hold_us);
     }
     ctrl_printf("HB timeout_ms=%lu seen=%d\n", (unsigned long)es.hb_timeout_ms, es.hb_seen ? 1 : 0);
+    ctrl_printf("LOOP max_us=%lu wd_reboot=%d\n", (unsigned long)loop_max_us, watchdog_caused_reboot() ? 1 : 0);
 }
 
 // 한 줄 처리. 새로 STOP 이 되면 true.
@@ -288,6 +291,15 @@ static bool handle_ctrl_line(const char *line) {
         ctrl_printf("OK HBTIMEOUT %lu\n", ms);
     } else if (strcmp(line, "STATUS") == 0) {
         report_status();
+    } else if (strcmp(line, "BOOTSEL") == 0) {
+        // 펌웨어 다시 올리기 (picotool). 팔이 세워진 정지 상태에서만 허용
+        if (es.state == ESTOP_STOP) {
+            ctrl_printf("OK BOOTSEL\n");
+            tud_task();
+            sleep_ms(50);
+            reset_usb_boot(0, 0);
+        }
+        ctrl_printf("ERR BOOTSEL 은 정지 상태에서만\n");
     } else if (strncmp(line, "RELEASE", 7) == 0) {
         ctrl_printf("ERR 풀기는 Pico 의 실물 버튼으로만\n");
     } else if (line[0]) {
@@ -345,8 +357,9 @@ static estop_inputs_t read_inputs(void) {
 
 int main(void) {
     bool wd_reboot = watchdog_caused_reboot();
+    tusb_init();  // USB 를 먼저 켠다 (노트북이 바로 장치를 알아보게)
 
-    // 비상 정지 입력을 가장 먼저 켠다
+    // 비상 정지 입력
     init_input(PIN_ESTOP);
     init_input(PIN_RELEASE);
     init_input(PIN_DANGER);
@@ -358,9 +371,11 @@ int main(void) {
     estop_init(&es, wd_reboot, now_ms());
     g_stopped = es.state == ESTOP_STOP;
 
-    tusb_init();
-    bool led_ok = cyw43_arch_init() == 0;  // Pico 2 W 기판 LED 는 무선 칩에 붙어 있음
-    watchdog_enable(WATCHDOG_MS, true);    // 루프가 멈추면 다시 켜지고, 켜지면 정지 상태
+    // Pico 2 W 기판 LED 는 무선 칩에 붙어 있다. 칩은 LED 를 처음 켤 때 펌웨어를 올리며 약 0.5초 걸린다
+    // → 워치독(0.2초)을 켜기 전에 한 번 켜 둔다. 안 그러면 루프 안에서 0.5초 멈춰 워치독이 계속 다시 켬 (12/02 확인)
+    bool led_ok = cyw43_arch_init() == 0;
+    if (led_ok) cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, true);
+    watchdog_enable(WATCHDOG_MS, true);  // 루프가 멈추면 다시 켜지고, 켜지면 정지 상태
 
     bool stop_pending = es.state == ESTOP_STOP;  // 워치독 재시작이면 시작하자마자 세운다
     uint32_t stop_t_us = now_us();
@@ -369,8 +384,12 @@ int main(void) {
     uint32_t led_ms = 0;
     bool led_on = false;
 
+    uint32_t loop_t = now_us();
     for (;;) {
         watchdog_update();
+        uint32_t t_loop = now_us();
+        if (t_loop - loop_t > loop_max_us) loop_max_us = t_loop - loop_t;  // 한 바퀴 최대 (워치독 여유 확인)
+        loop_t = t_loop;
         tud_task();
 
         estop_inputs_t in = read_inputs();
