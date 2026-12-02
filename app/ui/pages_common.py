@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib
 import re
 import subprocess
+import time
 
 import psutil
 import streamlit as st
@@ -22,6 +23,7 @@ from app.ui import records, settings
 from app.ui import slots as sl
 from app.ui import widgets as w
 from app.vision import calib as cb
+from app.vision import table_calib as tc
 
 DEFAULT_OBJECTS = [
     ("block_tray", "블록 트레이", "big", "T"),
@@ -572,6 +574,9 @@ def devices() -> None:
             if st.button("적용", key=f"camapp_{slot}"):
                 with st.spinner("여는 중…"):
                     dv.connect_cam(slot, src)
+                if slot in tc.CAM_KEY and dv.cam(slot):  # 방식 A: 연결할 때 보정 검사 한 번 (#129)
+                    with st.spinner("보정 검사 중… (코너 마커)"):
+                        _calib_check(slot)
                 st.rerun()
             c = dv.registry().cams.get(slot)
             if c is not None:
@@ -583,6 +588,95 @@ def devices() -> None:
                     st.image(rgb, width="stretch")
 
 
+# ---------------- 0-8 보정값 재계산 (Issue #129, 방식 A) ----------------
+def _read_rgb(slot: str):
+    return lambda: dv.frame(slot)[0]
+
+
+def _calib_check(slot: str) -> dict:
+    """지금 화면의 코너 마커로 보정 검사 → tc.LAST 에 남김 (왼쪽 메뉴에 표시)."""
+    r = tc.check(tc.grab(_read_rgb(slot)), tc.load(), slot)
+    r["time"] = time.strftime("%H:%M")
+    tc.LAST[slot] = r
+    return r
+
+
+def _check_text(r: dict) -> str:
+    per = " · ".join(f"{i}번 {e}" for i, e in r["err_mm"].items())
+    hidden = f" · 안 보임 {r['missing']}" if r.get("missing") else ""
+    return {
+        "ok": f"✅ 보정 맞음 — 코너 마커 최대 {r['max_mm']} mm ({per}{hidden})",
+        "warn": f"⚠ 틀어짐 — 코너 마커가 최대 {r['max_mm']} mm 벗어남 ({per}{hidden}). "
+        "카메라 · 매트가 움직였는지 보고 아래 [다시 계산]",
+        "unknown": f"❔ 코너 마커가 2개 미만으로 보여 판단 못 함 (보인 번호 {r['seen']}) — 팔 · 손을 치우고 다시 검사",
+        "none": "— 이 카메라의 보정값이 없습니다 (config/camera_calibration.yaml)",
+    }[r["status"]]
+
+
+def recalib() -> None:
+    ss = st.session_state
+    st.caption(
+        "카메라가 밀리면 저장한 보정으로는 1.5~4 cm 옆을 집으러 갑니다 (#5). 매트 네 모서리 마커(0~3번)의 실제 위치를 "
+        f"알기 때문에, 지금 화면에서 마커를 다시 찾아 **검사**하고 틀어졌으면 **다시 계산**합니다. 경고 기준 {tc.WARN_MM:.0f} mm. "
+        "카메라를 0-7 에서 [적용]할 때 자동으로 한 번 검사합니다 (방식 A). 다시 계산한 값은 **이 PC 에만** 저장 "
+        "(logs/hanbang/camera_calibration.yaml, 팀 값 config/ 는 그대로)."
+    )
+    cfg = tc.load()
+    for slot in tc.CAM_KEY:
+        name = dv.cam_name(slot)
+        cam = cfg["cameras"].get(tc.CAM_KEY[slot])
+        with st.container(border=True):
+            st.markdown(
+                f"**{name}** (`{slot}` = 보정 `{tc.CAM_KEY[slot]}`) · "
+                + (
+                    f"지금 쓰는 보정: {cam['source']} 값 · {cam.get('date', '날짜 없음')}"
+                    if cam
+                    else "보정값 없음"
+                )
+            )
+            if not dv.cam(slot):
+                st.caption("카메라가 연결되지 않았습니다 → 0-7 장치 연결")
+                continue
+            last = tc.LAST.get(slot)
+            if last:
+                (st.success if last["status"] == "ok" else st.warning)(
+                    f"[{last['time']} 검사] " + _check_text(last)
+                )
+            b1, b2, b3 = st.columns(3)
+            if b1.button("검사", key=f"rc_chk_{slot}"):
+                with st.spinner("코너 마커 찾는 중…"):
+                    _calib_check(slot)
+                st.rerun()
+            if b2.button("지금 화면으로 다시 계산", key=f"rc_fit_{slot}"):
+                with st.spinner("코너 마커 찾는 중…"):
+                    ss[f"rc_new_{slot}"] = tc.recalibrate(tc.grab(_read_rgb(slot)), cfg["markers"])
+            if (
+                cam
+                and cam["source"] == "이 PC"
+                and b3.button("팀 기본값으로 되돌리기", key=f"rc_reset_{slot}")
+            ):
+                tc.reset_local(slot)
+                tc.LAST.pop(slot, None)
+                st.rerun()
+            new = ss.get(f"rc_new_{slot}")
+            if new and not new["ok"]:
+                st.error(new["reason"])
+            elif new:
+                st.info(
+                    f"새 보정: 마커 {new['markers_used']} · {new['points']}점 · 맞춘 오차 평균 "
+                    f"{new['fit_err_mean_mm']} mm · 최대 {new['fit_err_max_mm']} mm"
+                )
+                if st.button("이 값 저장 (이 PC)", key=f"rc_save_{slot}", type="primary"):
+                    tc.save_local(slot, new)
+                    records.append(
+                        "calib_recalc", "common", {"camera": slot, **new}, log_dir=w.LOG_DIR
+                    )
+                    ss.pop(f"rc_new_{slot}", None)
+                    with st.spinner("저장한 값으로 다시 검사…"):
+                        _calib_check(slot)
+                    st.rerun()
+
+
 PAGES = {
     "objects": objects,
     "calib": calib,
@@ -590,4 +684,5 @@ PAGES = {
     "precheck": precheck,
     "load": load,
     "devices": devices,
+    "recalib": recalib,
 }

@@ -139,6 +139,7 @@ COMMON = [
     ("precheck", "시작 전 점검"),
     ("load", "장치 부하"),
     ("devices", "장치 연결"),
+    ("recalib", "보정값 재계산"),  # 카메라가 밀렸을 때 (#129, 방식 A)
 ]
 ZONE_COLOR = {
     "storage": "#87919a",
@@ -246,6 +247,7 @@ def sidebar() -> None:
             width="stretch",
         ):
             nav(sec="common", item=None)
+        _recalib_button(dv)
         st.markdown("**번호 이동**")
         c1, c2 = st.columns([2, 1])
         jump = c1.text_input("번호", placeholder="2-1", label_visibility="collapsed", key="jump")
@@ -254,6 +256,30 @@ def sidebar() -> None:
             if isinstance(r, dict):
                 nav(**r)
             st.error(r)
+
+
+def _recalib_button(dv) -> None:
+    """공통 설정 밑 [보정값 재계산] + 마지막 보정 검사 결과 한 줄 (#129, 방식 A)."""
+    from app.vision import table_calib as tc
+
+    ss = st.session_state
+    last = {s: r for s, r in tc.LAST.items() if dv.cam(s)}
+    warn = any(r["status"] == "warn" for r in last.values())
+    if st.button(
+        "보정값 재계산" + (" ⚠" if warn else ""),
+        type="primary" if ss.sec == "common" and ss.item == "recalib" else "secondary",
+        width="stretch",
+    ):
+        nav(sec="common", item="recalib")
+    if last:
+        line = " · ".join(
+            f"{dv.cam_name(s)} {tc.ICON[r['status']]}"
+            + (f" {r['max_mm']}mm" if r.get("max_mm") is not None else "")
+            for s, r in last.items()
+        )
+        (st.warning if warn else st.caption)(
+            f"보정: {line}" + (" → 카메라가 밀렸어요, 다시 계산하세요" if warn else "")
+        )
 
 
 def crumbs() -> None:
