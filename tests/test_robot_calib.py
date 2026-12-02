@@ -25,7 +25,7 @@ def toy_fk(q, off):
 
 
 TRUE = rc.ArmCalibration(
-    "follower_1", 60.0, -40.0, 92.0, -25.0, False, (0.0, -7.0, -12.0, 15.0, 0.0)
+    "follower_1", 60.0, -40.0, 92.0, -25.0, True, (0.0, -7.0, -12.0, 15.0, 0.0)
 )
 
 

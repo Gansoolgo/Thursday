@@ -651,14 +651,26 @@ def cmd_collect(args) -> None:
     print(f"점 {len(ses.points)}개 저장: {out_path}" if ses.points else "저장한 점 없음")
 
 
+def load_fk(path: str):
+    """파일에서 fk 를 불러온다 (#126 병합 전 임시). fk(q, off) 모양으로 돌려준다."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("ik_ext", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["ik_ext"] = mod  # dataclass 가 모듈을 찾을 수 있게
+    spec.loader.exec_module(mod)
+    return lambda q, off: mod.fk(q, offsets_deg=off)
+
+
 def cmd_fit(args) -> None:
     arm_id, points, meta = load_points(Path(args.points))
     points = pick_holdout(points, args.holdout)
     joints = () if args.no_offsets else rc.DEFAULT_FIT_JOINTS
-    calib = rc.fit(arm_id, points, fit_joints=joints)
+    fk = load_fk(args.ik_py) if args.ik_py else None
+    calib = rc.fit(arm_id, points, fk=fk, fit_joints=joints)
     calib.stats["points_file"] = Path(args.points).name
     calib.stats["date"] = meta.get("date", "")
-    print(fit_report(calib, points))
+    print(fit_report(calib, points, fk))
     if args.save:
         rc.save(calib)
         print(f"저장: {rc.CONFIG_PATH.relative_to(ROOT)} ({arm_id})")
@@ -737,6 +749,10 @@ def main(argv=None) -> None:
     f.add_argument("points")
     f.add_argument("--holdout", type=int, default=2, help="확인용으로 남길 마커 점 수")
     f.add_argument("--no-offsets", action="store_true", help="관절 영점은 맞추지 않음")
+    f.add_argument(
+        "--ik-py",
+        help="순운동학 파일 (PR #126 병합 전: git show pr126:app/skills/ik.py 로 꺼낸 것)",
+    )
     f.add_argument("--save", action="store_true", help="config/robot_calibration.yaml 에 저장")
     k = sub.add_parser("check", help="보정 확인: 끝을 마커에 대고 오차 재기")
     k.add_argument("--arm", default="follower_1")

@@ -12,8 +12,9 @@
 - "z":   높이만 아는 점 (높이를 잰 상자 윗면, 매트 아무 곳) — 높이 · 기울기 보정
 
 값 모양은 PR #126 의 ArmMount(app/skills/ik.py)와 같다: x_mm · y_mm 은 받침 원점(URDF base_link),
-forward_deg 는 팔 앞(+x)이 작업대 +x 에서 +y 쪽으로 잰 각도, table_y_is_left=False 는
-카메라 보정 좌표계(y = 사용자 쪽, 위에서 봐서 x→y 가 시계 방향).
+forward_deg 는 팔 앞(+x)이 작업대 +x 에서 +y 쪽으로 잰 각도. 카메라 보정 좌표계(y = 사용자 쪽)는
+위에서 봐서 x→y 가 반시계(오른손 좌표계)라 table_y_is_left=True 가 기본 (12/02 실제 팔 점으로 확인:
+False 로 맞추면 평면 오차 평균 34mm, True 면 8mm).
 fk 는 인자로 받는다 (기본: app.skills.ik.fk). fk(q_deg(5), offsets_deg(5)) → 4x4 또는 xyz.
 """
 
@@ -75,7 +76,7 @@ class ArmCalibration:
     y_mm: float
     forward_deg: float
     z_mm: float = 0.0
-    table_y_is_left: bool = False
+    table_y_is_left: bool = True
     offsets_deg: tuple[float, ...] = (0.0, 0.0, 0.0, 0.0, 0.0)
     stats: dict = field(default_factory=dict)
 
@@ -136,7 +137,7 @@ class ArmCalibration:
             float(d["y_mm"]),
             float(d["forward_deg"]),
             float(d.get("z_mm", 0.0)),
-            bool(d.get("table_y_is_left", False)),
+            bool(d.get("table_y_is_left", True)),
             offsets,
             dict(d.get("stats", {})),
         )
@@ -184,7 +185,7 @@ def _with(calib: ArmCalibration, v: np.ndarray, joints: Sequence[int]) -> ArmCal
 
 
 def initial_guess(
-    arm_id: str, points: Sequence[TouchPoint], fk: FkFn, table_y_is_left: bool = False
+    arm_id: str, points: Sequence[TouchPoint], fk: FkFn, table_y_is_left: bool = True
 ) -> ArmCalibration:
     """관절 영점 보정 없이, xyz 점으로 받침 위치 · 방향을 한 번에 구한다 (2D 회전 맞추기)."""
     xyz = [p for p in points if p.kind == "xyz"]
@@ -212,7 +213,7 @@ def fit(
     points: Sequence[TouchPoint],
     fk: FkFn | None = None,
     fit_joints: Sequence[int] = DEFAULT_FIT_JOINTS,
-    table_y_is_left: bool = False,
+    table_y_is_left: bool = True,
     iters: int = 100,
 ) -> ArmCalibration:
     """점으로 받침 위치 · 높이 · 방향과 관절 영점을 맞춘다 (Levenberg-Marquardt).
