@@ -193,6 +193,21 @@ def combine_cams(
     return targets, rows
 
 
+SHORT_JOINTS = ("pan", "lift", "elbow", "wrist", "roll")
+SAME_JOINT_DEG = 0.5  # 직전 점과 모든 관절이 이만큼 안쪽이면 팔이 안 움직인 것으로 봄
+SAME_MSG = (
+    "저장 안 함: 관절값이 직전 점과 같음 → 팔이 움직였는지, 토크가 꺼졌는지, 다른 팔이 아닌지 확인"
+)
+
+
+def same_as_last(ses: Session, q) -> bool:
+    """직전 점과 관절값이 (거의) 같은가 — 팔이 안 움직였는데 저장하는 것을 막는다."""
+    if not ses.points:
+        return False
+    last = np.asarray(ses.points[-1].q_deg, float)
+    return bool(np.all(np.abs(np.asarray(q, float) - last) < SAME_JOINT_DEG))
+
+
 def why_not_saved(connected: bool, read_ok: bool, has_target: bool, no_box: bool = False) -> str:
     """점을 못 저장한 이유 (사람이 다음에 할 일)."""
     if not connected:
@@ -555,7 +570,13 @@ def cmd_collect(args) -> None:
                     )
                 ),
                 msg,
-                "초록 = 남은 마커 · 회색 = 찍은 마커 · 빨간 원 = 지금 마커 · 보라 + = 지금 그리퍼 끝 (보정값 있을 때)",
+                "관절 (도): "
+                + (
+                    "  ".join(f"{n} {v:+.1f}" for n, v in zip(SHORT_JOINTS, q, strict=True))
+                    if q
+                    else "팔 연결 전"
+                )
+                + "   ← 팔을 움직이면 숫자가 바뀌어야 함",
             ]
             buttons = [
                 ("m", "마커 찍기 [m]", not ses.order),
@@ -581,7 +602,8 @@ def cmd_collect(args) -> None:
                 msg = tq.press()
             elif k == " ":
                 qq = read_q(tq.arm) if tq.arm else None
-                p = ses.record_marker(qq) if qq else None
+                same = qq is not None and same_as_last(ses, qq)
+                p = ses.record_marker(qq) if qq and not same else None
                 msg = (
                     f"저장 {p.label} {qq}"
                     if p
@@ -591,12 +613,17 @@ def cmd_collect(args) -> None:
                 )
             elif k in ("b", "z"):
                 qq = read_q(tq.arm) if tq.arm else None
-                p = ses.record_height(qq, box=k == "b") if qq else None
+                same = qq is not None and same_as_last(ses, qq)
+                p = ses.record_height(qq, box=k == "b") if qq and not same else None
                 msg = (
                     f"저장 {p.label} 높이 {p.target_mm[2]:.0f}"
                     if p
-                    else why_not_saved(
-                        tq.arm is not None, qq is not None, True, k == "b" and not args.box_mm
+                    else (
+                        SAME_MSG
+                        if same
+                        else why_not_saved(
+                            tq.arm is not None, qq is not None, True, k == "b" and not args.box_mm
+                        )
                     )
                 )
             elif k == "n":

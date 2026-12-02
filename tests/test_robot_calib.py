@@ -304,3 +304,12 @@ def test_why_not_saved():
     assert "관절" in tool.why_not_saved(True, False, True)
     assert "마커 찍기" in tool.why_not_saved(True, True, False)
     assert "box-mm" in tool.why_not_saved(True, True, True, no_box=True)
+
+
+def test_same_as_last_blocks_unmoved_points():
+    s = tool.Session("follower_1", box_mm=75.0)
+    q = (-92.8, -103.9, 71.0, 88.5, 60.4)
+    assert not tool.same_as_last(s, q)  # 첫 점은 비교 대상 없음
+    s.record_height(q, box=False)
+    assert tool.same_as_last(s, (-92.7, -103.8, 71.1, 88.5, 60.4))  # 0.5도 안 = 안 움직임
+    assert not tool.same_as_last(s, (-80.0, -103.9, 71.0, 88.5, 60.4))
