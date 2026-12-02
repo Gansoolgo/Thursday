@@ -434,12 +434,130 @@ def _verify_pages():
     return pages
 
 
+# ---------------- 격자 모서리 원점용 마커 (12/02) ----------------
+# 원점 = 매트 인쇄 격자(가장자리 선)의 로봇 쪽 왼쪽 모서리. 격자선은 매트 실제 가장자리에서
+# 긴 변(로봇 쪽 · 사용자 쪽) 10mm, 짧은 변(왼쪽 · 오른쪽) 15mm 안쪽에 있다.
+# 종이의 실선 두 변을 매트 실제 가장자리에 맞추면 마커 검은 사각형의 바깥 모서리가 격자 모서리에 온다.
+GRID_W_MM = 570.0  # 격자 가로 (x, 로봇 쪽 긴 변) = 600 - 2 × 15  (자로 재면 고친다)
+GRID_H_MM = 430.0  # 격자 세로 (y, 짧은 변) = 450 - 2 × 10
+EDGE_LONG_MM = 10.0  # 긴 변 가장자리 → 격자선
+EDGE_SHORT_MM = 15.0  # 짧은 변 가장자리 → 격자선
+
+
+def grid_marker_centers(
+    w: float = GRID_W_MM, h: float = GRID_H_MM, size: float = 50.0
+) -> dict[int, list[float]]:
+    """마커 검은 사각형 모서리를 격자 네 모서리에 맞춰 안쪽에 붙였을 때 마커 중심 (mm)."""
+    s = size / 2
+    return {0: [s, s], 1: [w - s, s], 2: [w - s, h - s], 3: [s, h - s]}
+
+
+def _grid_page():
+    """A4 한 장에 격자 모서리용 마커 조각 4개. 조각마다 실선 두 변 = 매트 가장자리에 맞추는 변."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    cv2 = _cv2()
+    mk = DEFAULT_MARKERS
+    dic = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, mk["dictionary"]))
+    px = 10  # 1mm = 10픽셀 (254 dpi)
+    size = mk["size_mm"]
+    side = int(size * px)
+    inner, label_h = 15.0, 22.0  # 안쪽 흰 여백 · 글씨 칸
+    pw = EDGE_SHORT_MM + size + inner  # 조각 가로 80
+    ph = EDGE_LONG_MM + size + label_h  # 조각 세로 82
+    page = Image.new("L", (210 * px, 297 * px), 255)
+    draw = ImageDraw.Draw(page)
+    font_path = Path("C:/Windows/Fonts/malgun.ttf")
+    has_font = font_path.exists()
+
+    def f(n):
+        return ImageFont.truetype(str(font_path), n) if has_font else ImageFont.load_default()
+
+    centers = grid_marker_centers(size=size)
+    # 종이 위 배치: 위에서 본 매트처럼 (사용자 쪽이 위, 로봇 쪽이 아래, x 는 오른쪽)
+    spots = {3: (20, 20), 2: (110, 20), 0: (20, 118), 1: (110, 118)}
+    for n, (ox, oy) in spots.items():
+        left, robot = n in (0, 3), n in (0, 1)
+        # 마커 왼쪽 위 (조각 안 mm): 가장자리 쪽 여백 = 짧은 변 15 · 긴 변 10
+        mx = EDGE_SHORT_MM if left else pw - EDGE_SHORT_MM - size
+        my = ph - EDGE_LONG_MM - size if robot else EDGE_LONG_MM
+        page.paste(
+            Image.fromarray(cv2.aruco.generateImageMarker(dic, n, side)),
+            (int((ox + mx) * px), int((oy + my) * px)),
+        )
+        x0, y0, x1, y1 = (int(v * px) for v in (ox, oy, ox + pw, oy + ph))
+        edges = {
+            "left": ((x0, y0), (x0, y1), left),
+            "right": ((x1, y0), (x1, y1), not left),
+            "top": ((x0, y0), (x1, y0), not robot),
+            "bottom": ((x0, y1), (x1, y1), robot),
+        }
+        for a, b, flush in edges.values():
+            if flush:  # 실선 = 매트 실제 가장자리에 맞추는 변 (정확히 이 선을 따라 자름)
+                draw.line([a, b], fill=0, width=3)
+            else:  # 점선 = 대충 잘라도 되는 변
+                n_seg = int(max(abs(b[0] - a[0]), abs(b[1] - a[1])) // 40)
+                for k in range(n_seg + 1):
+                    t0, t1 = k * 40, k * 40 + 20
+                    if a[0] == b[0]:
+                        draw.line(
+                            [(a[0], a[1] + t0), (a[0], min(a[1] + t1, b[1]))], fill=0, width=2
+                        )
+                    else:
+                        draw.line(
+                            [(a[0] + t0, a[1]), (min(a[0] + t1, b[0]), a[1])], fill=0, width=2
+                        )
+        # 글씨는 가장자리 반대쪽 안쪽 칸 (마커와 5mm 이상 띄움)
+        ty = oy + (3 if robot else ph - label_h + 4)
+        cx, cy = centers[n]
+        side_txt = "아래" if robot else "위"
+        lr_txt = "왼쪽" if left else "오른쪽"
+        draw.text(((ox + 3) * px, ty * px), f"{n}번 · {MARKER_PLACES[n]}", font=f(30), fill=0)
+        draw.text(
+            ((ox + 3) * px, (ty + 5.5) * px),
+            f"{side_txt} 실선 = 긴 변 (1cm) · {lr_txt} 실선 = 짧은 변 (1.5cm)",
+            font=f(22),
+            fill=0,
+        )
+        draw.text(
+            ((ox + 3) * px, (ty + 10) * px),
+            f"마커 중심 = ({cx:g}, {cy:g}) mm",
+            font=f(22),
+            fill=0,
+        )
+    y = 222 * px
+    draw.line([(55 * px, y), (155 * px, y)], fill=0, width=4)
+    for x in (55, 155):
+        draw.line([(x * px, y - 30), (x * px, y + 30)], fill=0, width=4)
+    notes = [
+        "인쇄 후 이 선이 100mm 인지 자로 확인 (아니면 '실제 크기 100%'로 다시 인쇄)",
+        "실선은 선을 따라 정확히, 점선은 대충 자른다. 실선 두 변을 매트 실제 가장자리에 딱 붙인다",
+        "→ 마커 검은 사각형 바깥 모서리 = 격자선 교차점 = 그 모서리 좌표 (0번이 원점 (0,0))",
+        f"격자 {GRID_W_MM:g} × {GRID_H_MM:g} mm 기준 · ArUco DICT_4X4_50 · 한 변 {size:g}mm",
+    ]
+    for k, t in enumerate(notes):
+        draw.text((20 * px, y + 45 + k * 48), t, font=f(30), fill=0)
+    return page
+
+
 def cmd_markers(args) -> None:
     """A4 한 장에 마커 0~3번 (한 변 50mm) + 100mm 눈금. 254 dpi = 1mm 당 10픽셀.
 
-    --verify: 검증 종이 두 장 (verify 명령용)."""
+    --verify: 검증 종이 두 장 (verify 명령용). --grid: 격자 모서리 원점용 조각 4개."""
     from PIL import Image, ImageDraw, ImageFont
 
+    if args.grid:
+        page = _grid_page()
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        out = LOG_DIR / "aruco_grid_markers_A4.pdf"
+        page.save(out, resolution=254.0)
+        page.save(out.with_suffix(".png"), dpi=(254, 254))
+        print(f"저장: {out}\n      {out.with_suffix('.png')}")
+        print("인쇄할 때 배율은 '실제 크기(100%)'.")
+        print("붙인 뒤 config/camera_calibration.yaml markers.centers_mm 를 바꾼다:")
+        for n, c in grid_marker_centers().items():
+            print(f"    {n}: {c}")
+        return
     if args.verify:
         pages = _verify_pages()
         LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -780,6 +898,7 @@ def main(argv=None) -> None:
     sub = p.add_subparsers(dest="cmd", required=True)
     m = sub.add_parser("markers", help="인쇄할 마커 PDF 만들기")
     m.add_argument("--verify", action="store_true", help="검증 종이 (번호 10~15, 20~25)")
+    m.add_argument("--grid", action="store_true", help="격자 모서리 원점용 마커 조각 4개")
     v = sub.add_parser("verify", help="검증 종이로 자동 오차 측정")
     v.add_argument("--cams", default="0,1", help="카메라 번호 (쉼표)")
     v.add_argument("--image", help="카메라 하나일 때 사진 파일")
