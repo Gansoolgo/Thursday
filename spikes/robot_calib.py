@@ -287,9 +287,25 @@ def _calib_tools():
     return cal
 
 
+CAM_FILE_KEY = {0: "front", 1: "side"}  # HP60C 번호 → 보정 파일 이름
+
+
+def camera_h(cam: int, team: Path | None = None, local: Path | None = None):
+    """카메라 보정 (H 3x3, 출처 글). 한방과 같게 이 PC 값(logs/hanbang/)이 있으면 그것, 없으면 팀 값(config/)."""
+    from app.vision import table_calib as tc
+
+    kw = {k: v for k, v in (("team", team), ("local", local)) if v is not None}
+    c = tc.load(**kw)["cameras"].get(CAM_FILE_KEY[cam])
+    if not c or "H" not in c:
+        raise SystemExit(
+            f"카메라 {cam} 보정값이 없습니다 (spikes/calibration.py calibrate --cam {cam})"
+        )
+    return np.array(c["H"], float), f"{c.get('source', '?')} {c.get('date', '')}".strip()
+
+
 def _snapshot_markers(cal, src, cam: int, ids: list[int]) -> dict[int, tuple[float, float]]:
     det, _ = cal.average_detections(src, cal.DEFAULT_MARKERS["dictionary"], 10)
-    h = cal.camera_h(cam)
+    h, _src = camera_h(cam)
     out = {}
     for i, c in det.items():
         if i in ids:
@@ -353,7 +369,9 @@ def cmd_collect(args) -> None:
     ids = parse_ids(args.ids)
     cams = parse_ids(args.cams)
     srcs = {c: cal.Source(c, None) for c in cams}
-    src, h = srcs[cams[0]], cal.camera_h(cams[0])  # 화면은 첫 카메라(위)
+    src, (h, _) = srcs[cams[0]], camera_h(cams[0])  # 화면은 첫 카메라(위)
+    h_src = {c: camera_h(c)[1] for c in cams}
+    print("카메라 보정:", ", ".join(f"{c}번 = {t}" for c, t in h_src.items()))
     cam_rows: list[dict] = []
     arm = connect_arm(args.arm)
     tq = Torque(arm)
@@ -406,6 +424,7 @@ def cmd_collect(args) -> None:
             if ses.points:
                 meta = {
                     "cams": cams,
+                    "camera_calib": {str(c): t for c, t in h_src.items()},
                     "cam_markers": cam_rows,
                     "date": f"{datetime.now():%Y-%m-%d %H:%M}",
                 }
@@ -444,7 +463,7 @@ def cmd_check(args) -> None:
     ids = parse_ids(args.ids)
     cams = parse_ids(args.cams)
     srcs = {c: cal.Source(c, None) for c in cams}
-    src, h = srcs[cams[0]], cal.camera_h(cams[0])
+    src, (h, _) = srcs[cams[0]], camera_h(cams[0])
     arm = connect_arm(args.arm)
     tq = Torque(arm)
     marks: dict[int, tuple[float, float]] = {}

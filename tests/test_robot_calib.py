@@ -220,3 +220,25 @@ def test_combine_cams():
     assert use[12] == "single" and use[13] == "single"
     assert next(r for r in rows if r["id"] == 10)["diff_mm"] == 4.0
     assert "차이 커서 위 카메라만: [11]" in tool.cams_text(rows)
+
+
+def test_camera_h_prefers_local(tmp_path):
+    """한방과 같게 이 PC 보정이 있으면 그 값, 없으면 팀 값."""
+    import yaml
+
+    team, local = tmp_path / "team.yaml", tmp_path / "local.yaml"
+    eye = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+    two = [[2, 0, 0], [0, 2, 0], [0, 0, 1]]
+    team.write_text(
+        yaml.safe_dump({"cameras": {"front": {"H": eye, "date": "t"}, "side": {"H": eye}}}),
+        encoding="utf-8",
+    )
+    h, src = tool.camera_h(0, team, local)
+    assert np.allclose(h, eye) and src.startswith("팀")
+    local.write_text(
+        yaml.safe_dump({"cameras": {"front": {"H": two, "date": "l"}}}), encoding="utf-8"
+    )
+    h, src = tool.camera_h(0, team, local)
+    assert np.allclose(h, two) and src.startswith("이 PC")
+    h, src = tool.camera_h(1, team, local)  # 측면은 이 PC 값이 없으니 팀 값
+    assert np.allclose(h, eye) and src.startswith("팀")
