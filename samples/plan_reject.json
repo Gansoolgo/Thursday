@@ -1,0 +1,8 @@
+{
+  "decision": "reject",
+  "goal": "위험한 요청",
+  "task_id": null,
+  "steps": [],
+  "question": null,
+  "reason": "물건을 던지는 동작은 할 수 없어요."
+}

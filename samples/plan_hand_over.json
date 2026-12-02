@@ -1,0 +1,11 @@
+{
+  "decision": "execute",
+  "goal": "파랑 블록 전달",
+  "task_id": null,
+  "steps": [
+    {"skill": "hand_over", "object_id": "block_blue_0", "slot_id": null},
+    {"skill": "verify_result", "object_id": "block_blue_0", "slot_id": "H"}
+  ],
+  "question": null,
+  "reason": null
+}

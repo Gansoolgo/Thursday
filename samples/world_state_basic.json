@@ -1,0 +1,22 @@
+{
+  "scene_id": "frame_000001",
+  "timestamp": 1764547200.0,
+  "objects": [
+    {"id": "block_blue_0", "cls": "block_blue", "confidence": 0.93,
+     "pose_mm": [150.0, 100.0, 20.0], "yaw_deg": null, "slot_id": "S1"},
+    {"id": "block_yellow_0", "cls": "block_yellow", "confidence": 0.88,
+     "pose_mm": [200.0, 100.0, 20.0], "yaw_deg": 90.0, "slot_id": "S2"}
+  ],
+  "slots": {
+    "S1": {"id": "S1", "zone": "storage", "center_mm": [150.0, 100.0, 0.0], "size_mm": [40.0, 40.0], "occupied_by": "block_blue_0"},
+    "S2": {"id": "S2", "zone": "storage", "center_mm": [200.0, 100.0, 0.0], "size_mm": [40.0, 40.0], "occupied_by": "block_yellow_0"},
+    "H": {"id": "H", "zone": "handover", "center_mm": [220.0, -120.0, 0.0], "size_mm": [44.0, 44.0], "occupied_by": null}
+  },
+  "robots": {
+    "follower_1": {"state": "IDLE", "calibrated": true, "holding": null},
+    "follower_2": {"state": "IDLE", "calibrated": true, "holding": null}
+  },
+  "hands": [],
+  "safety": {"estop": false, "human_in_zone": false},
+  "valid": true
+}

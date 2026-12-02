@@ -200,3 +200,37 @@ def test_set_torque_and_follower_off_turns_teleop_off():
         assert dv.set_torque("없는자리", True) is False
     finally:
         _clear(reg)
+
+
+def test_teleop_toggle_kept_when_person_turns_it_on():
+    """#119: 사람이 원격조작 토글을 켠 순간에는 지우지 않는다 (#117 버그: 켜자마자 꺼짐)."""
+    from app.ui import views
+
+    reg = dv.registry()
+    ss = {"tele_a": True}  # 사람이 방금 켬 — 아직 reg.teleop["a"] 는 False
+    views.sync_teleop_toggles(ss, reg, estop=False)
+    assert ss.get("tele_a") is True
+
+
+def test_teleop_toggle_cleared_after_estop_or_follower_torque_off():
+    """■ 정지 · 팔로워 토크 풀기 뒤에는 토글을 꺼서 '정지 풀기' 해도 저절로 안 켜짐 (#117 의도)."""
+    from app.ui import views
+
+    reg, arms = _put_arms()
+    try:
+        ss = {"tele_a": True, "tele_b": True}
+        views.sync_teleop_toggles(ss, reg, estop=False)
+        dv.stop_all()  # 시스템이 원격조작을 끔
+        views.sync_teleop_toggles(ss, reg, estop=False)
+        assert "tele_a" not in ss and "tele_b" not in ss
+        ss["tele_a"] = True  # 다시 켬
+        views.sync_teleop_toggles(ss, reg, estop=False)
+        assert ss.get("tele_a") is True
+        dv.set_torque("follower_a", False)  # 팔로워 토크 풀기도 원격조작을 끔
+        views.sync_teleop_toggles(ss, reg, estop=False)
+        assert "tele_a" not in ss
+        ss["tele_b"] = True
+        views.sync_teleop_toggles(ss, reg, estop=True)  # 정지 중이면 늘 끔
+        assert "tele_b" not in ss
+    finally:
+        _clear(reg)

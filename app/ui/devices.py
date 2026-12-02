@@ -273,6 +273,9 @@ class Registry:
     cam_workers: dict[str, CamWorker] = field(default_factory=dict)
     arm_workers: dict[str, ArmWorker] = field(default_factory=dict)
     teleop_workers: dict[str, TeleopWorker] = field(default_factory=dict)
+    teleop_epoch: int = (
+        0  # 시스템이 원격조작을 끈 횟수 (■ 정지 · 팔로워 토크 풀기) — 화면 토글 맞추기용 (#119)
+    )
 
 
 @st.cache_resource
@@ -355,6 +358,7 @@ def stop_all() -> None:
     """■ 정지: 팔로워는 그 자리에 세우고(토크 유지 — 떨어지지 않게), 리더는 토크를 풀어 사람이 자유롭게 (#116)."""
     reg = registry()
     reg.teleop.clear()  # 원격조작 먼저 끔
+    reg.teleop_epoch += 1
     for a in reg.arms.values():
         if a.role == "follower":
             a.stop()
@@ -369,6 +373,7 @@ def set_torque(slot: str, on: bool) -> bool:
         return False
     if a.role == "follower" and not on:
         registry().teleop[slot.rsplit("_", 1)[-1]] = False
+        registry().teleop_epoch += 1
     return a.torque(on)
 
 
