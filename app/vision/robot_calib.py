@@ -92,6 +92,12 @@ class ArmCalibration:
             py = -py
         return np.array([px + self.x_mm, py + self.y_mm, p[2] + self.z_mm])
 
+    def yaw_to_base(self, yaw_table_deg: float) -> float:
+        """작업대 방향(°, +x 에서 +y 쪽) → 팔 받침 좌표 방향 (#126 ArmMount.yaw_to_base 와 같음)."""
+        y = yaw_table_deg if self.table_y_is_left else -yaw_table_deg
+        f = self.forward_deg if self.table_y_is_left else -self.forward_deg
+        return (y - f + 180.0) % 360.0 - 180.0
+
     def table_to_base(self, p_table) -> np.ndarray:
         """작업대 좌표(mm) → 팔 받침 좌표(mm). #126 ArmMount.to_base 와 같은 계산."""
         p = np.asarray(p_table, float)

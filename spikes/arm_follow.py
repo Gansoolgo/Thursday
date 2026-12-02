@@ -1,0 +1,418 @@
+"""카메라로 정한 점 · 인식한 소마 블록 위로 그리퍼 따라가기 (#9 보정 확인). 사람이 실행한다.
+
+⚠ 실제 팔이 움직인다. AI 는 이 프로그램을 실행하지 않는다 (AGENTS.md 4번).
+- 시작할 때 [움직이기] 는 꺼져 있다. 사람이 켜야 움직인다.
+- 속도 10% (최대 20%), 높이 고정 (기본 50mm), 작업 영역(매트 격자 안쪽) 밖 · IK 실패면 안 움직임.
+- 먼 곳은 높이 120mm 로 올라갔다가 내려간다 (낮게 쓸고 가지 않게).
+- 소마 조각은 세우면 높이가 50mm 를 넘을 수 있다 → 물체 모드에서는 --height-mm 을 조각보다 높게
+  (예 80). 높이는 그리퍼 끝(손가락 끝 사이) 기준.
+- [■ 정지] · 스페이스 · Esc: 그 자리에서 멈춤 (힘 유지). 다시 가려면 [움직이기] 를 다시 켠다.
+
+쓰기 (저장소 맨 위, 시스템 Python: opencv · ultralytics · lerobot):
+    python spikes/arm_follow.py --arm follower_1 --ik-py logs/robot_calib/ik126_d454958.py
+    - 클릭 모드: 위 · 측면 화면을 누르면 그 자리 위 50mm 가 목표
+    - 물체 모드: 고른 소마 블록(위 카메라로 인식) 위 50mm 를 따라감
+필요한 것: config/robot_calibration.yaml (robot_calib.py fit --save), 카메라 보정, 소마 모델
+(logs/detect/models/soma_seg_v1/yolo26n-seg/best_openvino_model).
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.vision import robot_calib as rc  # noqa: E402
+from spikes import robot_calib as tool  # noqa: E402
+
+MODEL = ROOT / "logs/detect/models/soma_seg_v1/yolo26n-seg/best_openvino_model"
+CLASSES = ("soma_v", "soma_l", "soma_t", "soma_z", "soma_a", "soma_b", "soma_p")
+CLASS_LABELS = ("V 빨강", "L 주황", "T 노랑", "Z 진파랑", "A 갈색", "B 초록", "P 보라")
+GRID_W, GRID_H = 580.0, 420.0  # 매트 격자 (작업대 좌표, mm)
+EDGE_MARGIN_MM = 20.0  # 격자 가장자리에서 이만큼 안쪽만 목표로
+HEIGHT_MM = 50.0
+SAFE_Z_MM = 120.0  # 먼 곳으로 갈 때 지나가는 높이
+FAR_MM = 60.0  # 평면 거리가 이보다 멀면 SAFE_Z 로 올라갔다 내려감
+RETARGET_MM = 15.0  # 물체가 이만큼 넘게 움직였을 때만 새 목표
+SPEED_PCT, SPEED_MAX = 10, 20
+MAX_POS_ERR_MM, MAX_TILT_DEG = 3.0, 5.0
+DETECT_EVERY_S = 0.3
+CONF = 0.5
+
+
+# ---------------- 계산 (장치 없이, 테스트) ----------------
+def pixel_to_table(h: np.ndarray, u: float, v: float) -> tuple[float, float]:
+    p = h @ np.array([u, v, 1.0])
+    return float(p[0] / p[2]), float(p[1] / p[2])
+
+
+def in_workspace(x: float, y: float, margin: float = EDGE_MARGIN_MM) -> bool:
+    return margin <= x <= GRID_W - margin and margin <= y <= GRID_H - margin
+
+
+def polygon_centroid(xy: np.ndarray) -> tuple[float, float]:
+    """다각형 넓이 중심 (마스크 윤곽). 넓이가 0 이면 점 평균."""
+    xy = np.asarray(xy, float)
+    x, y = xy[:, 0], xy[:, 1]
+    a = x * np.roll(y, -1) - np.roll(x, -1) * y
+    area = a.sum() / 2
+    if abs(area) < 1e-9:
+        return float(x.mean()), float(y.mean())
+    cx = ((x + np.roll(x, -1)) * a).sum() / (6 * area)
+    cy = ((y + np.roll(y, -1)) * a).sum() / (6 * area)
+    return float(cx), float(cy)
+
+
+def pick_detection(dets: list[dict], cls: int, conf: float = CONF) -> dict | None:
+    """고른 클래스 중 가장 확신하는 것. dets = [{cls, conf, center}]."""
+    c = [d for d in dets if d["cls"] == cls and d["conf"] >= conf]
+    return max(c, key=lambda d: d["conf"]) if c else None
+
+
+def plan_waypoints(cur_tip, target_xy, height: float = HEIGHT_MM) -> list[tuple]:
+    """지금 그리퍼 끝 → 목표 (x, y, height). 멀면 SAFE_Z 로 올라가 옮긴 뒤 내려간다."""
+    tx, ty = target_xy
+    goal = (tx, ty, height)
+    if cur_tip is None:
+        return [(tx, ty, SAFE_Z_MM), goal]
+    dist = float(np.hypot(cur_tip[0] - tx, cur_tip[1] - ty))
+    if dist <= FAR_MM and cur_tip[2] >= height - 20:
+        return [goal]
+    up = max(SAFE_Z_MM, float(cur_tip[2]))
+    return [(float(cur_tip[0]), float(cur_tip[1]), up), (tx, ty, up), goal]
+
+
+def moved_enough(old_xy, new_xy, th: float = RETARGET_MM) -> bool:
+    return old_xy is None or float(np.hypot(new_xy[0] - old_xy[0], new_xy[1] - old_xy[1])) > th
+
+
+def make_plan(solver, cur_tip, target_xy, height, seed5):
+    """경유점마다 관절값. 목표(마지막)는 작업 영역 · IK 를 꼭 통과해야 하고,
+    중간 경유점(올라가기 · 옮기기)은 못 풀면 건너뛴다. 실패하면 이유(str)."""
+    wps = plan_waypoints(cur_tip, target_xy, height)
+    plan, seed = [], seed5
+    for i, wp in enumerate(wps):
+        last = i == len(wps) - 1
+        j, why = solver.joints(wp, seed, check_ws=last or in_workspace(wp[0], wp[1], 0.0))
+        if j is None:
+            if last:
+                return why
+            continue
+        plan.append(j)
+        seed = j
+    return plan
+
+
+class Solver:
+    """작업대 점 → 명령 관절값. IK 는 #126 ik.py (병합 전엔 파일로)."""
+
+    def __init__(self, calib: rc.ArmCalibration, ik_mod, roll_range=None):
+        self.calib, self.ik, self.roll_range = calib, ik_mod, roll_range
+
+    def tip(self, q5) -> np.ndarray:
+        return self.calib.tcp_table(q5, lambda q, off: self.ik.fk(q, offsets_deg=off))
+
+    def joints(self, p_table, seed5=None, yaw_table_deg: float = 0.0, check_ws: bool = True):
+        """(관절 5개, 글) — 못 풀면 (None, 이유). check_ws=False: 올리기 경유점 (매트 밖일 수 있음)."""
+        if check_ws and not in_workspace(p_table[0], p_table[1]):
+            return None, f"작업 영역 밖 ({p_table[0]:.0f}, {p_table[1]:.0f})"
+        r = self.ik.solve_ik(
+            self.calib.table_to_base(p_table),
+            self.calib.yaw_to_base(yaw_table_deg),
+            seed_deg=None if seed5 is None else np.asarray(seed5, float),
+            offsets_deg=self.calib.offsets_deg,
+            roll_range_deg=self.roll_range,
+        )
+        if r is None:
+            return None, "팔이 닿지 않음 (IK 실패)"
+        if r.pos_err_mm > MAX_POS_ERR_MM or r.tilt_deg > MAX_TILT_DEG:
+            return None, f"IK 오차 큼 (위치 {r.pos_err_mm:.1f}mm · 기울기 {r.tilt_deg:.1f}°)"
+        return tuple(float(v) for v in r.q_deg), "ok"
+
+
+# ---------------- 움직이는 일꾼 (팔 하나) ----------------
+class Mover(threading.Thread):
+    """목표가 바뀌면 경유점을 따라 저속 이동. 화면은 기다리지 않는다."""
+
+    def __init__(self, tq: tool.Torque, solver: Solver):
+        super().__init__(daemon=True)
+        self.tq, self.solver = tq, solver
+        self.lock = threading.Lock()
+        self.target: tuple[float, float] | None = None
+        self.version = 0
+        self.enabled = False
+        self.speed = SPEED_PCT
+        self.height = HEIGHT_MM
+        self.status = "대기"
+        self.moving = False
+        self._done_version = 0
+        self._quit = False
+
+    def set_target(self, xy) -> None:
+        with self.lock:
+            self.target = (float(xy[0]), float(xy[1]))
+            self.version += 1
+
+    def enable(self, on: bool) -> None:
+        arm = self.tq.arm
+        if on and arm is not None:
+            arm.release_stop()
+        self.enabled = on
+        self._done_version = 0 if on else self._done_version
+
+    def stop(self) -> None:
+        self.enabled = False
+        if self.tq.arm is not None:
+            self.tq.arm.stop()  # 그 자리 유지 (움직이던 중이면 move_joints 가 멈춘다)
+        self.status = "■ 정지 — 다시 가려면 [움직이기 켜기]"
+
+    def quit(self) -> None:
+        self._quit = True
+
+    def run(self) -> None:
+        while not self._quit:
+            time.sleep(0.05)
+            arm = self.tq.arm
+            if not self.enabled or arm is None or self.target is None:
+                continue
+            if arm.torque_on is False:
+                self.status = "토크가 꺼져 있음 → [토크 켜기]"
+                continue
+            with self.lock:
+                ver, tgt = self.version, self.target
+            if ver == self._done_version:
+                continue
+            q = arm.read_joints()
+            if q is None:
+                self.status = "관절을 못 읽음"
+                continue
+            cur_tip = self.solver.tip(q[:5])
+            seed = q[:5]
+            plan = make_plan(self.solver, cur_tip, tgt, self.height, seed)
+            if isinstance(plan, str):
+                self.status = f"안 움직임: {plan}"
+                plan = None
+            self._done_version = ver
+            if not plan:
+                continue
+            self.moving = True
+            for k, j in enumerate(plan):
+                if not self.enabled:
+                    break
+                self.status = (
+                    f"이동 {k + 1}/{len(plan)} → ({tgt[0]:.0f}, {tgt[1]:.0f}, {self.height:.0f})"
+                )
+                res = arm.move_joints(
+                    [*j, q[5]], speed_pct=self.speed, should_stop=lambda: not self.enabled
+                )
+                if res != "SUCCESS":
+                    self.status = f"이동 멈춤: {res} {arm.error}"
+                    break
+            else:
+                self.status = f"도착 ({tgt[0]:.0f}, {tgt[1]:.0f}, {self.height:.0f})"
+            self.moving = False
+
+
+# ---------------- 물체 인식 ----------------
+class Detector:
+    def __init__(self, model_dir: Path = MODEL):
+        from ultralytics import YOLO
+
+        self.model = YOLO(str(model_dir), task="segment")
+
+    def __call__(self, bgr) -> list[dict]:
+        r = self.model.predict(bgr, imgsz=640, conf=0.25, verbose=False)[0]
+        out = []
+        if r.boxes is None:
+            return out
+        polys = r.masks.xy if r.masks is not None else [None] * len(r.boxes)
+        for b, poly in zip(r.boxes, polys, strict=False):
+            x0, y0, x1, y1 = (float(v) for v in b.xyxy[0])
+            center = (
+                polygon_centroid(poly)
+                if poly is not None and len(poly) >= 3
+                else ((x0 + x1) / 2, (y0 + y1) / 2)
+            )
+            out.append(
+                {
+                    "cls": int(b.cls),
+                    "conf": float(b.conf),
+                    "center": center,
+                    "box": (x0, y0, x1, y1),
+                }
+            )
+        return out
+
+
+# ---------------- 화면 ----------------
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(
+        description="카메라로 정한 점 · 소마 블록 위로 그리퍼 따라가기 (#9)"
+    )
+    ap.add_argument("--arm", default="follower_1")
+    ap.add_argument("--ik-py", required=True, help="순운동학 · IK 파일 (PR #126 ik.py)")
+    ap.add_argument("--height-mm", type=float, default=HEIGHT_MM)
+    ap.add_argument("--cams", default="0,1")
+    args = ap.parse_args(argv)
+    if args.height_mm < 30:
+        sys.exit("높이는 30mm 이상으로 (그리퍼가 매트 · 블록에 닿지 않게)")
+
+    import cv2
+
+    calib = rc.load(args.arm)
+    if calib is None:
+        sys.exit(f"{args.arm} 보정값이 없습니다 (robot_calib.py fit --save)")
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("ik_ext", args.ik_py)
+    ik = importlib.util.module_from_spec(spec)
+    sys.modules["ik_ext"] = ik
+    spec.loader.exec_module(ik)
+    ik_cal = getattr(ik, "CALIB_MAT", {}).get(args.arm)
+    solver = Solver(calib, ik, getattr(ik_cal, "roll_range_deg", None))
+
+    from spikes import calibration as cal
+
+    cams = tool.parse_ids(args.cams)
+    hs = {c: tool.camera_h(c)[0] for c in cams}
+    win = tool.CalibWindow(f"arm_follow {args.arm}", {c: cal.Source(c, None) for c in cams}, hs)
+    tq = tool.Torque(args.arm)
+    mover = Mover(tq, solver)
+    mover.height = args.height_mm
+    mover.start()
+    detector = None
+    mode, cls = "click", 2  # 처음엔 클릭 모드, 물체는 T(노랑)
+    obj_xy, last_det_t, dets, msg = (
+        None,
+        0.0,
+        [],
+        "① [팔 연결] → ② 화면을 눌러 목표 → ③ [움직이기 켜기]",
+    )
+
+    clicked: list[tuple[int, int]] = []
+    orig_mouse = win._on_mouse
+
+    def on_mouse(event, x, y, flags, param):
+        orig_mouse(event, x, y, flags, param)
+        if event == cv2.EVENT_LBUTTONUP and y < tool.TILE_H:
+            clicked.append((x, y))
+
+    cv2.setMouseCallback(win.title, on_mouse)
+    try:
+        while not win.closed():
+            q = tq.joints()
+            tip = solver.tip(q[:5]) if q else None
+            # 클릭 → 목표
+            while clicked:
+                x, y = clicked.pop(0)
+                k = x // tool.TILE_W
+                cam = cams[k]
+                frame = win.last[cam]
+                if frame is None:
+                    continue
+                sx, sy = frame.shape[1] / tool.TILE_W, frame.shape[0] / tool.TILE_H
+                tx, ty = pixel_to_table(hs[cam], (x - k * tool.TILE_W) * sx, y * sy)
+                if mode == "click":
+                    if in_workspace(tx, ty):
+                        mover.set_target((tx, ty))
+                        msg = f"목표 ({tx:.0f}, {ty:.0f}) — {tool.CAM_NAMES.get(cam)} 화면에서 누름"
+                    else:
+                        msg = f"작업 영역 밖이라 무시 ({tx:.0f}, {ty:.0f})"
+            # 물체 인식 (위 카메라)
+            if mode == "object" and time.time() - last_det_t > DETECT_EVERY_S:
+                last_det_t = time.time()
+                frame = win.last[cams[0]]
+                if frame is not None:
+                    if detector is None:
+                        msg = "소마 모델 불러오는 중…"
+                        detector = Detector()
+                    dets = detector(frame[:, :, ::-1].copy())
+                    d = pick_detection(dets, cls)
+                    if d is None:
+                        msg = f"{CLASS_LABELS[cls]} 블록이 안 보임"
+                    else:
+                        xy = pixel_to_table(hs[cams[0]], *d["center"])
+                        if moved_enough(obj_xy, xy):
+                            obj_xy = xy
+                            if in_workspace(*xy):
+                                mover.set_target(xy)
+                                msg = f"{CLASS_LABELS[cls]} ({xy[0]:.0f}, {xy[1]:.0f}) 신뢰 {d['conf']:.2f}"
+                            else:
+                                msg = f"{CLASS_LABELS[cls]} 가 작업 영역 밖 ({xy[0]:.0f}, {xy[1]:.0f})"
+            tgt = mover.target
+            marks = {}
+            if tgt is not None:
+                marks["T"] = tgt  # 목표 (빨간 원으로 그림)
+            if mode == "object":
+                for i, d in enumerate(dets):
+                    if d["cls"] == cls and d["conf"] >= CONF:
+                        marks[f"*{i}"] = pixel_to_table(hs[cams[0]], *d["center"])
+            lines = [
+                f"{args.arm} · 토크 {tool.TORQUE_TEXT.get(tq.torque_on, '?')} · "
+                f"움직이기 {'켜짐' if mover.enabled else '꺼짐'} · 속도 {mover.speed}% · 높이 {mover.height:.0f}mm · "
+                f"모드: {'클릭' if mode == 'click' else '물체 ' + CLASS_LABELS[cls]}",
+                "그리퍼 끝: "
+                + (
+                    f"({tip[0]:.0f}, {tip[1]:.0f}, {tip[2]:.0f}) mm"
+                    if tip is not None
+                    else "팔 연결 전"
+                )
+                + (f" · 목표 ({tgt[0]:.0f}, {tgt[1]:.0f})" if tgt else " · 목표 없음"),
+                f"상태: {mover.status}",
+                msg,
+            ]
+            buttons = [
+                ("t", tq.label(), tq.arm is None),
+                ("c", "클릭 모드 [c]", mode == "click"),
+                ("o", "물체 모드 [o]", mode == "object"),
+                ("k", f"물체: {CLASS_LABELS[cls]} [k]", False),
+                (
+                    "g",
+                    "움직이기 끄기 [g]" if mover.enabled else "움직이기 켜기 [g]",
+                    not mover.enabled,
+                ),
+                (" ", "■ 정지 [Space]", mover.enabled or mover.moving),
+                ("+", f"속도 {mover.speed}% [+/-]", False),
+                ("q", "끝 [q]", False),
+            ]
+            k = win.show(lines, buttons, marks, set(), "T" if tgt else None, tip)
+            if k in ("q",):
+                break
+            if k == " ":
+                mover.stop()
+            elif k == "t":
+                msg = tq.press()
+            elif k == "c":
+                mode, msg = "click", "클릭 모드: 위 · 측면 화면을 누르면 목표"
+            elif k == "o":
+                mode, obj_xy, msg = "object", None, f"물체 모드: {CLASS_LABELS[cls]} 를 따라감"
+            elif k == "k" or (k and k in "1234567"):
+                cls = (cls + 1) % len(CLASSES) if k == "k" else int(k) - 1
+                obj_xy, msg = None, f"따라갈 블록: {CLASS_LABELS[cls]}"
+            elif k == "g":
+                if not mover.enabled and tq.arm is None:
+                    msg = "먼저 [팔 연결]"
+                else:
+                    mover.enable(not mover.enabled)
+                    msg = "움직이기 켜짐 — 목표로 갑니다" if mover.enabled else "움직이기 꺼짐"
+            elif k in ("+", "="):
+                mover.speed = min(SPEED_MAX, mover.speed + 5)
+            elif k == "-":
+                mover.speed = max(5, mover.speed - 5)
+    finally:
+        mover.stop()
+        mover.quit()
+        win.close()
+        tq.close()  # 토크는 그대로 (팔이 떨어지지 않게)
+
+
+if __name__ == "__main__":
+    main()
