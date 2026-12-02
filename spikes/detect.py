@@ -346,7 +346,7 @@ class Feed(threading.Thread):
         self.slot, self.source, self.rot = slot, source, rot
         self.cam, self.status, self.error = None, "연결 안 됨", ""
         self._lock, self._frame, self._t = threading.Lock(), None, 0.0
-        self._stop = threading.Event()
+        self._halt = threading.Event()
 
     def open(self) -> str:
         sys.path.insert(0, str(ROOT))
@@ -358,7 +358,14 @@ class Feed(threading.Thread):
             return self.status
         if src.startswith("usb@"):
             cams = ul.list_cameras()
-            i = ul.find_index(cams, src[4:])
+            loc = src[4:]
+            # 전체 구멍 사슬(예: 4.4.4)이 딱 맞는 손목 카메라가 있으면 그것 (HP60C 3.4.4 와 줄인 위치 "4.4" 가 겹칠 때)
+            full = [
+                c.index
+                for c in cams
+                if c.ports and ul.port_text(c.ports) == loc and not is_hp60c_name(c.name)
+            ]
+            i = full[0] if len(full) == 1 else ul.find_index(cams, loc)
             if i is None:
                 self.status, self.error = "연결 실패", f"{src} 위치에 카메라가 없습니다"
                 return self.status
@@ -377,7 +384,7 @@ class Feed(threading.Thread):
         return self.status
 
     def run(self) -> None:
-        while not self._stop.is_set():
+        while not self._halt.is_set():
             rgb, _ = self.cam.read()
             if rgb is None:
                 time.sleep(0.01)
@@ -390,7 +397,7 @@ class Feed(threading.Thread):
             return self._frame, self._t
 
     def close(self) -> None:
-        self._stop.set()
+        self._halt.set()
         if self.is_alive():
             self.join(timeout=1.0)
         if self.cam is not None:
