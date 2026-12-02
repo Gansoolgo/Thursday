@@ -149,6 +149,7 @@ def request_step(candidates, state, text, offer=None, interpret=None):
             if piece not in PIECES:
                 raise ValueError("invalid piece")
         except ValueError:
+            state["observation_pending"] = True
             return "‘관측 B [[0,0,0], …]’ 형식으로 조각과 칸을 알려주세요.", None
         message, following, matched = apply_observation(candidates, placed, piece, cells, offer)
         state["observation_pending"] = not matched

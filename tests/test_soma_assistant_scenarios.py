@@ -68,3 +68,15 @@ def test_invalid_observation_requires_corrected_coordinates(first_turn, cells):
     message, following = request_step(BOARDS, state, "관측 B " + json.dumps(cells), offer)
     assert "중복 없이" in message
     assert following is None and state["observation_pending"] and not state["placed"]
+
+
+@pytest.mark.parametrize("invalid", ["관측 B [", "관측 B [[0,0,0],[0,0,0],[0,0,0],[0,0,0]]"])
+def test_corrected_observation_resumes_after_a_hold(first_turn, invalid):
+    state, _, offer = first_turn
+    _, following = request_step(BOARDS, state, invalid, offer)
+    assert following is None and state["observation_pending"]
+    _, following = request_step(BOARDS, state, "놓았어요", offer)
+    assert following is None and not state["placed"]
+    _, following = request_step(BOARDS, state, "관측 B " + json.dumps(ALTERNATE), offer)
+    assert following is not None and following[0] != "B"
+    assert state["placed"] == [("B", ALTERNATE)] and not state["observation_pending"]

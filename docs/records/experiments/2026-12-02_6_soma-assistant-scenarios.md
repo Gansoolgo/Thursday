@@ -14,3 +14,5 @@
 - `.venv\Scripts\python.exe -m ruff check spikes/soma_assistant_web.py tests/test_soma_assistant_scenarios.py` → `All checks passed!`
 
 카메라에서 이어 붙일 입력은 조각 ID, 보정된 작업대 위치·방향, 관측 신뢰 여부다. 조립 격자 변환과 실제 카메라·로봇은 이번 시험에 포함되지 않았다.
+
+후속 회귀 시험에서 형식이 깨진 JSON과 중복 좌표 각각을 넣었다. 두 경우 모두 단순 확인으로는 진행하지 않았고, 수정된 관측을 받으면 실제 칸을 기록해 다음 조각을 안내했다. 같은 pytest 명령으로 `10 passed in 0.85s`를 확인했다.
