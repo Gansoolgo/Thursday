@@ -98,16 +98,21 @@ def test_table_target_through_mount():
     check(solve_ik(p, yaw), *p, yaw)
 
 
-# ---------------- 팔별 보정 (12/01 짚기 점) ----------------
+# ---------------- 팔별 보정 ----------------
 from app.skills.ik import CALIB_MAT, mat_to_joints  # noqa: E402
 
-TOUCH = {  # 매트 눈금 (x, y, z) → 그때 읽은 관절값 5개
+# 매트 눈금 (x, y, z) → 그때 읽은 관절값 5개
+TOUCH = {
+    # 12/02: IK 값으로 실제 팔을 보낸 뒤 도착 관절값 · 두 손가락 가운데 위치 (맞출 때 쓴 6점)
     "follower_1": [
-        ((300, 265, 0), (-53.6, 53.6, -39.8, 64.1, -51.2)),
-        ((100, 350, 0), (-25.5, -15.9, 53.3, 62.0, -51.1)),
-        ((200, 300, 0), (-43.6, 14.3, 23.6, 53.8, -51.5)),
-        ((150, 320, 50), (-36.0, 2.2, 14.8, 80.1, 53.6)),
+        ((195, 310, 25), (-46.3, 17.6, 1.8, 74.7, 49.4)),
+        ((200, 312, 37), (-46.3, 19.1, -6.6, 81.8, 49.5)),
+        ((200, 300, 35), (-44.7, 24.4, -14.2, 84.0, 51.1)),
+        ((95, 350, 50), (-25.3, -25.1, 38.9, 80.4, 71.2)),
+        ((255, 358, 33), (-62.7, 29.0, -20.4, 86.1, 32.9)),
+        ((108, 282, 40), (-22.9, 10.0, 5.6, 79.2, 73.0)),
     ],
+    # 12/01: 손으로 손가락 끝을 매트에 대고 읽은 4점
     "follower_2": [
         ((300, 265, 0), (46.9, 34.8, -2.4, 44.7, 40.4)),
         ((500, 350, 0), (9.8, -22.0, 63.0, 55.3, 40.4)),
@@ -115,28 +120,97 @@ TOUCH = {  # 매트 눈금 (x, y, z) → 그때 읽은 관절값 5개
         ((450, 320, 50), (27.4, -5.3, 24.3, 80.4, 33.7)),
     ],
 }
+# 12/02 에 맞추는 데 안 쓰고 처음 보낸 점: 도착 관절값 → 잰 위치 (검증용)
+FRESH_1 = [
+    ((142, 323, 35), (-37.2, 6.2, 12.7, 82.0, 61.0)),
+    ((191, 351, 35), (-52.9, 10.8, 6.6, 83.6, 45.0)),
+    ((150, 372, 35), (-48.7, -11.2, 32.8, 79.4, 49.2)),
+    ((158, 370, 40), (-48.7, -11.2, 29.9, 79.5, 49.3)),
+]
+TOL = {"follower_1": 8, "follower_2": 15}  # 맞춤 오차: 팔 1 은 1~5mm, 팔 2 는 6~13mm
 
 
 @pytest.mark.parametrize("arm", sorted(TOUCH))
 def test_calibration_explains_touch_points(arm):
-    # 보정값을 넣은 FK 로 읽은 관절값을 계산하면, 실제 짚은 점에서 15mm 안 (12/01 맞춤 오차 6~13mm)
+    # 보정값을 넣은 FK 로 읽은 관절값을 계산하면 실제 위치에서 TOL 안
     c = CALIB_MAT[arm]
     for p_mat, q in TOUCH[arm]:
         got = fk(q, offsets_deg=c.offsets_deg)[:3, 3]
-        assert np.linalg.norm(got - c.mount.to_base(p_mat)) < 15, (arm, p_mat)
+        assert np.linalg.norm(got - c.mount.to_base(p_mat)) < TOL[arm], (arm, p_mat)
+
+
+def test_calibration_predicts_points_not_used_for_fitting():
+    # 맞출 때 안 쓴 4점도 8mm 안 (실측 4~6mm)
+    c = CALIB_MAT["follower_1"]
+    for p_mat, q in FRESH_1:
+        got = fk(q, offsets_deg=c.offsets_deg)[:3, 3]
+        assert np.linalg.norm(got - c.mount.to_base(p_mat)) < 8, p_mat
 
 
 def test_pan_axis_mount_puts_axis_in_front():
     m = CALIB_MAT["follower_1"].mount
-    assert m.to_base((63.4, 455.3, 0))[:2] == pytest.approx((38.8353, 0), abs=1e-6)
+    assert m.to_base((51.91, 493.94, 0))[:2] == pytest.approx((38.8353, 0), abs=1e-6)
     m2 = ArmMount.from_pan_axis(100, 50, 90, table_y_is_left=False)
     assert m2.to_base((100, 50))[:2] == pytest.approx((38.8353, 0), abs=1e-6)
 
 
-@pytest.mark.parametrize(("arm", "x"), [("follower_1", 200), ("follower_2", 400)])
-def test_mat_to_joints_reaches_storage_area(arm, x):
-    r = mat_to_joints(arm, x, 300, 30, 0)
+@pytest.mark.parametrize(("arm", "x", "y"), [("follower_1", 150, 320), ("follower_2", 400, 300)])
+def test_mat_to_joints_reaches_storage_area(arm, x, y):
+    r = mat_to_joints(arm, x, y, 30, 0)  # 기본: 명령 보정 없음 → 명령값 = fk 에 넣는 값
     assert r is not None
     c = CALIB_MAT[arm]
     got = fk(r.q_deg, offsets_deg=c.offsets_deg)[:3, 3]
-    assert np.linalg.norm(got - c.mount.to_base((x, 300, 30))) < 1.0
+    assert np.linalg.norm(got - c.mount.to_base((x, y, 30))) < 1.0
+
+
+def test_elbow_command_bias_only_from_folded():
+    # 팔 1: 접힌 자세에서 내려오면 팔꿈치가 약 2.3° 더 굽어 덜 굽게 명령 (12/02 F: 30.5 → 28.2)
+    plain = mat_to_joints("follower_1", 160, 370, 40, 0)
+    folded = mat_to_joints("follower_1", 160, 370, 40, 0, from_folded=True)
+    assert folded.q_deg[2] == pytest.approx(plain.q_deg[2] - 2.3, abs=1e-3)
+    assert folded.q_deg[:2] == pytest.approx(plain.q_deg[:2], abs=1e-3)
+    assert folded.q_deg[3:] == pytest.approx(plain.q_deg[3:], abs=1e-3)
+
+
+def test_biased_command_stays_in_joint_range():
+    # 명령 보정을 더한 값이 관절 한계에 잘려 위치가 틀어지지 않게, 찾을 때부터 범위를 지킨다
+    c = CALIB_MAT["follower_1"]
+    for x, y, z in [(100, 400, 40), (120, 280, 10), (160, 370, 40)]:
+        r = mat_to_joints("follower_1", x, y, z, 0, from_folded=True)
+        if r is None:
+            continue
+        q = np.asarray(r.q_deg)
+        assert np.all(q >= QMIN - 1e-6) and np.all(q <= QMAX + 1e-6)
+        q_fk = q - np.asarray(c.cmd_bias_deg)
+        got = fk(q_fk, offsets_deg=c.offsets_deg)[:3, 3]
+        assert np.linalg.norm(got - c.mount.to_base((x, y, z))) < 1.0
+
+
+def test_wrist_range_kept_during_search():
+    # 손목 범위 경계(-70°) 근처에서 시작하면 경계 안쪽 가까운 해를 고른다 (멀리 도는 해 말고)
+    c = CALIB_MAT["follower_1"]
+    seed = [-46.8, 17.4, 3.8, 77.5, -70.0]
+    f = fk(seed, offsets_deg=c.offsets_deg)
+    from app.skills.ik import _closing_yaw
+
+    r = solve_ik(
+        f[:3, 3],
+        _closing_yaw(f),
+        seed_deg=seed,
+        offsets_deg=c.offsets_deg,
+        roll_range_deg=c.roll_range_deg,
+    )
+    assert r is not None
+    assert -70.0 - 1e-6 <= r.q_deg[4] <= -60.0
+
+
+def test_small_wrist_roll_preferred_and_blocked_side_refused():
+    # 시작값이 없으면 손목 돌리기가 작은 해 (12/02 1차: -126.9° 를 골라 손목이 막혀 과열)
+    r = mat_to_joints("follower_1", 160, 370, 40, 0)
+    assert abs(r.q_deg[4]) < 90
+    # 손목 돌리기가 막히는 쪽(-70° 아래) 해만 있는 곳은 못 감
+    c = CALIB_MAT["follower_1"]
+    lo, _ = c.roll_range_deg
+    for x, y in [(200, 300), (250, 350)]:
+        r = mat_to_joints("follower_1", x, y, 40, 0)
+        assert r is None or r.q_deg[4] >= lo
