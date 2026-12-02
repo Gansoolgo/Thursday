@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib
 import re
 import subprocess
+import time
 
 import psutil
 import streamlit as st
@@ -22,6 +23,7 @@ from app.ui import records, settings
 from app.ui import slots as sl
 from app.ui import widgets as w
 from app.vision import calib as cb
+from app.vision import table_calib as tc
 
 DEFAULT_OBJECTS = [
     ("block_tray", "블록 트레이", "big", "T"),
@@ -572,6 +574,9 @@ def devices() -> None:
             if st.button("적용", key=f"camapp_{slot}"):
                 with st.spinner("여는 중…"):
                     dv.connect_cam(slot, src)
+                if slot in tc.CAM_KEY and dv.cam(slot):  # 방식 A: 연결할 때 보정 검사 한 번 (#129)
+                    with st.spinner("보정 검사 중… (코너 마커)"):
+                        _calib_check(slot)
                 st.rerun()
             c = dv.registry().cams.get(slot)
             if c is not None:
@@ -583,6 +588,179 @@ def devices() -> None:
                     st.image(rgb, width="stretch")
 
 
+# ---------------- 0-8 보정값 재계산 (Issue #129, 방식 A) ----------------
+def _read_rgb(slot: str):
+    return lambda: dv.frame(slot)[0]
+
+
+def _calib_check(slot: str) -> dict:
+    """지금 화면의 코너 마커로 보정 검사 → tc.LAST 에 남김 (왼쪽 메뉴에 표시)."""
+    cfg = tc.load()
+    r = tc.check(tc.grab(_read_rgb(slot)), cfg, slot)
+    r["time"] = time.strftime("%H:%M")
+    r["cfg_date"] = cfg["cameras"].get(tc.CAM_KEY[slot], {}).get("date")  # 어느 보정으로 검사했나
+    tc.LAST[slot] = r
+    return r
+
+
+_calib_proc: subprocess.Popen | None = None
+
+
+def _open_calib_window() -> None:
+    """보정 실시간 창(app/ui/calib_view.py)을 따로 실행. 이미 떠 있으면 다시 안 띄움."""
+    global _calib_proc
+    if _calib_proc is not None and _calib_proc.poll() is None:
+        st.info("보정 창이 이미 열려 있어요 (작업 표시줄 'Thursday calibration')")
+        return
+    import os
+    import sys
+
+    _calib_proc = subprocess.Popen(
+        [sys.executable, "-m", "app.ui.calib_view"],
+        cwd=w.ROOT,
+        env=dict(os.environ, PYTHONUTF8="1"),
+    )
+    st.toast("보정 창을 띄웠어요 (작업 표시줄 'Thursday calibration', 몇 초 걸림)")
+
+
+def _calib_source(slot: str) -> str:
+    """보정 카메라 기본 연결: 0-7 기본값(config/devices.yaml) → 없으면 HP60C 번호 규칙 (#37: 0 = 위, 1 = 측면)."""
+    src = dv.cam_default(slot)
+    if src.startswith("hp60c") or src.startswith("usb:"):
+        return src
+    return {"top": "hp60c:0", "side": "hp60c:1"}[slot]
+
+
+@st.fragment(run_every=1.0)
+def _live(slot: str) -> None:
+    """지금 화면 + 찾은 마커(초록) · 보정이 기대하는 코너 마커 자리(빨강 +). 1초마다 갱신."""
+    rgb, _ = dv.frame(slot)
+    if rgb is None:
+        st.caption("화면이 아직 안 옵니다 (HP60C 가 USB 에서 빠졌다 붙는 중일 수 있음)")
+        return
+    det = tc.detect(rgb)
+    seen = sorted(i for i in det if i in (0, 1, 2, 3))
+    st.image(
+        tc.overlay(rgb, det, tc.load(), slot),
+        caption=f"초록 = 지금 찾은 마커 · 빨강 + = 보정이 기대하는 자리 (겹치면 맞음) · 코너 마커 보임 {seen}",
+        width="stretch",
+    )
+
+
+def _check_text(r: dict) -> str:
+    per = " · ".join(f"{i}번 {e}" for i, e in r["err_mm"].items())
+    hidden = f" · 안 보임 {r['missing']}" if r.get("missing") else ""
+    return {
+        "ok": f"✅ 보정 맞음 — 코너 마커 최대 {r['max_mm']} mm ({per}{hidden})",
+        "warn": f"⚠ 틀어짐 — 코너 마커가 최대 {r['max_mm']} mm 벗어남 ({per}{hidden}). "
+        "카메라 · 매트가 움직였는지 보고 아래 [다시 계산]",
+        "unknown": f"❔ 코너 마커가 2개 미만으로 보여 판단 못 함 (보인 번호 {r['seen']}) — 팔 · 손을 치우고 다시 검사",
+        "none": "— 이 카메라의 보정값이 없습니다 (config/camera_calibration.yaml)",
+    }[r["status"]] + (f" · {tc.used_text(r)}" if tc.used_text(r) else "")
+
+
+def recalib() -> None:
+    ss = st.session_state
+    st.caption(
+        "카메라가 밀리면 저장한 보정으로는 1.5~4 cm 옆을 집으러 갑니다 (#5). 매트 네 모서리 마커(0~3번)의 실제 위치를 "
+        f"알기 때문에, 지금 화면에서 마커를 다시 찾아 **검사**하고 틀어졌으면 **다시 계산**합니다. 경고 기준 {tc.WARN_MM:.0f} mm. "
+        "카메라를 0-7 에서 [적용]할 때 자동으로 한 번 검사합니다 (방식 A). **기준은 팀 값 config/** (#133). "
+        "다시 계산한 값은 **이 PC 에만** 저장 (logs/hanbang/camera_calibration.yaml) — 시연 장비를 다시 보정하면 "
+        "config/ 를 PR 로 고칩니다. 검사 결과에는 어느 값(팀 · 이 PC)과 날짜로 쟀는지 같이 나옵니다."
+    )
+    b1, b2 = st.columns([1, 2])
+    if b1.button("📺 보정 창 열기 (실시간)", type="primary", key="rc_window"):
+        _open_calib_window()
+    b2.caption(
+        "끊김 없는 별도 창에서 위 · 측면을 보며 팔 · 물건을 치우고 [다시 계산] → [저장]. "
+        "HP60C 는 브리지로 읽어서 한방과 같이 써도 충돌 없음. 저장 뒤 아래 [검사] 로 확인."
+    )
+    cfg = tc.load()
+    for slot, r in list(tc.LAST.items()):  # 창에서 새로 저장했으면 예전 검사 결과는 지움
+        cam = cfg["cameras"].get(tc.CAM_KEY[slot], {})
+        if r.get("cfg_date") != cam.get("date"):
+            tc.LAST.pop(slot, None)
+    for slot in tc.CAM_KEY:
+        name = dv.cam_name(slot)
+        cam = cfg["cameras"].get(tc.CAM_KEY[slot])
+        with st.container(border=True):
+            st.markdown(
+                f"**{name}** (`{slot}` = 보정 `{tc.CAM_KEY[slot]}`) · "
+                + (
+                    f"지금 쓰는 보정: {cam['source']} 값 · {cam.get('date', '날짜 없음')}"
+                    if cam
+                    else "보정값 없음"
+                )
+            )
+            if not dv.cam(slot):
+                src = _calib_source(slot)
+                c1, c2 = st.columns([3, 1])
+                c1.caption(f"카메라가 연결되지 않았습니다 — 여기서 바로 열기: {src}")
+                if c2.button("카메라 연결", key=f"rc_con_{slot}"):
+                    with st.spinner("여는 중…"):
+                        dv.connect_cam(slot, src)
+                        if dv.cam(slot):
+                            _calib_check(slot)  # 방식 A: 연결할 때 한 번 검사
+                    if not dv.cam(slot):
+                        st.error(
+                            f"못 열었어요 ({src}) — HP60C 브리지가 켜져 있는지, 다른 프로그램이 쓰는지 확인"
+                        )
+                    else:
+                        st.rerun()
+                continue
+            _live(slot)
+            last = tc.LAST.get(slot)
+            if last:
+                (st.success if last["status"] == "ok" else st.warning)(
+                    f"[{last['time']} 검사] " + _check_text(last)
+                )
+            b1, b2, b3 = st.columns(3)
+            if b1.button("검사", key=f"rc_chk_{slot}"):
+                with st.spinner("코너 마커 찾는 중…"):
+                    _calib_check(slot)
+                st.rerun()
+            if b2.button("지금 화면으로 다시 계산", key=f"rc_fit_{slot}"):
+                with st.spinner("코너 마커 찾는 중…"):
+                    ss[f"rc_new_{slot}"] = tc.recalibrate(tc.grab(_read_rgb(slot)), cfg["markers"])
+            if (
+                cam
+                and cam["source"] == "이 PC"
+                and b3.button("팀 기본값으로 되돌리기", key=f"rc_reset_{slot}")
+            ):
+                tc.reset_local(slot)
+                tc.LAST.pop(slot, None)
+                st.rerun()
+            new = ss.get(f"rc_new_{slot}")
+            if new and not new["ok"]:
+                st.error(new["reason"])
+            elif new:
+                st.info(
+                    f"새 보정: 마커 {new['markers_used']} · {new['points']}점 · 맞춘 오차 평균 "
+                    f"{new['fit_err_mean_mm']} mm · 최대 {new['fit_err_max_mm']} mm · "
+                    f"holdout(마커 하나 빼고 잰 오차) 평균 {new['holdout_err_mean_mm']} mm · "
+                    f"최대 {new['holdout_err_max_mm']} mm"
+                )
+                swap = tc.swap_check(new, tc.team_only(), slot)  # 위 · 측면 바뀜 확인 (#133)
+                if swap:
+                    st.warning("⚠ " + swap)
+                sure = (
+                    st.checkbox("화면을 보고 이 카메라가 맞음", key=f"rc_sure_{slot}")
+                    if swap
+                    else True
+                )
+                if st.button(
+                    "이 값 저장 (이 PC)", key=f"rc_save_{slot}", type="primary", disabled=not sure
+                ):
+                    tc.save_local(slot, new)
+                    records.append(
+                        "calib_recalc", "common", {"camera": slot, **new}, log_dir=w.LOG_DIR
+                    )
+                    ss.pop(f"rc_new_{slot}", None)
+                    with st.spinner("저장한 값으로 다시 검사…"):
+                        _calib_check(slot)
+                    st.rerun()
+
+
 PAGES = {
     "objects": objects,
     "calib": calib,
@@ -590,4 +768,5 @@ PAGES = {
     "precheck": precheck,
     "load": load,
     "devices": devices,
+    "recalib": recalib,
 }
