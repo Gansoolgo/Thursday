@@ -317,3 +317,27 @@ def test_estop_does_not_turn_torque_back_on_for_a_released_follower():
     goal = [v for k, v in arm.bus.written if k == "Goal_Position"][-1]
     assert "gripper" not in goal and "elbow_flex" in goal  # 켜진 모터만 그 자리 유지
     assert arm.bus.tq["gripper"] == 0
+
+
+# ---- 연결 실패 때 포트 닫기 (12/02: 전원 꺼진 팔로워 → 실패 → 전원 켜도 '포트 사용 중') ----
+def test_failed_connect_closes_the_port(monkeypatch):
+    import lerobot.robots.so_follower as sf
+
+    closed = []
+
+    class FakePort:
+        def closePort(self):  # noqa: N802 — LeRobot(scservo) 이름 그대로
+            closed.append(True)
+
+    class FakeFollower:
+        def __init__(self, cfg):
+            self.bus = type("B", (), {"port_handler": FakePort()})()
+
+        def connect(self, calibrate=False):
+            # 포트는 열렸는데 모터가 대답 안 함
+            raise RuntimeError("Missing motor IDs: 1 2 3 4 5 6")
+
+    monkeypatch.setattr(sf, "SOFollower", FakeFollower)
+    arm = rb.SO101Arm("COM_TEST")
+    assert arm.connect() == "연결 실패" and "Missing motor" in arm.error
+    assert closed == [True] and arm.dev is None  # 포트를 놓아서 전원 켜고 다시 [연결] 가능

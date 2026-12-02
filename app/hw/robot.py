@@ -160,6 +160,12 @@ class SO101Arm:
             return self.status
         except Exception as e:  # 포트 없음 · 다른 프로그램이 사용 중 · 모터 응답 없음
             self.status, self.error = "연결 실패", f"{type(e).__name__}: {e}"
+            # LeRobot 은 포트를 연 뒤 모터 확인에 실패하면 포트를 안 닫음 → 한방이 계속 잡고 있어
+            # 전원을 켜고 다시 [연결] 해도 '포트 사용 중' 이 됐음 (12/02). 여기서 놓아 준다
+            try:
+                self.dev.bus.port_handler.closePort()
+            except Exception:
+                pass
             self.dev = None
             return self.status
         if not self.dev.is_calibrated:
