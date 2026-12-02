@@ -51,8 +51,15 @@ def clamp(j: list[float]) -> list[float]:
 
 
 def decode_load(raw: int) -> float:
-    """STS3215 Present_Load: 10번 비트 = 방향, 0~1000 = 0~100 %. 방향 없이 크기(%)만."""
-    return round((int(raw) & 0x3FF) / 10.0, 1)
+    """STS3215 Present_Load → 부하 크기(%). 0~1000 = 0~100 %, 방향은 버린다.
+
+    값이 두 모양으로 온다: 10번 비트 = 방향(1024 + 크기), 또는 LeRobot 이 부호를 풀어 준 음수.
+    음수를 그대로 & 0x3FF 하면 -28 → 996 = 99.6 % 가 되어 멀쩡한 팔을 '위험'으로 세운다
+    (12/02 실측: 움직이는 동안 원래 값 -36 · -68, 실제 부하 3~7 %).
+    """
+    v = int(raw)
+    mag = -v if v < 0 else (v & 0x3FF)
+    return round(min(mag, 1000) / 10.0, 1)
 
 
 def steps_toward(cur: list[float], target: list[float], speed_pct: float) -> list[list[float]]:
