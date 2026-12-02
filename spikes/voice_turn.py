@@ -4,7 +4,9 @@ import re
 from dataclasses import dataclass
 from enum import Enum
 
-STOP = {"멈춰", "멈춰요", "정지", "stop"}
+from app.core.estop import STOP_WORDS
+
+STOP = {*STOP_WORDS, "멈춰요"}
 
 
 class Listening(Enum):

@@ -143,3 +143,9 @@ def test_stop_is_an_exact_request_not_a_word_inside_another_sentence():
     turn = VoiceTurn()
     assert turn.accept("멈춰라고 말했어", 1, 2) is None
     assert turn.accept("Thursday, 멈춰", 3, 4) == VoiceInput("멈춰", stop=True)
+
+
+@pytest.mark.parametrize("utterance", ["스톱", "스탑", "멈처"])
+def test_stop_accepts_shared_project_aliases(utterance):
+    turn = VoiceTurn()
+    assert turn.accept(utterance, 0, 1) == VoiceInput(utterance, stop=True)
