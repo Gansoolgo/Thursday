@@ -18,6 +18,7 @@ import streamlit.components.v1 as components
 from PIL import Image
 
 from app.hw import camera as cm
+from app.ui import cam_window as cw
 from app.ui import devices as dv
 from app.ui import photo_store as ps
 from app.ui import widgets as w
@@ -232,6 +233,27 @@ def _cams() -> None:
         ).strip()
         if drive != ps.load_drive_dir():
             ps.save_drive_dir(drive)
+        # 카메라 크게 보기 (시안): 4대 한 창을 따로 실행 → 약 30번/초 · 창 아래 사진 촬영 · 녹화
+        target = cw.Target(w.HANBANG_DIR / "photos", ss.task, folder.strip(), drive)
+        b1, b2 = st.columns([1, 3])
+        if cw.is_open():
+            if b1.button("📺 카메라 창 끄기"):
+                cw.close()
+            b2.caption(
+                "카메라 창이 켜져 있어요 (카메라는 창이 쓰는 중 → 한방 화면엔 안 나옴). "
+                "녹화 중이면 창의 [닫기] 로 끄세요."
+            )
+        else:
+            if b1.button("📺 카메라 크게 보기"):
+                for slot in dv.CAM_SLOTS:  # 카메라 하나는 프로그램 하나만 → 한방이 먼저 놓음
+                    if dv.registry().cams.get(slot) is not None:
+                        dv.connect_cam(slot, "none")
+                cw.launch(target)
+                st.toast("카메라 창을 띄웠어요 (작업 표시줄 'Thursday camera', 몇 초 걸림)")
+            b2.caption(
+                f"4대 한 창 · 사진 촬영 · 녹화 → {target.base.relative_to(w.ROOT)} "
+                "(누르면 한방이 잡은 카메라는 놓아요. 다시 쓰려면 0-7 에서 [적용])"
+            )
         shots = []
         cols = st.columns(len(dv.CAM_SLOTS))
         for col, (slot, name) in zip(cols, dv.cam_names().items(), strict=True):
