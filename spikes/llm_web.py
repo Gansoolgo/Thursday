@@ -9,7 +9,7 @@
 - 계획·채점 코드는 spikes/llm_plan.py 를 그대로 불러 씁니다 (같은 결과 파일 형식).
 - 로봇은 움직이지 않습니다. 언어 모델은 계획 JSON 만 만듭니다 (AGENTS.md 1번).
 - 모델 파일은 저장소 밖 C:\\models\\llm\\<모델명> (hf download 로 받기).
-- 팀 대시보드(app/ui/hanbang.py)의 "3 생각·안전" 화면에 붙이는 것은 담당자와 상의 후.
+- 한방의 "3 생각·안전 → GenAI 실험"에서도 같은 화면을 사용한다.
 """
 
 from __future__ import annotations
@@ -23,9 +23,13 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from spikes import genai_chat_web, soma_assistant_web
+
 ROOT = Path(__file__).resolve().parents[1]
 MODELS_DIR = Path(r"C:\models\llm")
 OUT_DIR = ROOT / "outputs" / "llm_plan"
+SESSION_DIR = ROOT / "outputs" / "genai_sessions"
+WHISPER_DIR = Path(r"C:\models\asr\whisper-large-v3-turbo-int8-ov")
 SAMPLES = ROOT / "samples"
 TUNING = "튜닝용 8문장 (llm_plan.py 안)"
 MODE_LABEL = {"hybrid": "규칙 + 모델 (hybrid)", "llm": "모델만 (llm)", "rule": "규칙만 (모델 안 씀)"}
@@ -76,6 +80,10 @@ def plan_view(res: dict) -> None:
     """계획 하나를 보기 좋게 보여 준다."""
     plan = res["plan"]
     route = ROUTE_LABEL.get(res["route"], res["route"])
+    if res.get("used_model"):
+        st.caption(f"실제 모델 호출 · {res['used_model']} · {res['used_device']}")
+    else:
+        st.caption("모델 호출 없음")
     if plan is None:
         st.warning(f"규칙으로 정할 수 없는 말이에요. 왼쪽에서 모델을 불러오거나 방식을 바꿔 주세요. ({route})")
         return
@@ -140,10 +148,20 @@ def tab_run(cfg):
     utt = text.strip() if go and text.strip() else (pick if pick and pick != ss.get("run_last_pick") else None)
     if utt:
         ss.run_last_pick = pick
-        if cfg["mode"] != "rule" and cfg["engine"] is None and lp.rule_plan(utt) is None:
-            st.warning("이 말은 규칙으로 정할 수 없어 모델이 필요합니다. 왼쪽에서 [모델 불러오기]를 눌러 주세요.")
-        res = lp.plan_once(cfg["engine"], utt, cfg["mode"])
-        ss.setdefault("history", []).insert(0, {"말": utt, **res})
+        needs_model = cfg["mode"] == "llm" or (
+            cfg["mode"] == "hybrid" and lp.rule_plan(utt) is None
+        )
+        if needs_model and cfg["engine"] is None:
+            st.warning("왼쪽에서 [모델 불러오기]를 눌러 주세요.")
+        else:
+            res = lp.plan_once(cfg["engine"], utt, cfg["mode"])
+            used_model = res["route"] in ("llm", "llm→check")
+            ss.setdefault("history", []).insert(0, {
+                "말": utt,
+                **res,
+                "used_model": cfg["model"] if used_model else None,
+                "used_device": cfg["device"] if used_model else None,
+            })
     hist = ss.get("history", [])
     if not hist:
         return
@@ -168,7 +186,10 @@ def tab_run(cfg):
         st.dataframe(pd.DataFrame([{
             "말": h["말"], "판단": DECISION_LABEL.get((h["plan"] or {}).get("decision"), "-"),
             "단계": "; ".join(f"{s['skill']} {s['object_id'] or ''} {s['slot_id'] or ''}".strip() for s in (h["plan"] or {}).get("steps", [])),
-            "처리": ROUTE_LABEL.get(h["route"], h["route"]), "초": round(h["s"], 2)} for h in hist]),
+            "처리": ROUTE_LABEL.get(h["route"], h["route"]),
+            "호출 모델": h.get("used_model") or "-",
+            "장치": h.get("used_device") or "-",
+            "초": round(h["s"], 2)} for h in hist]),
             hide_index=True, width="stretch")
         if st.button("기록 지우기"):
             ss.history = []
@@ -220,7 +241,7 @@ def tab_eval(cfg):
     record["rows"] = rows
     s = lp.summarize(record)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    out = OUT_DIR / f"web_{time.strftime('%Y%m%d_%H%M%S')}.jsonl"
+    out = OUT_DIR / f"web_{time.strftime('%Y%m%d_%H%M%S')}_{time.time_ns()}.jsonl"
     out.write_text(json.dumps(record, ensure_ascii=False) + "\n", encoding="utf-8")
     bar.progress(1.0, text="끝")
     m = st.columns(5)
@@ -247,8 +268,20 @@ def tab_results():
     if not files:
         st.info("아직 결과 파일이 없습니다. [시험 평가]에서 실행하거나 llm_plan.py --out 으로 만들어 주세요.")
         return
-    f = st.selectbox("결과 파일 (outputs/llm_plan, Git 제외)", files, format_func=lambda p: p.name)
-    recs = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines() if x.strip()]
+    selected = st.selectbox(
+        "비교할 기록", [None, *files], format_func=lambda p: p.name if p else "전체 실행"
+    )
+    recs = []
+    for path in [selected] if selected else files:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict):
+                recs.append(record)
     # llm_plan.py 형식이 아닌 기록(예: 접두 캐시 실험 결과)은 건너뛴다
     shown = [r for r in recs if _readable(r)]
     if len(shown) < len(recs):
@@ -259,7 +292,7 @@ def tab_results():
     table = []
     for r in recs:
         base = {"모델": r["model"].replace("-int4-ov", ""), "장치": r["device"], "방식": r.get("mode", "llm"),
-                "문장 세트": lp._set_name(r)}  # 명령줄 --summary와 같은 표시
+                "문장 세트": lp._set_name(r), "실행 시각": r.get("time", "—")}
         if "error" in r:
             table.append({**base, "정답": "실행 불가", "비고": r["error"][:80]})
             continue
@@ -296,19 +329,48 @@ def tab_world():
     st.markdown("**칸 읽기**: `S1~S6`·`A1~A6` 그대로, ‘보관/조립’ + 숫자·서수(3번, 두 번째, 첫째), 구역을 빼면 앞 구역을 이어받음, 트레이 자리=T · 반납=R · 전달 자리=H")
 
 
+def render():
+    cfg = sidebar()
+    panels = st.tabs(
+        ["대화", "명령 실행", "시험 평가", "모델 비교", "자료 수집", "세계·규칙"],
+        key="genai_tab", on_change="rerun",
+    )
+    dialogue, *other_panels = panels
+    if dialogue.open:
+        with dialogue:
+            view = st.radio(
+                "대화 모드", ("일반 대화", "작업 계획", "소마큐브 조수"), horizontal=True, key="genai_view",
+            )
+            if view == "작업 계획":
+                genai_chat_web.chat(
+                    cfg, lp, SESSION_DIR, WHISPER_DIR, plan_view,
+                    soma_source=ROOT / "outputs" / "soma_training_color" / "source.json",
+                )
+            elif view == "소마큐브 조수":
+                genai_chat_web.suspend_voice()
+                soma_assistant_web.render(ROOT)
+            else:
+                genai_chat_web.suspend_voice()
+                genai_chat_web.general_chat(cfg)
+        return
+
+    genai_chat_web.suspend_voice()
+    pages = (
+        lambda: tab_run(cfg), lambda: tab_eval(cfg), tab_results,
+        lambda: genai_chat_web.collect(SESSION_DIR), tab_world,
+    )
+    for panel, show in zip(other_panels, pages, strict=True):
+        if panel.open:
+            with panel:
+                show()
+            break
+
+
 def main():
     st.set_page_config(page_title="Thursday GenAI", page_icon="🤖", layout="wide")
     st.title("Thursday GenAI — 말 → 계획")
-    cfg = sidebar()
-    t1, t2, t3, t4 = st.tabs(["명령 실행", "시험 평가", "지난 결과", "세계·규칙"])
-    with t1:
-        tab_run(cfg)
-    with t2:
-        tab_eval(cfg)
-    with t3:
-        tab_results()
-    with t4:
-        tab_world()
+    render()
 
 
-main()
+if __name__ == "__main__":
+    main()

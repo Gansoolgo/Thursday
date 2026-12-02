@@ -67,6 +67,20 @@ def llm_generate_json(
     return str(pipe.generate(prompt, cfg))
 
 
+def llm_converse(pipe, tokenizer, messages, max_new_tokens: int) -> str:
+    """올려 둔 계획기 모델로 일반 대화 답변을 생성한다."""
+    import openvino_genai as og
+
+    prompt = tokenizer.apply_chat_template(
+        messages, add_generation_prompt=True, extra_context={"enable_thinking": False}
+    )
+    cfg = og.GenerationConfig()
+    cfg.max_new_tokens = max_new_tokens
+    cfg.do_sample = False
+    cfg.apply_chat_template = False
+    return str(pipe.generate(prompt, cfg)).strip()
+
+
 def hand_centers(model_path: Path, rgb: np.ndarray) -> list[tuple[int, int]]:
     """손 중심 픽셀 [(u, v)] — MediaPipe Hand Landmarker."""
 
