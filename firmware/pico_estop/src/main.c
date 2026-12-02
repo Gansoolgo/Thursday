@@ -291,6 +291,10 @@ static bool handle_ctrl_line(const char *line) {
         ctrl_printf("OK HBTIMEOUT %lu\n", ms);
     } else if (strcmp(line, "STATUS") == 0) {
         report_status();
+    } else if (strcmp(line, "PINS") == 0) {
+        // 배선 확인용: 지금 핀 상태 (0 = GND 에 닿음/닫힘, 1 = 열림(풀업))
+        ctrl_printf("PINS estop_gp14=%d release_gp15=%d danger_gp16=%d\n", gpio_get(PIN_ESTOP),
+                    gpio_get(PIN_RELEASE), gpio_get(PIN_DANGER));
     } else if (strcmp(line, "BOOTSEL") == 0) {
         // 펌웨어 다시 올리기 (picotool). 팔이 세워진 정지 상태에서만 허용
         if (es.state == ESTOP_STOP) {

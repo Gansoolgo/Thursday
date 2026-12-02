@@ -53,6 +53,7 @@
 | `HBTIMEOUT 500` | heartbeat 가 500ms 넘게 없으면 정지 (0 = 끔, 처음 `HB` 를 받은 뒤부터 검사) |
 | `STOP 이유` | 노트북이 정지를 건다 (풀기는 못 함) |
 | `STATUS` | 상태 · 팔별 숫자 · 루프 한 바퀴 최대 시간 (`LOOP max_us`) |
+| `PINS` | 배선 확인: 핀 상태 (0 = GND 에 닿음, 1 = 열림) |
 | `BOOTSEL` | 펌웨어 다시 올리기용 BOOTSEL 모드로 (정지 상태에서만). 뒤이어 `picotool load -x pico_estop.uf2` |
 
 Pico가 보내는 줄: `STATE RUN` · `STATE STOP reasons=BUTTON since_ms=…` · `HOLD arm=follower_1 ok=6/6 us=1234` (원인 → 정지 명령 전송 끝까지 µs) · `RELEASE_BLOCKED BUTTON`.
