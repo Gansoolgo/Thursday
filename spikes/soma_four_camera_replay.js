@@ -139,6 +139,16 @@ function installPickReplay({arms, scene, draw}) {
       status.value="조각 위치, 방향, 한 칸 길이를 확인해 주세요.";
       return;
     }
+    const width=el("width").valueAsNumber, depth=el("depth").valueAsNumber;
+    const insetX=el("insetX").valueAsNumber, insetY=el("insetY").valueAsNumber;
+    const onMat=fitsOnTable(tableFootprints(layouts.b.cells, {
+      ...placement,x:placement.x+insetX,y:placement.y+insetY,
+    }),width,depth);
+    if (!onMat) {
+      status.value="집기 보류 · 조각 일부가 매트 밖에 있어요.";
+      draw();
+      return;
+    }
     arms.forEach((arm,i)=>{
       applyArm(sides[i],arm);
       arm.obj.updateMatrixWorld(true);
