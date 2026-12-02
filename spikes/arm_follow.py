@@ -44,6 +44,9 @@ FAR_MM = 60.0  # 평면 거리가 이보다 멀면 SAFE_Z 로 올라갔다 내�
 RETARGET_MM = 15.0  # 물체가 이만큼 넘게 움직였을 때만 새 목표
 SPEED_PCT, SPEED_MAX = 10, 20
 MAX_POS_ERR_MM, MAX_TILT_DEG = 3.0, 5.0
+# 따라가기는 집지 않으므로 그리퍼가 기울어도 된다 (수직만 쓰면 받침에서 약 29cm 까지만 닿음).
+# 수직에 가까울수록 좋게 풀고, 안 닿으면 이 각도까지 기울인다.
+MAX_TILT_FOLLOW_DEG = 60.0
 DETECT_EVERY_S = 0.3
 CONF = 0.5
 
@@ -111,11 +114,67 @@ def make_plan(solver, cur_tip, target_xy, height, seed5):
     return plan
 
 
-class Solver:
-    """작업대 점 → 명령 관절값. IK 는 #126 ik.py (병합 전엔 파일로)."""
+def tilt_deg(m: np.ndarray) -> float:
+    """집게가 수직 아래에서 기운 각도. fk 의 3열 = 집게 z 축(손가락 반대쪽) → 위(+z) 면 0°."""
+    return float(np.degrees(np.arccos(np.clip(m[2, 2], -1.0, 1.0))))
 
-    def __init__(self, calib: rc.ArmCalibration, ik_mod, roll_range=None):
-        self.calib, self.ik, self.roll_range = calib, ik_mod, roll_range
+
+class Solver:
+    """작업대 점 → 명령 관절값. fk 는 #126 ik.py (병합 전엔 파일로).
+
+    vertical=True: #126 solve_ik (집게 수직 + 방향, 집기용, 2~4초).
+    vertical=False (기본): 위치만 맞추는 IK — 수직에 가깝게, 안 닿으면 MAX_TILT_FOLLOW_DEG 까지 기울임.
+    """
+
+    def __init__(self, calib: rc.ArmCalibration, ik_mod, roll_range=None, vertical=False):
+        self.calib, self.ik, self.roll_range, self.vertical = calib, ik_mod, roll_range, vertical
+        self.last_tilt = 0.0
+
+    def _fk(self, q5) -> np.ndarray:
+        return self.ik.fk(list(q5), offsets_deg=self.calib.offsets_deg)
+
+    def solve_position(self, target_base, seed5=None, max_tilt=MAX_TILT_FOLLOW_DEG):
+        """(관절 5개, 위치 오차 mm, 기울기 °) 또는 None. 손목 돌리기는 지금 값 그대로."""
+        lo = np.asarray(self.ik.QMIN, float)[:4]
+        hi = np.asarray(self.ik.QMAX, float)[:4]
+        roll = float(seed5[4]) if seed5 is not None else 0.0
+        tgt = np.asarray(target_base, float)
+        starts = [np.asarray(seed5[:4], float)] if seed5 is not None else []
+        for pan in (-90.0, -45.0, 0.0, 45.0, 90.0):
+            for arm in ((20.0, 0.0, 60.0), (40.0, -30.0, 80.0), (0.0, 30.0, 30.0)):
+                starts.append(np.array([pan, *arm]))
+        best = None
+        for w in (30.0, 10.0, 3.0, 0.0):  # 수직 선호 무게: 크게 시작해 안 닿으면 줄임
+            for q0 in starts:
+                q = np.clip(q0, lo, hi)
+                lam = 1e-2
+                for _ in range(60):
+                    m = self._fk([*q, roll])
+                    r = np.concatenate([m[:3, 3] - tgt, w * m[:2, 2]])
+                    jac = np.empty((r.size, 4))
+                    for k in range(4):
+                        dq = q.copy()
+                        dq[k] += 0.1
+                        m2 = self._fk([*dq, roll])
+                        jac[:, k] = (np.concatenate([m2[:3, 3] - tgt, w * m2[:2, 2]]) - r) / 0.1
+                    a = jac.T @ jac
+                    step = np.linalg.solve(a + lam * np.diag(np.diag(a) + 1e-6), -jac.T @ r)
+                    q_new = np.clip(q + step, lo, hi)
+                    m_new = self._fk([*q_new, roll])
+                    r_new = np.concatenate([m_new[:3, 3] - tgt, w * m_new[:2, 2]])
+                    if r_new @ r_new < r @ r:
+                        q, lam = q_new, lam * 0.3
+                        if np.linalg.norm(step) < 1e-3:
+                            break
+                    else:
+                        lam *= 10.0
+                m = self._fk([*q, roll])
+                err, tilt = float(np.linalg.norm(m[:3, 3] - tgt)), tilt_deg(m)
+                if err <= MAX_POS_ERR_MM and tilt <= max_tilt and (best is None or tilt < best[2]):
+                    best = ((*[float(v) for v in q], roll), err, tilt)
+            if best is not None:
+                return best
+        return None
 
     def tip(self, q5) -> np.ndarray:
         return self.calib.tcp_table(q5, lambda q, off: self.ik.fk(q, offsets_deg=off))
@@ -124,6 +183,12 @@ class Solver:
         """(관절 5개, 글) — 못 풀면 (None, 이유). check_ws=False: 올리기 경유점 (매트 밖일 수 있음)."""
         if check_ws and not in_workspace(p_table[0], p_table[1]):
             return None, f"작업 영역 밖 ({p_table[0]:.0f}, {p_table[1]:.0f})"
+        if not self.vertical:
+            got = self.solve_position(self.calib.table_to_base(p_table), seed5)
+            if got is None:
+                return None, f"팔이 닿지 않음 (기울여도, {MAX_TILT_FOLLOW_DEG:.0f}°까지)"
+            q5, _err, self.last_tilt = got
+            return q5, "ok"
         r = self.ik.solve_ik(
             self.calib.table_to_base(p_table),
             self.calib.yaw_to_base(yaw_table_deg),
@@ -217,7 +282,10 @@ class Mover(threading.Thread):
                     self.status = f"이동 멈춤: {res} {arm.error}"
                     break
             else:
-                self.status = f"도착 ({tgt[0]:.0f}, {tgt[1]:.0f}, {self.height:.0f})"
+                self.status = (
+                    f"도착 ({tgt[0]:.0f}, {tgt[1]:.0f}, {self.height:.0f}) · 그리퍼 기울기 "
+                    f"{self.solver.last_tilt:.0f}°"
+                )
             self.moving = False
 
 
@@ -261,6 +329,9 @@ def main(argv=None) -> None:
     ap.add_argument("--ik-py", required=True, help="순운동학 · IK 파일 (PR #126 ik.py)")
     ap.add_argument("--height-mm", type=float, default=HEIGHT_MM)
     ap.add_argument("--cams", default="0,1")
+    ap.add_argument(
+        "--vertical", action="store_true", help="그리퍼를 수직으로만 (집기용 IK, 닿는 범위 좁음)"
+    )
     args = ap.parse_args(argv)
     if args.height_mm < 30:
         sys.exit("높이는 30mm 이상으로 (그리퍼가 매트 · 블록에 닿지 않게)")
@@ -277,7 +348,7 @@ def main(argv=None) -> None:
     sys.modules["ik_ext"] = ik
     spec.loader.exec_module(ik)
     ik_cal = getattr(ik, "CALIB_MAT", {}).get(args.arm)
-    solver = Solver(calib, ik, getattr(ik_cal, "roll_range_deg", None))
+    solver = Solver(calib, ik, getattr(ik_cal, "roll_range_deg", None), vertical=args.vertical)
 
     from spikes import calibration as cal
 
