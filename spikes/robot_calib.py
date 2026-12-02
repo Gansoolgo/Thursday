@@ -607,8 +607,12 @@ def cmd_collect(args) -> None:
                 msg = (
                     f"저장 {p.label} {qq}"
                     if p
-                    else why_not_saved(
-                        tq.arm is not None, qq is not None, ses.current() is not None
+                    else (
+                        SAME_MSG
+                        if same
+                        else why_not_saved(
+                            tq.arm is not None, qq is not None, ses.current() is not None
+                        )
                     )
                 )
             elif k in ("b", "z"):
