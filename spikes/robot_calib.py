@@ -5,8 +5,8 @@
 순서 (팔로워 1 먼저)
 1. 카메라 보정이 최신인지 확인: python spikes/calibration.py health  (틀어졌으면 calibrate)
 2. 검증 종이(마커 10~15, 20~25)를 팔이 닿는 곳에 평평하게 놓는다.
-3. 점 모으기 (위 카메라 = 정면 0번):
-       python spikes/robot_calib.py collect --arm follower_1 --cam 0 --box-mm 50
+3. 점 모으기 (위 0번 + 측면 1번, 마커 위치는 두 카메라 평균 · 차이 크면 위 카메라만):
+       python spikes/robot_calib.py collect --arm follower_1 --cams 0,1 --box-mm 50
    - m          : 팔을 치운 채 마커 위치 찍기 (카메라 → 작업대 좌표)
    - t          : 토크 끄기(3초 안에 두 번, 팔을 손으로 받칠 것) · 켜기(한 번, 그 자리 유지)
    - 스페이스   : 그리퍼를 닫고 끝을 "지금 마커" 중심에 댄 채 누름 → 관절 각도 저장
@@ -16,7 +16,7 @@
    - u          : 마지막 점 지우기
    - q / Esc    : 저장하고 끝 (토크는 그대로 둠 → 끄기 전에 팔을 받칠 것)
 4. 맞추기:  python spikes/robot_calib.py fit logs/robot_calib/<파일>.json --holdout 2 --save
-5. 확인:    python spikes/robot_calib.py check --arm follower_1 --cam 0
+5. 확인:    python spikes/robot_calib.py check --arm follower_1 --cams 0,1
    그리퍼 끝 위치(보정값으로 계산)를 화면에 점으로 그림. 마커 중심에 대고 스페이스 → 오차 기록.
 
 점 파일: logs/robot_calib/ (git 제외). 보정값: config/robot_calibration.yaml (git).
@@ -46,6 +46,9 @@ DEFAULT_IDS = "10-15,20-25"  # 검증 종이 마커 (spikes/calibration.py VERIF
 CONFIRM_S = 3.0  # 토크 끄기 두 번 누르기 시간
 READS = 5  # 한 점에서 관절을 몇 번 읽어 평균낼지
 TORQUE_TEXT = {True: "켜짐", False: "꺼짐"}
+# 두 카메라가 잰 마커 위치 차이가 이보다 크면 평균하지 않고 위 카메라 값만 쓴다.
+# 측면 카메라 확인 점 오차가 11/30 평균 9.7mm 였음 → 10mm.
+MAX_CAM_DIFF_MM = 10.0
 
 
 # ---------------- 장치 없이 도는 부분 (테스트) ----------------
@@ -148,6 +151,46 @@ class Session:
             "points": [p.to_dict() for p in self.points],
             **(meta or {}),
         }
+
+
+def combine_cams(
+    per_cam: dict[int, dict[int, tuple[float, float]]],
+    main_cam: int,
+    max_diff_mm: float = MAX_CAM_DIFF_MM,
+) -> tuple[dict[int, tuple[float, float]], list[dict]]:
+    """카메라마다 잰 마커 작업대 좌표 → 마커마다 하나.
+
+    두 대 모두 봤고 차이가 max_diff_mm 이하 → 평균 ("mean")
+    차이가 크면 → main_cam(위 카메라) 값 ("main_only"), 한 대만 봤으면 그 값 ("single").
+    rows: 마커마다 어떻게 정했는지와 카메라 차이 (기록용).
+    """
+    ids = sorted({i for m in per_cam.values() for i in m})
+    targets: dict[int, tuple[float, float]] = {}
+    rows = []
+    for i in ids:
+        seen = {c: np.array(m[i], float) for c, m in per_cam.items() if i in m}
+        diff = None
+        if len(seen) >= 2:
+            vals = list(seen.values())
+            diff = float(max(np.linalg.norm(a - b) for a in vals for b in vals))
+            if diff <= max_diff_mm:
+                xy, use = np.mean(vals, axis=0), "mean"
+            elif main_cam in seen:
+                xy, use = seen[main_cam], "main_only"
+            else:
+                continue
+        else:
+            xy, use = next(iter(seen.values())), "single"
+        targets[i] = (float(xy[0]), float(xy[1]))
+        rows.append(
+            {
+                "id": i,
+                "use": use,
+                "diff_mm": None if diff is None else round(diff, 2),
+                "cams": {str(c): [round(float(v), 2) for v in p] for c, p in seen.items()},
+            }
+        )
+    return targets, rows
 
 
 def load_points(path: Path) -> tuple[str, list[rc.TouchPoint], dict]:
@@ -255,6 +298,21 @@ def _snapshot_markers(cal, src, cam: int, ids: list[int]) -> dict[int, tuple[flo
     return out
 
 
+def _snapshot_all(cal, srcs: dict, ids: list[int], max_diff_mm: float):
+    per_cam = {cam: _snapshot_markers(cal, s, cam, ids) for cam, s in srcs.items()}
+    targets, rows = combine_cams(per_cam, next(iter(srcs)), max_diff_mm)
+    return targets, rows, per_cam
+
+
+def cams_text(rows: list[dict]) -> str:
+    diffs = [r["diff_mm"] for r in rows if r["diff_mm"] is not None]
+    t = f"마커 {len(rows)}개"
+    if diffs:
+        t += f", 카메라 차이 평균 {np.mean(diffs):.1f} · 최대 {np.max(diffs):.1f} mm"
+    bad = [r["id"] for r in rows if r["use"] == "main_only"]
+    return t + (f", 차이 커서 위 카메라만: {bad}" if bad else "")
+
+
 def _draw(bgr, lines: list[str], marks: dict, h, highlight=None, tip=None):
     import cv2
 
@@ -293,8 +351,10 @@ def cmd_collect(args) -> None:
 
     cal = _calib_tools()
     ids = parse_ids(args.ids)
-    src = cal.Source(args.cam, None)
-    h = cal.camera_h(args.cam)
+    cams = parse_ids(args.cams)
+    srcs = {c: cal.Source(c, None) for c in cams}
+    src, h = srcs[cams[0]], cal.camera_h(cams[0])  # 화면은 첫 카메라(위)
+    cam_rows: list[dict] = []
     arm = connect_arm(args.arm)
     tq = Torque(arm)
     ses = Session(args.arm, args.box_mm)
@@ -325,9 +385,9 @@ def cmd_collect(args) -> None:
             if k in (ord("q"), 27):
                 break
             if k == ord("m"):
-                found = _snapshot_markers(cal, src, args.cam, ids)
+                found, cam_rows, _ = _snapshot_all(cal, srcs, ids, args.max_diff_mm)
                 ses.set_targets(found, ids)
-                msg = f"마커 {len(ses.order)}개: {ses.order}"
+                msg = cams_text(cam_rows)
             elif k == ord("t"):
                 msg = tq.press()
             elif k == ord(" "):
@@ -344,13 +404,18 @@ def cmd_collect(args) -> None:
                 p = ses.undo()
                 msg = f"지움 {p.label}" if p else "지울 점 없음"
             if ses.points:
-                meta = {"cam": args.cam, "date": f"{datetime.now():%Y-%m-%d %H:%M}"}
+                meta = {
+                    "cams": cams,
+                    "cam_markers": cam_rows,
+                    "date": f"{datetime.now():%Y-%m-%d %H:%M}",
+                }
                 out_path.write_text(
                     json.dumps(ses.to_json(meta), ensure_ascii=False, indent=1), encoding="utf-8"
                 )
     finally:
         cv2.destroyAllWindows()
-        src.close()
+        for s in srcs.values():
+            s.close()
         arm.close()  # 토크는 그대로
     print(f"점 {len(ses.points)}개 저장: {out_path}" if ses.points else "저장한 점 없음")
 
@@ -377,8 +442,9 @@ def cmd_check(args) -> None:
     if calib is None:
         sys.exit(f"{args.arm} 보정값이 없습니다 (fit --save 먼저)")
     ids = parse_ids(args.ids)
-    src = cal.Source(args.cam, None)
-    h = cal.camera_h(args.cam)
+    cams = parse_ids(args.cams)
+    srcs = {c: cal.Source(c, None) for c in cams}
+    src, h = srcs[cams[0]], cal.camera_h(cams[0])
     arm = connect_arm(args.arm)
     tq = Torque(arm)
     marks: dict[int, tuple[float, float]] = {}
@@ -406,8 +472,8 @@ def cmd_check(args) -> None:
             if k in (ord("q"), 27):
                 break
             if k == ord("m"):
-                marks = _snapshot_markers(cal, src, args.cam, ids)
-                msg = f"마커 {sorted(marks)}"
+                marks, cam_rows, _ = _snapshot_all(cal, srcs, ids, args.max_diff_mm)
+                msg = cams_text(cam_rows)
             elif k == ord("t"):
                 msg = tq.press()
             elif k == ord(" ") and near is not None:
@@ -418,7 +484,8 @@ def cmd_check(args) -> None:
                 msg = f"마커 {near}: 평면 {rows[-1]['xy']:.1f} mm, 높이 {d[2]:+.1f} mm"
     finally:
         cv2.destroyAllWindows()
-        src.close()
+        for s in srcs.values():
+            s.close()
         arm.close()
     if rows:
         xy = [r["xy"] for r in rows]
@@ -436,9 +503,7 @@ def main(argv=None) -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("collect", help="그리퍼 끝을 마커 · 상자에 대고 관절 각도 모으기")
     c.add_argument("--arm", default="follower_1")
-    c.add_argument("--cam", type=int, default=0, help="HP60C 번호 (0 = 정면/위)")
     c.add_argument("--box-mm", type=float, default=None, help="상자 높이 (자로 잰 값)")
-    c.add_argument("--ids", default=DEFAULT_IDS)
     f = sub.add_parser("fit", help="모은 점으로 보정값 맞추기")
     f.add_argument("points")
     f.add_argument("--holdout", type=int, default=2, help="확인용으로 남길 마커 점 수")
@@ -446,8 +511,12 @@ def main(argv=None) -> None:
     f.add_argument("--save", action="store_true", help="config/robot_calibration.yaml 에 저장")
     k = sub.add_parser("check", help="보정 확인: 끝을 마커에 대고 오차 재기")
     k.add_argument("--arm", default="follower_1")
-    k.add_argument("--cam", type=int, default=0)
-    k.add_argument("--ids", default=DEFAULT_IDS)
+    for s in (c, k):
+        s.add_argument(
+            "--cams", default="0,1", help="HP60C 번호, 첫 번째가 화면 (0 = 위, 1 = 측면)"
+        )
+        s.add_argument("--max-diff-mm", type=float, default=MAX_CAM_DIFF_MM)
+        s.add_argument("--ids", default=DEFAULT_IDS)
     args = ap.parse_args(argv)
     {"collect": cmd_collect, "fit": cmd_fit, "check": cmd_check}[args.cmd](args)
 

@@ -206,3 +206,17 @@ def test_fit_file_and_report(tmp_path):
     calib = rc.fit(arm, pts, toy_fk)
     text = tool.fit_report(calib, pts, toy_fk)
     assert "확인 점 2개" in text and "box0" in text
+
+
+def test_combine_cams():
+    per_cam = {
+        0: {10: (100.0, 200.0), 11: (300.0, 200.0), 12: (50.0, 50.0)},
+        1: {10: (104.0, 200.0), 11: (330.0, 200.0), 13: (80.0, 90.0)},
+    }
+    targets, rows = tool.combine_cams(per_cam, main_cam=0, max_diff_mm=10.0)
+    use = {r["id"]: r["use"] for r in rows}
+    assert targets[10] == (102.0, 200.0) and use[10] == "mean"
+    assert targets[11] == (300.0, 200.0) and use[11] == "main_only"  # 30mm 차이 → 위 카메라
+    assert use[12] == "single" and use[13] == "single"
+    assert next(r for r in rows if r["id"] == 10)["diff_mm"] == 4.0
+    assert "차이 커서 위 카메라만: [11]" in tool.cams_text(rows)
