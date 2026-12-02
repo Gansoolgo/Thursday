@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thursday · 소마큐브 집기 시뮬레이션</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; color: #edf3fa; background: #101821; font: 15px system-ui, sans-serif }
+  main { max-width: 1120px; margin: auto; padding: 20px }
+  h1 { font-size: clamp(24px, 5vw, 38px); margin: 0 0 10px }
+  h2 { font-size: 17px; margin: 0 0 12px }
+  p { color: #b6c6d6; line-height: 1.5 }
+  .layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 14px }
+  section { background: #192633; border: 1px solid #34495d; border-radius: 12px; padding: 14px }
+  label { display: block; margin: 9px 0 }
+  input[type=range] { display: block; width: 100%; accent-color: #8eddf2 }
+  button, select { padding: 6px 9px; border-radius: 6px; border: 1px solid #60778c;
+    background: #253a4e; color: inherit; font: inherit }
+  select { max-width: 100%; margin-bottom: 8px }
+  canvas { width: 100%; height: 300px; background: #0e1924; border-radius: 8px; display: block }
+  .views { display: grid; grid-template-columns: 1fr 1fr; gap: 10px }
+  .views canvas { height: 190px }
+  #table { height: 215px }
+  .arm-fields { display: grid; grid-template-columns: repeat(3,1fr); gap: 6px }
+  .arm-fields input { width: 100%; padding: 4px }
+  .metrics { display: grid; grid-template-columns: repeat(4,1fr); gap: 8px; margin: 12px 0 }
+  .metrics div { background: #0e1924; border-radius: 7px; padding: 8px }
+  .metrics output { display: block; font-variant-numeric: tabular-nums; font-size: 17px; color: #a9efff }
+  small { color: #b6c6d6 }
+  #result { min-height: 2.8em; margin-bottom: 0 }
+  @media (max-width: 750px) { .layout { grid-template-columns: 1fr } .metrics { grid-template-columns: 1fr 1fr } }
+</style>
+<main>
+  <h1>소마큐브 집기 시뮬레이션</h1>
+  <p>조각을 돌리거나 뒤집어 잡을 점, 집게 방향, 높이가 어떻게 바뀌는지 확인하세요.</p>
+  <div class="layout">
+    <section>
+      <h2>모의 카메라 입력</h2>
+      <label for="piece">조각</label><select id="piece"></select>
+      <label>수평 회전 <output id="yawVal"></output><input id="yaw" type="range" min="-180" max="180" value="0"></label>
+      <button id="r0">0°</button> <button id="r45">45°</button> <button id="r90">90°</button>
+      <label>작업대 X <output id="xVal"></output><input id="x" type="range" min="0" max="600" value="260"></label>
+      <label>작업대 Y <output id="yVal"></output><input id="y" type="range" min="0" max="450" value="140"></label>
+      <button id="flipX">X축 뒤집기</button> <button id="flipY">Y축 뒤집기</button>
+      <label>한 칸 길이 <output id="sizeVal"></output><input id="size" type="range" min="15" max="45" value="25"></label>
+      <label>집게 최대 벌림 <output id="widthVal"></output><input id="width" type="range" min="10" max="90" value="40"></label>
+      <small>초기값은 모의 치수예요. 후보 폭 외에 5mm 여유를 남깁니다.</small>
+      <div class="arm-fields">
+        <label>작업대 폭 (mm)<input id="tableWidth" type="number" min="1" value="600"></label>
+        <label>작업대 깊이 (mm)<input id="tableHeight" type="number" min="1" value="450"></label>
+      </div>
+      <canvas id="table" aria-label="작업대 전체에서 조각과 집기 점의 위치"></canvas>
+      <details>
+        <summary>ArUco 마커 배치 수정</summary>
+        <small>팀 보정 파일 기준 DICT_4X4_50 · 0번 중심이 원점입니다. 화면에서는 이 원점을 매트 모서리에 맞춰 표시합니다.</small>
+        <label>마커 한 변 (mm)<input id="markerSize" type="number" min="1" value="50"></label>
+        <div id="markerControls"></div>
+      </details>
+      <h2>좌우 팔 도달 범위</h2>
+      <small>실측 간격 약 410mm를 매트 중앙 기준으로 배치했어요. Y와 반경은 모의값이에요. X는 오른쪽, Y는 뒤쪽으로 증가하며 매트 밖은 음수로 입력할 수 있어요.</small>
+      <div id="armControls"></div>
+      <p><small>베이스 좌우 간격 <output id="armSpacing"></output></small></p>
+      <button id="exportSetup" type="button">배치 JSON 저장</button>
+    </section>
+    <section>
+      <h2>집기 후보</h2>
+      <label for="choice">잡을 자리</label><select id="choice"></select>
+      <canvas id="iso" aria-label="조각과 집게의 3D 모의 배치"></canvas>
+      <div class="metrics">
+        <div><small>집게 중심 X, Y</small><output id="xy"></output></div>
+        <div><small>집게 닫힘 각도</small><output id="angle"></output></div>
+        <div><small>접촉 중심 높이</small><output id="height"></output></div>
+        <div><small>잡는 폭</small><output id="gripWidth"></output></div>
+      </div>
+      <div class="views">
+        <div><small>위에서 보기 · 점선은 닫히는 방향</small><canvas id="top" aria-label="조각 평면도"></canvas></div>
+        <div><small>높이 보기 · 바닥 기준 높이</small><canvas id="side" aria-label="집기 높이 모의 측면도"></canvas></div>
+      </div>
+      <p id="result" aria-live="polite"></p>
+      <small>수평 거리로 후보를 걸러요. 관절 한계, 높이·집게 각도, 중앙 거치대와 팔 사이 충돌은 실측 및 경로 검증이 필요해요.</small>
+    </section>
+  </div>
+  <section>
+    <h2>작업대 3D 보기</h2>
+    <label>시점 회전<input id="orbit" type="range" min="-180" max="180" value="0"></label>
+    <label>위에서 보는 각도<input id="tilt" type="range" min="12" max="85" value="45"></label>
+    <canvas id="workspace3d" aria-label="좌우 팔 베이스와 수평 도달 범위, 조각과 집게의 3D 배치"></canvas>
+    <small>색 원은 수평 도달 범위, 원 중심의 기둥은 베이스 위치를 표시합니다.</small>
+  </section>
+</main>
+<script>
+"use strict";
+const shapes = {
+  V:["빨강 V","#bb343a",[[0,0,0],[1,0,0],[0,1,0]]],
+  L:["주황 L","#e47332",[[0,0,0],[1,0,0],[2,0,0],[0,1,0]]],
+  T:["노랑 T","#e4b833",[[0,0,0],[1,0,0],[2,0,0],[1,1,0]]],
+  Z:["진파랑 Z","#24518a",[[0,0,0],[1,0,0],[1,1,0],[2,1,0]]],
+  A:["갈색 왼나사 A","#785745",[[0,0,0],[0,1,0],[1,1,0],[1,1,1]]],
+  B:["초록 오른나사 B","#559940",[[0,1,0],[1,1,0],[1,0,0],[0,1,1]]],
+  P:["보라색 P","#655084",[[0,0,0],[1,0,0],[0,1,0],[0,0,1]]],
+};
+const key = cell => cell.join(",");
+const radians = angle => angle*Math.PI/180;
+const number = value => Number(value.toFixed(1)).toString();
+const el = id => document.getElementById(id);
+const center = cells => [0,1,2].map(i => cells.reduce((sum,cell) => sum+cell[i],0)/cells.length);
+function compareCells(a,b) {
+  for (let i=0; i<a.length; i++) {
+    for (let axis=0; axis<3; axis++) {
+      if (a[i][axis]!==b[i][axis]) return a[i][axis]-b[i][axis];
+    }
+  }
+  return 0;
+}
+
+function turn(cells, axis) {
+  const rotated = cells.map(([x,y,z]) => axis === "x" ? [x,-z,y] : [z,y,-x]);
+  const mins = [0,1,2].map(i => Math.min(...rotated.map(cell => cell[i])));
+  return rotated.map(cell => cell.map((value,i) => value-mins[i]));
+}
+
+function transform([u,v,z], pose) {
+  const theta = radians(pose.yaw);
+  return [pose.x+u*Math.cos(theta)-v*Math.sin(theta), pose.y+u*Math.sin(theta)+v*Math.cos(theta), z];
+}
+
+function tableFootprints(cells,pose) {
+  const [cx,cy]=center(cells);
+  return cells.map(([x,y]) => [[-.5,-.5],[.5,-.5],[.5,.5],[-.5,.5]].map(([a,b]) =>
+    transform([(x-cx+a)*pose.size,(y-cy+b)*pose.size,0],pose)));
+}
+
+function fitsOnTable(footprints, width, height) {
+  return footprints.every(points => points.every(([x,y]) =>
+    x >= -1e-8 && x <= width+1e-8 && y >= -1e-8 && y <= height+1e-8));
+}
+
+const armDefaults = [
+  {label:"왼팔", color:"#62d8ff", x:95, y:-25, z:0, yaw:90, radius:300},
+  {label:"오른팔", color:"#ff9fca", x:505, y:-25, z:0, yaw:90, radius:300},
+];
+const armFields = [["x","X (mm)"],["y","Y (mm)"],["z","높이 (mm)"],["yaw","방향 (°)"],["radius","반경 (mm)"]];
+const markerDefaults = [[0,0],[530,0],[530,380],[0,380]];
+function readMarkers() {
+  const size=el("markerSize").valueAsNumber;
+  if (!Number.isFinite(size) || size<=0) return [];
+  return markerDefaults.map((_,id)=>({
+    id, size, x:el(`marker-${id}-x`).valueAsNumber, y:el(`marker-${id}-y`).valueAsNumber,
+  })).filter(marker=>Number.isFinite(marker.x) && Number.isFinite(marker.y));
+}
+
+function drawMarkers(ctx, project, scale) {
+  for (const marker of readMarkers()) {
+    const [x,y]=project([marker.x,marker.y,0]);
+    const radius=Math.max(3,marker.size*scale*.2);
+    ctx.fillStyle="#f4db93";
+    ctx.fillRect(x-radius,y-radius,radius*2,radius*2);
+    ctx.font="11px system-ui";
+    ctx.fillText(String(marker.id),x+radius+3,y-2);
+  }
+}
+function readArms() {
+  return armDefaults.map((arm,i)=>({
+    ...arm, ...Object.fromEntries(armFields.map(([field])=>[field,el(`arm-${i}-${field}`).valueAsNumber])),
+  })).filter(arm=>armFields.every(([field])=>Number.isFinite(arm[field])) && arm.radius>0);
+}
+function reachingArms([x,y],arms) {
+  return arms.filter(arm=>Math.hypot(x-arm.x,y-arm.y)<=arm.radius);
+}
+
+function drawTable(footprints, grasp, widthMm, heightMm, arms) {
+  const canvas=el("table"), ctx=canvas.getContext("2d");
+  const {width,height}=canvas.getBoundingClientRect();
+  const dpr=window.devicePixelRatio || 1;
+  canvas.width=width*dpr;
+  canvas.height=height*dpr;
+  ctx.scale(dpr,dpr);
+  const scale=Math.max(0,Math.min((width-28)/widthMm,(height-25)/heightMm));
+  const left=(width-widthMm*scale)/2, bottom=(height+heightMm*scale)/2;
+  const toScreen=([x,y])=>[left+x*scale,bottom-y*scale];
+  ctx.strokeStyle="#7191a9";
+  ctx.strokeRect(left,bottom-heightMm*scale,widthMm*scale,heightMm*scale);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(left,bottom-heightMm*scale,widthMm*scale,heightMm*scale); ctx.clip();
+  for (const arm of arms) {
+    ctx.beginPath(); ctx.arc(...toScreen([arm.x,arm.y]),arm.radius*scale,0,2*Math.PI);
+    ctx.fillStyle=arm.color+"33"; ctx.fill();
+    ctx.strokeStyle=arm.color; ctx.stroke();
+  }
+  ctx.restore();
+  ctx.fillStyle="#b6c6d6";
+  ctx.font="10px system-ui";
+  ctx.fillText("0, 0",left,bottom+11);
+  ctx.fillText("X",left+widthMm*scale-7,bottom+11);
+  ctx.fillText("Y",left+3,bottom-heightMm*scale+12);
+  drawMarkers(ctx,toScreen,scale);
+  for (const points of footprints) {
+    ctx.beginPath();
+    points.map(toScreen).forEach(([x,y],i)=>i ? ctx.lineTo(x,y) : ctx.moveTo(x,y));
+    ctx.closePath();
+    ctx.fillStyle=shapes[el("piece").value][1];
+    ctx.fill();
+    ctx.strokeStyle="#101821";
+    ctx.stroke();
+  }
+  if (grasp) {
+    const [x,y]=toScreen(grasp.position);
+    ctx.beginPath(); ctx.arc(x,y,3,0,Math.PI*2); ctx.fillStyle="#ffe082"; ctx.fill();
+  }
+}
+
+function plan(cells, pose) {
+  const occupied = new Set(cells.map(key));
+  const com = center(cells);
+  const highest = Math.max(...cells.map(cell => cell[2]));
+  const candidates = [];
+  for (const start of cells) {
+    for (const [axis,dx,dy] of [["x",1,0],["y",0,1]]) {
+      for (let count=1; count*pose.size+5<=pose.width; count++) {
+        const [x,y,z] = start;
+        const run = Array.from({length:count},(_,i)=>[x+i*dx,y+i*dy,z]);
+        if (run.some(cell=>!occupied.has(key(cell)))) break;
+        const ends = [[x-dx,y-dy],[x+count*dx,y+count*dy]];
+        let blocked = false;
+        for (let level=z; level<=highest; level++) {
+          if (ends.some(([a,b])=>occupied.has(key([a,b,level])))
+            || (level>z && run.some(([a,b])=>occupied.has(key([a,b,level]))))) blocked = true;
+        }
+        if (blocked) continue;
+        const [cx,cy] = center(run);
+        const local = [(cx-com[0])*pose.size,(cy-com[1])*pose.size,(z+.5)*pose.size];
+        const yaw = ((pose.yaw+(axis==="x"?0:90)+90)%180+180)%180-90;
+        candidates.push({cells:run,axis,width:count*pose.size,local,yaw,position:transform(local,pose),
+          distance:Math.hypot(local[0],local[1])});
+      }
+    }
+  }
+  return candidates.sort((a,b) => Number(a.distance.toFixed(6))-Number(b.distance.toFixed(6)) || a.width-b.width
+    || compareCells(a.cells,b.cells) || a.axis.localeCompare(b.axis));
+}
+
+const faceDefs = [
+  [[1,0,0],[[1,-1,-1],[1,1,-1],[1,1,1],[1,-1,1]],.73],
+  [[-1,0,0],[[-1,-1,-1],[-1,1,-1],[-1,1,1],[-1,-1,1]],.73],
+  [[0,1,0],[[-1,1,-1],[1,1,-1],[1,1,1],[-1,1,1]],.52],
+  [[0,-1,0],[[-1,-1,-1],[1,-1,-1],[1,-1,1],[-1,-1,1]],.52],
+  [[0,0,1],[[-1,-1,1],[-1,1,1],[1,1,1],[1,-1,1]],1],
+];
+
+function draw(id, cells, pose, grasp, color, arms=[]) {
+  const canvas = el(id), ctx = canvas.getContext("2d");
+  const {width,height} = canvas.getBoundingClientRect();
+  const dpi = window.devicePixelRatio || 1;
+  canvas.width = width*dpi;
+  canvas.height = height*dpi;
+  ctx.scale(dpi,dpi);
+  const workspace=id==="workspace3d";
+  const tableX=Number(el("x").max), tableY=Number(el("y").max);
+  const extent=Math.max(Math.hypot(tableX,tableY)/2,...arms.map(arm=>
+    Math.hypot(arm.x-tableX/2,arm.y-tableY/2)+arm.radius));
+  const scale = workspace ? Math.min(width,height)*.44/extent : Math.min(width,height)/(pose.size*5);
+  const com = center(cells);
+  const iso = id==="iso", top = id==="top";
+  const orbit=workspace ? radians(Number(el("orbit").value)) : 0;
+  const tilt=workspace ? radians(Number(el("tilt").value)) : 0;
+  const view = ([x,y,z]) => {
+    if (workspace) {
+      const depth=x*Math.sin(orbit)-y*Math.cos(orbit);
+      return [x*Math.cos(orbit)+y*Math.sin(orbit),depth*Math.sin(tilt)-z*Math.cos(tilt),
+        depth*Math.cos(tilt)+z*Math.sin(tilt)];
+    }
+    return iso ? [.8*x+.6*y, .30*x-.40*y-.87*z, .52*x-.69*y+.50*z]
+    : top ? [x,-y,z] : [x,-z,y];
+  };
+  function screen(point) {
+    const [x,y,depth] = view(point);
+    return [width/2+x*scale, height*(top||workspace?.50:.75)+y*scale, depth];
+  }
+  const localPose = {...pose,x:workspace ? pose.x-tableX/2 : 0,y:workspace ? pose.y-tableY/2 : 0};
+  const rotationOnly = {...pose,x:0,y:0};
+  const spin = point => transform(point,localPose);
+  function line(a,b,color,dashed=false) {
+    const [x,y]=screen(a), [u,v]=screen(b);
+    ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(u,v);
+    ctx.strokeStyle=color; ctx.lineWidth=2; ctx.setLineDash(dashed?[5,4]:[]); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  if (workspace) {
+    const tablePoint=(x,y,z=0)=>[x-tableX/2,y-tableY/2,z];
+    const polygon=(points,fill,stroke)=>{
+      ctx.beginPath();
+      points.map(screen).forEach(([x,y],i)=>i ? ctx.lineTo(x,y) : ctx.moveTo(x,y));
+      ctx.closePath(); ctx.fillStyle=fill; ctx.fill(); ctx.strokeStyle=stroke; ctx.stroke();
+    };
+    polygon([tablePoint(0,0),tablePoint(tableX,0),tablePoint(tableX,tableY),tablePoint(0,tableY)],"#213749","#7191a9");
+    for (const arm of arms) {
+      const ring=Array.from({length:72},(_,i)=>{
+        const angle=2*Math.PI*i/72;
+        return tablePoint(arm.x+arm.radius*Math.cos(angle),arm.y+arm.radius*Math.sin(angle));
+      });
+      polygon(ring,arm.color+"29",arm.color);
+      const base=tablePoint(arm.x,arm.y,arm.z);
+      const head=tablePoint(arm.x,arm.y,arm.z+50);
+      const yaw=radians(arm.yaw);
+      line(base,head,arm.color);
+      line(head,tablePoint(arm.x+45*Math.cos(yaw),arm.y+45*Math.sin(yaw),arm.z+50),arm.color);
+      const [x,y]=screen(head);
+      ctx.fillStyle=arm.color; ctx.fillText(arm.label,x+4,y);
+    }
+    drawMarkers(ctx,([x,y,z])=>screen(tablePoint(x,y,z)),scale);
+  } else if (!top) line([-2.2*pose.size,0,0],[2.2*pose.size,0,0],"#61849f");
+  const marked = new Set(grasp?.cells.map(key));
+  const surfaces = [];
+  for (const cell of cells) {
+    const [x,y,z]=cell;
+    for (const [normal,corners,shade] of faceDefs) {
+      if (view(transform(normal,rotationOnly))[2]<=.001) continue;
+      const points=corners.map(([a,b,c])=>screen(spin([
+        (x-com[0]+.48*a)*pose.size,(y-com[1]+.48*b)*pose.size,(z+.5+.48*c)*pose.size,
+      ])));
+      surfaces.push({points,shade,priority:points.reduce((sum,p)=>sum+p[2],0)/4,selected:marked.has(key(cell))});
+    }
+  }
+  for (const {points,shade,selected} of surfaces.sort((a,b)=>a.priority-b.priority)) {
+    ctx.beginPath();
+    points.forEach(([x,y],i)=> i ? ctx.lineTo(x,y) : ctx.moveTo(x,y));
+    ctx.closePath(); ctx.fillStyle=selected?"#49b8ac":color; ctx.fill();
+    ctx.fillStyle=`rgba(0,0,0,${1-shade})`; ctx.fill();
+    ctx.strokeStyle="#0b1720"; ctx.lineWidth=1; ctx.stroke();
+  }
+  if (!grasp) return;
+  const [gx,gy,gz]=spin(grasp.local);
+  const theta=radians(grasp.yaw);
+  const radius=grasp.width/2+pose.size*.24;
+  const endpoints=[-1,1].map(sign=>[gx+sign*Math.cos(theta)*radius,gy+sign*Math.sin(theta)*radius,gz]);
+  line(...endpoints,"#a9efff",true);
+  if (!top) {
+    const raised=endpoints.map(([x,y,z])=>[x,y,z+pose.size*.85]);
+    endpoints.forEach((p,i)=>line(p,raised[i],"#a9efff"));
+    line(...raised,"#a9efff");
+  }
+  const [px,py]=screen([gx,gy,gz]);
+  ctx.fillStyle="#ffe082"; ctx.beginPath(); ctx.arc(px,py,4,0,Math.PI*2); ctx.fill();
+}
+
+let cells = shapes.B[2];
+let options = [];
+let shapeCandidateCount = 0;
+function render(recalculate=true) {
+  const pose = Object.fromEntries(["yaw","x","y","size","width"].map(id=>[id,Number(el(id).value)]));
+  for (const [id,value] of Object.entries(pose)) el(id+"Val").value = value+(id==="yaw"?"°":" mm");
+  const choice=el("choice");
+  const widthMm=Number(el("x").max);
+  const heightMm=Number(el("y").max);
+  const footprints=tableFootprints(cells,pose);
+  const inside=fitsOnTable(footprints,widthMm,heightMm);
+  const arms=readArms();
+  el("armSpacing").value=arms.length===2 ? number(Math.abs(arms[1].x-arms[0].x))+" mm" : "—";
+  if (recalculate) {
+    const candidates=inside ? plan(cells,pose) : [];
+    shapeCandidateCount=candidates.length;
+    options=arms.length===armDefaults.length
+      ? candidates.map(item=>({...item,arms:reachingArms(item.position,arms)})).filter(item=>item.arms.length)
+      : [];
+    choice.replaceChildren(...options.map((item,i)=>new Option(
+      `${i+1}. ${item.cells[0][2]+1}층 · ${item.width} mm · ${number(item.yaw)}°`,i)));
+  }
+  const grasp=options[choice.selectedIndex];
+  choice.disabled=!grasp;
+  const values=grasp ? [grasp.position.slice(0,2).map(number).join(", ")+" mm", number(grasp.yaw)+"°",
+    number(grasp.position[2])+" mm", grasp.width+" mm"] : ["—","—","—","—"];
+  ["xy","angle","height","gripWidth"].forEach((id,i)=>el(id).value=values[i]);
+  el("result").textContent=!inside ? "조각이 작업대 경계를 벗어나 집기 후보를 보류했어요."
+    : arms.length!==armDefaults.length ? "베이스 좌표와 0보다 큰 반경을 두 팔에 입력해 주세요."
+    : grasp ? `${options.length}개 후보 · 선택한 지점의 모의 도달 팔은 ${grasp.arms.map(arm=>arm.label).join(", ")}이에요.`
+    : shapeCandidateCount ? "형상 후보는 있지만 입력한 양팔의 수평 범위에는 없어요."
+    : "이 자세·벌림 조건에서 위에서 잡을 후보를 찾지 못했어요.";
+  for (const id of ["iso","top","side"]) draw(id,cells,pose,grasp,shapes[el("piece").value][1]);
+  drawTable(footprints,grasp,widthMm,heightMm,arms);
+  draw("workspace3d",cells,pose,grasp,shapes[el("piece").value][1],arms);
+}
+
+el("armControls").innerHTML=armDefaults.map((arm,i)=>`
+  <fieldset><legend>${arm.label}</legend><div class="arm-fields">
+  ${armFields.map(([field,label])=>
+    `<label>${label}<input id="arm-${i}-${field}" type="number" value="${arm[field]}" step="any"></label>`).join("")}
+  </div></fieldset>`).join("");
+el("armControls").oninput=()=>render();
+el("markerControls").innerHTML=markerDefaults.map(([x,y],id)=>`
+  <div class="arm-fields"><span>마커 ${id}</span>
+  <label>X (mm)<input type="number" id="marker-${id}-x" value="${x}" ${id===0?"readonly":""}></label>
+  <label>Y (mm)<input type="number" id="marker-${id}-y" value="${y}" ${id===0?"readonly":""}></label></div>
+`).join("");
+el("markerControls").oninput=el("markerSize").oninput=()=>render(false);
+for (const [size,axis] of [["tableWidth","x"],["tableHeight","y"]]) {
+  el(size).oninput=()=>{
+    const value=el(size).valueAsNumber;
+    if (Number.isFinite(value) && value>0) {
+      el(axis).max=value;
+      render();
+    }
+  };
+}
+el("exportSetup").onclick=()=>{
+  const arms=readArms(), markers=readMarkers();
+  if (arms.length!==2 || markers.length!==4) {
+    el("result").textContent="마커 네 개와 양팔의 위치·반경을 확인해 주세요.";
+    return;
+  }
+  const setup={
+    schema_version:1, mode:"simulation", unit:"mm", origin_marker_id:0,
+    size_mm:[Number(el("x").max),Number(el("y").max)],
+    marker_dictionary:"DICT_4X4_50", markers,
+    arms:Object.fromEntries(arms.map(({x,y,z,yaw,radius},i)=>[
+      i===0?"left":"right",{base_xyz_mm:[x,y,z],yaw_deg:yaw,horizontal_radius_mm:radius},
+    ])),
+  };
+  const url=URL.createObjectURL(new Blob([JSON.stringify(setup,null,2)],{type:"application/json"}));
+  const link=document.createElement("a");
+  link.href=url;
+  link.download="thursday-soma-layout.json";
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+for (const id of ["orbit","tilt"]) el(id).oninput=()=>render(false);
+el("piece").replaceChildren(...Object.entries(shapes).map(([id,[label]])=>new Option(label,id)));
+el("piece").value="B";
+el("piece").onchange=()=>{cells=shapes[el("piece").value][2];render();};
+el("choice").onchange=()=>render(false);
+for (const id of ["yaw","x","y","size","width"]) el(id).oninput=()=>render();
+for (const angle of [0,45,90]) el("r"+angle).onclick=()=>{el("yaw").value=angle;render();};
+el("flipX").onclick=()=>{cells=turn(cells,"x");render();};
+el("flipY").onclick=()=>{cells=turn(cells,"y");render();};
+const resizeObserver=new ResizeObserver(()=>render(false));
+for (const id of ["iso","workspace3d"]) resizeObserver.observe(el(id));
+render();
+</script>
+</html>
