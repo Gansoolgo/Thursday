@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thursday · 소마큐브 3D</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #10151b; color: #ebeff4; font: 15px system-ui, sans-serif }
+  main { max-width: 1120px; margin: auto; padding: clamp(16px, 4vw, 48px) }
+  header { margin-bottom: 24px; border-bottom: 1px solid #33404d; padding-bottom: 16px }
+  h1 { margin: 0 0 8px; font-size: clamp(25px, 5vw, 42px) }
+  h2 { font-size: 17px; margin: 0 0 12px }
+  p { margin: 8px 0; color: #b3c2d1; line-height: 1.5 }
+  .layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(250px, 1fr); gap: 16px }
+  section { background: #19222c; border: 1px solid #31404e; border-radius: 14px; padding: 16px }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 9px 0 }
+  button, select { font: inherit; color: inherit; background: #293847; border: 1px solid #526879;
+    border-radius: 7px; padding: 8px 11px; cursor: pointer }
+  button:disabled { opacity: .45; cursor: default }
+  button[aria-pressed="true"] { background: #cee8f6; color: #142532 }
+  button:focus-visible, select:focus-visible, canvas:focus-visible { outline: 2px solid #a8ddfa }
+  canvas { display: block; width: 100%; height: clamp(280px, 52vw, 465px); touch-action: none;
+    background: #121b24; border-radius: 10px; cursor: grab }
+  input[type="range"] { width: 100%; accent-color: #a8ddfa }
+  .piece { display: flex; align-items: center; gap: 10px; width: 100%; margin: 6px 0; text-align: left }
+  .chip { width: 16px; height: 16px; border-radius: 4px; border: 1px solid #a1acb8; flex: none }
+  small { color: #b3c2d1 }
+  output { font-variant-numeric: tabular-nums }
+  .layers { display: flex; flex-wrap: wrap; gap: 10px }
+  .tiles { display: grid; grid-template-columns: repeat(3, 29px); gap: 3px; margin-top: 5px }
+  .tile { display: grid; place-items: center; height: 27px; border-radius: 4px; color: white;
+    background: #101821; text-shadow: 0 1px 3px #000, 0 0 4px #000 }
+  @media (max-width: 720px) { .layout { grid-template-columns: 1fr } }
+</style>
+<main>
+  <header><h1>소마큐브 3D</h1><p id="summary" aria-live="polite">정육면체 해답을 계산하는 중…</p></header>
+  <div class="layout">
+    <section>
+      <h2 id="view-title">정육면체 해답</h2>
+      <div class="row">
+        <button id="prev" aria-label="이전 해답">←</button>
+        <label for="solution">해답</label><select id="solution"></select>
+        <button id="next" aria-label="다음 해답">→</button>
+        <label for="variant">배치</label><select id="variant"></select>
+      </div>
+      <div class="row">
+        <label><input id="buildable" type="checkbox" checked> 1층부터 쌓는 배치만</label>
+        <label><input id="balance" type="checkbox" checked> 받침 여유 확인</label>
+      </div>
+      <canvas id="scene" tabindex="0" aria-label="3D 모형. 드래그 또는 방향키로 회전"></canvas>
+      <div class="row">
+        <button id="whole">해답 전체 보기</button>
+        <button id="play">1층부터 쌓기</button>
+        <button id="guide">실물 조립 안내 시작</button>
+        <button id="reset">시점 초기화</button>
+        <label><input id="spread" type="checkbox"> 조각 펼치기</label>
+      </div>
+      <label for="step">표시할 조각 <output id="step-text"></output></label>
+      <input id="step" type="range" min="0" max="7" value="7">
+      <p id="build-status" aria-live="polite"></p>
+      <div id="manual-guide" hidden>
+        <p id="guide-status" aria-live="polite"></p>
+        <div class="row">
+          <button id="confirm-place">놓았어요</button>
+          <button id="pause-guide">안내 중단</button>
+        </div>
+      </div>
+      <p><small>드래그·방향키로 회전, 휠로 확대. 받침 여유는 균일한 무게를 가정한 격자 계산입니다. 실물의 마찰, 조각 밀림, 집게 공간은 별도로 확인하세요.</small></p>
+    </section>
+    <section>
+      <h2>조각 7개</h2>
+      <div id="pieces"></div>
+      <p><small>실물 기준으로 왼나사 A는 갈색, 오른나사 B는 초록색이에요.</small></p>
+      <button id="swap">A/B 색 바꾸기</button>
+      <h2 style="margin-top: 22px">층별 배치</h2>
+      <div id="layers" class="layers"></div>
+      <div class="row"><button id="download">전체 해답 JSON 저장</button></div>
+    </section>
+  </div>
+</main>
+<script id="solver">
+"use strict";
+const pieces = [
+  {id:"V", name:"빨강 · ㄱ자 3칸", color:"#bd353b", cells:[[0,0,0],[1,0,0],[0,1,0]]},
+  {id:"L", name:"주황 · L자", color:"#e47332", cells:[[0,0,0],[1,0,0],[2,0,0],[0,1,0]]},
+  {id:"T", name:"노랑 · T자", color:"#e4b833", cells:[[0,0,0],[1,0,0],[2,0,0],[1,1,0]]},
+  {id:"Z", name:"진파랑 · 지그재그", color:"#24518a", cells:[[0,0,0],[1,0,0],[1,1,0],[2,1,0]]},
+  {id:"A", name:"갈색 · 왼나사", color:"#785745", cells:[[0,0,1],[0,0,0],[1,0,0],[1,1,0]]},
+  {id:"B", name:"초록 · 오른나사", color:"#559940", cells:[[0,0,1],[0,0,0],[1,0,0],[1,-1,0]]},
+  {id:"P", name:"보라색 · 세 방향 가지", color:"#655084", cells:[[0,0,0],[1,0,0],[0,1,0],[0,0,1]]},
+].map(piece => ({...piece, objectId:`soma_${piece.id.toLowerCase()}_0`}));
+
+const axes = [[0,1,2],[1,2,0],[2,0,1],[0,2,1],[1,0,2],[2,1,0]];
+const transforms = axes.flatMap((axis, index) => [-1,1].flatMap(a =>
+  [-1,1].flatMap(b => [-1,1].map(c => ({
+    axis, sign:[a,b,c], mirror:(index < 3 ? 1 : -1)*a*b*c < 0,
+  })))));
+const cells = Array.from({length:27}, (_, i) => [i%3, Math.floor(i/3)%3, Math.floor(i/9)]);
+const cellIndex = ([x,y,z]) => x+3*y+9*z;
+const shapeKey = shape => shape.map(cellIndex).sort((a,b)=>a-b).join(",");
+const boardMaps = transforms.map(transform => ({
+  mirror:transform.mirror,
+  indices:cells.map(cell => cellIndex(transform.axis.map((axis,i) =>
+    transform.sign[i] === 1 ? cell[axis] : 2-cell[axis]))),
+}));
+
+function orientations(piece) {
+  const unique = new Map();
+  for (const {axis, sign, mirror} of transforms) {
+    if (mirror) continue;
+    const turned = piece.cells.map(cell => axis.map((a,i) => cell[a]*sign[i]));
+    const min = [0,1,2].map(i => Math.min(...turned.map(cell => cell[i])));
+    const shape = turned.map(cell => cell.map((v,i) => v-min[i]));
+    unique.set(shapeKey(shape), shape);
+  }
+  return [...unique.values()];
+}
+
+function placements(piece) {
+  const result = [];
+  for (const shape of orientations(piece)) {
+    const limits = [0,1,2].map(i => 3-Math.max(...shape.map(cell => cell[i])));
+    for (let z=0; z<limits[2]; z++) {
+      for (let y=0; y<limits[1]; y++) {
+        for (let x=0; x<limits[0]; x++) {
+          result.push(shape.reduce((bits,[a,b,c]) => bits | (1 << cellIndex([a+x,b+y,c+z])), 0));
+        }
+      }
+    }
+  }
+  return result;
+}
+
+function transformBoard(board, map, swapChiral) {
+  const result = Array(27);
+  for (let i=0; i<27; i++) {
+    const piece = board[i];
+    // 반사된 나사 조각은 서로의 모양이 되므로 ID도 바뀐다.
+    result[map.indices[i]] = map.mirror && swapChiral && (piece === "A" || piece === "B")
+      ? (piece === "A" ? "B" : "A") : piece;
+  }
+  return result.join("");
+}
+
+const supportMargin = .05;
+
+function hasSupportMargin(target, contacts) {
+  if (!contacts.length) return false;
+  const center = [0,1].map(axis => target.reduce((sum, cell) => sum+cell[axis],0)/target.length);
+  const corners = contacts.flatMap(([x,y]) =>
+    [-.5,.5].flatMap(dx => [-.5,.5].map(dy => [x+dx,y+dy])));
+  const points = [...new Map(corners.map(point => [point.join(","),point])).values()]
+    .sort(([ax,ay],[bx,by]) => ax-bx || ay-by);
+  const cross = ([ax,ay],[bx,by],[cx,cy]) => (bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
+  const half = ordered => {
+    const chain = [];
+    for (const point of ordered) {
+      while (chain.length > 1 && cross(chain.at(-2),chain.at(-1),point) <= 0) chain.pop();
+      chain.push(point);
+    }
+    return chain.slice(0,-1);
+  };
+  const hull = [...half(points),...half([...points].reverse())];
+  // 무게중심을 바닥에 투영해 받침 외곽의 각 변에서 최소 여유를 확보한다.
+  return hull.every((a,i) => {
+    const b = hull[(i+1)%hull.length];
+    return cross(a,b,center) >= supportMargin*Math.hypot(b[0]-a[0],b[1]-a[1]);
+  });
+}
+
+function bottomUpOrder(board, checkBalance = false) {
+  const ids = pieces.map(piece => piece.id);
+  const targets = ids.map(id => cells.filter((_,i) => board[i] === id));
+  const lowest = targets.map(target => Math.min(...target.map(cell => cell[2])));
+  const occupied = new Set();
+  const order = [];
+  function search(used) {
+    if (order.length === ids.length) return true;
+    const layer = Math.min(...lowest.filter((_,i) => !(used & (1 << i))));
+    for (let i=0; i<ids.length; i++) {
+      if ((used & (1 << i)) || lowest[i] !== layer) continue;
+      const target = targets[i];
+      // 고정된 방향으로 위에서 내리는 동안 지나가는 칸을 검사한다.
+      const blocked = target.some(([x,y,z]) => {
+        for (let above=z+1; above<3; above++) {
+          if (occupied.has(cellIndex([x,y,above]))) return true;
+        }
+        return false;
+      });
+      if (blocked) continue;
+      const contacts = target.filter(([x,y,z]) => z === 0 || occupied.has(cellIndex([x,y,z-1])));
+      if (!contacts.length || (checkBalance && !hasSupportMargin(target,contacts))) continue;
+      for (const cell of target) occupied.add(cellIndex(cell));
+      order.push(ids[i]);
+      if (search(used | (1 << i))) return true;
+      order.pop();
+      for (const cell of target) occupied.delete(cellIndex(cell));
+    }
+    return false;
+  }
+  return search(0) ? order : null;
+}
+
+function solve() {
+  const full = (1 << 27)-1;
+  const byCell = cells.map(() => []);
+  pieces.forEach((piece,index) => {
+    for (const mask of placements(piece)) {
+      for (let i=0; i<27; i++) {
+        if (mask & (1 << i)) byCell[i].push({mask, index, used:1 << index});
+      }
+    }
+  });
+  const groups = new Map();
+  const board = Array(27);
+  let count = 0;
+  function search(occupied, used) {
+    if (occupied === full) {
+      count++;
+      const key = boardMaps.map(map => transformBoard(board,map,true)).sort()[0];
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(board.join(""));
+      return;
+    }
+    let options;
+    for (let i=0; i<27; i++) {
+      if (occupied & (1 << i)) continue;
+      const available = byCell[i].filter(p => !(p.mask & occupied) && !(p.used & used));
+      if (!available.length) return;
+      if (!options || available.length < options.length) options = available;
+    }
+    for (const {mask,index,used:pieceBit} of options) {
+      for (let remaining=mask; remaining; remaining &= remaining-1) {
+        board[31-Math.clz32(remaining & -remaining)] = pieces[index].id;
+      }
+      search(occupied | mask, used | pieceBit);
+    }
+  }
+  search(0,0);
+  return {count, groups:[...groups.entries()].sort().map(([key, variants]) =>
+    [key, ...variants.sort().filter(variant => variant !== key)])};
+}
+</script>
+<script id="viewer">
+"use strict";
+const el = id => document.getElementById(id);
+const canvas = el("scene");
+const ctx = canvas.getContext("2d");
+const pieceById = Object.fromEntries(pieces.map(piece => [piece.id,piece]));
+const variants = el("variant");
+const solution = el("solution");
+let data;
+let buildOrders;
+let balancedOrders;
+let focus = null;
+let yaw = -.68;
+let pitch = .55;
+let zoom = 1;
+let timer;
+let guided = false;
+let swapped = false;
+const cubeFaces = [
+  [[1,0,0],[[1,-1,-1],[1,1,-1],[1,1,1],[1,-1,1]],.72],
+  [[-1,0,0],[[-1,-1,-1],[-1,-1,1],[-1,1,1],[-1,1,-1]],.72],
+  [[0,1,0],[[-1,1,-1],[-1,1,1],[1,1,1],[1,1,-1]],.52],
+  [[0,-1,0],[[-1,-1,-1],[1,-1,-1],[1,-1,1],[-1,-1,1]],.52],
+  [[0,0,1],[[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]],1],
+  [[0,0,-1],[[-1,-1,-1],[-1,1,-1],[1,1,-1],[1,-1,-1]],1],
+];
+
+function rotate([x,y,z]) {
+  const cx = Math.cos(yaw)*x-Math.sin(yaw)*y;
+  const cy = Math.sin(yaw)*x+Math.cos(yaw)*y;
+  return [cx, Math.sin(pitch)*cy-Math.cos(pitch)*z, Math.cos(pitch)*cy+Math.sin(pitch)*z];
+}
+
+function pieceAppearance(id) {
+  return pieceById[swapped && id === "A" ? "B" : swapped && id === "B" ? "A" : id];
+}
+
+function pieceName(id) {
+  return pieceAppearance(id).name.split(" · ")[0]+" · "+pieceById[id].name.split(" · ")[1];
+}
+
+function selectedBoard() {
+  return data.groups[Number(solution.value)][Number(variants.value)];
+}
+
+function activeOrders() {
+  return el("balance").checked ? balancedOrders : buildOrders;
+}
+
+function visiblePieces(board) {
+  const order = activeOrders().get(board);
+  return new Set(order ? order.slice(0,Number(el("step").value)) : pieces.map(piece => piece.id));
+}
+
+function draw() {
+  if (!data) return;
+  const {width,height} = canvas.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width*dpr);
+  canvas.height = Math.round(height*dpr);
+  ctx.scale(dpr,dpr);
+  const scale = Math.min(width,height)*.20*zoom;
+  const board = selectedBoard();
+  const visible = visiblePieces(board);
+  const blocks = focus
+    ? pieceById[focus].cells.map(cell => ({cell,id:focus}))
+    : cells.flatMap((cell,i) => visible.has(board[i]) ? [{cell,id:board[i]}] : []);
+  const centers = Object.fromEntries(pieces.map(({id}) => {
+    const same = blocks.filter(block => block.id === id);
+    return [id,[0,1,2].map(axis => same.reduce((sum,block) =>
+      sum+block.cell[axis],0)/(same.length || 1))];
+  }));
+  const origin = focus ? centers[focus] : [1,1,1];
+  const spread = !focus && el("spread").checked ? .65 : 0;
+  const faces = [];
+  for (const {cell,id} of blocks) {
+    const pos = cell.map((v,i) => v-origin[i]+spread*(centers[id][i]-origin[i]));
+    for (const [normal,corners,shade] of cubeFaces) {
+      if (rotate(normal)[2] <= 0) continue;
+      const points = corners.map(point => rotate(point.map((v,i) => .48*v+pos[i])));
+      const depth = points.reduce((sum,p) => sum+p[2],0)/4;
+      faces.push({points,depth,shade,color:pieceAppearance(id).color});
+    }
+  }
+  faces.sort((a,b) => a.depth-b.depth);
+  for (const {points,shade,color} of faces) {
+    ctx.beginPath();
+    points.forEach(([x,y],i) => {
+      const px = width/2+x*scale;
+      const py = height/2+y*scale;
+      if (i) ctx.lineTo(px,py); else ctx.moveTo(px,py);
+    });
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.fillStyle = `rgba(0,0,0,${1-shade})`;
+    ctx.fill();
+    ctx.strokeStyle = "#0d141b";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+}
+
+function render() {
+  const board = selectedBoard();
+  const order = activeOrders().get(board);
+  const step = Number(el("step").value);
+  const visible = visiblePieces(board);
+  el("step").disabled = !order;
+  el("play").disabled = !order;
+  el("step-text").value = order ? `${step} / 7${step ? " · "+order[step-1]+"까지" : ""}` : "완성 모습";
+  el("build-status").textContent = order ? `쌓는 순서  ${order.join(" → ")}`
+    : "현재 조건을 만족하는 쌓기 순서가 없어요.";
+  el("view-title").textContent = focus ? `${focus} 조각 · ${pieceById[focus].objectId}` : "정육면체 해답";
+  el("layers").replaceChildren();
+  for (const z of [0,1,2]) {
+    const layer = document.createElement("div");
+    const label = document.createElement("small");
+    label.textContent = `${z+1}층`;
+    const tiles = document.createElement("div");
+    tiles.className = "tiles";
+    for (const id of board.slice(z*9,z*9+9)) {
+      const tile = document.createElement("span");
+      tile.className = "tile";
+      if (visible.has(id)) {
+        tile.style.background = pieceAppearance(id).color;
+        tile.textContent = id;
+        tile.title = pieceById[id].objectId;
+      } else if (guided && id === order?.[step]) {
+        tile.style.outline = `2px dashed ${pieceAppearance(id).color}`;
+        tile.textContent = id;
+      }
+      tiles.append(tile);
+    }
+    layer.append(label,tiles);
+    el("layers").append(layer);
+  }
+  renderPieces();
+  renderGuide(board,order,step);
+  draw();
+}
+
+function renderGuide(board,order,step) {
+  el("guide").disabled = !order;
+  el("manual-guide").hidden = !guided;
+  el("confirm-place").disabled = !guided || !order || step === 7;
+  el("pause-guide").textContent = step === 7 ? "안내 닫기" : "안내 중단";
+  if (!guided) return;
+  const id = order[step];
+  const layers = [0,1,2].filter(z => board.slice(z*9,z*9+9).includes(id));
+  el("guide-status").textContent = id
+    ? `다음 조각  ${id} · ${pieceName(id)} · ${layers.map(z => z+1+"층").join(", ")}. 점선 칸에 놓고 손을 떼었을 때 버티면 확인해 주세요.`
+    : "7개 조각 확인이 끝났어요.";
+}
+
+function renderPieces() {
+  for (const button of el("pieces").children) {
+    const id = button.dataset.piece;
+    button.setAttribute("aria-pressed", String(focus === id));
+    button.firstChild.style.background = pieceAppearance(id).color;
+    button.lastChild.textContent = `${id} · ${pieceName(id)}`;
+  }
+}
+
+function stopPlayback() {
+  clearInterval(timer);
+  timer = undefined;
+  el("play").textContent = "1층부터 쌓기";
+}
+
+function selectSolution() {
+  stopPlayback();
+  guided = false;
+  focus = null;
+  el("step").value = 7;
+  const group = data.groups[Number(solution.value)];
+  const rotations = new Set(boardMaps.filter(map => !map.mirror)
+    .map(map => transformBoard(group[0],map,true)));
+  variants.replaceChildren(...group.flatMap((board,i) => {
+    if (el("buildable").checked && !activeOrders().has(board)) return [];
+    const kind = i === 0 ? "대표" : rotations.has(board) ? "회전" : "거울상";
+    return [new Option(`${i+1} / ${group.length} · ${kind}`,String(i))];
+  }));
+  el("prev").disabled = solution.selectedIndex === 0;
+  el("next").disabled = solution.selectedIndex === solution.options.length-1;
+  render();
+}
+
+function refreshSolutions() {
+  const previous = solution.value;
+  solution.replaceChildren(...data.groups.flatMap((group,i) => {
+    if (el("buildable").checked && !group.some(board => activeOrders().has(board))) return [];
+    return [new Option(String(i+1).padStart(3,"0"),String(i))];
+  }));
+  if (Array.from(solution.options).some(option => option.value === previous)) solution.value = previous;
+  selectSolution();
+}
+
+function init() {
+  data = solve();
+  buildOrders = new Map();
+  balancedOrders = new Map();
+  for (const board of data.groups.flat()) {
+    const order = bottomUpOrder(board);
+    if (!order) continue;
+    buildOrders.set(board,order);
+    const balanced = bottomUpOrder(board,true);
+    if (balanced) balancedOrders.set(board,balanced);
+  }
+  el("summary").textContent = `${data.groups.length}개 대표 해답 · 전체 ${data.count.toLocaleString("ko-KR")}개 배치 · 1층부터 쌓기 ${buildOrders.size.toLocaleString("ko-KR")}개 · 받침 검사 통과 ${balancedOrders.size.toLocaleString("ko-KR")}개`;
+  for (const piece of pieces) {
+    const button = document.createElement("button");
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    button.className = "piece";
+    button.dataset.piece = piece.id;
+    button.append(chip,document.createElement("span"));
+    button.onclick = () => { stopPlayback(); focus = focus === piece.id ? null : piece.id; render(); };
+    el("pieces").append(button);
+  }
+  solution.onchange = selectSolution;
+  el("buildable").onchange = refreshSolutions;
+  el("balance").onchange = refreshSolutions;
+  variants.onchange = () => { stopPlayback(); guided = false; focus = null; el("step").value = 7; render(); };
+  el("prev").onclick = () => { solution.selectedIndex--; selectSolution(); };
+  el("next").onclick = () => { solution.selectedIndex++; selectSolution(); };
+  el("whole").onclick = () => { stopPlayback(); guided = false; focus = null; el("step").value = 7; render(); };
+  el("step").oninput = () => { stopPlayback(); guided = false; focus = null; render(); };
+  el("spread").onchange = draw;
+  el("reset").onclick = () => { yaw = -.68; pitch = .55; zoom = 1; draw(); };
+  el("swap").onclick = () => { swapped = !swapped; render(); };
+  el("guide").onclick = () => {
+    stopPlayback();
+    guided = true;
+    focus = null;
+    el("step").value = 0;
+    render();
+  };
+  el("confirm-place").onclick = () => {
+    if (!guided || Number(el("step").value) >= 7) return;
+    el("step").value = Number(el("step").value)+1;
+    render();
+  };
+  el("pause-guide").onclick = () => { guided = false; render(); };
+  el("play").onclick = () => {
+    if (timer) { stopPlayback(); return; }
+    guided = false;
+    focus = null;
+    el("step").value = 0;
+    el("play").textContent = "재생 중지";
+    render();
+    timer = setInterval(() => {
+      el("step").value = Number(el("step").value)+1;
+      render();
+      if (Number(el("step").value) === 7) stopPlayback();
+    },650);
+  };
+  el("download").onclick = () => {
+    const payload = {
+      schema_version:2,
+      coordinate_system:"soma_grid",
+      unit:"cube_cell",
+      cell_order:"x + 3*y + 9*z; z=0 is bottom",
+      color_mapping:swapped ? "manual_override" : "user_confirmed_a_b",
+      support_margin_cells:supportMargin,
+      pieces:pieces.map(piece => ({
+        ...piece,name:pieceName(piece.id),color:pieceAppearance(piece.id).color,
+      })),
+      solutions:data.groups.map((group,i) => ({
+        id:i+1, representative:group[0], variants:group,
+        bottom_up_orders:group.map(board => buildOrders.get(board) ?? null),
+        balanced_orders:group.map(board => balancedOrders.get(board) ?? null),
+      })),
+    };
+    const href = URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:"application/json"}));
+    const link = document.createElement("a");
+    link.href = href;
+    link.download = "thursday-soma-solutions.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(href),1000);
+  };
+  refreshSolutions();
+}
+
+let drag;
+canvas.onpointerdown = event => {
+  drag = {id:event.pointerId,x:event.clientX,y:event.clientY};
+  canvas.setPointerCapture(event.pointerId);
+};
+canvas.onpointermove = event => {
+  if (drag?.id !== event.pointerId) return;
+  yaw += (event.clientX-drag.x)*.012;
+  pitch = Math.max(-1.55,Math.min(1.55,pitch+(event.clientY-drag.y)*.012));
+  drag.x = event.clientX;
+  drag.y = event.clientY;
+  draw();
+};
+canvas.onlostpointercapture = () => { drag = undefined; };
+canvas.onkeydown = event => {
+  const delta = {ArrowLeft:[-.15,0],ArrowRight:[.15,0],ArrowUp:[0,-.15],ArrowDown:[0,.15]}[event.key];
+  if (!delta) return;
+  event.preventDefault();
+  yaw += delta[0];
+  pitch = Math.max(-1.55,Math.min(1.55,pitch+delta[1]));
+  draw();
+};
+canvas.addEventListener("wheel",event => {
+  event.preventDefault();
+  zoom = Math.max(.5,Math.min(2.5,zoom*Math.exp(-event.deltaY*.001)));
+  draw();
+},{passive:false});
+new ResizeObserver(draw).observe(canvas);
+setTimeout(init,0);
+</script>
+</html>
