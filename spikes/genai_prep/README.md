@@ -63,7 +63,7 @@ $planner = 'C:/models/llm/Phi-4-mini-instruct-int4-ov'
 - Gate는 사용자 말을 모르므로(`validate(plan, world)`) 같은 종류가 2개면 사용자가 특정했어도 되묻습니다 — 확인 필요
 - 전달 칸 H: 건넨 뒤 사람이 가져간다고 보고 비운 채로 다음 단계를 봅니다 — 확인 필요
 - 칸 좌표가 없어 작업 범위 검사(OUT_OF_REACH)는 아직 건너뜁니다
-- 실제 모델 시험([실험 기록](../../docs/records/experiments/2026-11-28_6_world-scenes.md)): "나사 조각 줘"(A·B는 종류가 달라 Gate 5번에 안 걸림), "T 조각 줘" → 칸 T로 옮기기(칸 이름 T와 물건 T가 겹침)를 **Gate만으로는 못 막음** → 말을 보는 사후 확인을 계속 두거나 Gate에 말을 같이 넘겨야 함
+- 실제 모델 시험([실험 기록](../../docs/records/experiments/2026-11-30_6_conclusions-summary.md#2026-11-28-작업대-상태와-safety-gate-초안)): "나사 조각 줘"(A·B는 종류가 달라 Gate 5번에 안 걸림), "T 조각 줘" → 칸 T로 옮기기(칸 이름 T와 물건 T가 겹침)를 **Gate만으로는 못 막음** → 말을 보는 사후 확인을 계속 두거나 Gate에 말을 같이 넘겨야 함
 
 ## 확인 필요 (팀)
 1. 칸 이름 (interfaces.md `S1..S9, W1..W4, H` vs 실험 `S/T/A/H/R`), 물건 종류 (D-14 색 블록 vs 소마 큐브)

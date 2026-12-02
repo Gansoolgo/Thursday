@@ -47,9 +47,9 @@ Thursday — 작업실 AI 조수 로봇팔. 사용자 말 → 로컬 LLM 계획(
 
 ## 작업이 끝나면 기록 초안을 쓴다
 
-사람은 기록을 자주 잊습니다. 그래서 **AI가 먼저 챙깁니다.** ([기록 가이드](docs/guide/records.md))
+사람은 기록을 자주 잊습니다. 그래서 **AI가 먼저 챙깁니다.** ([문서·기록 쓰는 법](docs/guide/writing.md))
 
-- 무언가를 **시험·측정**했으면: [실험 기록 양식](docs/records/templates/experiment.md)으로 `docs/records/experiments/날짜_Issue번호_내용.md` **초안을 만든다.** 실제로 실행한 명령·결과 숫자·에러 원문만 쓰고, 모르는 칸은 `(확인 필요)`로 남긴다. 숫자를 지어내지 않는다.
+- 무언가를 **시험·측정**했으면: [실험 기록 양식](docs/records/templates/experiment.md)으로 **초안을 쓴다.** 그 Issue의 실험 기록 파일이 이미 있으면 그 파일 아래에 날짜를 붙인 절로 추가하고, 없으면 `docs/records/experiments/날짜_Issue번호_내용.md`를 새로 만든다. 실제로 실행한 명령·결과 숫자·에러 원문만 쓰고, 모르는 칸은 `(확인 필요)`로 남긴다. 숫자를 지어내지 않는다.
 - **사진·녹음 등 데이터**를 모으거나 바꿨으면: [데이터 카드 양식](docs/records/templates/data-card.md)으로 `docs/records/data/` 초안을 만든다.
 - **M1 Issue**라면 [results-m1.md](docs/records/m1/results-m1.md)의 해당 칸에 숫자를 채운다.
 - 초안을 만든 뒤 사람에게 **"기록 초안을 만들었어요. 숫자와 결론을 확인해 주세요"** 라고 알린다.
@@ -57,10 +57,10 @@ Thursday — 작업실 AI 조수 로봇팔. 사용자 말 → 로컬 LLM 계획(
 
 ## 문서를 쓸 때
 
-- 사람이 읽는 문서는 [문서 쓰기 규칙](docs/guide/writing-rules.md)을 따른다. 첫 줄에 결론, 한 문장에 한 가지.
+- 사람이 읽는 문서는 [문서 쓰기 규칙](docs/guide/writing.md#2-쓰기-규칙)을 따른다. 첫 줄에 결론, 한 문장에 한 가지.
 - 문서는 세 종류로 둔다.
   - 지금 맞는 것: `docs/status.md`, `docs/plan/`, `docs/architecture.md`, `docs/interfaces.md`. 바뀌면 고쳐 쓰고, 취소선·"(변경)" 같은 이력 표시를 넣지 않는다.
-  - 기록: `docs/records/`. 날짜를 붙이고 다시 고치지 않는다. 예외: M1 결과 표(`docs/records/m1/results-m1.md`)는 M1 판정이 끝날 때까지 숫자를 채운다.
+  - 기록: `docs/records/`. 지난 실험의 결과 숫자와 내용은 고치지 않는다. 실험 기록은 Issue마다 파일 하나이고, 새 실험은 같은 파일 아래에 날짜를 붙인 절로 추가하며, 맨 위 결론만 최신 결과로 고친다 ([writing.md](docs/guide/writing.md#실험-기록은-issue마다-파일-하나), 팀 확인 전 초안). M1 결과 표(`docs/records/m1/results-m1.md`)는 M1 판정이 끝날 때까지 숫자를 채운다.
   - 안내: `docs/guide/`.
 - 결정이 바뀌면 [decisions.md](docs/plan/decisions.md) 본문을 새 내용으로 고치고, 언제·왜 바꿨는지는 [decisions-log.md](docs/records/decisions-log.md)에 한 줄 남긴다. 팀 확인 전인 제안은 `docs/plan/proposals/`에 둔다.
 - `docs/status.md`(현황)는 현황 담당자가 `status-update` 스킬로만 고친다. 다른 작업에서는 고치지 않는다 (같은 파일을 여러 PR이 고치면 충돌한다).

@@ -87,10 +87,10 @@ flowchart LR
 | [plan/workspace.md](docs/plan/workspace.md) | 시연 물건 · 작업대 칸 배치 · 작업 설명서 초안 |
 | [plan/hardware.md](docs/plan/hardware.md) | 장비 사양과 팀 공용 연결 방법 |
 | [plan/evaluation.md](docs/plan/evaluation.md) | 평가 계획: 가설 H1~H5, 비교군, 시험 횟수, 기록 형식 |
-| [plan/dependencies.md](docs/plan/dependencies.md) | 의존 관계·핵심 경로, 위험과 대비책, 범위 줄이는 순서 |
+| [plan/dependencies.md](docs/plan/dependencies.md) | 의존 관계·핵심 경로, 위험과 대비책, 범위 줄이는 순서, 일정 |
 | [plan/materials.md](docs/plan/materials.md) | 준비물 목록 |
 
-### 기록 (날짜가 붙고, 다시 고치지 않음. 필요할 때 찾아 읽음)
+### 기록 (지난 결과는 고치지 않고 날짜를 붙여 덧붙임. 필요할 때 찾아 읽음)
 
 | 문서 | 한 줄 |
 |---|---|
@@ -108,9 +108,7 @@ flowchart LR
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 팀 규칙: Issue → 브랜치 → PR → 리뷰 → 병합 |
 | [guide/git-guide.md](docs/guide/git-guide.md) | Git·GitHub 실전: 처음 세팅, 하루 흐름, 실수 복구 |
 | [guide/ai-guide.md](docs/guide/ai-guide.md) | AI에게 일을 정확히 맡겨 수정을 줄이는 법, 복사용 프롬프트 |
-| [guide/workflow.md](docs/guide/workflow.md) | 일정, 일하는 방식(2~3일씩 반복) |
-| [guide/records.md](docs/guide/records.md) | 기록 가이드: 실험·데이터를 어디에 어떻게 남기나 |
-| [guide/writing-rules.md](docs/guide/writing-rules.md) | 문서 쓰기 규칙: 결론 먼저, 한 문장에 한 가지 |
+| [guide/writing.md](docs/guide/writing.md) | 문서·기록 쓰는 법: 어디에 남기나, 결론 먼저, 한 문장에 한 가지 |
 | [guide/glossary.md](docs/guide/glossary.md) | 용어집: 낯선 말을 쉽게 |
 | [AGENTS.md](AGENTS.md) | AI 도구가 지킬 공통 규칙 |
 

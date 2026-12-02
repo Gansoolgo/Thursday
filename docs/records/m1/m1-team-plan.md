@@ -5,7 +5,7 @@
 > - 날짜별로 **누가 무엇을 어떤 순서로** 하는지 적었습니다. 위에서부터 차례로 하면 됩니다.
 > - 가장 중요한 것: **11/28 로봇 연결(#3)** 과 **준비물 구매(#31)**. 둘 중 하나라도 늦으면 나머지가 다 밀립니다.
 >
-> 관련: [dependencies.md](../../plan/dependencies.md) 의존 관계·대비책 · [workflow.md](../../guide/workflow.md) GO/NO-GO · [results-m1.md](results-m1.md) · [스프린트 보드](https://github.com/orgs/Gansoolgo/projects/1)
+> 관련: [dependencies.md](../../plan/dependencies.md) 의존 관계·대비책 · [판정 기준](results-m1.md#판정-기준) GO/NO-GO · [results-m1.md](results-m1.md) · [스프린트 보드](https://github.com/orgs/Gansoolgo/projects/1)
 > 📖 낯선 말은 👉 [용어집](../../guide/glossary.md)
 
 ---
@@ -149,6 +149,6 @@
 ## 4. 모두 공통
 
 - 무언가 해 보면 **그 Issue에 댓글로 숫자 한 줄**. 예: "20번 중 15번 성공", "Windows에서 포트를 못 찾음"
-- 끝나면 AI에게 "#번호 기록 써 줘" → 양식에 맞춘 초안을 확인 ([records.md](../../guide/records.md))
+- 끝나면 AI에게 "#번호 기록 써 줘" → 양식에 맞춘 초안을 확인 ([writing.md](../../guide/writing.md))
 - 매일 Discord 한 줄: 어제 한 것 / 오늘 할 것 / 막힌 것
 - **30분 이상 혼자 막히면** 바로 물어보기
