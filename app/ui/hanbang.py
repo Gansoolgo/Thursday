@@ -107,6 +107,7 @@ GROUPS = [
             ("confirm", "확인 모드"),
             ("gate", "안전 검사 세트"),
             ("safety", "손 보이면 정지 실험"),
+            ("genai_lab", "GenAI 실험"),
         ],
     ),
     (
@@ -672,6 +673,14 @@ def main() -> None:
     sidebar()
     crumbs()
     sec = st.session_state.sec
+    if sec != "task" or st.session_state.item != "genai_lab":
+        mic = st.session_state.pop("dialog_mic", None)
+        if mic is not None:
+            mic.stopped.set()
+            dialogue = st.session_state.get("dialogue")
+            if dialogue is not None:
+                dialogue["input"].reset()
+                dialogue["pending"] = None
     if sec == "task":
         task_page()
     elif sec == "common":
