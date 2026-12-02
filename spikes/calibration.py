@@ -436,12 +436,12 @@ def _verify_pages():
 
 # ---------------- 격자 모서리 원점용 마커 (12/02) ----------------
 # 원점 = 매트 인쇄 격자(가장자리 선)의 로봇 쪽 왼쪽 모서리. 격자선은 매트 실제 가장자리에서
-# 긴 변(로봇 쪽 · 사용자 쪽) 10mm, 짧은 변(왼쪽 · 오른쪽) 15mm 안쪽에 있다.
+# 긴 변(로봇 쪽 · 사용자 쪽) 15mm, 짧은 변(왼쪽 · 오른쪽) 10mm 안쪽에 있다.
 # 종이의 실선 두 변을 매트 실제 가장자리에 맞추면 마커 검은 사각형의 바깥 모서리가 격자 모서리에 온다.
-GRID_W_MM = 570.0  # 격자 가로 (x, 로봇 쪽 긴 변) = 600 - 2 × 15  (자로 재면 고친다)
-GRID_H_MM = 430.0  # 격자 세로 (y, 짧은 변) = 450 - 2 × 10
-EDGE_LONG_MM = 10.0  # 긴 변 가장자리 → 격자선
-EDGE_SHORT_MM = 15.0  # 짧은 변 가장자리 → 격자선
+EDGE_LONG_MM = 15.0  # 긴 변 가장자리 → 격자선
+EDGE_SHORT_MM = 10.0  # 짧은 변 가장자리 → 격자선
+GRID_W_MM = 600.0 - 2 * EDGE_SHORT_MM  # 격자 가로 (x, 긴 변 방향) 580 (자로 재면 고친다)
+GRID_H_MM = 450.0 - 2 * EDGE_LONG_MM  # 격자 세로 (y, 짧은 변 방향) 420
 
 
 def grid_marker_centers(
@@ -515,7 +515,8 @@ def _grid_page():
         draw.text(((ox + 3) * px, ty * px), f"{n}번 · {MARKER_PLACES[n]}", font=f(30), fill=0)
         draw.text(
             ((ox + 3) * px, (ty + 5.5) * px),
-            f"{side_txt} 실선 = 긴 변 (1cm) · {lr_txt} 실선 = 짧은 변 (1.5cm)",
+            f"{side_txt} 실선 = 긴 변 ({EDGE_LONG_MM / 10:g}cm) · "
+            f"{lr_txt} 실선 = 짧은 변 ({EDGE_SHORT_MM / 10:g}cm)",
             font=f(22),
             fill=0,
         )

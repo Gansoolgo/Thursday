@@ -130,7 +130,7 @@ def test_error_summary_go_rule():
 
 def test_grid_marker_centers():
     """격자 모서리 원점: 마커 검은 사각형 모서리가 격자 네 모서리 → 중심은 안쪽으로 25mm."""
-    c = cal.grid_marker_centers(570.0, 430.0, 50.0)
-    assert c == {0: [25.0, 25.0], 1: [545.0, 25.0], 2: [545.0, 405.0], 3: [25.0, 405.0]}
+    c = cal.grid_marker_centers(580.0, 420.0, 50.0)
+    assert c == {0: [25.0, 25.0], 1: [555.0, 25.0], 2: [555.0, 395.0], 3: [25.0, 395.0]}
     assert cal.GRID_W_MM == 600 - 2 * cal.EDGE_SHORT_MM
     assert cal.GRID_H_MM == 450 - 2 * cal.EDGE_LONG_MM
