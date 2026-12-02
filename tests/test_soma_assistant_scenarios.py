@@ -60,3 +60,11 @@ def test_explicit_pause_blocks_confirmation_until_resume(first_turn):
     assert state["waiting"] and following is None and not state["placed"]
     _, following = request_step(BOARDS, state, "안내 재개", offer)
     assert not state["waiting"] and following is not None and not state["placed"]
+
+
+@pytest.mark.parametrize("cells", [[[0, 0, 0]] * 4, [[0, 0, 0], [0, 1, 0], [1, 1, 0], [0, 0, 3]]])
+def test_invalid_observation_requires_corrected_coordinates(first_turn, cells):
+    state, _, offer = first_turn
+    message, following = request_step(BOARDS, state, "관측 B " + json.dumps(cells), offer)
+    assert "중복 없이" in message
+    assert following is None and state["observation_pending"] and not state["placed"]

@@ -96,6 +96,11 @@ def apply_observation(candidates, placed, piece, cells, offer):
     ):
         return "관측 좌표는 [x,y,z] 목록으로 입력해 주세요.", None, False
     actual = sorted(cells, key=lambda cell: cell[::-1])
+    expected = 3 if piece == "V" else 4
+    if len(actual) != expected or len({tuple(cell) for cell in actual}) != expected or any(
+        not 0 <= value < 3 for cell in actual for value in cell
+    ):
+        return f"{PIECES[piece]}의 칸 {expected}개를 0~2 범위에서 중복 없이 알려주세요.", None, False
     used = frozenset(item for item, _ in placed)
     replacing = piece in used
     updated = [(item, actual if item == piece else position) for item, position in placed]
