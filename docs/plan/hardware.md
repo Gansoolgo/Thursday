@@ -161,4 +161,6 @@ COM9 = 팔로워암 2 (follower_2)
 | `Missing motor IDs: 1~6` (모터 전부 응답 없음) | 그 팔의 **어댑터 전원** |
 | 원격조작 중 `Parsing error` / `Operation timed out` 으로 멈춤 | **천천히** 움직이기. 보통 속도에서 팔로워 끊김 3/3, 천천히는 124초 정상 → 12V 2A 어댑터 용량 의심 (확인 필요) |
 | `lerobot-find-cameras` 가 `UnicodeEncodeError: 'cp949'` | 앞에 `$env:PYTHONUTF8=1` 실행 후 다시 |
-| HP60C가 검은 화면 | lerobot의 OpenCV로는 HP60C가 안 열림 → `spikes/hp60c` bridge 사용 (#37) |
+| HP60C가 검은 화면 | lerobot의 OpenCV로는 HP60C가 안 열림 → `spikes/hp60c` bridge 사용 (#37). 한방 0-7에서 `USB 카메라 N`으로 고르면 HP60C도 목록에 나오지만 **전부 검은 화면** → `HP60C 0번 · 1번`으로 고르기 (12/01) |
+| bridge가 HP60C를 **1대만** 엶 (`Port map` · `cam1` 줄이 없음) | 11/30 전에 빌드한 옛 `hp60c_bridge.exe` → `spikes\hp60c\build.ps1`로 다시 빌드 (12/01 신재석 노트북) |
+| HP60C가 `streaming started` 뒤 **0 fps → `stopped sending frames` → 끊김**을 반복 | **케이블부터 바꾸기.** 12/01 새로 산 케이블 2개는 허브 2개 모두에서 이 증상, 예전 케이블은 모두 정상 (실험 기록 `2026-12-01_37_hp60c-cable.md`). 안 되는 케이블에 테이프로 표시 |
