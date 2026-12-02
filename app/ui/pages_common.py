@@ -656,7 +656,7 @@ def _check_text(r: dict) -> str:
         "카메라 · 매트가 움직였는지 보고 아래 [다시 계산]",
         "unknown": f"❔ 코너 마커가 2개 미만으로 보여 판단 못 함 (보인 번호 {r['seen']}) — 팔 · 손을 치우고 다시 검사",
         "none": "— 이 카메라의 보정값이 없습니다 (config/camera_calibration.yaml)",
-    }[r["status"]]
+    }[r["status"]] + (f" · {tc.used_text(r)}" if tc.used_text(r) else "")
 
 
 def recalib() -> None:
@@ -664,8 +664,9 @@ def recalib() -> None:
     st.caption(
         "카메라가 밀리면 저장한 보정으로는 1.5~4 cm 옆을 집으러 갑니다 (#5). 매트 네 모서리 마커(0~3번)의 실제 위치를 "
         f"알기 때문에, 지금 화면에서 마커를 다시 찾아 **검사**하고 틀어졌으면 **다시 계산**합니다. 경고 기준 {tc.WARN_MM:.0f} mm. "
-        "카메라를 0-7 에서 [적용]할 때 자동으로 한 번 검사합니다 (방식 A). 다시 계산한 값은 **이 PC 에만** 저장 "
-        "(logs/hanbang/camera_calibration.yaml, 팀 값 config/ 는 그대로)."
+        "카메라를 0-7 에서 [적용]할 때 자동으로 한 번 검사합니다 (방식 A). **기준은 팀 값 config/** (#133). "
+        "다시 계산한 값은 **이 PC 에만** 저장 (logs/hanbang/camera_calibration.yaml) — 시연 장비를 다시 보정하면 "
+        "config/ 를 PR 로 고칩니다. 검사 결과에는 어느 값(팀 · 이 PC)과 날짜로 쟀는지 같이 나옵니다."
     )
     b1, b2 = st.columns([1, 2])
     if b1.button("📺 보정 창 열기 (실시간)", type="primary", key="rc_window"):
@@ -735,9 +736,21 @@ def recalib() -> None:
             elif new:
                 st.info(
                     f"새 보정: 마커 {new['markers_used']} · {new['points']}점 · 맞춘 오차 평균 "
-                    f"{new['fit_err_mean_mm']} mm · 최대 {new['fit_err_max_mm']} mm"
+                    f"{new['fit_err_mean_mm']} mm · 최대 {new['fit_err_max_mm']} mm · "
+                    f"holdout(마커 하나 빼고 잰 오차) 평균 {new['holdout_err_mean_mm']} mm · "
+                    f"최대 {new['holdout_err_max_mm']} mm"
                 )
-                if st.button("이 값 저장 (이 PC)", key=f"rc_save_{slot}", type="primary"):
+                swap = tc.swap_check(new, tc.team_only(), slot)  # 위 · 측면 바뀜 확인 (#133)
+                if swap:
+                    st.warning("⚠ " + swap)
+                sure = (
+                    st.checkbox("화면을 보고 이 카메라가 맞음", key=f"rc_sure_{slot}")
+                    if swap
+                    else True
+                )
+                if st.button(
+                    "이 값 저장 (이 PC)", key=f"rc_save_{slot}", type="primary", disabled=not sure
+                ):
                     tc.save_local(slot, new)
                     records.append(
                         "calib_recalc", "common", {"camera": slot, **new}, log_dir=w.LOG_DIR

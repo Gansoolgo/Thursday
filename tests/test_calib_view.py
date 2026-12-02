@@ -19,8 +19,39 @@ def test_status_lines_show_missing_markers_and_pending():
     r = {"status": "warn", "max_mm": 58.7, "err_mm": {2: 58.7, 3: 55.5}, "missing": [0, 1]}
     lines = [t for t, _c in cv.status_lines("top", r, None)]
     assert "58.7" in lines[0] and "2번 58.7mm" in lines[1] and "[0, 1]" in lines[2]
-    new = [t for t, _ in cv.status_lines("top", r, {"fit_err_max_mm": 1.2})]
-    assert new[0].startswith("[새 보정")
+    new = [
+        t for t, _ in cv.status_lines("top", r, {"fit_err_max_mm": 1.2, "holdout_err_max_mm": 3.1})
+    ]
+    assert new[0].startswith("[새 보정") and "holdout 최대 3.1" in new[0]
+    r2 = {**r, "source": "이 PC", "date": "2026-12-02 11:47"}
+    assert "기준: 이 PC 값 · 2026-12-02 11:47" in [t for t, _ in cv.status_lines("top", r2, None)]
+
+
+def test_save_asks_twice_when_cameras_look_swapped(monkeypatch, tmp_path):
+    saved = []
+    monkeypatch.setattr(cv.tc, "save_local", lambda slot, res: saved.append(slot))
+
+    class NoCam:
+        def __init__(self, i):
+            pass
+
+        def open(self):
+            return "x"
+
+        def read(self):
+            return None, None
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(cv.cm, "HP60CCamera", NoCam)
+    win = cv.CalibWindow()
+    win.pending = {"top": {"ok": True}}
+    win.swap_warn = {"top": "측면 카메라처럼 보입니다"}
+    win._save()
+    assert saved == [] and win.pending  # 첫 번째: 경고만
+    win._save()
+    assert saved == ["top"] and not win.pending  # 두 번째: 저장
 
 
 def test_window_draws_without_cameras(monkeypatch):

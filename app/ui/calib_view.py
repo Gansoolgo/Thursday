@@ -30,7 +30,7 @@ from app.vision import table_calib as tc
 
 WIN = "Thursday calibration"  # OpenCV 창 제목은 한글이 깨져서 영어
 TILE_W, TILE_H = 640, 480
-TEXT_H = 92  # 칸 아래 상태 글씨 줄
+TEXT_H = 120  # 칸 아래 상태 글씨 줄 (4줄)
 BAR_H = 64
 AVG_N = 10
 FONT = Path(r"C:\Windows\Fonts\malgun.ttf")
@@ -75,9 +75,11 @@ def status_lines(slot: str, r: dict, pending: dict | None) -> list[tuple[str, tu
         else "4개 다 보임 → 다시 계산 가능"
     )
     lines.append((miss, (180, 180, 180)))
+    lines.append((tc.used_text(r) or "기준 값 없음", (150, 170, 200)))  # 어느 파일 · 언제 값 (#133)
     if pending:
         lines[0] = (
-            f"[새 보정 · 저장 전] · 맞춘 오차 최대 {pending['fit_err_max_mm']} mm · " + head[0],
+            f"[새 보정 · 저장 전] 맞춘 오차 최대 {pending['fit_err_max_mm']} mm · "
+            f"holdout 최대 {pending.get('holdout_err_max_mm', '-')} mm · " + head[0],
             (120, 200, 255),
         )
     return lines
@@ -93,6 +95,8 @@ class CalibWindow:
         self.last_sample = {s: None for s in SOURCES}
         self.fps = {s: [0, time.time(), 0.0] for s in SOURCES}
         self.pending: dict[str, dict] = {}  # 다시 계산했지만 아직 저장 안 한 값
+        self.swap_warn: dict[str, str] = {}  # 위 · 측면이 바뀐 것 같다는 경고 (#133)
+        self.swap_ok = False
         self.msg, self.msg_t = "", 0.0
         self.click = None
         try:
@@ -144,11 +148,24 @@ class CalibWindow:
             self._say(f"{dv.cam_name(slot)}: {res['reason']}")
             return
         self.pending[slot] = res
+        swap = tc.swap_check(res, tc.team_only(), slot)  # 위 · 측면 바뀜 확인 (#133)
+        if swap:
+            self.swap_warn[slot] = swap
+            self._say(f"⚠ {dv.cam_name(slot)}: {swap}")
+            return
+        self.swap_warn.pop(slot, None)
         self._say(
             f"{dv.cam_name(slot)}: 새 보정 계산됨 (맞춘 오차 최대 {res['fit_err_max_mm']} mm) — [저장] 해야 적용"
         )
 
     def _save(self) -> None:
+        if self.swap_warn and not self.swap_ok:  # 바뀐 것 같으면 한 번 더 눌러야 저장
+            self.swap_ok = True
+            self._say(
+                "위 · 측면이 바뀐 것 같다는 경고가 있어요. 화면을 확인했으면 [저장] 을 한 번 더"
+            )
+            return
+        self.swap_ok, self.swap_warn = False, {}
         for slot, res in self.pending.items():
             tc.save_local(slot, res)
         names = ", ".join(dv.cam_name(s) for s in self.pending)

@@ -24,6 +24,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TEAM_PATH = ROOT / "config" / "camera_calibration.yaml"
 LOCAL_PATH = ROOT / "logs" / "hanbang" / "camera_calibration.yaml"
 CAM_KEY = {"top": "front", "side": "side"}  # 한방 카메라 자리 → 보정 파일 이름
+HP60C_INDEX = {"top": 0, "side": 1}  # 브리지 번호 규칙 (#37): 0 = 위, 1 = 측면
+PORTS_FILE = Path("C:/hp60c/bridge/hp60c_ports.txt")  # 브리지 번호 ↔ USB 자리 (PC 마다)
 LAST: dict[
     str, dict
 ] = {}  # 자리별 마지막 검사 결과 (한방 프로그램 전체가 같이 봄, 왼쪽 메뉴 표시용)
@@ -131,6 +133,14 @@ def recalibrate(detected: dict, markers: dict) -> dict:
     px, mm = np.vstack(px), np.vstack(mm)
     h = fit_homography(px, mm)
     err = np.linalg.norm(apply_h(h, px) - mm, axis=1)
+    # holdout (spikes 와 같음, #133):
+    # 마커 하나씩 빼고 남은 3개(12점)로 맞춘 뒤 뺀 마커 4점으로 잰 오차
+    ids = np.repeat(seen, 4)
+    hold = []
+    for i in seen:
+        keep = ids != i
+        h_i = fit_homography(px[keep], mm[keep])
+        hold += list(np.linalg.norm(apply_h(h_i, px[~keep]) - mm[~keep], axis=1))
     return {
         "ok": True,
         "H": np.round(h, 10).tolist(),
@@ -138,7 +148,35 @@ def recalibrate(detected: dict, markers: dict) -> dict:
         "points": len(px),
         "fit_err_mean_mm": round(float(err.mean()), 2),
         "fit_err_max_mm": round(float(err.max()), 2),
+        "holdout_err_mean_mm": round(float(np.mean(hold)), 2),
+        "holdout_err_max_mm": round(float(np.max(hold)), 2),
     }
+
+
+def swap_check(result: dict, team: dict, slot: str) -> str | None:
+    """저장 전에 위 · 측면이 바뀌지 않았나 (#133 박휘성): 새 보정이 이 자리보다 다른 자리의
+    팀 보정과 훨씬 닮았으면 경고 문장. 코너 마커가 화면 어디쯤 오는지(픽셀)로 비교한다."""
+    cams = team.get("cameras") or {}
+    other = next((s for s in CAM_KEY if s != slot), None)
+    mine, theirs = cams.get(CAM_KEY.get(slot, "")), cams.get(CAM_KEY.get(other, ""))
+    if not result.get("ok") or not mine or not theirs or "H" not in mine or "H" not in theirs:
+        return None
+    pts = np.array(list(_centers(team.get("markers") or DEFAULT_MARKERS).values()), float)
+
+    def px(h):
+        return apply_h(np.linalg.inv(np.asarray(h, float)), pts)
+
+    new = px(result["H"])
+    d_mine = float(np.linalg.norm(new - px(mine["H"]), axis=1).mean())
+    d_other = float(np.linalg.norm(new - px(theirs["H"]), axis=1).mean())
+    if d_other < 0.5 * d_mine:
+        name = {"top": "위", "side": "측면"}
+        return (
+            f"이 화면은 '{name.get(other, other)}' 카메라처럼 보입니다 "
+            "(마커 배치가 그쪽 팀 보정과 더 닮음). 브리지가 위 · 측면 번호를 바꿔 잡았을 수 "
+            "있어요 — hp60c_ports.txt · 화면을 확인하고 저장하세요"
+        )
+    return None
 
 
 def check(detected: dict, cfg: dict, slot: str, warn_mm: float = WARN_MM) -> dict:
@@ -148,13 +186,16 @@ def check(detected: dict, cfg: dict, slot: str, warn_mm: float = WARN_MM) -> dic
     cam = cfg.get("cameras", {}).get(CAM_KEY.get(slot, ""))
     if not cam or "H" not in cam:
         return {"status": "none", "seen": [], "missing": [], "err_mm": {}, "max_mm": None}
+    # 어느 파일 · 언제 값으로 검사했나
+    # (#133: 도구마다 기준이 달라 62 mm vs 2 mm 로 엇갈린 혼란 막기)
+    used = {k: cam.get(k) for k in ("source", "date", "file")}
     centers = _centers(cfg.get("markers") or DEFAULT_MARKERS)
     seen = sorted(i for i in centers if i in detected)
     errs = {}
     for i in seen:
         p = apply_h(cam["H"], [marker_center(detected[i])])[0]
         errs[i] = round(float(np.linalg.norm(p - np.asarray(centers[i], float))), 1)
-    out = {"seen": seen, "missing": sorted(set(centers) - set(seen)), "err_mm": errs}
+    out = {"seen": seen, "missing": sorted(set(centers) - set(seen)), "err_mm": errs, **used}
     if len(seen) < 2:
         return {**out, "status": "unknown", "max_mm": None}
     mx = round(float(max(errs.values())), 1)
@@ -173,19 +214,48 @@ def _read(path: Path) -> dict:
 def load(team: Path = TEAM_PATH, local: Path = LOCAL_PATH) -> dict:
     """팀 보정 + 이 PC 보정(있으면 그 카메라를 덮음). 카메라마다 source = '팀' | '이 PC'."""
     cfg = _read(team)
-    cams = {k: {**v, "source": "팀"} for k, v in (cfg.get("cameras") or {}).items()}
+    cams = {
+        k: {**v, "source": "팀", "file": str(team)} for k, v in (cfg.get("cameras") or {}).items()
+    }
     for k, v in (_read(local).get("cameras") or {}).items():
-        cams[k] = {**v, "source": "이 PC"}
+        cams[k] = {**v, "source": "이 PC", "file": str(local)}
     return {"markers": cfg.get("markers") or DEFAULT_MARKERS, "cameras": cams}
 
 
-def save_local(slot: str, result: dict, local: Path = LOCAL_PATH) -> Path:
-    """다시 계산한 값을 이 PC 파일에만 저장 (팀 config 는 그대로)."""
+def bridge_port(index: int, ports_file: Path = PORTS_FILE) -> str | None:
+    """HP60C 번호가 묶인 USB 자리 (C:/hp60c/bridge/hp60c_ports.txt). 없으면 None."""
+    try:
+        for line in Path(ports_file).read_text(encoding="utf-8").splitlines():
+            k, _, v = line.strip().partition("=")
+            if k.strip() == str(index) and v.strip():
+                return v.strip()
+    except OSError:
+        pass
+    return None
+
+
+def save_local(
+    slot: str, result: dict, local: Path = LOCAL_PATH, ports_file: Path = PORTS_FILE
+) -> Path:
+    """다시 계산한 값을 이 PC 파일에만 저장 (팀 config 가 기준, #133).
+
+    어느 카메라 · USB 자리였는지도 남김."""
     data = _read(local)
     cams = data.get("cameras") or {}
-    keep = ("H", "markers_used", "points", "fit_err_mean_mm", "fit_err_max_mm")
+    keep = (
+        "H",
+        "markers_used",
+        "points",
+        "fit_err_mean_mm",
+        "fit_err_max_mm",
+        "holdout_err_mean_mm",
+        "holdout_err_max_mm",
+    )
+    index = HP60C_INDEX[slot]
     cams[CAM_KEY[slot]] = {
         "date": time.strftime("%Y-%m-%d %H:%M"),
+        "camera": f"HP60C {index}번",
+        "port": bridge_port(index, ports_file),
         **{k: result[k] for k in keep if k in result},
     }
     data["cameras"] = cams
@@ -214,9 +284,10 @@ def detect(rgb: np.ndarray, dictionary: str = "DICT_4X4_50") -> dict[int, np.nda
     import cv2
 
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    params = cv2.aruco.DetectorParameters()
+    params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX  # spikes 와 같게 (#133)
     det = cv2.aruco.ArucoDetector(
-        cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dictionary)),
-        cv2.aruco.DetectorParameters(),
+        cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dictionary)), params
     )
     corners, ids, _ = det.detectMarkers(gray)
     if ids is None:
@@ -256,3 +327,15 @@ def grab(read_frame, frames: int = 10, timeout_s: float = 3.0) -> dict[int, np.n
             dets.append(detect(rgb))
         time.sleep(0.03)
     return average(dets)
+
+
+def team_only(team: Path = TEAM_PATH) -> dict:
+    """팀 보정값만 (이 PC 값 없이) — 위 · 측면 바뀜 확인용."""
+    return load(team, ROOT / "__team_only__.yaml")  # 없는 파일 = 이 PC 값 안 씀
+
+
+def used_text(r: dict) -> str:
+    """검사가 어느 값을 기준으로 했는지 한 줄 (#133). 예: '기준: 이 PC 값 · 2026-12-02 11:47'."""
+    if not r.get("source"):
+        return ""
+    return f"기준: {r['source']} 값 · {r.get('date') or '날짜 없음'}"

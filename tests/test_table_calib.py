@@ -94,3 +94,68 @@ def test_overlay_draws_without_changing_size():
     out = tc.overlay(rgb, _seen(ids=(0, 1)), _cfg(h), "top")
     assert out.shape == rgb.shape and out.any()  # 무언가 그려짐
     assert not rgb.any()  # 원래 그림은 그대로
+
+
+# ---- #133 박휘성 결정 반영 ----
+def test_recalibrate_reports_holdout_like_spikes():
+    rng = np.random.default_rng(0)
+    det = {i: c + rng.normal(0, 0.3, (4, 2)) for i, c in _seen().items()}
+    res = tc.recalibrate(det, MARKERS)
+    assert res["ok"] and "holdout_err_mean_mm" in res and "holdout_err_max_mm" in res
+    assert res["holdout_err_max_mm"] >= res["fit_err_max_mm"]  # 빼고 잰 오차가 더 큼
+
+
+def test_check_says_which_file_and_date(tmp_path):
+    team, local = tmp_path / "team.yaml", tmp_path / "local.yaml"
+    h = tc.recalibrate(_seen(), MARKERS)["H"]
+    cfg = _cfg(h)
+    cfg["cameras"]["front"]["date"] = "2026-11-30 16:51"
+    team.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    r = tc.check(_seen(), tc.load(team, local), "top")
+    assert (
+        r["source"] == "팀" and r["date"] == "2026-11-30 16:51" and r["file"].endswith("team.yaml")
+    )
+    tc.save_local("top", tc.recalibrate(_seen(), MARKERS), local)
+    r = tc.check(_seen(), tc.load(team, local), "top")
+    assert r["source"] == "이 PC" and r["file"].endswith("local.yaml") and r["date"]
+
+
+def test_swap_check_warns_when_top_and_side_are_switched():
+    side_inv = np.array([[0.5, -0.4, 400.0], [0.3, 0.6, 80.0], [0.0003, -0.0002, 1.0]])
+    team = {
+        "markers": MARKERS,
+        "cameras": {
+            "front": {"H": np.linalg.inv(TRUE_INV).tolist()},
+            "side": {"H": np.linalg.inv(side_inv).tolist()},
+        },
+    }
+    top_new = tc.recalibrate(_seen(), MARKERS)
+    assert tc.swap_check(top_new, team, "top") is None  # 위 카메라를 위 자리에 → 괜찮음
+    side_view = tc.recalibrate(_seen(inv=side_inv), MARKERS)
+    msg = tc.swap_check(side_view, team, "top")  # 측면 화면을 위 자리에 저장하려 함
+    assert msg and "측면" in msg
+
+
+def test_save_local_keeps_camera_and_port(tmp_path):
+    ports = tmp_path / "hp60c_ports.txt"
+    ports.write_text("0=PCIROOT(0)#USB(3)#USB(4)#USB(1)\n1=PCIROOT(0)#USB(3)#USB(4)#USB(2)\n")
+    local = tmp_path / "local.yaml"
+    tc.save_local("side", tc.recalibrate(_seen(), MARKERS), local, ports_file=ports)
+    cam = yaml.safe_load(local.read_text(encoding="utf-8"))["cameras"]["side"]
+    assert cam["camera"] == "HP60C 1번" and cam["port"].endswith("USB(2)")
+    assert "holdout_err_max_mm" in cam
+
+
+def test_detect_uses_subpixel(monkeypatch):
+    seen = {}
+    import cv2
+
+    real = cv2.aruco.ArucoDetector
+
+    def spy(d, params):
+        seen["method"] = params.cornerRefinementMethod
+        return real(d, params)
+
+    monkeypatch.setattr(cv2.aruco, "ArucoDetector", spy)
+    tc.detect(np.zeros((48, 64, 3), np.uint8))
+    assert seen["method"] == cv2.aruco.CORNER_REFINE_SUBPIX
