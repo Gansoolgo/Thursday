@@ -193,6 +193,19 @@ def combine_cams(
     return targets, rows
 
 
+def why_not_saved(connected: bool, read_ok: bool, has_target: bool, no_box: bool = False) -> str:
+    """점을 못 저장한 이유 (사람이 다음에 할 일)."""
+    if not connected:
+        return "저장 못 함: 팔이 연결 안 됨 → 먼저 [팔 연결] (t)"
+    if not read_ok:
+        return "저장 못 함: 관절을 못 읽음 → 팔 전원 · 케이블 확인 후 다시"
+    if not has_target:
+        return "저장 못 함: 지금 마커가 없음 → [마커 찍기] 를 먼저 (팔을 치운 채)"
+    if no_box:
+        return "저장 못 함: 상자 높이가 없음 → --box-mm 으로 다시 실행"
+    return "저장 못 함"
+
+
 def load_points(path: Path) -> tuple[str, list[rc.TouchPoint], dict]:
     d = json.loads(Path(path).read_text(encoding="utf-8"))
     return d["arm_id"], [rc.TouchPoint.from_dict(p) for p in d["points"]], d
@@ -569,11 +582,23 @@ def cmd_collect(args) -> None:
             elif k == " ":
                 qq = read_q(tq.arm) if tq.arm else None
                 p = ses.record_marker(qq) if qq else None
-                msg = f"저장 {p.label} {qq}" if p else "저장 못 함 (마커 없음 또는 관절 못 읽음)"
+                msg = (
+                    f"저장 {p.label} {qq}"
+                    if p
+                    else why_not_saved(
+                        tq.arm is not None, qq is not None, ses.current() is not None
+                    )
+                )
             elif k in ("b", "z"):
                 qq = read_q(tq.arm) if tq.arm else None
                 p = ses.record_height(qq, box=k == "b") if qq else None
-                msg = f"저장 {p.label} 높이 {p.target_mm[2]:.0f}" if p else "저장 못 함 (--box-mm?)"
+                msg = (
+                    f"저장 {p.label} 높이 {p.target_mm[2]:.0f}"
+                    if p
+                    else why_not_saved(
+                        tq.arm is not None, qq is not None, True, k == "b" and not args.box_mm
+                    )
+                )
             elif k == "n":
                 msg = f"건너뜀 → 다음 {ses.skip()}"
             elif k == "u":

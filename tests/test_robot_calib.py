@@ -297,3 +297,10 @@ def test_torque_connects_only_when_pressed():
 def test_torque_connect_failure_message():
     tq = tool.Torque("follower_1", lambda _a: (None, "팔 포트를 못 찾았습니다"))
     assert tq.press() == "팔 포트를 못 찾았습니다" and tq.arm is None
+
+
+def test_why_not_saved():
+    assert "팔 연결" in tool.why_not_saved(False, False, True)
+    assert "관절" in tool.why_not_saved(True, False, True)
+    assert "마커 찍기" in tool.why_not_saved(True, True, False)
+    assert "box-mm" in tool.why_not_saved(True, True, True, no_box=True)
