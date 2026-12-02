@@ -3,7 +3,8 @@
 - 만든 날짜: 2026-12-02
 - 만든 사람: 박휘성 (Claude Code 초안)
 - 관련 Issue: #7
-- 저장 위치: 이 노트북 `logs/detect/dataset/soma_seg_v1/` (저장소에 안 올림), 공용 GPU 서버 `~/thursday/data/soma_seg_v1/`. 팀 공유 폴더에 올릴 위치는 (확인 필요)
+- 저장 위치: 팀 구글 드라이브 `공유 문서함/Thursday 공유폴더/학습사진/data/block/soma_seg_v1_data_20261202.zip` (49.0MB, SHA-256 `d0902fe0cf6a4d7fdf505906bff1224e24b7cee67dba8c4d8d83709ec016fbe8`). 원본은 녹화 노트북 `logs/detect/dataset/soma_seg_v1/` (저장소에 안 올림)
+- 이 데이터로 학습한 모델: 팀 구글 드라이브 `공유 문서함/Thursday 공유폴더/학습한 모델 파일/block_detection/`
 - 쓰는 곳: 소마 큐브 조각 분할 모델 학습 (#7) — [실험 기록](../experiments/2026-12-02_7_soma-detect.md)
 - 형식: YOLO 분할 (이미지 + 다각형 라벨 txt), `data.yaml`. OTX 용 COCO 변환본도 같이 만듦
 
