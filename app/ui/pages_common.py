@@ -437,6 +437,14 @@ def _calibration_box() -> None:
                 )
 
 
+@st.cache_resource(show_spinner=False)
+def _usb_scan() -> list[int]:
+    """열리는 USB 카메라 번호 (조금 걸림). 결과는 프로그램 전체가 같이 씀 — '다시 찾기' 로만 새로."""
+    from app.hw import camera as cm
+
+    return cm.list_usb_cameras()
+
+
 def devices() -> None:
     ss = st.session_state
     st.caption(
@@ -449,6 +457,7 @@ def devices() -> None:
     if st.button("포트 · 카메라 다시 찾기"):
         ss.pop("ports", None)
         ss.pop("usb_cams", None)
+        _usb_scan.clear()  # 다시 찾기 버튼일 때만 실제로 다시 엶
         ss.pop("usb_locs", None)
         for slot in dv.ARM_SLOTS:  # 새로 찾은 포트로 자동 선택을 다시 (#99)
             ss.pop(f"port_{slot}", None)
@@ -525,10 +534,10 @@ def devices() -> None:
                         a.torque(False)
     st.markdown("**카메라** — USB 카메라는 번호로, HP60C 는 bridge(spikes/hp60c) 를 먼저 켠 뒤")
     if "usb_cams" not in ss:
-        with st.spinner("USB 카메라 찾는 중…"):
-            from app.hw import camera as cm
-
-            ss.usb_cams = cm.list_usb_cameras()
+        with st.spinner("USB 카메라 찾는 중… (처음 한 번 10초쯤)"):
+            # 프로그램 전체에 한 번만 기억 (cache): 찾는 10초 사이에 화면이 다시 그려지면
+            # 화면 기억(ss)에 넣기 전에 끊겨 처음부터 다시 찾는 일이 반복됐음 (12-02)
+            ss.usb_cams = _usb_scan()
     if "usb_locs" not in ss:  # 꽂은 USB 구멍 위치 (카메라를 열지 않고 읽음, #106)
         ss.usb_locs = ul.list_cameras()
     hole = {c.index: ul.saved_location(c) for c in ss.usb_locs}
