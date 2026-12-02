@@ -37,6 +37,7 @@ def inspect_session(manifest: Path) -> tuple[list[str], int]:
             file_check(camera.get(field), f"{camera_id}.{field}")
 
     frames = set()
+    frame_pieces: dict[str, set[str]] = {}
     mask_pairs = 0
     for frame in data["frames"]:
         frame_id = frame.get("frame_id")
@@ -44,6 +45,7 @@ def inspect_session(manifest: Path) -> tuple[list[str], int]:
             issues.append("프레임 ID가 비어 있거나 중복됐어요.")
             continue
         frames.add(frame_id)
+        frame_pieces[frame_id] = set()
         if frame.get("camera_id") not in cameras:
             issues.append(f"{frame_id}: 등록된 카메라 ID가 필요해요.")
         rgb_ok = file_check(frame.get("rgb_ref"), f"{frame_id}.rgb_ref")
@@ -55,6 +57,8 @@ def inspect_session(manifest: Path) -> tuple[list[str], int]:
                 issues.append(f"{frame_id}: 등록된 소마큐브 조각 ID가 필요해요.")
                 continue
             mask_ok = file_check(annotation.get("mask_ref"), f"{frame_id}.{piece}.mask_ref")
+            if rgb_ok and mask_ok:
+                frame_pieces[frame_id].add(piece)
             mask_pairs += int(rgb_ok and mask_ok)
     if not frames:
         issues.append("점검할 촬영 프레임이 없어요.")
@@ -71,6 +75,11 @@ def inspect_session(manifest: Path) -> tuple[list[str], int]:
             for frame_id in attempt[field]:
                 if frame_id not in frames:
                     issues.append(f"{attempt_id}.{field}: 알 수 없는 프레임 {frame_id}")
+        before = attempt["before_frame_ids"]
+        if before and not any(
+            attempt.get("piece_id") in frame_pieces.get(frame_id, ()) for frame_id in before
+        ):
+            issues.append(f"{attempt_id}: 집기 전 프레임에 대상 조각의 RGB·마스크 쌍이 없어요.")
     return issues, mask_pairs
 
 
