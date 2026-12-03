@@ -26,5 +26,6 @@ models:            # Hugging Face 모델 이름 또는 로컬 폴더 경로 (모
   asr: OpenVINO/whisper-small-int8-ov
   llm: OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov
   hand: https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task
+  soma_seg: models/soma_seg/yolo26n-seg/best_openvino_model  # 소마 7조각 분할 (#7, 저장소에 있음)
 
 planner_world: color_blocks  # config/worlds/의 물건 목록 (소마큐브: soma)

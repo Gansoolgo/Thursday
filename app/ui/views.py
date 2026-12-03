@@ -187,7 +187,10 @@ def _motors() -> None:
                 hide_index=True,
                 width="stretch",
                 column_config={
-                    "부하 %": st.column_config.ProgressColumn("부하 %", min_value=0, max_value=100)
+                    # format 을 안 주면 "percent" 로 추정해 2.4 를 240% 로 보여 준다 → 값 그대로
+                    "부하 %": st.column_config.ProgressColumn(
+                        "부하 %", min_value=0, max_value=100, format="%.1f%%"
+                    )
                 },
             )
             if any(b.endswith("위험") for b in bad):

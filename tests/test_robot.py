@@ -70,6 +70,16 @@ def test_clamp_and_load_decode():
     assert rb.decode_load(1024 + 300) == 30.0
 
 
+def test_load_decode_negative_is_small_not_99_percent():
+    # 12/02 실측: 움직이는 동안 원래 값 -36 · -68 → 예전 코드는 98.8 % · 95.6 % 로 읽어 팔을 세웠다
+    assert rb.decode_load(-28) == 2.8
+    assert rb.decode_load(-36) == 3.6
+    assert rb.decode_load(-68) == 6.8
+    assert rb.decode_load(44) == 4.4
+    assert rb.decode_load(0) == 0.0
+    assert rb.decode_load(-2000) == 100.0  # 이상한 값도 100 % 를 넘지 않게
+
+
 def test_steps_are_small_and_end_at_target():
     steps = rb.steps_toward([0] * 6, [27, 0, 0, 0, 0, 0], speed_pct=30)
     assert steps[-1][0] == pytest.approx(27)
