@@ -59,9 +59,11 @@ def test_prompt_gets_summary_only_when_world_state_given():
 
 
 # ---------- Gate ----------
-def test_registered_but_not_visible_is_rejected_at_4():
+def test_registered_but_not_visible_asks_at_4():
+    # #89 12/03 결정: 등록됐지만 안 보이면 거절 대신 어디 있는지 되묻기 (공통 Gate)
     g = _gate("빨강 블록 줘", _act("hand_over", "block_red"), BASIC)
-    assert (g["v"], g["at"], g["code"]) == ("REJECT", 4, "OBJECT_NOT_FOUND")
+    assert (g["v"], g["at"], g["code"]) == ("ASK", 4, "OBJECT_NOT_FOUND")
+    assert g["msg"] == "빨강 블록이 지금 안 보여요. 어디 있는지 보여 주실래요?"
 
 
 def test_without_world_state_behaviour_is_unchanged():
