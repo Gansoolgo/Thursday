@@ -12,13 +12,13 @@
 → B 로 내려감 → 집게 열기 → B 위로 빠지기. --reps 로 반복하면 A ↔ B 를 번갈아 옮긴다.
 
 쓰기 (저장소 맨 위에서, 한방은 먼저 끈다):
-    .venv\\Scripts\\python.exe -X utf8 spikes\\ik_pick_place.py --arm follower_1 \\
-        --from 150 330 0 --to 220 360 0 --open 40 --close 5 --reps 20
+    .venv\\Scripts\\python.exe -X utf8 spikes\\ik_pick_place.py --arm follower_1 --from 150 330 0 --to 220 360 0 --open 40 --close 5 --reps 20
     --from / --to: 매트 x y (mm) 와 손가락이 닫히는 방향(°, 매트 x 축 기준)
     --open / --close: 집게 명령값 (%). 한방 3D · 관절값에서 집게를 연 값 · 조각 없이 닫은 값을 읽어 넣는다.
         닫기 < 열기 라고 본다 (LeRobot SO-101 기본: 0 쪽이 닫힘). 반대면 출발 전에 막힌다.
     --plan-only: 팔을 연결하지 않고 계산 결과만 보여 준다.
-기록: logs/ik_pick_place/<날짜>_<팔>.jsonl (회마다 한 줄. 성공 여부 · 놓은 위치 오차는 사람이 입력)
+기록: logs/ik_pick_place/<날짜>_<팔>.jsonl — 회마다 kind=result (움직인 결과, 바로 기록) 와
+    kind=note (성공 여부 · 놓은 위치 오차 · 메모, 사람이 입력) 두 줄
 """
 
 from __future__ import annotations
@@ -51,7 +51,9 @@ MIN_PATH_Z_MM = 15.0  # 옮기는 길에서 손가락 끝이 이보다 낮게 �
 MAX_DESCENT_DRIFT_MM = 6.0  # 내려가는 동안 손가락 끝이 수직선에서 벗어나도 되는 거리
 HOLD_MARGIN_PCT = 3.0  # 닫은 뒤 집게가 닫기값보다 이만큼 덜, 열기값보다 이만큼 더 닫혔으면 "쥐었다"
 AREA_MARGIN_MM = 20.0  # 지나는 길은 확인한 범위에서 이만큼까지 벗어나도 된다
-NEAR_MM = 10.0  # 걸음의 두 끝이 수평으로 이만큼 안이면 수직 움직임으로 보고 낮게 지나도 된다
+CORRIDOR_MM = (
+    MAX_DESCENT_DRIFT_MM + 10
+)  # 낮은 자리로 들어가고 나오는 길이 그 자리 위에서 벗어나도 되는 거리
 MIN_AB_MM = 25.0  # A 와 B 는 수평으로 이만큼 (조각 한 칸) 이상 떨어져야 한다
 MOVED_DEG = 2.0  # 계산한 뒤 출발 전까지 관절이 이보다 많이 바뀌면 다시 계산
 LOAD_STOP, TEMP_STOP = 85.0, 65.0
@@ -73,6 +75,8 @@ class Step:
     name: str
     joints: tuple[float, ...]  # 관절 6개 (도, 집게 %) — 팔에 그대로 보내는 값
     kind: str = "move"  # "move" | "close" | "open"
+    # 집기 · 놓기 자리 위에서 수직으로만 움직이는 걸음 (내려가기 · 들기 · 집게) 이면 그 자리 매트 x · y
+    spot_xy: tuple[float, float] | None = None
 
 
 @dataclass
@@ -180,13 +184,13 @@ def plan_pick_place(
 
     steps = [
         Step("A 위 (집게 열기)", j("a_above", open_pct)),
-        Step("A 로 내려감", j("a_down", open_pct)),
-        Step("집게 닫기", j("a_down", close_pct), "close"),
-        Step("A 위로 들기", j("a_above", close_pct)),
+        Step("A 로 내려감", j("a_down", open_pct), spot_xy=(a.x, a.y)),
+        Step("집게 닫기", j("a_down", close_pct), "close", spot_xy=(a.x, a.y)),
+        Step("A 위로 들기", j("a_above", close_pct), spot_xy=(a.x, a.y)),
         Step("B 위", j("b_above", close_pct)),
-        Step("B 로 내려감", j("b_down", close_pct)),
-        Step("집게 열기", j("b_down", open_pct), "open"),
-        Step("B 위로 빠지기", j("b_above", open_pct)),
+        Step("B 로 내려감", j("b_down", close_pct), spot_xy=(b.x, b.y)),
+        Step("집게 열기", j("b_down", open_pct), "open", spot_xy=(b.x, b.y)),
+        Step("B 위로 빠지기", j("b_above", open_pct), spot_xy=(b.x, b.y)),
     ]
 
     # 경로 검사: 내려가기는 수직선 가까이, 옮기기 · 출발은 너무 낮게 지나지 않게,
@@ -198,7 +202,7 @@ def plan_pick_place(
             raise ValueError(f"{up}→{down}: {bad}")
         drift = max(math.hypot(p[0] - s.x, p[1] - s.y) for p in pts)
         # 끝점은 명령 보정(팔꿈치 -2.3°)이 섞인 관절로 계산해서 IK 점과 몇 mm 다르다 → 여유 10mm
-        if drift > MAX_DESCENT_DRIFT_MM + 10:
+        if drift > CORRIDOR_MM:
             raise ValueError(f"{up}→{down}: 내려가는 길이 수직선에서 {drift:.0f}mm 벗어납니다")
         notes.append(f"{up}→{down}: 수직선에서 최대 {drift:.1f}mm")
     paths = [("A 위→B 위", poses["a_above"], poses["b_above"])]
@@ -241,20 +245,32 @@ def step_guard(tip: Callable[[Sequence[float]], np.ndarray], area) -> Callable:
 
     move_joints 는 목표에 다 갔는지 보지 않고 다음 명령은 읽은 자세에서 새로 출발하므로,
     계획 때 본 길이 아니라 실제 출발점에서 다시 본다.
-    높이: 두 끝이 수평 NEAR_MM 안인 걸음 (내려가기 · 들기 · 집게만 움직이기) 은 두 끝 중
-    낮은 쪽 − 5mm 까지, 그 밖의 걸음 (옆으로 옮기기) 은 모든 점이 MIN_PATH_Z_MM 이상.
-    A · B 가 MIN_AB_MM 이상 떨어져 있어서 (plan_pick_place) 옮기기 걸음이 수직으로 잘못 보이지 않는다.
+    - 옮기는 걸음 (spot_xy=None): 모든 점이 MIN_PATH_Z_MM 이상.
+    - 수직 걸음 (내려가기 · 들기 · 집게, spot_xy=집기 · 놓기 자리): 높이와 실제 출발점에 상관없이
+      모든 점이 그 자리 위 (수평 CORRIDOR_MM 안, 계획 때 내려가기 검사와 같은 기준) 에 있어야 하고,
+      두 끝 중 낮은 쪽 − 5mm 까지만 내려간다.
+      → 위 자세에 못 간 채 내려가면 옆에서 조각을 쓸고 들어가므로 막는다.
     """
 
-    def guard(cur: Sequence[float], target: Sequence[float]) -> str:
+    def guard(
+        cur: Sequence[float],
+        target: Sequence[float],
+        spot_xy: tuple[float, float] | None = None,
+    ) -> str:
         pts = path_tips(tip, cur, target)
         bad = area_problem(pts, area)
         if bad:
             return bad
-        p0, p1 = pts[0], pts[-1]
-        vertical = math.hypot(p1[0] - p0[0], p1[1] - p0[1]) <= NEAR_MM
-        floor = min(MIN_PATH_Z_MM, min(p0[2], p1[2]) - 5.0) if vertical else MIN_PATH_Z_MM
-        return floor_problem(pts, floor)
+        if spot_xy is None:
+            return floor_problem(pts, MIN_PATH_Z_MM)
+        sx, sy = spot_xy
+        far = max(math.hypot(q[0] - sx, q[1] - sy) for q in pts)
+        if far > CORRIDOR_MM:
+            return (
+                f"집기 · 놓기 자리 ({sx:.0f}, {sy:.0f}) 위 수직 길에서 "
+                f"{far:.0f}mm 벗어납니다 (기준 {CORRIDOR_MM:.0f}mm)"
+            )
+        return floor_problem(pts, min(pts[0][2], pts[-1][2]) - 5.0)
 
     return guard
 
@@ -271,7 +287,7 @@ def held(
 
 @dataclass
 class RunResult:
-    status: str  # "DONE" | "ESTOP" | "MISSED" | "FAILED"
+    status: str  # "DONE" | "ESTOP" | "MISSED" | "NOT_RELEASED" | "FAILED"
     at: str
     seconds: float
     message: str = ""
@@ -285,20 +301,33 @@ def execute(
     open_pct: float,
     danger: Callable[[], str] | None = None,
     settle_s: float = 0.6,
-    guard: Callable[[Sequence[float], Sequence[float]], str] | None = None,
+    guard: Callable[..., str] | None = None,
 ) -> RunResult:
     """자세를 차례로 보낸다. arm = app.hw.robot.SO101Arm 과 같은 모양 (테스트는 가짜 팔).
 
-    danger(): 위험하면 이유 글, 아니면 "". 출발 직전 한 번, 그 뒤 0.5초마다 부른다
-        (move_joints 걸음 10번마다).
+    danger(): 위험하면 이유 글, 아니면 "". 걸음마다 출발 직전, 움직이는 동안 0.5초마다
+        (move_joints 걸음 10번마다), 집게를 기다리는 동안 0.2초마다 부른다.
     guard(cur, target): 걸음마다 지금 읽은 자세에서 목표까지 길을 본다 (step_guard). 문제면 이유 글.
     """
     t0 = time.time()
-    if danger is not None:
-        msg = danger()
-        if msg:
-            arm.stop()  # 남은 목표가 있어도 그 자리에 멈추게
-            return RunResult("ESTOP", "출발 전", 0.0, msg)
+
+    def check() -> str:
+        return danger() if danger is not None else ""
+
+    def settle() -> str:
+        """집게가 다 닫히고 / 열리기를 기다리며 모터 검사."""
+        end = time.time() + settle_s
+        while True:
+            msg = check()
+            left = end - time.time()
+            if msg or left <= 0:
+                return msg
+            time.sleep(min(0.2, left))
+
+    def halt(status: str, at: str, msg: str) -> RunResult:
+        arm.stop()  # 남은 목표가 있어도 그 자리에 멈추게
+        return RunResult(status, at, time.time() - t0, msg)
+
     n = {"i": 0}
     why = {"msg": ""}
 
@@ -310,34 +339,39 @@ def execute(
         return bool(why["msg"])
 
     for st in plan.steps:
+        msg = check()
+        if msg:
+            return halt("ESTOP", st.name, msg)
         cur = arm.read_joints()
         if cur is None:
-            arm.stop()
-            return RunResult("FAILED", st.name, time.time() - t0, "관절 읽기 실패")
+            return halt("FAILED", st.name, "관절 읽기 실패")
         if guard is not None:
-            bad = guard(cur, st.joints)
+            bad = guard(cur, st.joints, st.spot_xy)
             if bad:
-                arm.stop()
-                return RunResult("ESTOP", st.name, time.time() - t0, bad)
+                return halt("ESTOP", st.name, bad)
         res = arm.move_joints(list(st.joints), speed, should_stop)
         if res != "SUCCESS":
-            arm.stop()
-            status = "ESTOP" if res == "ESTOP" else "FAILED"
             msg = why["msg"] or getattr(arm, "error", "")
-            return RunResult(status, st.name, time.time() - t0, msg)
+            return halt("ESTOP" if res == "ESTOP" else "FAILED", st.name, msg)
         if st.kind in ("close", "open"):
-            time.sleep(settle_s)  # 집게가 다 닫히고 / 열리고 나서 다음 동작
-        if st.kind == "close":
+            msg = settle()
+            if msg:
+                return halt("ESTOP", st.name, msg)
             now = arm.read_joints()
             g = None if now is None else now[GRIPPER]
-            if not held(cur[GRIPPER], g, close_pct):
-                arm.stop()
-                return RunResult(
+            if st.kind == "close" and not held(cur[GRIPPER], g, close_pct):
+                return halt(
                     "MISSED",
                     st.name,
-                    time.time() - t0,
                     f"집게 닫기 전 {cur[GRIPPER]} → 뒤 {g} (닫기 {close_pct}, 열기 {open_pct})",
                 )
+            if st.kind == "open" and (
+                g is None
+                or g < open_pct - 2 * HOLD_MARGIN_PCT
+                or g < cur[GRIPPER] + HOLD_MARGIN_PCT
+            ):
+                # 안 열린 채 빠지면 조각을 들고 나간다 (열기 전보다 실제로 열렸고, 열기값 가까이)
+                return halt("NOT_RELEASED", st.name, f"집게 {g} (열기 {open_pct})")
     return RunResult("DONE", plan.steps[-1].name, time.time() - t0)
 
 
@@ -351,7 +385,10 @@ def connect(arm_id: str):
     cfg = next((v for v in robots.values() if (v or {}).get("id") == arm_id), None)
     if cfg is None:
         sys.exit(f"config/devices.yaml robots 에 id {arm_id} 가 없습니다")
-    port = rb.pick_port(rb.find_ports(), cfg.get("port"), cfg.get("serial"))
+    ports = rb.find_ports()
+    serial = cfg.get("serial")
+    # 시리얼이 있으면 시리얼로만 고른다 — COM 번호가 바뀌어 다른 팔에 팔 1 보정값을 보내지 않게
+    port = rb.match_port(ports, serial) if serial else rb.pick_port(ports, cfg.get("port"))
     if not port:
         sys.exit(
             f"{arm_id} 포트를 못 찾았습니다 (시리얼 {cfg.get('serial')}). 한방을 끄고 USB · 전원 확인"
@@ -376,6 +413,19 @@ def danger_check(arm) -> Callable[[], str]:
         return ""
 
     return check
+
+
+STOPPED_NOTE = (
+    "⚠ 멈춤 명령은 보냈지만 팔이 실제로 멈췄는지 이 프로그램은 확인하지 못합니다 (통신이 끊겼으면\n"
+    "  명령이 안 갔을 수 있음). 손을 넣기 전에 팔이 움직이지 않는지 보고, 이상하면 팔 전원부터 끄세요.\n"
+    "  쥔 조각은 그대로입니다 — 한방에서 집게를 열거나, 전원을 끈 뒤 손으로 빼세요."
+)
+
+
+def log_row(path: Path, row: dict) -> None:
+    row = {"time": f"{datetime.now():%Y-%m-%d %H:%M:%S}", **row}
+    with path.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
 def confirm(text: str) -> bool:
@@ -479,35 +529,43 @@ def main(argv=None) -> None:
                     print("  계산한 뒤 팔 자세가 바뀌었습니다 — 다시 계산합니다.")
                     plan = None
             arm.release_stop()
-            r = execute(
-                arm, plan, args.speed, args.close, args.open, danger, guard=step_guard(tip, area)
-            )
+            t_start = time.time()
+            interrupted = False
+            try:
+                r = execute(
+                    arm,
+                    plan,
+                    args.speed,
+                    args.close,
+                    args.open,
+                    danger,
+                    guard=step_guard(tip, area),
+                )
+            except KeyboardInterrupt:
+                arm.stop()
+                interrupted = True
+                r = RunResult("ESTOP", "(Ctrl+C)", time.time() - t_start, "Ctrl+C")
+            # 결과는 사람 입력을 받기 전에 먼저 남긴다 (중간에 끊겨도 시도 수가 빠지지 않게)
+            base = {"rep": rep, "arm": args.arm, "from": asdict(src), "to": asdict(dst)}
+            log_row(log_path, {**base, "kind": "result", "speed": args.speed, "result": asdict(r)})
             print(f"결과: {r.status} · {r.at} · {r.seconds:.1f}초 {r.message}")
+            if interrupted or r.status != "DONE":
+                print(STOPPED_NOTE)
+                if interrupted:
+                    break
             ok = input("성공? (y/n): ").strip().lower() == "y"
             err = ask_float("놓은 위치 오차 (mm, 모르면 Enter): ")
             note = input("메모 (Enter 건너뛰기): ").strip()
-            row = {
-                "rep": rep,
-                "time": f"{datetime.now():%Y-%m-%d %H:%M:%S}",
-                "arm": args.arm,
-                "from": asdict(src),
-                "to": asdict(dst),
-                "speed": args.speed,
-                "result": asdict(r),
-                "success": ok,
-                "place_err_mm": err,
-                "note": note,
-            }
-            with log_path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            log_row(
+                log_path,
+                {**base, "kind": "note", "success": ok, "place_err_mm": err, "note": note},
+            )
             if r.status != "DONE":
-                print(
-                    "멈춘 채로 끝냅니다. 쥔 조각은 그대로입니다 (한방에서 집게를 열거나 손으로 빼세요)."
-                )
                 break
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         arm.stop()
-        print("\nCtrl+C — 그 자리에 멈췄습니다 (토크 유지).")
+        print("\n중단 — 멈춤 명령을 보냈습니다.")
+        print(STOPPED_NOTE)
     finally:
         arm.close()
         if log_path.exists():

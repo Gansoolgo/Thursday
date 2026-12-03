@@ -124,7 +124,11 @@ def test_in_area():
 class FakeArm:
     """SO101Arm 과 같은 모양: move_joints · read_joints · stop."""
 
-    def __init__(self, gripper_after_close=15.0, estop_at=None, stuck_gripper=None, lag=None):
+    def __init__(
+        self, gripper_after_close=15.0, estop_at=None, stuck_gripper=None, lag=None, jam_open=False
+    ):
+        self.jam_open = jam_open  # 한 번 닫은 뒤로 집게가 안 열림
+        self.closed_once = False
         self.joints = list(START)
         self.stuck = stuck_gripper  # 집게가 이 값에 걸려 안 움직임
         self.lag = lag  # (몇 번째 명령 뒤, 관절 번호, 어긋남) — 목표에 다 못 감 흉내
@@ -143,6 +147,8 @@ class FakeArm:
         if self.estop_at is not None and len(self.sent) == self.estop_at:
             return "ESTOP"
         self.joints = list(target)
+        if target[pp.GRIPPER] < self.g_close:
+            self.closed_once = True
         if self.lag and len(self.sent) == self.lag[0]:
             self.joints[self.lag[1]] += self.lag[2]  # move_joints 는 그래도 SUCCESS
         return "SUCCESS"
@@ -151,6 +157,8 @@ class FakeArm:
         j = list(self.joints)
         if self.stuck is not None:
             j[pp.GRIPPER] = self.stuck
+        elif self.jam_open and self.closed_once:
+            j[pp.GRIPPER] = self.g_close
         elif j[pp.GRIPPER] < self.g_close:  # 조각이 있으면 이 이상 안 닫힘
             j[pp.GRIPPER] = self.g_close
         return j
@@ -180,7 +188,7 @@ def test_execute_missed_stops_after_close():
 def test_execute_danger_stops():
     arm = FakeArm()
     r = pp.execute(arm, _plan(), 10, 5, 40, danger=lambda: "3 elbow_flex 부하 90%", settle_s=0)
-    assert r.status == "ESTOP" and "부하" in r.message and r.at == "출발 전"
+    assert r.status == "ESTOP" and "부하" in r.message and r.at == "A 위 (집게 열기)"
     assert arm.sent == []  # 출발 전 검사에서 막혀 명령을 하나도 안 보냄 (리뷰 F2)
     assert arm.stops == 1  # 그래도 정지는 부른다 (리뷰 3차 NEW)
 
@@ -273,6 +281,50 @@ def test_a_b_too_close_rejected():
 def test_guard_vertical_exception_only_for_vertical_steps():
     g = _guard()
     # 들기: 잡는 높이 12.5 → 50, 수평 그대로 → 허용
-    assert g([150, 330, 12.5, 0, 0], [150, 330, 50, 0, 0]) == ""
+    assert g([150, 330, 12.5, 0, 0], [150, 330, 50, 0, 0], (150, 330)) == ""
     # 낮은 자세 (5mm) 에서 옆으로 30mm 옮기기 → 막음 (리뷰 3차 F3)
     assert "내려갑니다" in g([150, 330, 5, 0, 0], [180, 330, 50, 0, 0])
+    # 위 자세에 30mm 못 간 채 내려가기 → 옆에서 쓸고 들어가므로 막음 (R2-G1)
+    assert "벗어납니다" in g([180, 330, 50, 0, 0], [150, 330, 12.5, 0, 0], (150, 330))
+    # 잡는 높이가 15mm 넘어도 (--grasp-z 20) 수직 걸음이면 통로를 본다 (R2-G1 2회차)
+    assert "벗어납니다" in g([180, 330, 50, 0, 0], [150, 330, 20, 0, 0], (150, 330))
+    # 실제 출발점이 목표보다 낮아도 통로 중심은 집기 자리 (R2-G1 3회차)
+    assert "벗어납니다" in g([168, 330, 16, 0, 0], [150, 330, 25, 0, 0], (150, 330))
+    # 위 자세끼리 옮기기는 15mm 이상이면 허용
+    assert g([150, 330, 50, 0, 0], [220, 360, 50, 0, 0]) == ""
+
+
+def test_execute_stops_when_approach_misses():
+    # A 위 자세에 x 30mm 못 감 → 내려가기 전에 멈춤 (R2-G1)
+    arm = FakeArm(lag=(1, 0, 30.0))
+    arm.joints = [150, 330, 80, 0, 0, 40]
+    r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0, guard=_guard())
+    assert r.status == "ESTOP" and r.at == "A 로 내려감" and len(arm.sent) == 1
+
+
+def test_execute_checks_motors_while_gripper_settles():
+    # 닫기 명령 뒤 기다리는 동안 온도가 오름 → 들기 전에 멈춤 (R2-G2)
+    arm = FakeArm()
+    arm.joints = [150, 330, 80, 0, 0, 40]
+
+    def danger():
+        return "6 gripper 온도 66°C" if len(arm.sent) >= 3 else ""
+
+    r = pp.execute(arm, _plan(), 10, 5, 40, danger=danger, settle_s=0, guard=_guard())
+    assert r.status == "ESTOP" and r.at == "집게 닫기" and len(arm.sent) == 3
+
+
+def test_execute_not_released_when_gripper_jams_open():
+    # B 에서 집게가 안 열림 → 빠지기 전에 멈춤 (R2-G4)
+    arm = FakeArm(jam_open=True)
+    arm.joints = [150, 330, 80, 0, 0, 40]
+    r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0, guard=_guard())
+    assert r.status == "NOT_RELEASED" and r.at == "집게 열기" and len(arm.sent) == 7
+
+
+def test_execute_not_released_when_gripper_stays_where_it_held():
+    # 조각을 35% 에서 쥐고, 놓을 때도 35% 에 걸려 안 열림 → 빠지기 전에 멈춤 (R2-G4 2회차)
+    arm = FakeArm(gripper_after_close=35.0, jam_open=True)
+    arm.joints = [150, 330, 80, 0, 0, 40]
+    r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0, guard=_guard())
+    assert r.status == "NOT_RELEASED" and r.at == "집게 열기"
