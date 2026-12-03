@@ -87,3 +87,55 @@ def hand_centers(model_path: Path, rgb: np.ndarray) -> list[tuple[int, int]]:
         (int(np.mean([p.x for p in hand]) * w), int(np.mean([p.y for p in hand]) * h))
         for hand in res.hand_landmarks
     ]
+
+
+def soma_segmentation(
+    model_path: Path, device: str, rgb: np.ndarray, confidence: float = 0.5
+) -> list[tuple[str, float, np.ndarray]]:
+    """팀 YOLO OpenVINO 모델에서 (조각 ID, 점수, 원본 해상도 마스크)를 얻는다."""
+    import openvino as ov
+    from PIL import Image
+
+    if rgb.ndim != 3 or rgb.shape[2] != 3 or not rgb.size or rgb.dtype != np.uint8:
+        raise ValueError("비어 있지 않은 RGB uint8 이미지가 필요합니다.")
+    height, width = rgb.shape[:2]
+    ratio = 640 / max(height, width)
+    w, h = max(1, round(width * ratio)), max(1, round(height * ratio))
+    x, y = (640 - w) // 2, (640 - h) // 2
+    padded = np.full((640, 640, 3), 114, dtype=np.uint8)
+    padded[y : y + h, x : x + w] = Image.fromarray(rgb).resize((w, h), Image.Resampling.BILINEAR)
+    batch = np.ascontiguousarray(padded.transpose(2, 0, 1)[None], dtype=np.float32) / 255
+    model = _get(
+        f"soma-seg:{model_path.resolve()}:{device}",
+        lambda: ov.Core().compile_model(model_path, device),
+    )
+    rows, proto = model(batch).values()
+    if rows.shape != (1, 43, 8400) or proto.shape != (1, 32, 160, 160):
+        raise ValueError("지원하는 팀 YOLO 분할 출력 형식이 아닙니다.")
+    rows = rows[0].T
+    classes = rows[:, 4:11].argmax(axis=1)
+    scores = rows[:, 4:11].max(axis=1)
+    boxes = np.column_stack((rows[:, :2] - rows[:, 2:4] / 2, rows[:, :2] + rows[:, 2:4] / 2))
+    area = (boxes[:, 2:] - boxes[:, :2]).clip(0).prod(axis=1)
+    remaining = np.flatnonzero(scores >= confidence)
+    remaining = remaining[np.argsort(-scores[remaining])]
+    axis = (np.arange(160) + 0.5) * 4
+    detections = []
+    while remaining.size and len(detections) < 50:
+        idx, rest = remaining[0], remaining[1:]
+        lo = np.maximum(boxes[idx, :2], boxes[rest, :2])
+        hi = np.minimum(boxes[idx, 2:], boxes[rest, 2:])
+        intersection = (hi - lo).clip(0).prod(axis=1)
+        union = np.maximum(area[idx] + area[rest] - intersection, 1e-6)
+        remaining = rest[(classes[rest] != classes[idx]) | (intersection / union <= 0.5)]
+        left, top, right, bottom = boxes[idx]
+        mask = (rows[idx, 11:] @ proto[0].reshape(32, -1)).reshape(160, 160) > 0
+        mask &= ((axis >= top) & (axis < bottom))[:, None]
+        mask &= ((axis >= left) & (axis < right))[None, :]
+        mask_image = Image.fromarray(mask).resize((640, 640), Image.Resampling.NEAREST)
+        mask_image = mask_image.crop((x, y, x + w, y + h))
+        mask_image = mask_image.resize((width, height), Image.Resampling.NEAREST)
+        if mask_image.getbbox():
+            piece_id = f"soma_{'vltzabp'[classes[idx]]}_0"
+            detections.append((piece_id, float(scores[idx]), np.asarray(mask_image)))
+    return detections
