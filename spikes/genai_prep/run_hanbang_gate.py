@@ -13,6 +13,8 @@
 실행 (PowerShell, 저장소 루트):
     .venv\\Scripts\\python.exe -X utf8 spikes\\genai_prep\\run_hanbang_gate.py --out outputs\\genai_prep\\hanbang_gate.jsonl
     .venv\\Scripts\\python.exe -X utf8 spikes\\genai_prep\\run_hanbang_gate.py --set hanbang --device CPU
+    # #6 후보 모델로 비교 (모델 폴더를 직접 줌)
+    .venv\\Scripts\\python.exe -X utf8 spikes\\genai_prep\\run_hanbang_gate.py --model C:\\models\\llm\\Qwen3-4B-int4-ov
 고칠 숫자: --repeat (기본 1, 디코딩이 do_sample=False 라 반복해도 같은 답이 나온다)
 """
 
@@ -115,19 +117,26 @@ def decide(text: str, ctx: dict, generate, task: str = "block_a") -> dict:
     }
 
 
-def real_generate(device: str | None):
+def real_generate(device: str | None, model: str | None = None):
     from app.ui import ai
     from app.vision import backend
 
-    path = ai.model_path("llm")
-    if path is None:
-        sys.exit("AI 계획 모델이 없습니다 — 한방 3-1 에서 내려받기")
+    if model:  # #6 후보 비교용: 로컬 모델 폴더를 직접 준다 (김효신 제안, PR #161)
+        path = Path(model)
+        if not path.exists():
+            sys.exit(f"모델 폴더가 없습니다: {path}")
+        name = path.name
+    else:
+        path = ai.model_path("llm")
+        if path is None:
+            sys.exit("AI 계획 모델이 없습니다 — 한방 3-1 에서 내려받기")
+        name = settings.model_id("llm")
     dev = device or settings.inference_device("llm")
 
     def generate(messages, schema):
         return backend.llm_generate_json(path, dev, messages, schema)
 
-    return generate, settings.model_id("llm"), dev
+    return generate, name, dev
 
 
 def run_set(rows: list[dict], ctx: dict, generate, repeat: int = 1) -> list[dict]:
@@ -246,9 +255,10 @@ def main(argv=None) -> None:
     ap.add_argument("--set", choices=["hanbang", "pairs", "all"], default="all")
     ap.add_argument("--repeat", type=int, default=1)
     ap.add_argument("--device", help="추론 장치 (기본 config/devices.yaml)")
+    ap.add_argument("--model", help="모델 폴더 (기본 config/devices.yaml 의 llm, #6 후보 비교용)")
     ap.add_argument("--out", help="결과 JSONL (문장별 판정 · 모델 원문)")
     a = ap.parse_args(argv)
-    generate, model, dev = real_generate(a.device)
+    generate, model, dev = real_generate(a.device, a.model)
     sets = []
     if a.set in ("hanbang", "all"):
         sets.append(("한방 3-3 세트", hanbang_set(), settings.devices_config()["planner_world"]))
