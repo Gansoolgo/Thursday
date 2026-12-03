@@ -158,7 +158,12 @@ class Solver:
                         m2 = self._fk([*dq, roll])
                         jac[:, k] = (np.concatenate([m2[:3, 3] - tgt, w * m2[:2, 2]]) - r) / 0.1
                     a = jac.T @ jac
-                    step = np.linalg.solve(a + lam * np.diag(np.diag(a) + 1e-6), -jac.T @ r)
+                    # 범위 끝에 걸린 관절은 jac 열이 0 → 단위 행렬로 최소 감쇠를 넣어 늘 풀리게
+                    damp = max(lam, 1e-6) * (np.diag(np.diag(a)) + np.eye(4))
+                    try:
+                        step = np.linalg.solve(a + damp, -jac.T @ r)
+                    except np.linalg.LinAlgError:
+                        break
                     q_new = np.clip(q + step, lo, hi)
                     m_new = self._fk([*q_new, roll])
                     r_new = np.concatenate([m_new[:3, 3] - tgt, w * m_new[:2, 2]])
@@ -259,9 +264,11 @@ class Mover(threading.Thread):
             if q is None:
                 self.status = "관절을 못 읽음"
                 continue
-            cur_tip = self.solver.tip(q[:5])
-            seed = q[:5]
-            plan = make_plan(self.solver, cur_tip, tgt, self.height, seed)
+            try:
+                cur_tip = self.solver.tip(q[:5])
+                plan = make_plan(self.solver, cur_tip, tgt, self.height, q[:5])
+            except Exception as e:  # 계산 오류로 일꾼이 죽으면 화면은 '대기' 로 멈춰 보임 (12/03)
+                plan = f"계산 오류 {type(e).__name__}: {e}"
             if isinstance(plan, str):
                 self.status = f"안 움직임: {plan}"
                 plan = None
