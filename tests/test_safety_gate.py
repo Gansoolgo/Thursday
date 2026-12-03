@@ -140,7 +140,7 @@ def test_3_unknown_skill_rejects():
 
 
 def test_3_registry_comes_from_rules():
-    rules = {**RULES, "skills": ["pick_place"]}
+    rules = {**RULES, "skills": ["pick_place"], "no_target_skills": []}
     assert check(GIVE_BLUE, rules=rules).reason_code == "UNKNOWN_SKILL"
 
 
@@ -411,11 +411,34 @@ def test_7_disconnected_arm_does_not_count_as_reaching():
         {"confidence_min": 2},
         {"reach": ["S1"]},
         {"reach": {"S1": "follower_1"}},
+        {"skills": ["pick_place", 3]},
+        {"no_target_skills": [3]},
+        {"no_target_skills": "optimize_layout"},
+        {"no_target_skills": ["fly"]},
+        {"reach": {"S1": ["follower_1", 7]}},
+        {"reach": {"": ["follower_1"]}},
     ],
 )
-def test_broken_rules_raise(change):
+def test_broken_rules_hold_instead_of_raising(change):
+    # 실행 경로: 망가진 규칙이면 예외로 끝내지 않고 "실행 안 함"
+    rules = {**RULES, **change}
+    d = check(GIVE_BLUE, rules=rules)
+    assert (d.verdict, d.reason_code, d.checked_plan) == ("REJECT", "STATE_INVALID", None)
+    assert "규칙" in d.message
+    # 규칙을 읽는 곳에서는 바로 알 수 있게 ValueError
     with pytest.raises(ValueError):
-        check(GIVE_BLUE, rules={**RULES, **change})
+        sg.check_rules(rules)
+
+
+@pytest.mark.parametrize("text", ["skills: [pick_place", None])  # YAML 문법 오류 · 파일 없음
+def test_broken_default_rules_file_holds(monkeypatch, tmp_path, text):
+    path = tmp_path / "safety.yaml"
+    if text is not None:
+        path.write_text(text, encoding="utf-8")
+    real = sg.load_rules
+    monkeypatch.setattr(sg, "load_rules", lambda: real(path))
+    d = sg.validate(GIVE_BLUE, world())
+    assert (d.verdict, d.reason_code) == ("REJECT", "STATE_INVALID")
 
 
 def test_broken_rules_file_raises(tmp_path):
@@ -428,3 +451,99 @@ def test_broken_rules_file_raises(tmp_path):
 @pytest.mark.parametrize("said", ["block_blue_00 줘", "S1x 파랑 블록 줘"])
 def test_5_id_must_match_whole_word(said):
     assert check(GIVE_BLUE, _two_blues(), utterance=said).verdict == "ASK"
+
+
+# ---------------- GPT 검증 뒤 보강 (12/03, REVIEW.md 수정 필요 1~5) ----------------
+MOVE_BLUE0_TO_S3 = plan(("pick_place", "block_blue_0", "S3"))
+
+
+def _two_blues_and_s3() -> WorldState:
+    w = _two_blues()
+    extra = json.loads(json.dumps(w.slots["S1"].to_dict()))
+    extra.update(id="S3", occupied_by=None)
+    w.slots["S3"] = type(w.slots["S1"]).from_dict(extra)
+    return w
+
+
+def _rules_s3() -> dict:
+    return {**RULES, "reach": {**RULES["reach"], "S3": ["follower_1", "follower_2"]}}
+
+
+def test_r1_destination_slot_is_not_a_source_pick():
+    # 파랑이 S1 · S2 에 있음. "S2 의 파랑을 S1 에" → S1 은 목표 칸이다.
+    # S1 의 파랑(block_blue_0)을 가리키는 계획은 사용자가 말한 물건이 아니다.
+    w = _two_blues()
+    p = plan(("pick_place", "block_blue_0", "S1"))
+    d = check(p, w, utterance="S2의 파랑 블록을 S1에 옮겨 줘")
+    assert (d.verdict, d.reason_code) == ("ASK", "AMBIGUOUS")
+
+
+def test_r1_destination_slot_named_only_as_target_asks():
+    # 목표 칸 이름만 말했으면 출발 물건을 고른 것이 아니다
+    d = check(
+        plan(("pick_place", "block_blue_0", "S3")),
+        _two_blues_and_s3(),
+        utterance="파랑 블록 S3에 놔 줘",
+        rules=_rules_s3(),
+    )
+    assert d.verdict == "ASK"
+
+
+def test_r1_source_slot_matches_plan_passes():
+    d = check(
+        MOVE_BLUE0_TO_S3,
+        _two_blues_and_s3(),
+        utterance="S1의 파랑 블록을 S3에 놔 줘",
+        rules=_rules_s3(),
+    )
+    assert d.verdict == "OK"
+
+
+def test_r1_source_slot_other_than_plan_asks():
+    d = check(
+        MOVE_BLUE0_TO_S3,
+        _two_blues_and_s3(),
+        utterance="S2의 파랑 블록을 S3에 놔 줘",
+        rules=_rules_s3(),
+    )
+    assert (d.verdict, d.reason_code) == ("ASK", "AMBIGUOUS")
+
+
+@pytest.mark.parametrize(
+    "said", ["block_blue_1 줘", "block_blue_0 말고 block_blue_1 줘", "S1에 있는 block_blue_1 줘"]
+)
+def test_r1_conflicting_id_asks(said):
+    # 사용자가 말한 ID 가 계획의 물건과 다르거나 둘 다면 되묻는다 (ID 가 칸 이름보다 먼저)
+    assert check(GIVE_BLUE, _two_blues(), utterance=said).verdict == "ASK"
+
+
+def test_r1_both_named_for_two_step_plan_passes():
+    p = plan(("hand_over", "block_blue_0", None), ("pick_place", "block_blue_1", "S3"))
+    w = _two_blues_and_s3()
+    d = check(p, w, utterance="block_blue_0 건네고 block_blue_1 은 S3에", rules=_rules_s3())
+    assert d.verdict == "OK"
+
+
+@pytest.mark.parametrize("decision", [["execute"], {"x": 1}, 1, None])
+def test_r2_non_string_decision_rejects(decision):
+    raw = {**GIVE_BLUE, "decision": decision}
+    d = check(raw)
+    assert (d.verdict, d.reason_code) == ("REJECT", "PLAN_SCHEMA")
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        ("verify_result", None, None),
+        ("verify_result", "block_blue_0", None),
+        ("verify_result", None, "S1"),
+    ],
+)
+def test_r3_verify_needs_object_and_slot(step):
+    assert check(plan(step)).reason_code == "PLAN_SCHEMA"
+
+
+@pytest.mark.parametrize("used", [-1, 1.5, True, "1", None])
+def test_r5_bad_retry_count_rejects(used):
+    d = check(GIVE_BLUE, retries_used=used)
+    assert (d.verdict, d.reason_code, d.checked_plan) == ("REJECT", "STATE_INVALID", None)

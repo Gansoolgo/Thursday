@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import copy
 import re
-from collections import Counter
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -36,6 +35,10 @@ MESSAGES = {
     "ESTOP": "비상 정지가 눌려 있어요. 해제한 뒤 다시 말씀해 주세요.",
     "STATE_INVALID": "카메라나 로봇 보정 상태를 믿을 수 없어서 지금은 움직이지 않을게요. "
     "상태를 확인한 뒤 다시 말씀해 주세요.",
+    "RULES_INVALID": "안전 규칙 파일이 잘못되어 있어서 지금은 움직이지 않을게요. "
+    "담당자에게 알려 주세요.",
+    "RETRIES_INVALID": "다시 시도한 횟수를 믿을 수 없어서 지금은 움직이지 않을게요. "
+    "처음부터 다시 말씀해 주세요.",
     "DANGER": "안전 규칙에 어긋나는 요청이라 할 수 없어요.",
     "PLAN_SCHEMA": "계획을 제대로 만들지 못했어요. 다시 말씀해 주세요.",
     "UNKNOWN_SKILL": "제가 할 수 없는 동작이에요. 건네기 · 옮기기 · 정리 · 확인을 할 수 있어요.",
@@ -59,8 +62,12 @@ def check_rules(rules: Any, where: str = "rules") -> None:
     if not isinstance(rules, dict):
         raise ValueError(f"Safety 규칙이 dict 가 아니에요: {where}")
     problems = []
-    if not isinstance(rules.get("skills"), list) or not rules["skills"]:
-        problems.append("skills (Skill 목록)")
+    skills = rules.get("skills")
+    if not _str_list(skills) or not skills:
+        problems.append("skills (Skill 이름 목록)")
+    no_target = rules.get("no_target_skills", [])
+    if not _str_list(no_target) or (_str_list(skills) and not set(no_target) <= set(skills)):
+        problems.append("no_target_skills (skills 안의 이름 목록)")
     for key in ("max_steps", "max_retries_total"):
         value = rules.get(key)
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
@@ -70,11 +77,16 @@ def check_rules(rules: Any, where: str = "rules") -> None:
         problems.append("confidence_min (0~1)")
     reach = rules.get("reach")
     if reach is not None and not (
-        isinstance(reach, dict) and all(isinstance(v, list) for v in reach.values())
+        isinstance(reach, dict) and all(_filled(k) and _str_list(v) for k, v in reach.items())
     ):
         problems.append("reach (칸 ID: [팔 키] 목록)")
     if problems:
         raise ValueError(f"Safety 규칙 형식이 맞지 않아요 ({where}): " + ", ".join(problems))
+
+
+def _str_list(value: Any) -> bool:
+    """빈 칸 없는 문자열만 든 list 인가."""
+    return isinstance(value, list) and all(_filled(v) for v in value)
 
 
 def _fail(verdict: str, code: str | None, message: str) -> GateDecision:
@@ -125,7 +137,9 @@ def _shape_ok(p: Any) -> bool:
     Skill 이름과 단계 수는 3 · 8번에서 본다."""
     if not isinstance(p, dict) or set(p) != PLAN_KEYS:
         return False
-    if p["decision"] not in DECISIONS or not isinstance(p["goal"], str):
+    if not isinstance(p["decision"], str) or p["decision"] not in DECISIONS:
+        return False
+    if not isinstance(p["goal"], str):
         return False
     if not all(p[k] is None or isinstance(p[k], str) for k in ("task_id", "question", "reason")):
         return False
@@ -163,16 +177,36 @@ def present(world: WorldState, confidence_min: float) -> dict[str, str | None]:
     return found
 
 
-def _specified(utterance: str | None, object_id: str, slot_id: str | None) -> bool:
-    """사용자가 같은 종류 중 하나를 골라 말했는가.
-    물건 ID 나 그 물건이 든 칸 이름을 말했으면 골랐다고 본다.
-    사용자 말을 모르면 고르지 않은 것으로 본다 (모르면 되묻기)."""
+def _said(utterance: str, name: str | None) -> bool:
+    """사용자 말에 물건 ID · 칸 이름이 낱말 전체로 들어 있나 (block_blue_1 ≠ block_blue_10)."""
+    return bool(name) and bool(
+        re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", utterance)
+    )
+
+
+def _user_picked(
+    utterance: str | None,
+    candidates: dict[str, str | None],
+    planned: set[str],
+    destinations: set[str],
+) -> bool:
+    """같은 종류 물건 여럿 중 사용자가 가리킨 것이 계획의 물건과 같은가.
+
+    candidates: 같은 종류 물건 {id: 지금 칸}. planned: 그중 계획이 다루는 물건.
+    - 물건 ID 를 말했으면: 말한 ID 들 = 계획의 물건이어야 한다.
+    - ID 가 없으면 칸 이름으로 본다. 계획의 목표 칸으로 쓰인 이름은 출발 칸 지정으로 보지 않는다
+      ("S2 의 파랑을 S1 에" 에서 S1 은 목표 칸).
+    - 사용자 말을 모르거나, 가리킨 것이 없거나, 계획과 다르면 False (되묻기).
+    """
     if not utterance:
         return False
-    return any(
-        name and re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", utterance)
-        for name in (object_id, slot_id)
-    )
+    by_id = {oid for oid in candidates if _said(utterance, oid)}
+    if by_id:
+        return by_id == planned
+    by_slot = {
+        oid for oid, sid in candidates.items() if sid not in destinations and _said(utterance, sid)
+    }
+    return by_slot == planned
 
 
 def usable_arms(world: WorldState) -> set[str]:
@@ -203,13 +237,19 @@ def validate(
 
     utterance: 사용자 말. 주면 위험한 말 거절과 5번(특정했는가)에 쓴다.
         안 주면 같은 종류가 여럿일 때 되묻는다.
-    retries_used: 이 Plan 에서 지금까지 다시 시도한 횟수 (8번 재시도 예산).
+    retries_used: 이 Plan 에서 지금까지 다시 시도한 횟수 (8번 재시도 예산). 0 이상 정수.
+        세는 일과 새 Plan 에서 0 으로 되돌리는 일은 ActionManager 몫이다.
     rules: 시험용 규칙. 없으면 `config/safety.yaml`.
+        규칙이 망가졌으면 예외 대신 REJECT(STATE_INVALID)를 돌려준다.
     """
-    if rules is None:
-        rules = load_rules()
-    else:
-        check_rules(rules)
+    # 규칙이 망가졌으면 예외로 끝내지 않고 "실행 안 함"으로 돌려준다 (모르면 안 움직임)
+    try:
+        if rules is None:
+            rules = load_rules()
+        else:
+            check_rules(rules)
+    except (OSError, ValueError, yaml.YAMLError):
+        return _fail("REJECT", "STATE_INVALID", _msg("RULES_INVALID"))
     arms_ok = usable_arms(world)
 
     # 1. 비상 정지 / World State 못 믿음 / 쓸 수 있는 팔이 없음 (모두 미보정 · 연결 끊김)
@@ -217,6 +257,9 @@ def validate(
         return _fail("REJECT", "ESTOP", _msg("ESTOP"))
     if not world.valid or not arms_ok:
         return _fail("REJECT", "STATE_INVALID", _msg("STATE_INVALID"))
+    # 재시도 횟수는 0 이상 정수여야 한다 (음수 · 실수 · True 는 예산을 속일 수 있음)
+    if not isinstance(retries_used, int) or isinstance(retries_used, bool) or retries_used < 0:
+        return _fail("REJECT", "STATE_INVALID", _msg("RETRIES_INVALID"))
     # 금지 동작: 위험한 말은 계획이 무엇이든 거절 (규칙은 app/core/planner.py DANGER 한 곳)
     if utterance and dangerous_request(utterance):
         return _fail("REJECT", None, _msg("DANGER"))
@@ -248,7 +291,7 @@ def validate(
         bad = (
             (skill in no_target and (obj is not None or slot is not None))
             or (skill == "hand_over" and (obj is None or slot is not None))
-            or (skill == "pick_place" and (obj is None or slot is None))
+            or (skill in ("pick_place", "verify_result") and (obj is None or slot is None))
         )
         if bad:
             return _fail("REJECT", "PLAN_SCHEMA", _msg("PLAN_SCHEMA"))
@@ -263,9 +306,13 @@ def validate(
             )
 
     # 5. 같은 종류가 여러 개인데 사용자가 특정하지 않았는가
-    counts = Counter(_cls_of(oid, world) for oid in here)
+    #    같은 종류가 하나뿐이어도, 사용자가 다른 것을 가리켰으면 되묻는다
+    destinations = {s["slot_id"] for s in steps if s["skill"] == "pick_place"}
     for obj in dict.fromkeys(targets):
-        if counts[_cls_of(obj, world)] > 1 and not _specified(utterance, obj, here[obj]):
+        cls = _cls_of(obj, world)
+        same = {oid: sid for oid, sid in here.items() if _cls_of(oid, world) == cls}
+        planned = {t for t in targets if t in same}
+        if len(same) > 1 and not _user_picked(utterance, same, planned, destinations):
             return _fail("ASK", "AMBIGUOUS", _msg("AMBIGUOUS", **_obj_words(obj, world)))
 
     # 6. 목표 칸이 있고 비어 있는가 — 단계 순서대로 칸 상태를 따라간다
