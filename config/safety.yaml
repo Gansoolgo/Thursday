@@ -15,11 +15,9 @@ max_retries_total: 5          # Plan 하나의 재시도 합계
 # 검사 4번: 이 값보다 신뢰도가 낮은 물건은 "안 보임"으로 본다 (interfaces.md 1장 Vision 기준과 같게)
 confidence_min: 0.6
 
-# 검사 7번: 칸마다 닿는 팔 (팔 키 = config/devices.yaml id).
+# 검사 7번: 칸마다 닿는 팔 (칸 ID: [팔 키], 팔 키 = config/devices.yaml id).
 # 여기 없는 칸은 닿는 팔이 없는 것으로 보고 거절한다 (모르면 안 움직임).
-# ⚠ 지금 값은 샘플 세계(samples/world_state_*.json)용 임시값이다.
-#    실제 작업대 칸은 카메라-로봇 좌표 보정(#9) 뒤 로봇 담당이 채운다.
-reach:
-  S1: [follower_1, follower_2]
-  S2: [follower_1, follower_2]
-  H: [follower_1, follower_2]
+# ⚠ 아직 비어 있다 → 지금은 옮기기 · 건네기가 모두 OUT_OF_REACH 로 거절된다.
+#    작업대(D-18): 수납칸 1~7 + 전달 칸. 칸 ID 형식은 interfaces.md 1장에서 미정이고,
+#    칸마다 닿는 팔은 IK 로 확인해 정한다 (decisions.md D-18). 정해지면 로봇 담당이 채운다.
+reach: {}

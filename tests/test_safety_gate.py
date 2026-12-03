@@ -10,7 +10,9 @@ from app.core.types import Plan, WorldState
 
 ROOT = Path(__file__).resolve().parents[1]
 SAMPLES = ROOT / "samples"
-RULES = sg.load_rules()
+CONFIG = sg.load_rules()
+# 샘플 세계(interfaces.md 예시 칸 S1 · S2 · H)용 닿는 팔. 실제 작업대 칸이 아니라 시험용이다.
+RULES = {**CONFIG, "reach": {sid: ["follower_1", "follower_2"] for sid in ("S1", "S2", "H")}}
 
 
 def world(**change) -> WorldState:
@@ -36,6 +38,7 @@ GIVE_BLUE = plan(("hand_over", "block_blue_0", None))
 
 
 def check(p, w=None, **kw):
+    kw.setdefault("rules", RULES)
     return sg.validate(p, w or world(), **kw)
 
 
@@ -55,8 +58,10 @@ def test_plan_dataclass_is_accepted():
 
 
 def test_config_file_is_used_by_default():
-    assert sg.validate(GIVE_BLUE, world()).verdict == "OK"
-    assert set(RULES["skills"]) == {"pick_place", "hand_over", "optimize_layout", "verify_result"}
+    # 실제 규칙 파일은 칸별 닿는 팔이 아직 비어 있다 → 움직이는 계획은 거절, 보기만 하는 계획은 통과
+    assert set(CONFIG["skills"]) == {"pick_place", "hand_over", "optimize_layout", "verify_result"}
+    assert sg.validate(GIVE_BLUE, world()).reason_code == "OUT_OF_REACH"
+    assert sg.validate(plan(("verify_result", "block_blue_0", "S1")), world()).verdict == "OK"
 
 
 # ---------------- 1. 비상 정지 · 상태 ----------------
