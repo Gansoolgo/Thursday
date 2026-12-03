@@ -1,0 +1,245 @@
+"""Safety Gate — LLM 계획(Plan)을 실행 전에 검사한다 (docs/interfaces.md 4장, Issue #11).
+
+- `validate(plan, world)` → `GateDecision`. 검사 1~8을 순서대로 하고, 처음 걸린 곳에서 멈춘다.
+- Gate 는 계획을 고치지 않는다. OK 면 받은 계획을 그대로 `checked_plan` 에 담는다.
+- 규칙은 이 파일과 `config/safety.yaml` 에만 있다.
+  LLM 은 규칙을 읽거나 바꾸지 않는다 (AGENTS.md 1번).
+- 검사 9번(다른 팔이 예약한 공유 구역, ARM_CONFLICT)은 단계마다 실행 직전에 보므로
+  ActionManager 몫이다.
+- 로봇을 움직이지 않는다. World State 를 읽기만 한다.
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+from collections import Counter
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from app.core.planner import dangerous_request
+from app.core.types import GateDecision, Plan, WorldState
+
+RULES_PATH = Path(__file__).resolve().parents[2] / "config" / "safety.yaml"
+
+PLAN_KEYS = {"decision", "goal", "task_id", "steps", "question", "reason"}
+STEP_KEYS = {"skill", "object_id", "slot_id"}
+DECISIONS = {"execute", "ask", "reject"}
+
+# 사용자에게 보여 줄 말. 무엇이 문제인지 + 다음에 무엇을 하면 되는지 (#89 안)
+MESSAGES = {
+    "ESTOP": "비상 정지가 눌려 있어요. 해제한 뒤 다시 말씀해 주세요.",
+    "STATE_INVALID": "카메라나 로봇 보정 상태를 믿을 수 없어서 지금은 움직이지 않을게요. "
+    "상태를 확인한 뒤 다시 말씀해 주세요.",
+    "DANGER": "안전 규칙에 어긋나는 요청이라 할 수 없어요.",
+    "PLAN_SCHEMA": "계획을 제대로 만들지 못했어요. 다시 말씀해 주세요.",
+    "UNKNOWN_SKILL": "제가 할 수 없는 동작이에요. 건네기 · 옮기기 · 정리 · 확인을 할 수 있어요.",
+    "OBJECT_NOT_FOUND": "{obj}이(가) 지금 작업대에 안 보여요. 작업대에 놓아 주시면 다시 할게요.",
+    "AMBIGUOUS": "{obj}과(와) 같은 물건이 여러 개 있어요. 어느 칸에 있는 것인지 알려 주세요.",
+    "SLOT_OCCUPIED": "{slot} 칸이 없거나 이미 차 있어요. 다른 칸을 말씀해 주세요.",
+    "OUT_OF_REACH": "{slot} 칸은 로봇팔이 닿지 않아요. 다른 칸을 말씀해 주세요.",
+    "BUDGET_EXCEEDED": "단계나 다시 시도한 횟수가 너무 많아요. 나눠서 말씀해 주세요.",
+}
+
+
+def load_rules(path: Path = RULES_PATH) -> dict:
+    """`config/safety.yaml` 을 읽는다. 사람이 고친 규칙만 쓴다."""
+    rules = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(rules, dict):
+        raise ValueError(f"Safety 규칙 형식이 맞지 않아요: {path}")
+    return rules
+
+
+def _fail(verdict: str, code: str | None, message: str) -> GateDecision:
+    return GateDecision(verdict=verdict, reason_code=code, message=message, checked_plan=None)
+
+
+def _msg(code: str, **kw: str) -> str:
+    return MESSAGES[code].format(**kw)
+
+
+def _as_dict(plan: Plan | dict | None) -> Any:
+    """Plan dataclass 든 dict 든 같은 모양(dict)으로. 원본은 건드리지 않는다."""
+    if isinstance(plan, Plan):
+        return plan.to_dict()
+    return copy.deepcopy(plan)
+
+
+def _shape_ok(p: Any) -> bool:
+    """검사 2번: interfaces.md 3장 Plan 모양 (키 · 타입).
+    Skill 이름과 단계 수는 3 · 8번에서 본다."""
+    if not isinstance(p, dict) or set(p) != PLAN_KEYS:
+        return False
+    if p["decision"] not in DECISIONS or not isinstance(p["goal"], str):
+        return False
+    if not all(p[k] is None or isinstance(p[k], str) for k in ("task_id", "question", "reason")):
+        return False
+    if not isinstance(p["steps"], list):
+        return False
+    for s in p["steps"]:
+        if not isinstance(s, dict) or set(s) != STEP_KEYS or not isinstance(s["skill"], str):
+            return False
+        if not all(s[k] is None or isinstance(s[k], str) for k in ("object_id", "slot_id")):
+            return False
+    return True
+
+
+def _filled(text: str | None) -> bool:
+    return isinstance(text, str) and text.strip() != ""
+
+
+def _cls_of(object_id: str, world: WorldState) -> str:
+    """물건 종류. World State 에 있으면 그 값, 없으면 ID 끝의 _번호를 뗀다 (interfaces.md 1장)."""
+    for o in world.objects:
+        if o.id == object_id:
+            return o.cls
+    return re.sub(r"_\d+$", "", object_id)
+
+
+def present(world: WorldState, confidence_min: float) -> dict[str, str | None]:
+    """지금 다룰 수 있는 물건 {id: 칸}. 신뢰도가 낮으면 뺀다.
+    로봇이 쥐고 있는 물건은 카메라에 안 보여도 있는 것으로 본다 (칸 = None)."""
+    found: dict[str, str | None] = {
+        o.id: o.slot_id for o in world.objects if o.confidence >= confidence_min
+    }
+    for robot in world.robots.values():
+        if robot.holding:
+            found[robot.holding] = None
+    return found
+
+
+def _specified(utterance: str | None, object_id: str, slot_id: str | None) -> bool:
+    """사용자가 같은 종류 중 하나를 골라 말했는가.
+    물건 ID 나 그 물건이 든 칸 이름을 말했으면 골랐다고 본다.
+    사용자 말을 모르면 고르지 않은 것으로 본다 (모르면 되묻기)."""
+    if not utterance:
+        return False
+    if object_id in utterance:
+        return True
+    return bool(slot_id) and bool(
+        re.search(rf"(?<![A-Za-z0-9]){re.escape(slot_id)}(?![0-9])", utterance)
+    )
+
+
+def _handover_slot(world: WorldState) -> str | None:
+    """사람에게 건네는 칸 (zone = handover). 비어 있는 것을 먼저 고른다."""
+    slots = [sid for sid, s in world.slots.items() if s.zone == "handover"]
+    empty = [sid for sid in slots if world.slots[sid].occupied_by is None]
+    return (empty or slots or [None])[0]
+
+
+def validate(
+    plan: Plan | dict | None,
+    world: WorldState,
+    *,
+    utterance: str | None = None,
+    retries_used: int = 0,
+    rules: dict | None = None,
+) -> GateDecision:
+    """Plan 을 검사해 OK · ASK · REJECT 를 낸다 (interfaces.md 4장 1~8번).
+
+    utterance: 사용자 말. 주면 위험한 말 거절과 5번(특정했는가)에 쓴다.
+        안 주면 같은 종류가 여럿일 때 되묻는다.
+    retries_used: 이 Plan 에서 지금까지 다시 시도한 횟수 (8번 재시도 예산).
+    rules: 시험용 규칙. 없으면 `config/safety.yaml`.
+    """
+    rules = load_rules() if rules is None else rules
+    robots = world.robots.values()
+
+    # 1. 비상 정지 / World State 못 믿음 / 쓸 팔이 모두 미보정
+    if world.safety.estop or any(r.state == "ESTOP" for r in robots):
+        return _fail("REJECT", "ESTOP", _msg("ESTOP"))
+    if not world.valid or not any(r.calibrated for r in robots):
+        return _fail("REJECT", "STATE_INVALID", _msg("STATE_INVALID"))
+    # 금지 동작: 위험한 말은 계획이 무엇이든 거절 (규칙은 app/core/planner.py DANGER 한 곳)
+    if utterance and dangerous_request(utterance):
+        return _fail("REJECT", None, _msg("DANGER"))
+
+    # 2. Plan 모양
+    p = _as_dict(plan)
+    if not _shape_ok(p):
+        return _fail("REJECT", "PLAN_SCHEMA", _msg("PLAN_SCHEMA"))
+    steps = p["steps"]
+    if p["decision"] == "ask":
+        if steps or not _filled(p["question"]):
+            return _fail("REJECT", "PLAN_SCHEMA", _msg("PLAN_SCHEMA"))
+        return _fail("ASK", "AMBIGUOUS", p["question"])
+    if p["decision"] == "reject":
+        # 계획기가 스스로 거절. 코드는 PLANNER_REJECT 합의 전이라 None (interfaces.md 9-3 19번)
+        if steps or not _filled(p["reason"]):
+            return _fail("REJECT", "PLAN_SCHEMA", _msg("PLAN_SCHEMA"))
+        return _fail("REJECT", None, p["reason"])
+    if not steps or _filled(p["question"]) or _filled(p["reason"]):
+        return _fail("REJECT", "PLAN_SCHEMA", _msg("PLAN_SCHEMA"))
+
+    # 3. Skill 이 Registry 에 있는가 + Skill 별 칸 쓰임
+    no_target = set(rules.get("no_target_skills", []))
+    for s in steps:
+        if s["skill"] not in rules["skills"]:
+            return _fail("REJECT", "UNKNOWN_SKILL", _msg("UNKNOWN_SKILL"))
+    for s in steps:
+        skill, obj, slot = s["skill"], s["object_id"], s["slot_id"]
+        bad = (
+            (skill in no_target and (obj is not None or slot is not None))
+            or (skill == "hand_over" and (obj is None or slot is not None))
+            or (skill == "pick_place" and (obj is None or slot is None))
+        )
+        if bad:
+            return _fail("REJECT", "PLAN_SCHEMA", _msg("PLAN_SCHEMA"))
+
+    # 4. 물건이 지금 World State 에 있는가
+    here = present(world, float(rules["confidence_min"]))
+    targets = [s["object_id"] for s in steps if s["object_id"] is not None]
+    for obj in targets:
+        if obj not in here:
+            return _fail("REJECT", "OBJECT_NOT_FOUND", _msg("OBJECT_NOT_FOUND", obj=obj))
+
+    # 5. 같은 종류가 여러 개인데 사용자가 특정하지 않았는가
+    counts = Counter(_cls_of(oid, world) for oid in here)
+    for obj in dict.fromkeys(targets):
+        if counts[_cls_of(obj, world)] > 1 and not _specified(utterance, obj, here[obj]):
+            return _fail("ASK", "AMBIGUOUS", _msg("AMBIGUOUS", obj=obj))
+
+    # 6. 목표 칸이 있고 비어 있는가 — 단계 순서대로 칸 상태를 따라간다
+    #    ("L 을 S1 으로 옮기고 T 를 L 이 있던 칸에" 같은 계획을 허용)
+    occ = {sid: s.occupied_by for sid, s in world.slots.items()}
+    where = dict(here)
+    reach_targets: list[str] = []
+    for s in steps:
+        skill, obj, slot = s["skill"], s["object_id"], s["slot_id"]
+        if skill in ("pick_place", "hand_over"):
+            if obj not in where:  # 앞 단계에서 이미 건넨 물건
+                return _fail("REJECT", "OBJECT_NOT_FOUND", _msg("OBJECT_NOT_FOUND", obj=obj))
+            if skill == "hand_over":
+                slot = _handover_slot(world)
+            if slot is None or slot not in occ or occ[slot] not in (None, obj):
+                return _fail("REJECT", "SLOT_OCCUPIED", _msg("SLOT_OCCUPIED", slot=slot or "전달"))
+            src = where[obj]
+            if src in occ and occ[src] == obj:
+                occ[src] = None
+            reach_targets.append(slot)
+            if skill == "pick_place":
+                occ[slot], where[obj] = obj, slot
+            else:
+                # 계획 단계에서는 건넨 뒤 전달 칸이 빈다고 본다.
+                # 실행 직전에 ActionManager 가 실제로 비었는지 다시 본다 (interfaces.md 9-3 25번)
+                del where[obj]
+        elif slot is not None and slot not in occ:  # verify_result 가 없는 칸을 보라고 함
+            return _fail("REJECT", "SLOT_OCCUPIED", _msg("SLOT_OCCUPIED", slot=slot))
+
+    # 7. 목표 칸에 닿는 (보정된) 팔이 하나라도 있는가
+    reach = rules.get("reach") or {}
+    for slot in reach_targets:
+        arms = [a for a in reach.get(slot, []) if a in world.robots and world.robots[a].calibrated]
+        if not arms:
+            return _fail("REJECT", "OUT_OF_REACH", _msg("OUT_OF_REACH", slot=slot))
+
+    # 8. 단계 수 · 재시도 예산
+    if len(steps) > int(rules["max_steps"]) or retries_used > int(rules["max_retries_total"]):
+        return _fail("REJECT", "BUDGET_EXCEEDED", _msg("BUDGET_EXCEEDED"))
+
+    return GateDecision(
+        verdict="OK", reason_code=None, message=p["goal"], checked_plan=Plan.from_dict(p)
+    )
