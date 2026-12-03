@@ -290,7 +290,8 @@ class Panel:
         # 직접 모드: Pico 없이 기판(점퍼 B) USB 에 바로 → 정지는 노트북 소프트웨어가
         self.direct_mode = False
         self.sw_stop, self.sw_stop_t = False, None
-        self.board_serial = mt.board_serial()
+        self.board_serials = mt.board_serials()
+        self.direct_arm = None
         self.motion = mt.MotionWorker(
             self._find_follower_port,
             self._motion_stopped,
@@ -382,7 +383,14 @@ class Panel:
         if self.direct_mode:
             from serial.tools import list_ports
 
-            return mt.find_board_port(list_ports.comports(), self.board_serial)
+            found = mt.find_board_port(list_ports.comports(), self.board_serials)
+            if not found:
+                return None
+            arm, port = found
+            if arm != self.direct_arm:
+                self.direct_arm = arm
+                self.motion.events.put(("info", f"직접 연결: {arm} 기판 ({port})"))
+            return port
         return pl.scan().get("follower_1")
 
     def _motion_stopped(self) -> bool:
@@ -407,7 +415,7 @@ class Panel:
             self.stream_check.configure(state="normal")
         self.motion.reconnect()
         self.add_log(
-            f"서보 경로: 직접 (기판 USB, 시리얼 {self.board_serial}) — 정지는 [노트북에서 정지]"
+            "서보 경로: 직접 (기판 USB) — 정지는 [노트북에서 정지]"
             if direct
             else "서보 경로: Pico 거쳐",
             "info",

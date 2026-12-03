@@ -258,16 +258,21 @@ def test_stream_keeps_sending_during_stop_and_holds_on_release(monkeypatch):
 def test_board_port_by_serial(tmp_path):
     from types import SimpleNamespace as NS
 
-    ports = [
-        NS(device="COM11", serial_number="117B"),
-        NS(device="COM7", serial_number="5B3D041258"),
-    ]
-    assert mt.find_board_port(ports, "5b3d041258") == "COM7"
-    assert mt.find_board_port(ports, "XXXX") is None
+    serials = {"follower_1": "AAA1", "follower_2": "BBB2"}
+    p1, p2 = NS(device="COM7", serial_number="aaa1"), NS(device="COM3", serial_number="BBB2")
+    other = NS(device="COM11", serial_number="117B")
+    assert mt.find_board_port([other, p2], serials) == ("follower_2", "COM3")
+    assert mt.find_board_port([p2, p1], serials) == ("follower_1", "COM7")  # 팔로워 1 먼저
+    assert mt.find_board_port([other], serials) is None
     y = tmp_path / "devices.yaml"
-    y.write_text('arms:\n  follower_a: {port: null, id: follower_1, serial: "ABC123"}\n', "utf-8")
-    assert mt.board_serial(y) == "ABC123"
-    assert mt.board_serial(tmp_path / "none.yaml") == mt.FOLLOWER_1_SERIAL
+    y.write_text(
+        'arms:\n  follower_a: {port: null, id: follower_1, serial: "ABC123"}\n'
+        '  leader_a:   {port: null, id: leader_1,   serial: "LLL"}\n'
+        '  follower_b: {port: null, id: follower_2, serial: "DEF456"}\n',
+        "utf-8",
+    )
+    assert mt.board_serials(y) == {"follower_1": "ABC123", "follower_2": "DEF456"}
+    assert mt.board_serials(tmp_path / "none.yaml") == mt.FOLLOWER_SERIALS
 
 
 def test_software_stop_holds_at_current_position(monkeypatch):

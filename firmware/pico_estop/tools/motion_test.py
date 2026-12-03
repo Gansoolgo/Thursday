@@ -46,8 +46,8 @@ STREAM_STOP_MAX_S = 30.0  # 정지 중 이만큼 지나면 보내기를 끝냄
 SETTLE_TOL = 3  # 마지막 위치에서 이만큼 안이면 선 것으로 본다 (스텝)
 STEP_DEG = 360.0 / 4096
 TRACE_DIR = Path.home() / "Thursday_logs" / "estop_trace"
-# 팔로워 1 기판(CH343) USB 시리얼 — config/devices.yaml 의 follower_a.serial 과 같음
-FOLLOWER_1_SERIAL = "5B3D041258"
+# 팔로워 기판(CH343) USB 시리얼 — config/devices.yaml 의 follower_a · follower_b serial 과 같음
+FOLLOWER_SERIALS = {"follower_1": "5B3D041258", "follower_2": "5B3D044237"}
 POSES_FILE = Path.home() / "Thursday_logs" / "estop_poses.json"  # 가르친 자세 (껐다 켜도 남게)
 
 
@@ -186,25 +186,32 @@ def save_trace(trace: list[tuple[float, int]], t_stop: float, motor: int) -> Pat
         return None
 
 
-def board_serial(devices_yaml: Path | None = None) -> str:
-    """config/devices.yaml 의 follower_a serial (없으면 FOLLOWER_1_SERIAL)."""
+def board_serials(devices_yaml: Path | None = None) -> dict[str, str]:
+    """config/devices.yaml 의 팔로워 기판 시리얼 {'follower_1': …, 'follower_2': …}.
+
+    파일을 못 읽으면 FOLLOWER_SERIALS (exe 로 묶어 저장소 밖에서 돌 때).
+    """
     import re
 
     path = devices_yaml or Path(__file__).resolve().parents[3] / "config" / "devices.yaml"
+    out = dict(FOLLOWER_SERIALS)
     try:
-        m = re.search(r'follower_a:.*?serial:\s*"(\w+)"', path.read_text(encoding="utf-8"))
-        if m:
-            return m.group(1)
+        text = path.read_text(encoding="utf-8")
     except OSError:
-        pass
-    return FOLLOWER_1_SERIAL
+        return out
+    for key, name in (("follower_a", "follower_1"), ("follower_b", "follower_2")):
+        m = re.search(key + r':.*?serial:\s*"(\w+)"', text)
+        if m:
+            out[name] = m.group(1)
+    return out
 
 
-def find_board_port(ports, serial: str) -> str | None:
-    """pyserial comports() 에서 시리얼 번호가 같은 포트 (기판 USB 직접 연결)."""
-    for port in ports:
-        if (getattr(port, "serial_number", None) or "").upper() == serial.upper():
-            return port.device
+def find_board_port(ports, serials: dict[str, str]) -> tuple[str, str] | None:
+    """pyserial comports() 에서 팔로워 기판 찾기 → (팔 이름, 포트). 팔로워 1 을 먼저."""
+    by_serial = {(getattr(p, "serial_number", None) or "").upper(): p.device for p in ports}
+    for name, serial in serials.items():
+        if serial.upper() in by_serial:
+            return name, by_serial[serial.upper()]
     return None
 
 
