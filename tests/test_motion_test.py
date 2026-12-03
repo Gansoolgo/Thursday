@@ -6,6 +6,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "firmware" / "pico_estop" / "tools"))
 import motion_test as mt  # noqa: E402
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_real_files(monkeypatch, tmp_path):
+    """실제 자세 파일 · 기록 폴더를 건드리지 않게."""
+    monkeypatch.setattr(mt, "POSES_FILE", tmp_path / "poses.json")
+    monkeypatch.setattr(mt, "TRACE_DIR", tmp_path / "trace")
 
 
 def test_packet_checksum_matches_feetech():
@@ -172,3 +180,26 @@ def test_analyze_brake_already_still():
     tr = [(0.0, 500), (0.5, 500), (1.0, 501), (1.5, 500)]
     r = mt.analyze_brake(tr, 0.6)
     assert r["dist"] < 1 and r["settle_s"] == 0 and r["speed"] == 0
+
+
+def test_poses_file_roundtrip_and_bad_values(tmp_path):
+    f = tmp_path / "poses.json"
+    assert mt.load_poses(f) == [None, None]  # 파일 없음
+    a, b = [1513, 1793, 2051, 2901, 1822, 2003], [2678, 1794, 2051, 2900, 1822, 2003]
+    assert mt.save_poses(f, [a, b])
+    assert mt.load_poses(f) == [a, b]
+    f.write_text('{"follower_1": [[1, 2, 3], [0, 0, 0, 0, 0, 9999]]}', encoding="utf-8")
+    assert mt.load_poses(f) == [None, None]  # 길이 · 범위가 틀리면 버림
+    f.write_text("not json", encoding="utf-8")
+    assert mt.load_poses(f) == [None, None]
+
+
+def test_save_pose_writes_file(monkeypatch, tmp_path):
+    f = tmp_path / "poses.json"
+    monkeypatch.setattr(mt, "POSES_FILE", f)
+    w = mt.MotionWorker(lambda: "COMX", lambda: False)
+    assert w.poses == [None, None]
+    w._bus = FakeBus([1234] * 6)
+    w.save_pose(1)
+    wait_events(w, "자세 2 저장")
+    assert mt.load_poses(f) == [None, [1234] * 6]

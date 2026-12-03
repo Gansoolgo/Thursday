@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import csv
+import json
 import queue
 import threading
 import time
@@ -37,6 +38,7 @@ AFTER_STOP_S = 1.0  # 정지 뒤 더 기록하는 시간
 SETTLE_TOL = 3  # 마지막 위치에서 이만큼 안이면 선 것으로 본다 (스텝)
 STEP_DEG = 360.0 / 4096
 TRACE_DIR = Path.home() / "Thursday_logs" / "estop_trace"
+POSES_FILE = Path.home() / "Thursday_logs" / "estop_poses.json"  # 가르친 자세 (껐다 켜도 남게)
 
 
 # ---------------- 패킷 ----------------
@@ -174,6 +176,33 @@ def save_trace(trace: list[tuple[float, int]], t_stop: float, motor: int) -> Pat
         return None
 
 
+def valid_pose(v) -> bool:
+    return (
+        isinstance(v, list)
+        and len(v) == len(IDS)
+        and all(isinstance(x, int) and 0 <= x <= 4095 for x in v)
+    )
+
+
+def load_poses(path: Path) -> list[list[int] | None]:
+    """파일이 없거나 이상하면 [None, None] (이상한 값으로 움직이지 않게)."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        poses = data.get("follower_1", [None, None])
+        return [v if valid_pose(v) else None for v in (list(poses) + [None, None])[:2]]
+    except (OSError, ValueError, AttributeError):
+        return [None, None]
+
+
+def save_poses(path: Path, poses: list[list[int] | None]) -> bool:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"follower_1": poses}, indent=1), encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
 def pose_text(pose: list[int] | None) -> str:
     if not pose:
         return "저장 안 됨"
@@ -253,7 +282,7 @@ class MotionWorker:
         self.motor = 0
         self.cmds: queue.Queue = queue.Queue()
         self.events: queue.Queue = queue.Queue()
-        self.poses: list[list[int] | None] = [None, None]
+        self.poses: list[list[int] | None] = load_poses(POSES_FILE)
         self.speed = SPEED_DEFAULT
         self.running = False
         self.status = "대기"
@@ -322,6 +351,8 @@ class MotionWorker:
             self._say("warn", "위치를 못 읽음 (12V · 점퍼 A · 배선 확인)")
             return
         self.poses[slot] = pos
+        if not save_poses(POSES_FILE, self.poses):
+            self._say("warn", f"자세를 파일에 못 남김 ({POSES_FILE})")
         self._say("info", f"자세 {slot + 1} 저장: {pose_text(pos)}")
 
     def _do_torque(self, on: bool) -> None:
