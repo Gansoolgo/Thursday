@@ -42,7 +42,10 @@ MESSAGES = {
     "DANGER": "안전 규칙에 어긋나는 요청이라 할 수 없어요.",
     "PLAN_SCHEMA": "계획을 제대로 만들지 못했어요. 다시 말씀해 주세요.",
     "UNKNOWN_SKILL": "제가 할 수 없는 동작이에요. 건네기 · 옮기기 · 정리 · 확인을 할 수 있어요.",
-    "OBJECT_NOT_FOUND": "{obj_i} 지금 작업대에 안 보여요. 작업대에 놓아 주시면 다시 할게요.",
+    # 4번: 등록 안 된 물건은 거절, 등록됐지만 안 보이면 되묻기 (#89 12/03 결정, GenAI #102 와 같음)
+    "OBJECT_NOT_FOUND": "{obj_eun} 제가 다룰 수 있는 물건 목록에 없어요.",
+    "NOT_VISIBLE": "{obj_i} 지금 안 보여요. 어디 있는지 보여 주실래요?",
+    "ALREADY_GIVEN": "{obj_eun} 앞 단계에서 이미 건넸어요. 나눠서 말씀해 주세요.",
     "AMBIGUOUS": "{obj_gwa} 같은 물건이 여러 개 있어요. 어느 칸에 있는 것인지 알려 주세요.",
     "SLOT_OCCUPIED": "{slot} 칸이 없거나 이미 차 있어요. 다른 칸을 말씀해 주세요.",
     "OUT_OF_REACH": "{slot}에 닿는 로봇팔이 없어요. 다른 칸을 말씀해 주세요.",
@@ -121,6 +124,7 @@ def _obj_words(object_id: str, world: WorldState) -> dict[str, str]:
     batchim = _has_batchim(name)
     return {
         "obj_i": name + ("이" if batchim else "가"),
+        "obj_eun": name + ("은" if batchim else "는"),
         "obj_gwa": name + ("과" if batchim else "와"),
     }
 
@@ -296,14 +300,19 @@ def validate(
         if bad:
             return _fail("REJECT", "PLAN_SCHEMA", _msg("PLAN_SCHEMA"))
 
-    # 4. 물건이 지금 World State 에 있는가
+    # 4. 물건이 등록됐고 지금 World State 에 있는가
+    #    - 등록 안 된 물건(물건 목록 config/worlds 에 없음) → 바로 거절
+    #    - 등록됐지만 안 보임 → 되묻기 후보로만 기억하고 5~8번을 끝까지 본다.
+    #      다른 곳에서 거절이 나오면 거절, 아니면 마지막에 되묻는다 (단계 순서와 상관없이 같은 답)
     here = present(world, float(rules["confidence_min"]))
     targets = [s["object_id"] for s in steps if s["object_id"] is not None]
     for obj in targets:
-        if obj not in here:
+        if obj not in here and _cls_of(obj, world) not in display_names():
             return _fail(
                 "REJECT", "OBJECT_NOT_FOUND", _msg("OBJECT_NOT_FOUND", **_obj_words(obj, world))
             )
+    not_seen = list(dict.fromkeys(t for t in targets if t not in here))
+    targets = [t for t in targets if t in here]
 
     # 5. 같은 종류가 여러 개인데 사용자가 특정하지 않았는가
     #    같은 종류가 하나뿐이어도, 사용자가 다른 것을 가리켰으면 되묻는다
@@ -323,10 +332,15 @@ def validate(
     moves: list[tuple[str, str | None, str | None]] = []  # (목표 칸, 지금 칸, 쥐고 있는 팔)
     for s in steps:
         skill, obj, slot = s["skill"], s["object_id"], s["slot_id"]
+        if skill in ("pick_place", "hand_over") and obj in not_seen:
+            # 안 보이는 물건은 칸 상태를 따라갈 수 없다 — 놓을 칸이 있는지만 본다
+            if skill == "pick_place" and slot not in occ:
+                return _fail("REJECT", "SLOT_OCCUPIED", _msg("SLOT_OCCUPIED", slot=slot))
+            continue
         if skill in ("pick_place", "hand_over"):
             if obj not in where:  # 앞 단계에서 이미 건넨 물건
                 return _fail(
-                    "REJECT", "OBJECT_NOT_FOUND", _msg("OBJECT_NOT_FOUND", **_obj_words(obj, world))
+                    "REJECT", "OBJECT_NOT_FOUND", _msg("ALREADY_GIVEN", **_obj_words(obj, world))
                 )
             if skill == "hand_over":
                 slot = _handover_slot(world)
@@ -365,6 +379,12 @@ def validate(
     # 8. 단계 수 · 재시도 예산
     if len(steps) > int(rules["max_steps"]) or retries_used > int(rules["max_retries_total"]):
         return _fail("REJECT", "BUDGET_EXCEEDED", _msg("BUDGET_EXCEEDED"))
+
+    # 4번에서 미뤄 둔 되묻기: 다른 검사가 모두 통과했을 때만
+    if not_seen:
+        return _fail(
+            "ASK", "OBJECT_NOT_FOUND", _msg("NOT_VISIBLE", **_obj_words(not_seen[0], world))
+        )
 
     return GateDecision(
         verdict="OK", reason_code=None, message=p["goal"], checked_plan=Plan.from_dict(p)

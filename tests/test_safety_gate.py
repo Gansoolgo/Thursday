@@ -145,26 +145,55 @@ def test_3_registry_comes_from_rules():
 
 
 # ---------------- 4. 물건이 지금 있나 ----------------
-def test_4_missing_object_rejects_with_next_step():
+def test_4_unregistered_object_rejects():
     d = check(plan(("hand_over", "knife_0", None)))
     assert (d.verdict, d.reason_code) == ("REJECT", "OBJECT_NOT_FOUND")
-    # 목록에 없는 물건은 ID 대신 "말씀하신 물건"으로 말한다. #89 안: 다시 찾는 길
-    assert d.message.startswith("말씀하신 물건이 ") and "knife" not in d.message
-    assert "놓아 주시면" in d.message
+    # 목록에 없는 물건은 ID 대신 "말씀하신 물건"으로 말한다 (US-05: 등록 안 된 물건은 거절)
+    assert d.message.startswith("말씀하신 물건은 ") and "knife" not in d.message
 
 
-def test_4_message_uses_korean_name():
+def test_4_registered_but_not_seen_asks_where():
+    # 12/03 결정 (#89, GenAI #102 와 같음): 등록됐지만 안 보이면 거절 대신 어디 있는지 되묻는다
     w = world()
     w.objects[0].confidence = 0.3
     d = check(GIVE_BLUE, w)
-    assert d.message.startswith("파랑 블록이 지금 작업대에 안 보여요.")
+    assert (d.verdict, d.reason_code) == ("ASK", "OBJECT_NOT_FOUND")
+    assert d.message == "파랑 블록이 지금 안 보여요. 어디 있는지 보여 주실래요?"
     assert "block_blue" not in d.message
+
+
+def test_4_particle_in_not_seen_message():
+    w = world()
+    w.objects = [o for o in w.objects if o.id != "block_yellow_0"]
+    w.slots["S2"].occupied_by = None
+    d = check(plan(("hand_over", "block_yellow_0", None)), w)
+    assert d.message.startswith("노랑 블록이 지금 안 보여요")
+    d = check(plan(("hand_over", "block_tray_0", None)), w)
+    assert d.message.startswith("블록 트레이가 지금 안 보여요")  # 받침 없음 → 가
 
 
 def test_4_low_confidence_counts_as_not_seen():
     w = world()
     w.objects[0].confidence = 0.3
     assert check(GIVE_BLUE, w).reason_code == "OBJECT_NOT_FOUND"
+
+
+# #164 리뷰: 단계 순서와 상관없이 같은 답 — 안 보이는 물건은 되묻기 후보로만 두고
+# 5~8번을 끝까지 본다
+@pytest.mark.parametrize("order", [1, -1])
+def test_4_not_seen_does_not_hide_later_reject(order):
+    missing = ("hand_over", "block_red_0", None)  # 등록됐지만 안 보임
+    bad_slot = ("pick_place", "block_blue_0", "Z9")  # 없는 칸
+    d = check(plan(*[missing, bad_slot][::order]))
+    assert (d.verdict, d.reason_code) == ("REJECT", "SLOT_OCCUPIED")
+    bad_skill = ("throw", "block_blue_0", None)
+    d = check(plan(*[missing, bad_skill][::order]))
+    assert (d.verdict, d.reason_code) == ("REJECT", "UNKNOWN_SKILL")
+
+
+def test_4_not_seen_with_otherwise_valid_plan_asks():
+    p = plan(("hand_over", "block_red_0", None), ("pick_place", "block_blue_0", "H"))
+    assert (check(p).verdict, check(p).reason_code) == ("ASK", "OBJECT_NOT_FOUND")
 
 
 def test_4_object_in_gripper_counts_as_present():
@@ -191,7 +220,8 @@ def test_4_object_already_handed_over_rejects():
 )
 def test_4_particle_follows_last_letter(monkeypatch, name, i, gwa):
     monkeypatch.setattr(sg, "display_names", lambda: {"thing": name})
-    assert sg._obj_words("thing_0", world()) == {"obj_i": i, "obj_gwa": gwa}
+    words = sg._obj_words("thing_0", world())
+    assert (words["obj_i"], words["obj_gwa"]) == (i, gwa)
 
 
 def test_names_come_from_world_catalogs():
