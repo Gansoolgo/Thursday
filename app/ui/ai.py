@@ -122,9 +122,34 @@ SYSTEM = planner.SYSTEM
 parse_json = planner.parse_json
 
 
-def build_prompt(text: str, task: str, objects: list[str], skills: list[str], slots: list[str]) -> str:
+def with_world_state(messages: list[dict], world_state: dict | None) -> list[dict]:
+    """World State 요약(보이는 물건 · 빈 칸, 좌표 없음)을 사용자 말 바로 앞에 붙인다 (#87, interfaces.md 3장).
+
+    매번 바뀌는 내용이라 시스템 문장(고정) 뒤 · 마지막 사용자 말 앞에 둔다 — 고정된 앞부분은
+    그대로라 접두 캐시(앞부분 계산 재사용)를 해치지 않는다 (#163 리뷰).
+    World State 가 없으면 그대로 — 지금처럼 등록된 물건 · Skill · 칸 목록만.
+    """
+    summary = logic.world_state_summary(world_state)
+    if not summary:
+        return messages
+    out = [dict(m) for m in messages]
+    last = max(i for i, m in enumerate(out) if m.get("role") == "user")
+    out[last]["content"] = f"{summary}\n\n{out[last]['content']}"
+    return out
+
+
+def build_prompt(
+    text: str,
+    task: str,
+    objects: list[str],
+    skills: list[str],
+    slots: list[str],
+    world_state: dict | None = None,
+) -> str:
     world = planner.load_world(settings.devices_config()["planner_world"], objects)
-    messages = planner.build_messages(text, task, world, skills, slots)
+    messages = with_world_state(
+        planner.build_messages(text, task, world, skills, slots), world_state
+    )
     return "\n".join(message["content"] for message in messages)
 
 
@@ -140,8 +165,12 @@ def plan(
     skills: list[str],
     slots: list[str],
     device: str | None = None,
+    world_state: dict | None = None,
 ) -> dict:
-    """화면용 계획과 Plan JSON, 모델 원문, 소요 시간, 사용한 경로를 반환한다."""
+    """화면용 계획과 Plan JSON, 모델 원문, 소요 시간, 사용한 경로를 반환한다.
+
+    world_state 가 있으면 모델에 보이는 물건 · 빈 칸 요약을 함께 준다 (규칙 계획은 그대로).
+    """
     t0 = time.perf_counter()
     world = planner.load_world(settings.devices_config()["planner_world"], objects)
 
@@ -149,6 +178,7 @@ def plan(
         path = model_path("llm")
         if path is None:
             raise FileNotFoundError("AI 계획 모델이 없습니다")
+        messages = with_world_state(messages, world_state)
         return backend.llm_generate_json(path, device or default_device("llm"), messages, schema)
 
     plan_json, raw, route = planner.plan_hybrid(text, task, world, skills, slots, generate)
