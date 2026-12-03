@@ -64,6 +64,9 @@ class FakeBus:
     def positions(self):
         return list(self.pos)
 
+    def position(self, idx):
+        return self.pos[idx]
+
     def torque_states(self):
         return list(self.torque)
 
@@ -95,8 +98,10 @@ def wait_events(w, want, timeout=3.0):
     raise AssertionError(f"'{want}' 기다리다 끝남: {seen}")
 
 
-def test_round_trip_ends_on_estop_and_stops_writing(monkeypatch):
+def test_round_trip_ends_on_estop_and_stops_writing(monkeypatch, tmp_path):
     monkeypatch.setattr(mt, "DWELL_S", 0.05)
+    monkeypatch.setattr(mt, "AFTER_STOP_S", 0.1)
+    monkeypatch.setattr(mt, "TRACE_DIR", tmp_path)
     stopped = {"v": False}
     w = make_worker(stopped)
     w.poses = [[1000] * 6, [1200] * 6]
@@ -104,8 +109,9 @@ def test_round_trip_ends_on_estop_and_stops_writing(monkeypatch):
     wait_events(w, "왕복 시작")
     time.sleep(0.3)  # 몇 번 오가게
     stopped["v"] = True  # 비상 정지
-    seen = wait_events(w, "비상 정지 → 왕복 끝냄")
-    assert any("0 스텝" in t for _, t in seen)
+    seen = wait_events(w, "위치 기록 저장")
+    assert any(t.startswith("제동 (shoulder_pan") for _, t in seen)  # 노트북이 본 때 기준
+    assert len(list(tmp_path.glob("*.csv"))) == 1
     n = len(w._bus.writes)
     time.sleep(0.2)
     assert len(w._bus.writes) == n  # 정지 뒤로는 아무것도 안 씀
@@ -140,3 +146,28 @@ def test_torque_on_sets_goal_to_present_first():
     first, second = w._bus.writes
     assert first[5] == mt.ADDR_GOAL and first[8] | first[9] << 8 == 1111
     assert second[5] == mt.ADDR_TORQUE
+
+
+def test_main_motor_and_interp():
+    assert mt.main_motor([1618, 1776, 2094], [2753, 1782, 2088]) == 0
+    tr = [(0.0, 100), (1.0, 200)]
+    assert mt.interp(tr, 0.5) == 150
+    assert mt.interp(tr, -1) == 100 and mt.interp(tr, 9) == 200
+
+
+def test_analyze_brake():
+    # 1000 스텝/초로 가다가 t=1.0 에 정지 신호, 20 스텝 더 가서 섬 (2017 은 3 안)
+    tr = [(i / 100, 1000 + i * 10) for i in range(101)]  # 0~1.0초: 1000 → 2000
+    tr += [(1.01, 2010), (1.02, 2017), (1.03, 2020), (1.04, 2021), (1.2, 2020), (1.5, 2020)]
+    r = mt.analyze_brake(tr, 1.0)
+    assert r["final"] == 2020
+    assert r["at_stop"] == 2000 and r["dist"] == 20
+    assert abs(r["deg"] - 20 * 360 / 4096) < 1e-9
+    assert abs(r["settle_s"] - 0.02) < 1e-9  # 1.01(2010) 이 마지막으로 3 넘게 벗어남 → 다음 1.02
+    assert abs(r["speed"] - 1000) < 1
+
+
+def test_analyze_brake_already_still():
+    tr = [(0.0, 500), (0.5, 500), (1.0, 501), (1.5, 500)]
+    r = mt.analyze_brake(tr, 0.6)
+    assert r["dist"] < 1 and r["settle_s"] == 0 and r["speed"] == 0

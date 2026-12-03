@@ -128,6 +128,7 @@ class LinkState:
     arms: dict = field(default_factory=dict)  # 팔 → ARM 줄 값
     holds: dict = field(default_factory=dict)  # 팔 → 마지막 HOLD
     hb_timeout_ms: int = 0
+    stop_t: float | None = None  # STOP 로 바뀐 줄을 받은 시각 (time.perf_counter)
     loop_max_us: int = 0
     error: str = ""
 
@@ -238,7 +239,8 @@ class PicoLink:
             with self._lock:
                 ser = self._ser
             try:
-                chunk = ser.read(512) if ser is not None else b""
+                # 와 있는 만큼 바로 읽는다 (read(512) 는 timeout 까지 기다려 정지 시각이 늦어짐)
+                chunk = ser.read(max(1, ser.in_waiting)) if ser is not None else b""
             except Exception as e:
                 with self._lock:
                     self._drop(f"읽기 실패: {e}")
@@ -267,6 +269,8 @@ class PicoLink:
         s = self.state
         k = ev["kind"]
         if k == "state":
+            if ev["state"] == "STOP" and s.state != "STOP":
+                s.stop_t = time.perf_counter()
             s.state, s.reasons = ev["state"], ev["reasons"]
         elif k == "pins":
             s.pins = ev

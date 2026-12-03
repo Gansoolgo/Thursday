@@ -7,16 +7,20 @@
   Torque=128(중앙값 재보정)과 속도 0(최고 속도)은 절대 쓰지 않는다.
 - 토크를 켜기 전에 목표를 지금 위치로 맞춰 켜는 순간 튀지 않게 한다.
 - Pico 가 정지하면 왕복을 끝낸다 (풀어도 저절로 다시 움직이지 않음 → 사람이 다시 시작).
+- 왕복 중에는 가장 많이 움직이는 모터 하나를 계속 읽어 (시각, 위치) 를 남긴다. 정지하면
+  Pico 의 STOP 줄을 받은 시각을 기준으로 제동 거리 · 시간 · 직전 속도를 계산하고 CSV 로 저장.
 
 장치 없이 도는 부분(패킷 · 판단)은 tests/test_motion_test.py 에서 시험한다.
 """
 
 from __future__ import annotations
 
+import csv
 import queue
 import threading
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 IDS = (1, 2, 3, 4, 5, 6)
 NAMES = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
@@ -29,6 +33,10 @@ ADDR_PRESENT = 56
 SPEED_MIN, SPEED_DEFAULT, SPEED_MAX = 50, 200, 800  # 스텝/초 (4096 스텝 = 한 바퀴)
 REACH_TOL = 30  # 이만큼 가까우면 도착으로 본다 (스텝)
 DWELL_S = 0.5  # 도착 뒤 쉬는 시간
+AFTER_STOP_S = 1.0  # 정지 뒤 더 기록하는 시간
+SETTLE_TOL = 3  # 마지막 위치에서 이만큼 안이면 선 것으로 본다 (스텝)
+STEP_DEG = 360.0 / 4096
+TRACE_DIR = Path.home() / "Thursday_logs" / "estop_trace"
 
 
 # ---------------- 패킷 ----------------
@@ -95,6 +103,68 @@ def travel_timeout(cur: list[int], goal: list[int], speed: float) -> float:
     return max_error(cur, goal) / clamp_speed(speed) * 2.0 + 2.0
 
 
+def main_motor(a: list[int], b: list[int]) -> int:
+    """두 자세 사이에서 가장 많이 움직이는 모터의 자리 (0~5)."""
+    diffs = [abs(x - y) for x, y in zip(a, b, strict=True)]
+    return diffs.index(max(diffs))
+
+
+def interp(trace: list[tuple[float, int]], t: float) -> float:
+    """(시각, 위치) 기록에서 시각 t 의 위치 (사이는 직선으로)."""
+    if t <= trace[0][0]:
+        return float(trace[0][1])
+    for (t0, p0), (t1, p1) in zip(trace, trace[1:], strict=False):
+        if t0 <= t <= t1:
+            return p0 + (p1 - p0) * (t - t0) / (t1 - t0) if t1 > t0 else float(p1)
+    return float(trace[-1][1])
+
+
+def analyze_brake(trace: list[tuple[float, int]], t_stop: float, tol: int = SETTLE_TOL) -> dict:
+    """정지 신호 시각 t_stop 기준 제동 분석.
+
+    - final: 마지막 3개 기록의 가운데 값 (선 위치)
+    - dist: t_stop 순간 위치 → final (스텝)
+    - settle_s: t_stop 부터, final ± tol 밖이던 마지막 기록 다음 기록까지 (그 뒤로 계속 안)
+    - speed: t_stop 직전 0.15초 동안의 평균 속도 (스텝/초)
+    """
+    tail = sorted(p for _, p in trace[-3:])
+    final = tail[len(tail) // 2]
+    at_stop = interp(trace, t_stop)
+    after = [(t, p) for t, p in trace if t >= t_stop]
+    settle_t = t_stop
+    for k, (_t, p) in enumerate(after):
+        if abs(p - final) > tol:
+            settle_t = after[k + 1][0] if k + 1 < len(after) else after[k][0]
+    before = [(t, p) for t, p in trace if t_stop - 0.15 <= t <= t_stop]
+    speed = 0.0
+    if len(before) >= 2 and before[-1][0] > before[0][0]:
+        speed = abs(before[-1][1] - before[0][1]) / (before[-1][0] - before[0][0])
+    dist = abs(final - at_stop)
+    return {
+        "at_stop": at_stop,
+        "final": final,
+        "dist": dist,
+        "deg": dist * STEP_DEG,
+        "settle_s": max(0.0, settle_t - t_stop),
+        "speed": speed,
+        "samples": len(trace),
+    }
+
+
+def save_trace(trace: list[tuple[float, int]], t_stop: float, motor: int) -> Path | None:
+    try:
+        TRACE_DIR.mkdir(parents=True, exist_ok=True)
+        path = TRACE_DIR / time.strftime("%Y%m%d_%H%M%S.csv")
+        with path.open("w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow(["t_from_stop_ms", f"motor{IDS[motor]}_{NAMES[motor]}"])
+            for t, p in trace:
+                w.writerow([f"{(t - t_stop) * 1000:.1f}", p])
+        return path
+    except OSError:
+        return None
+
+
 def pose_text(pose: list[int] | None) -> str:
     if not pose:
         return "저장 안 됨"
@@ -128,6 +198,10 @@ class ServoBus:
                 return got[1]
         return None
 
+    def position(self, idx: int) -> int | None:
+        d = self._read(IDS[idx], ADDR_PRESENT, 2)
+        return d[0] | (d[1] << 8) if d and len(d) >= 2 else None
+
     def positions(self) -> list[int] | None:
         out = []
         for mid in IDS:
@@ -155,11 +229,19 @@ class ServoBus:
 class MotionWorker:
     """버튼 명령을 차례로 처리한다. 결과는 events 큐에 (종류, 글) 로 넣는다.
 
-    find_port() → 팔로워 포트 이름, is_stopped() → Pico 가 정지 상태인가.
+    find_port() → 팔로워 포트 이름, is_stopped() → Pico 가 정지 상태인가,
+    stop_time() → Pico 의 STOP 줄을 받은 시각 (time.perf_counter, 모르면 None).
     """
 
-    def __init__(self, find_port: Callable[[], str | None], is_stopped: Callable[[], bool]):
-        self.find_port, self.is_stopped = find_port, is_stopped
+    def __init__(
+        self,
+        find_port: Callable[[], str | None],
+        is_stopped: Callable[[], bool],
+        stop_time: Callable[[], float | None] = lambda: None,
+    ):
+        self.find_port, self.is_stopped, self.stop_time = find_port, is_stopped, stop_time
+        self.trace: list[tuple[float, int]] = []
+        self.motor = 0
         self.cmds: queue.Queue = queue.Queue()
         self.events: queue.Queue = queue.Queue()
         self.poses: list[list[int] | None] = [None, None]
@@ -168,6 +250,7 @@ class MotionWorker:
         self.status = "대기"
         self._bus: ServoBus | None = None
         self._halt = threading.Event()
+        self._seen_stop_t = 0.0
         threading.Thread(target=self._loop, daemon=True).start()
 
     # 화면에서 부르는 것
@@ -258,19 +341,44 @@ class MotionWorker:
                 return "stop"
             if self._halt.is_set():
                 return "halt"
-            cur = bus.positions()
-            if cur and max_error(cur, goal) <= REACH_TOL:
-                return "ok"
+            p = bus.position(self.motor)  # 한 모터만 → 약 16ms 마다 기록
+            if p is None:
+                continue
+            self._record(p)
+            if abs(p - goal[self.motor]) <= REACH_TOL:
+                cur = bus.positions()
+                if cur and max_error(cur, goal) <= REACH_TOL:
+                    return "ok"
         return "timeout"
 
+    def _record(self, p: int) -> None:
+        self.trace.append((time.perf_counter(), p))
+        if len(self.trace) > 3000:
+            del self.trace[:1000]
+
     def _after_stop(self, bus: ServoBus, laps: int) -> None:
-        """비상 정지 뒤 팔이 정말 섰는지: 0.5초 사이 움직인 거리."""
-        a = bus.positions()
-        time.sleep(0.5)
-        b = bus.positions()
-        moved = max_error(a, b) if a and b else None
-        tail = f" · 정지 후 0.5초 동안 최대 {moved} 스텝 움직임" if moved is not None else ""
-        self._say("stop", f"비상 정지 → 왕복 끝냄 ({laps}번 감){tail}")
+        """비상 정지 뒤 AFTER_STOP_S 동안 더 기록하고 제동 거리 · 시간을 계산한다."""
+        t_end = time.perf_counter() + AFTER_STOP_S
+        while time.perf_counter() < t_end:
+            p = bus.position(self.motor)  # 읽기는 정지 중에도 Pico 가 넘긴다
+            if p is not None:
+                self._record(p)
+        self._say("stop", f"비상 정지 → 왕복 끝냄 ({laps}번 감)")
+        if len(self.trace) < 3:
+            self._say("warn", "위치 기록이 모자라 제동 거리를 못 셈")
+            return
+        t_stop, src = self.stop_time(), "Pico 정지 신호"
+        if t_stop is None or t_stop < self.trace[0][0]:
+            t_stop, src = self._seen_stop_t, "노트북이 정지를 본 때"
+        r = analyze_brake(self.trace, t_stop)
+        self._say(
+            "stop",
+            f"제동 ({NAMES[self.motor]}, {src} 기준): {r['dist']:.0f} 스텝 ≈ {r['deg']:.1f}° · "
+            f"{r['settle_s'] * 1000:.0f}ms 만에 섬 · 직전 속도 {r['speed']:.0f} 스텝/초",
+        )
+        path = save_trace(self.trace, t_stop, self.motor)
+        if path:
+            self._say("info", f"위치 기록 저장: {path}")
         self._say("info", "다시 하려면: 비상 정지 버튼 올리기 → 풀기 → 왕복 시작")
 
     def _do_round_trip(self) -> None:
@@ -290,6 +398,8 @@ class MotionWorker:
             self._say("warn", "토크가 꺼진 모터가 있음 — 토크 켜기를 먼저 누르세요")
             return
         self._halt.clear()
+        self.motor = main_motor(self.poses[0], self.poses[1])
+        self.trace = []
         self.running, laps, slot = True, 0, 0
         self._say("run", f"왕복 시작 · 속도 {clamp_speed(self.speed)}")
         try:
@@ -299,6 +409,7 @@ class MotionWorker:
                 bus.write(goal_packet(goal, self.speed))
                 r = self._wait_reach(bus, goal)
                 if r == "stop":
+                    self._seen_stop_t = time.perf_counter()
                     self._after_stop(bus, laps)
                     return
                 if r == "halt":
@@ -314,6 +425,7 @@ class MotionWorker:
                 t_end = time.time() + DWELL_S
                 while time.time() < t_end:
                     if self.is_stopped():
+                        self._seen_stop_t = time.perf_counter()
                         self._after_stop(bus, laps)
                         return
                     if self._halt.is_set():

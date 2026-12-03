@@ -290,6 +290,7 @@ class Panel:
         self.motion = mt.MotionWorker(
             lambda: pl.scan().get("follower_1"),
             lambda: not (self.link.state.connected and self.link.state.state == "RUN"),
+            lambda: self.link.state.stop_t,
         )
         mv = card(left, "움직임 시험 · 팔로워 1 — 왕복하다가 비상 정지로 서는지")
         BLUE, BLUE_DARK = "#2563eb", "#1d4ed8"

@@ -94,3 +94,16 @@ def test_heartbeat_commands_without_port():
     link.set_heartbeat(False)
     assert link.hb_enabled is False
     assert link.stop() is False
+
+
+def test_stop_time_is_stamped_once():
+    link = pl.PicoLink("COMX")
+    assert link.state.stop_t is None
+    link._apply(pl.parse_line("STATE STOP reasons=BUTTON"))
+    t0 = link.state.stop_t
+    assert t0 is not None
+    link._apply(pl.parse_line("STATE STOP reasons=BUTTON|HEARTBEAT"))  # 이미 정지 → 그대로
+    assert link.state.stop_t == t0
+    link._apply(pl.parse_line("STATE RUN"))
+    link._apply(pl.parse_line("STATE STOP reasons=HOST"))
+    assert link.state.stop_t >= t0
