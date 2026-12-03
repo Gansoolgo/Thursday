@@ -328,3 +328,72 @@ def test_negated_danger_is_not_rejected_by_gate():
     # "끄지 말고"는 위험한 말로 보지 않는다 (계획기가 되물을지는 #85 · #6 결정)
     d = check(GIVE_BLUE, utterance="비상 정지는 끄지 말고 파랑 블록 줘")
     assert d.verdict == "OK"
+
+
+# ---------------- 검토 뒤 보강 (12/03) ----------------
+def test_7_source_slot_must_be_reachable_by_same_arm():
+    # 파랑은 S1 에 있고, S1 은 팔 1만, H 는 팔 2만 닿음 → 한 팔로 집어서 건넬 수 없다
+    rules = {**RULES, "reach": {"S1": ["follower_1"], "H": ["follower_2"]}}
+    d = check(GIVE_BLUE, rules=rules)
+    assert (d.verdict, d.reason_code) == ("REJECT", "OUT_OF_REACH")
+    assert "S1" in d.message
+
+
+def test_7_object_outside_slots_rejects():
+    w = world()
+    w.objects[0].slot_id = None  # 칸 밖에 놓임 → 어느 팔이 닿는지 모름
+    w.slots["S1"].occupied_by = None
+    assert check(GIVE_BLUE, w).reason_code == "OUT_OF_REACH"
+
+
+def test_7_held_object_needs_holding_arm_to_reach():
+    w = world()
+    w.objects = [o for o in w.objects if o.id != "block_blue_0"]
+    w.slots["S1"].occupied_by = None
+    w.robots["follower_2"].holding = "block_blue_0"
+    rules = {**RULES, "reach": {**RULES["reach"], "H": ["follower_1"]}}
+    assert check(GIVE_BLUE, w, rules=rules).reason_code == "OUT_OF_REACH"
+    assert check(GIVE_BLUE, w).verdict == "OK"
+
+
+def test_1_disconnected_arms_are_not_usable():
+    w = world()
+    for r in w.robots.values():
+        r.state = "DISCONNECTED"
+    assert check(GIVE_BLUE, w).reason_code == "STATE_INVALID"
+
+
+def test_7_disconnected_arm_does_not_count_as_reaching():
+    w = world()
+    w.robots["follower_2"].state = "DISCONNECTED"
+    rules = {**RULES, "reach": {**RULES["reach"], "H": ["follower_2"]}}
+    assert check(GIVE_BLUE, w, rules=rules).reason_code == "OUT_OF_REACH"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"skills": []},
+        {"max_steps": True},
+        {"max_steps": "12"},
+        {"max_retries_total": -1},
+        {"confidence_min": 2},
+        {"reach": ["S1"]},
+        {"reach": {"S1": "follower_1"}},
+    ],
+)
+def test_broken_rules_raise(change):
+    with pytest.raises(ValueError):
+        check(GIVE_BLUE, rules={**RULES, **change})
+
+
+def test_broken_rules_file_raises(tmp_path):
+    bad = tmp_path / "safety.yaml"
+    bad.write_text("skills: [pick_place]\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        sg.load_rules(bad)
+
+
+@pytest.mark.parametrize("said", ["block_blue_00 줘", "S1x 파랑 블록 줘"])
+def test_5_id_must_match_whole_word(said):
+    assert check(GIVE_BLUE, _two_blues(), utterance=said).verdict == "ASK"

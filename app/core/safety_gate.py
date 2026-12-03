@@ -39,7 +39,7 @@ MESSAGES = {
     "OBJECT_NOT_FOUND": "{obj}이(가) 지금 작업대에 안 보여요. 작업대에 놓아 주시면 다시 할게요.",
     "AMBIGUOUS": "{obj}과(와) 같은 물건이 여러 개 있어요. 어느 칸에 있는 것인지 알려 주세요.",
     "SLOT_OCCUPIED": "{slot} 칸이 없거나 이미 차 있어요. 다른 칸을 말씀해 주세요.",
-    "OUT_OF_REACH": "{slot} 칸은 로봇팔이 닿지 않아요. 다른 칸을 말씀해 주세요.",
+    "OUT_OF_REACH": "{slot}에 닿는 로봇팔이 없어요. 다른 칸을 말씀해 주세요.",
     "BUDGET_EXCEEDED": "단계나 다시 시도한 횟수가 너무 많아요. 나눠서 말씀해 주세요.",
 }
 
@@ -47,9 +47,31 @@ MESSAGES = {
 def load_rules(path: Path = RULES_PATH) -> dict:
     """`config/safety.yaml` 을 읽는다. 사람이 고친 규칙만 쓴다."""
     rules = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(rules, dict):
-        raise ValueError(f"Safety 규칙 형식이 맞지 않아요: {path}")
+    check_rules(rules, where=str(path))
     return rules
+
+
+def check_rules(rules: Any, where: str = "rules") -> None:
+    """규칙 모양을 확인한다. 틀리면 ValueError — 규칙이 망가진 채로 검사를 통과시키지 않는다."""
+    if not isinstance(rules, dict):
+        raise ValueError(f"Safety 규칙이 dict 가 아니에요: {where}")
+    problems = []
+    if not isinstance(rules.get("skills"), list) or not rules["skills"]:
+        problems.append("skills (Skill 목록)")
+    for key in ("max_steps", "max_retries_total"):
+        value = rules.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            problems.append(f"{key} (0 이상 정수)")
+    conf = rules.get("confidence_min")
+    if not isinstance(conf, (int, float)) or isinstance(conf, bool) or not 0 <= conf <= 1:
+        problems.append("confidence_min (0~1)")
+    reach = rules.get("reach")
+    if reach is not None and not (
+        isinstance(reach, dict) and all(isinstance(v, list) for v in reach.values())
+    ):
+        problems.append("reach (칸 ID: [팔 키] 목록)")
+    if problems:
+        raise ValueError(f"Safety 규칙 형식이 맞지 않아요 ({where}): " + ", ".join(problems))
 
 
 def _fail(verdict: str, code: str | None, message: str) -> GateDecision:
@@ -116,11 +138,19 @@ def _specified(utterance: str | None, object_id: str, slot_id: str | None) -> bo
     사용자 말을 모르면 고르지 않은 것으로 본다 (모르면 되묻기)."""
     if not utterance:
         return False
-    if object_id in utterance:
-        return True
-    return bool(slot_id) and bool(
-        re.search(rf"(?<![A-Za-z0-9]){re.escape(slot_id)}(?![0-9])", utterance)
+    return any(
+        name and re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", utterance)
+        for name in (object_id, slot_id)
     )
+
+
+def usable_arms(world: WorldState) -> set[str]:
+    """지금 쓸 수 있는 팔: 보정됐고, 연결이 끊기거나 비상 정지 상태가 아님."""
+    return {
+        arm_id
+        for arm_id, r in world.robots.items()
+        if r.calibrated and r.state not in ("DISCONNECTED", "ESTOP")
+    }
 
 
 def _handover_slot(world: WorldState) -> str | None:
@@ -145,13 +175,16 @@ def validate(
     retries_used: 이 Plan 에서 지금까지 다시 시도한 횟수 (8번 재시도 예산).
     rules: 시험용 규칙. 없으면 `config/safety.yaml`.
     """
-    rules = load_rules() if rules is None else rules
-    robots = world.robots.values()
+    if rules is None:
+        rules = load_rules()
+    else:
+        check_rules(rules)
+    arms_ok = usable_arms(world)
 
-    # 1. 비상 정지 / World State 못 믿음 / 쓸 팔이 모두 미보정
-    if world.safety.estop or any(r.state == "ESTOP" for r in robots):
+    # 1. 비상 정지 / World State 못 믿음 / 쓸 수 있는 팔이 없음 (모두 미보정 · 연결 끊김)
+    if world.safety.estop or any(r.state == "ESTOP" for r in world.robots.values()):
         return _fail("REJECT", "ESTOP", _msg("ESTOP"))
-    if not world.valid or not any(r.calibrated for r in robots):
+    if not world.valid or not arms_ok:
         return _fail("REJECT", "STATE_INVALID", _msg("STATE_INVALID"))
     # 금지 동작: 위험한 말은 계획이 무엇이든 거절 (규칙은 app/core/planner.py DANGER 한 곳)
     if utterance and dangerous_request(utterance):
@@ -206,7 +239,8 @@ def validate(
     #    ("L 을 S1 으로 옮기고 T 를 L 이 있던 칸에" 같은 계획을 허용)
     occ = {sid: s.occupied_by for sid, s in world.slots.items()}
     where = dict(here)
-    reach_targets: list[str] = []
+    held_by = {r.holding: arm_id for arm_id, r in world.robots.items() if r.holding}
+    moves: list[tuple[str, str | None, str | None]] = []  # (목표 칸, 지금 칸, 쥐고 있는 팔)
     for s in steps:
         skill, obj, slot = s["skill"], s["object_id"], s["slot_id"]
         if skill in ("pick_place", "hand_over"):
@@ -219,7 +253,7 @@ def validate(
             src = where[obj]
             if src in occ and occ[src] == obj:
                 occ[src] = None
-            reach_targets.append(slot)
+            moves.append((slot, src, held_by.pop(obj, None) if src is None else None))
             if skill == "pick_place":
                 occ[slot], where[obj] = obj, slot
             else:
@@ -229,12 +263,22 @@ def validate(
         elif slot is not None and slot not in occ:  # verify_result 가 없는 칸을 보라고 함
             return _fail("REJECT", "SLOT_OCCUPIED", _msg("SLOT_OCCUPIED", slot=slot))
 
-    # 7. 목표 칸에 닿는 (보정된) 팔이 하나라도 있는가
-    reach = rules.get("reach") or {}
-    for slot in reach_targets:
-        arms = [a for a in reach.get(slot, []) if a in world.robots and world.robots[a].calibrated]
+    # 7. 집을 곳과 놓을 곳에 모두 닿는, 쓸 수 있는 팔이 하나라도 있는가
+    #    - 칸에 있는 물건: 그 칸과 목표 칸에 모두 닿는 팔
+    #    - 팔이 쥐고 있는 물건: 그 팔이 목표 칸에 닿아야 함
+    #    - 칸 밖에 놓인 물건: 어느 팔이 닿는지 모르므로 거절 (모르면 안 움직임)
+    reach = {sid: set(arms) for sid, arms in (rules.get("reach") or {}).items()}
+    for dst, src, holder in moves:
+        arms = reach.get(dst, set()) & arms_ok
         if not arms:
-            return _fail("REJECT", "OUT_OF_REACH", _msg("OUT_OF_REACH", slot=slot))
+            return _fail("REJECT", "OUT_OF_REACH", _msg("OUT_OF_REACH", slot=f"{dst} 칸"))
+        if src is not None:
+            arms &= reach.get(src, set())
+        else:
+            arms &= {holder} if holder else set()
+        if not arms:
+            here_name = f"{src} 칸" if src else "지금 물건이 있는 곳"
+            return _fail("REJECT", "OUT_OF_REACH", _msg("OUT_OF_REACH", slot=here_name))
 
     # 8. 단계 수 · 재시도 예산
     if len(steps) > int(rules["max_steps"]) or retries_used > int(rules["max_retries_total"]):
