@@ -49,7 +49,8 @@
 - 형식: `<스토리ID 또는 종류>: <무엇을 했는지> (#Issue번호)`
   - `US-03: hand_over Skill 추가 (#10)`
   - `spike: Qwen3-4B JSON 계획 응답 시간 측정 (#6)`
-- **커밋 금지:** API 키·비밀번호, `.env`, 모델 파일(`.bin` `.onnx` `.pt`), 큰 데이터. 대부분 [.gitignore](.gitignore)가 막아 줍니다.
+- **커밋 금지:** API 키·비밀번호, `.env`, 내려받는 큰 모델(Whisper · LLM 등), 큰 데이터 · 원본 영상. 대부분 [.gitignore](.gitignore)가 막아 줍니다.
+- **모델은 예외:** 우리가 학습한 작은 모델은 `models/<이름>/` 에 커밋합니다 (예: `models/soma_seg/`, 12/03 팀 결정). 새 폴더는 `.gitignore` 에 `!models/<이름>/**` 로 허용합니다.
 - AI가 쓴 코드는 커밋 끝 `Co-Authored-By:` 또는 PR 본문 "AI 도구 사용"에 남깁니다.
 
 ## 4. PR

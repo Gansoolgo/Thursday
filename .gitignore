@@ -12,12 +12,14 @@ venv/
 !.env.example
 
 # 모델·데이터 (용량이 커서 저장소 밖에 둔다)
+# 내려받는 큰 모델(Whisper · LLM 등)은 막고, 우리가 학습한 작은 모델은 models/<이름>/ 에 올린다 (12/03 팀 결정)
 models/**/*.bin
 models/**/*.xml
 *.onnx
 *.pt
 *.pth
 *.safetensors
+!models/soma_seg/**
 data/raw/
 outputs/
 logs/
