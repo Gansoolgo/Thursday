@@ -9,7 +9,7 @@
 - 계획·채점 코드는 spikes/llm_plan.py 를 그대로 불러 씁니다 (같은 결과 파일 형식).
 - 로봇은 움직이지 않습니다. 언어 모델은 계획 JSON 만 만듭니다 (AGENTS.md 1번).
 - 모델 파일은 저장소 밖 C:\\models\\llm\\<모델명> (hf download 로 받기).
-- 팀 대시보드(app/ui/hanbang.py)의 "3 생각·안전" 화면에 붙이는 것은 담당자와 상의 후.
+- 한방의 GenAI 실험에서도 음성 대화를 열 수 있습니다.
 """
 
 from __future__ import annotations
@@ -23,9 +23,12 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from spikes import genai_chat_web
+
 ROOT = Path(__file__).resolve().parents[1]
 MODELS_DIR = Path(r"C:\models\llm")
 OUT_DIR = ROOT / "outputs" / "llm_plan"
+SESSION_DIR = ROOT / "outputs" / "genai_sessions"
 SAMPLES = ROOT / "samples"
 TUNING = "튜닝용 8문장 (llm_plan.py 안)"
 MODE_LABEL = {"hybrid": "규칙 + 모델 (hybrid)", "llm": "모델만 (llm)", "rule": "규칙만 (모델 안 씀)"}
@@ -296,19 +299,36 @@ def tab_world():
     st.markdown("**칸 읽기**: `S1~S6`·`A1~A6` 그대로, ‘보관/조립’ + 숫자·서수(3번, 두 번째, 첫째), 구역을 빼면 앞 구역을 이어받음, 트레이 자리=T · 반납=R · 전달 자리=H")
 
 
+def render():
+    cfg = sidebar()
+    voice, run, evaluate, results, world = st.tabs(
+        ["음성 대화", "명령 실행", "시험 평가", "지난 결과", "세계·규칙"],
+        key="genai_tab", on_change="rerun",
+    )
+    if voice.open:
+        with voice:
+            model_folder = st.text_input(
+                "로컬 Whisper 모델 폴더", disabled=st.session_state.get("dialog_mic") is not None,
+            ).strip()
+            whisper_dir = Path(model_folder).expanduser() if model_folder else None
+            genai_chat_web.chat(cfg, lp, SESSION_DIR, whisper_dir, plan_view)
+        return
+    genai_chat_web.suspend_voice()
+    for panel, show in zip(
+        (run, evaluate, results, world),
+        (lambda: tab_run(cfg), lambda: tab_eval(cfg), tab_results, tab_world),
+        strict=True,
+    ):
+        if panel.open:
+            with panel:
+                show()
+            break
+
+
 def main():
     st.set_page_config(page_title="Thursday GenAI", page_icon="🤖", layout="wide")
-    st.title("Thursday GenAI — 말 → 계획")
-    cfg = sidebar()
-    t1, t2, t3, t4 = st.tabs(["명령 실행", "시험 평가", "지난 결과", "세계·규칙"])
-    with t1:
-        tab_run(cfg)
-    with t2:
-        tab_eval(cfg)
-    with t3:
-        tab_results()
-    with t4:
-        tab_world()
+    render()
 
 
-main()
+if __name__ == "__main__":
+    main()

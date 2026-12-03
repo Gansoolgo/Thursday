@@ -439,4 +439,10 @@ def safety() -> None:
     w.save_bar("safety", "손 보이면 정지", "H5 손 감지 정지 (실제 팔 · 카메라)", d["safety"])
 
 
-PAGES = {"think": think, "confirm": confirm, "gate": gate, "safety": safety}
+def genai_lab() -> None:
+    from spikes.llm_web import render
+
+    render()
+
+
+PAGES = {"think": think, "confirm": confirm, "gate": gate, "safety": safety, "genai_lab": genai_lab}

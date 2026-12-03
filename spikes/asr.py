@@ -180,15 +180,20 @@ def meaning_match(reference: str, hypothesis: str) -> bool | None:
 
 def read_wav(path: Path) -> tuple[list[float], float]:
     """16비트 PCM을 16 kHz 모노 파형으로 바꾸고 원본 길이(초)를 반환한다."""
+    with wave.open(str(path), "rb") as source:
+        return decode_wav(source)
+
+
+def decode_wav(source) -> tuple[list[float], float]:
+    """열린 PCM WAV를 Whisper 입력으로 바꾼다."""
     import numpy as np
 
-    with wave.open(str(path), "rb") as source:
-        if source.getsampwidth() != 2 or source.getcomptype() != "NONE":
-            raise ValueError(f"{path} — 16비트 PCM WAV가 필요합니다.")
-        frames, channels, rate = source.getnframes(), source.getnchannels(), source.getframerate()
-        raw = source.readframes(frames)
+    if source.getsampwidth() != 2 or source.getcomptype() != "NONE":
+        raise ValueError("16비트 PCM WAV가 필요합니다.")
+    frames, channels, rate = source.getnframes(), source.getnchannels(), source.getframerate()
+    raw = source.readframes(frames)
     if not frames or len(raw) != frames * channels * 2:
-        raise ValueError(f"{path} — WAV가 비어 있거나 잘렸습니다.")
+        raise ValueError("WAV가 비어 있거나 잘렸습니다.")
     samples = np.frombuffer(raw, dtype="<i2").reshape(-1, channels)
     mono = samples.mean(axis=1) / 32768
     if rate != SAMPLE_RATE:
