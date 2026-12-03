@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import math
+import re
 
 from app.ui.settings import ROOT
 
@@ -405,6 +406,51 @@ def from_plan_json(p):
     }
 
 
+# ---------------- World State 요약 (interfaces.md 1장 → 3장 "LLM 에 넣는 입력") ----------------
+# World State 는 #14 (Vision) 가 만든다. 여기서는 dict(samples/world_state_*.json)를 읽기만 한다.
+# 좌표 · 손 위치는 넣지 않는다 (D-16, 칸 ID 만).
+WS_MIN_CONFIDENCE = 0.6  # 이보다 흐린 물건은 "안 보임" 으로 본다 (#6 초안 safety.yaml 과 같은 값)
+WS_PICK_SKILLS = {"pick_place", "hand_over"}  # 물건을 집는 단계 — 이때 그 물건이 보여야 한다
+
+
+def _cls(oid: str) -> str:
+    return re.sub(r"_\d+$", "", oid)
+
+
+def visible_objects(ws: dict | None) -> dict[str, str | None]:
+    """{물건 id: 들어 있는 칸 id | None} — 신뢰도 기준을 넘은 물건만."""
+    if not ws:
+        return {}
+    return {
+        o["id"]: o.get("slot_id")
+        for o in ws.get("objects") or []
+        if (o.get("confidence") or 0.0) >= WS_MIN_CONFIDENCE
+    }
+
+
+def object_visible(ws: dict, obj: str) -> bool:
+    """계획의 object_id(종류 'block_blue' 또는 하나 'block_blue_0')가 지금 보이나."""
+    here = visible_objects(ws)
+    return obj in here or any(_cls(i) == obj for i in here)
+
+
+def world_state_summary(ws: dict | None) -> str | None:
+    """프롬프트에 넣을 몇 줄. World State 가 없으면 None (지금처럼 등록 목록만 씀)."""
+    if not ws:
+        return None
+    here = visible_objects(ws)
+    dim = len(ws.get("objects") or []) - len(here)
+    seen = ", ".join(f"{i}@{s or '칸 밖'}" for i, s in sorted(here.items())) or "없음"
+    lines = [f"[지금 보이는 물건] {seen}" + (f" (흐려서 뺀 것 {dim}개)" if dim else "")]
+    slots = ws.get("slots") or {}
+    empty = [sid for sid, s in slots.items() if not s.get("occupied_by")]
+    lines.append("[빈 칸] " + (" ".join(empty) or "없음"))
+    for rid, r in sorted((ws.get("robots") or {}).items()):
+        if r.get("holding"):
+            lines.append(f"[로봇] {rid} 쥐고 있음: {r['holding']}")
+    return "\n".join(lines)
+
+
 def gate_plan(
     text: str,
     plan: dict | None,
@@ -417,21 +463,30 @@ def gate_plan(
     max_steps: int = 12,
     check_mentions: bool = True,
     world: str | None = None,
+    world_state: dict | None = None,
 ) -> dict:
     """LLM 이 만든 계획을 실제로 검사한다. {v: OK|ASK|REJECT, at, code, msg}.
 
     1 비상 정지 · 금지 표현 → 2 형식 → 3 등록된 Skill → 4 등록된 물건 → 5 애매함(ask)
     → 6 칸 존재 → 7 범위 → 8 단계 수.
+    world_state(interfaces.md 1장 dict)가 있으면: 1 에서 valid · estop, 4 에서 "지금 보이나",
+    6 에서 "목표 칸이 비었나" 까지 본다 (#87). 없으면 지금처럼 등록 목록만 본다.
     LLM 은 이 규칙을 바꿀 수 없다 (규칙은 코드에만).
     """
     # 1차: 비상 정지 · 금지 표현(던지기 · 속도 · 미등록 물건 · 범위 밖 …)은 계획 전에 막는다.
     # 시험용 규칙이 '모르는 명령' 이라고만 한 것은 LLM 이 이해할 수 있으므로 넘어간다.
-    pre = gate_check(text, estop=estop)
+    ws_estop = bool(world_state and (world_state.get("safety") or {}).get("estop"))
+    pre = gate_check(text, estop=estop or ws_estop)
     if pre["v"] == "REJECT" and pre["msg"] != "무슨 명령인지 알 수 없어요":
         return {k: pre[k] for k in ("v", "at", "code", "msg")}
 
     def rej(at, code, msg):
         return {"v": "REJECT", "at": at, "code": code, "msg": msg}
+
+    if world_state is not None and world_state.get("valid") is False:
+        return rej(
+            1, "STATE_INVALID", "카메라나 보정 상태를 믿을 수 없어서 지금은 움직이지 않을게요"
+        )
 
     plan = from_plan_json(plan)  # #6 계획기(interfaces.md 3장 모양) 출력도 그대로 받는다
     if not isinstance(plan, dict) or plan.get("decision") not in ("act", "ask", "reject"):
@@ -457,6 +512,15 @@ def gate_plan(
             return rej(4, "OBJECT_NOT_FOUND", f"등록되지 않은 물건: {obj}")
         if plan["decision"] == "act" and x["skill"] in NEEDS_OBJECT and not obj:
             return rej(4, "OBJECT_NOT_FOUND", f"{x['skill']}에 물건이 없어요")
+        # 4: 등록은 됐지만 지금 작업대에 안 보이는 물건 (집는 단계만 — 확인 단계는 옮긴 뒤를 봄).
+        # 거절로 알릴지 되물을지는 #89 결정 대기 — 지금은 interfaces.md 4장대로 REJECT.
+        if (
+            world_state is not None
+            and obj
+            and x["skill"] in WS_PICK_SKILLS
+            and not object_visible(world_state, obj)
+        ):
+            return rej(4, "OBJECT_NOT_FOUND", f"지금 작업대에서 안 보여요: {obj}")
     # 5: 말에 없는 물건 · 칸을 계획이 골랐다면(모델이 짐작) 되묻는다 — 결정론적 규칙
     # 색 블록은 기존 별칭 판정을 유지한다. YAML에는 이전에 허용하지 않던 별칭도 있다.
     for x in steps if check_mentions else []:
@@ -496,6 +560,12 @@ def gate_plan(
             return rej(6, "SLOT_OCCUPIED", f"{x['skill']}에 칸이 없어요")
         if sid and sid not in slots:
             return rej(6, "SLOT_OCCUPIED", f"없는 칸: {sid}")
+        # 6: 놓을 칸이 지금 차 있나 (World State 가 있을 때, 같은 물건이 이미 그 칸이면 통과)
+        ws_slot = ((world_state or {}).get("slots") or {}).get(sid) if sid else None
+        holder = (ws_slot or {}).get("occupied_by")
+        obj = (x.get("args") or {}).get("object_id")
+        if x["skill"] == "pick_place" and holder and holder != obj and _cls(holder) != obj:
+            return rej(6, "SLOT_OCCUPIED", f"칸 {sid}에 이미 {holder}이(가) 있어요")
         if sid and reachable is not None and sid not in reachable:
             return rej(7, "OUT_OF_REACH", f"팔이 닿지 않는 칸: {sid}")
     if len(steps) > max_steps:
