@@ -1,0 +1,30 @@
+description: Ultralytics YOLO26n-seg model trained on /home/koo/thursday/data/soma_seg_v1/data.yaml
+author: Ultralytics
+date: "2026-12-02T11:31:38.057814+09:00"
+version: "8.4.225"
+license: AGPL-3.0 License (https://ultralytics.com/license)
+docs: https://docs.ultralytics.com
+stride: 32
+task: segment
+head: Segment26
+batch: 1
+imgsz:
+- 640
+- 640
+names:
+  0: soma_v
+  1: soma_l
+  2: soma_t
+  3: soma_z
+  4: soma_a
+  5: soma_b
+  6: soma_p
+args:
+  data: null
+  batch: 1
+  fraction: 1.0
+  quantize: null
+  nms: null
+  dynamic: false
+channels: 3
+end2end: false
