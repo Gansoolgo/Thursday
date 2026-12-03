@@ -207,21 +207,3 @@ def test_pixels_to_mat_uses_homography():
     f = sp.CameraToMat(origin_mat_mm=(0.0, 0.0))
     out = sp.pixels_to_mat(np.array([[10.0, 5.0]]), H, f)
     assert out.tolist() == [[20.0, -10.0]]
-
-
-# ---- ⑤ 로봇팔: 잡는 곳 → 관절값 (mat_to_joints 는 가짜로 바꿔 계산 경로만 확인) ----
-def test_grasp_joints_calls_ik(monkeypatch):
-    calls = []
-
-    def fake(arm, x, y, z, yaw, **kw):
-        calls.append((arm, x, y, z, yaw))
-        return "q"
-
-    monkeypatch.setattr(sp, "mat_to_joints", fake)
-    flat = sp.resting_postures(SHAPES["soma_l"])[0]
-    poly = footprint_polygon(flat.cells, 0.0, (150.0, 300.0))
-    fit = sp.fit_piece(poly, "soma_l", CUBE)[0]
-    out = sp.grasp_joints(fit, "follower_1", cube_mm=CUBE, max_open_mm=60.0)
-    assert out and out[0][1] == "q"
-    assert calls[0][0] == "follower_1"
-    assert calls[0][3] == pytest.approx(CUBE / 2)

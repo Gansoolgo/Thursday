@@ -36,6 +36,7 @@ import argparse
 import itertools
 import json
 import math
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,7 +58,10 @@ from spikes.soma_keypoints import (  # noqa: E402
 )
 from spikes.soma_multiview import View, fit_views, shade_terms  # noqa: E402
 
-DATA = ROOT / "outputs/soma_seg_team_20261202/soma_seg_v1_data_20261202"
+# 학습 데이터 폴더. 다른 곳에 풀었으면 환경변수 SOMA_DATA 로 바꾼다 (PowerShell: $env:SOMA_DATA = "D:\soma")
+DATA = Path(
+    os.environ.get("SOMA_DATA", ROOT / "outputs/soma_seg_team_20261202/soma_seg_v1_data_20261202")
+)
 OUT = ROOT / "logs" / "soma_codex"
 FRAME = sp.CameraToMat((0.0, 0.0))
 

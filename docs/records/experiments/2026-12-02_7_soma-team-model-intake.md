@@ -12,6 +12,17 @@ PowerShell에서 Python 스크립트를 `.venv\Scripts\python.exe -B -`로 실�
 
 GPU 서버 전송이 두 번 연결 종료로 끝났다. 팀에서 같은 데이터로 학습한 모델을 받아 확인했고 신규 학습은 시작하지 않았다. 카메라 스트림, 작업대 좌표 변환 및 실물 집기는 시험하지 않았다.
 
+## 2026-12-01 촬영 자료 입고 검사 (Codex, #4 기록에서 옮김)
+
+PR #144 리뷰에 따라 `2026-12-01_4_soma-grasp-intake.md` 를 이 파일로 합쳤다. 내용은 그대로다.
+
+Windows 로컬 Python 환경에서 팀 촬영 세션의 파일 경로와 프레임 참조를 검사했다. 임시 빈 파일로 참조 관계만 테스트했다.
+
+- `.venv\Scripts\python.exe -m ruff check spikes/soma_grasp_intake.py` → `All checks passed!`
+- `.venv\Scripts\python.exe spikes/soma_grasp_intake.py spikes/soma_grasp_capture.template.json` → RGB·마스크 쌍 0개 및 미입력 항목 표시, 종료 코드 1.
+- PowerShell에서 임시 세션을 생성한 Python 검증 스크립트를 `.venv\Scripts\python.exe -B -`에 전달했다. 정상 참조 한 쌍, 마스크 누락 및 잘못된 집기 프레임 참조를 검사했다. 결과 `PASS: valid references, missing mask, broken attempt frame link`.
+- 확인 필요: 팀 촬영 세션이 들어오면 이미지·마스크 내용, 좌표 보정 오차와 실측 집기 결과를 확인한다.
+
 ## 2026-12-03 색 · 꼭짓점 · 안쪽 모서리로 자세 맞추기 (초안, 팀 확인 전)
 
 결론: 색만으로 조각 구분은 98.8%다. 꼭짓점·안쪽 모서리 점수를 더해도 위·측면 자세 일치는 75~78%로 지금 방식(76%)과 같은 수준이다. 한 카메라 윤곽 정보만으로는 자세 애매함이 풀리지 않는다.

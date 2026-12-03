@@ -7,7 +7,7 @@
      자세 · 각도 · 위치를 찾는다 (옆면 · 높이까지 맞춤)
      ※ fit_piece 는 위에서 본 그림자(mm)로만 맞추는 빠른 판 (위에서 수직으로 볼 때만)
   3. depth_height_mm + choose_by_height: 깊이 카메라 높이로 비슷한 자세 중 고르기
-  4. grasp_joints: plan_grasps (#4) + mat_to_joints (ik) → 관절값 (팔은 안 움직임)
+  4. 관절값 계산은 여기서 하지 않는다 (spikes/soma_grasp_joints.py, 좌표 확정 전 시험용)
 
 좌표 약속 (app/skills/grasp.py · app/skills/ik.py 와 같음)
 - 매트 눈금 좌표: x 왼→오, y 사람 쪽→로봇 쪽, z 위. 위에서 봐서 반시계 (오른손).
@@ -31,8 +31,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from app.skills.grasp import SHAPES, plan_grasps
-from app.skills.ik import mat_to_joints
+from app.skills.grasp import SHAPES
 
 Cell = tuple[int, int, int]
 RES_MM = 0.5  # 그림자를 겹쳐 볼 때 한 픽셀 = 0.5mm
@@ -475,14 +474,3 @@ def pixels_to_mat(px, H, frame: CameraToMat) -> np.ndarray:
     from app.vision.calib import to_mm
 
     return frame.points(to_mm(H, px))
-
-
-# ---------------- ⑤ 로봇팔 ----------------
-def grasp_joints(fit: PieceFit, arm_id: str, cube_mm: float, max_open_mm: float, limit: int = 3):
-    """잡는 법(좋은 순) 마다 그 팔의 관절값. [(Grasp, IKResult | None), ...]. 팔은 움직이지
-    않는다."""
-    out = []
-    for g in plan_grasps(fit.cells, fit.pose_mm[:2], fit.yaw_deg, cube_mm, max_open_mm)[:limit]:
-        x, y, z = g.center_mm
-        out.append((g, mat_to_joints(arm_id, x, y, z, g.yaw_deg)))
-    return out

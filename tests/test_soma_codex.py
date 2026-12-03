@@ -109,3 +109,16 @@ def test_visible_top_corners_from_above():
     verts = cx.surface_vertices(fit.cells)
     seen = [tuple(v) for v in verts if cx.visible(tcam, fit, v)]
     assert sorted(v[2] for v in seen) == [1.0] * 4
+
+
+def test_data_folder_from_env(monkeypatch, tmp_path):
+    """SOMA_DATA 환경변수로 학습 데이터 폴더를 바꾼다 (없으면 outputs/ 기본 경로)."""
+    import importlib
+
+    monkeypatch.setenv("SOMA_DATA", str(tmp_path))
+    try:
+        assert importlib.reload(cx).DATA == tmp_path
+    finally:
+        monkeypatch.delenv("SOMA_DATA")
+        importlib.reload(cx)
+    assert cx.DATA.parts[-2:] == ("soma_seg_team_20261202", "soma_seg_v1_data_20261202")
