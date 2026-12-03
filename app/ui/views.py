@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import io
 import re
+import time
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import streamlit as st
@@ -18,6 +20,7 @@ import streamlit.components.v1 as components
 from PIL import Image
 
 from app.hw import camera as cm
+from app.hw import robot as rb
 from app.ui import cam_window as cw
 from app.ui import devices as dv
 from app.ui import photo_store as ps
@@ -147,6 +150,52 @@ def _torque_controls() -> None:
             st.error(f"{name}: {a.error}")
 
 
+@dataclass
+class MotorVerdict:
+    """모터 값 판정. motors = 화면에 보일 값 (다시 읽었으면 마지막 값)."""
+
+    motors: list[rb.MotorStatus]
+    danger: set[str] = field(default_factory=set)  # '위험' 으로 보일 모터 이름
+    stop: str = ""  # 정지 이유 (빈 문자열 = 멈추지 않음)
+    note: str = ""  # 한 번만 튄 온도 (기록만)
+
+
+def judge_motors(a: rb.SO101Arm | None, ms: list[rb.MotorStatus]) -> MotorVerdict:
+    """이 팔을 멈출지 정한다 (12/03: 집게 온도가 39 °C 인데 150 °C 로 한 번 읽혀 팔이 섬).
+
+    - 부하 위험: 지금처럼 바로 정지 (다시 읽지 않음)
+    - 온도 위험 · 못 믿을 값(범위 밖 → None): 바로 2번 더 읽어 3번 중 2번 이상일 때만 정지.
+      한 번뿐이면 멈추지 않고 기록만
+    - 다시 읽기 실패(통신 · 팔 없음): 안전하게 정지
+    """
+    load_hot = {m.name for m in ms if m.load_pct >= LIM["load_d"]}
+    suspect = {m.name for m in ms if rb.temp_suspect(m, LIM["temp_d"])}
+    if load_hot:
+        return MotorVerdict(ms, load_hot | suspect, "모터 위험")
+    if not suspect:
+        return MotorVerdict(ms)
+    rc = a.recheck_temp(ms, LIM["temp_d"], stop_load_pct=LIM["load_d"]) if a is not None else None
+    if rc is None:
+        return MotorVerdict(ms, suspect, "온도를 다시 읽지 못해 안전 정지")
+    # 다시 읽는 동안 한 번이라도 부하 위험이면 정지 (마지막 값만 보면 놓침)
+    load_hot = {m.name for r in rc.reads for m in r if m.load_pct >= LIM["load_d"]}
+    danger = set(rc.hot) | load_hot
+
+    def spike(n: str) -> str:  # 실제로 튄 값 (처음 값이 아닐 수 있음)
+        m = next(
+            m for r in rc.reads for m in r if m.name == n and rb.temp_suspect(m, LIM["temp_d"])
+        )
+        return f"{m.id}번 {'범위 밖' if m.temp_c is None else f'{m.temp_c:g}°C'}"
+
+    note = ", ".join(spike(n) for n in rc.glitch)
+    return MotorVerdict(
+        rc.motors,
+        danger,
+        "모터 위험" if danger else "",
+        f"{note} → {len(rc.reads)}번 중 1번만 높아 무시" if note else "",
+    )
+
+
 @st.fragment(run_every=0.5)
 def _motors() -> None:
     ss = st.session_state
@@ -160,13 +209,17 @@ def _motors() -> None:
             if ms is None:
                 continue
             any_m = True
+            v = judge_motors(dv.arm(slot), ms)
+            ms = v.motors
+            if v.note:  # 0.5초마다 다시 그리므로 마지막 튐을 남겨 보여 줌
+                ss[f"motor_glitch_{slot}"] = f"{time.strftime('%H:%M:%S')} {v.note}"
             rows, bad = [], []
             for m in ms:
                 s = (
                     "위험"
-                    if m.load_pct >= LIM["load_d"] or m.temp_c >= LIM["temp_d"]
+                    if m.name in v.danger
                     else "주의"
-                    if m.load_pct >= LIM["load_w"] or m.temp_c >= LIM["temp_w"]
+                    if m.load_pct >= LIM["load_w"] or m.temp_c is None or m.temp_c >= LIM["temp_w"]
                     else "정상"
                 )
                 rows.append(
@@ -193,16 +246,18 @@ def _motors() -> None:
                     )
                 },
             )
-            if any(b.endswith("위험") for b in bad):
+            if v.stop:
                 a = dv.arm(slot)
                 if a is not None and not a.stopped:
                     a.stop()
                     ss.estop = True
                 st.error(
-                    f"{name} 모터 위험 ({', '.join(bad)}) → 정지했습니다. 쉬게 한 뒤 왼쪽 '정지 풀기'"
+                    f"{name} {v.stop} ({', '.join(bad)}) → 정지했습니다. 쉬게 한 뒤 왼쪽 '정지 풀기'"
                 )
             elif bad:
                 st.warning(f"{name} 모터 주의: {', '.join(bad)} — 속도를 낮추거나 쉬게 하세요")
+            if ss.get(f"motor_glitch_{slot}"):
+                st.caption(f"마지막 온도 튐 (멈추지 않음): {ss[f'motor_glitch_{slot}']}")
         if not any_m:
             st.caption("연결된 팔이 없습니다 → 0-7 장치 연결")
 
