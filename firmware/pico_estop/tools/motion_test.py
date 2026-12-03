@@ -9,6 +9,9 @@
 - Pico 가 정지하면 왕복을 끝낸다 (풀어도 저절로 다시 움직이지 않음 → 사람이 다시 시작).
 - 왕복 중에는 가장 많이 움직이는 모터 하나를 계속 읽어 (시각, 위치) 를 남긴다. 정지하면
   Pico 의 STOP 줄을 받은 시각을 기준으로 제동 거리 · 시간 · 직전 속도를 계산하고 CSV 로 저장.
+- "계속 보내기" (막기 시험): 20ms 마다 목표를 보내고, 정지가 걸려도 멈추지 않는다
+  (원격조작처럼). Pico 가 막는 동안 팔이 서 있는지 · 막은 쓰기 수를 본다. 목표는 두 자세
+  사이 값만 쓰고, 풀린 것을 보면 바로 지금 위치에 세우고 끝낸다 (풀린 뒤 저절로 안 움직임).
 
 장치 없이 도는 부분(패킷 · 판단)은 tests/test_motion_test.py 에서 시험한다.
 """
@@ -35,6 +38,8 @@ SPEED_MIN, SPEED_DEFAULT, SPEED_MAX = 50, 200, 800  # 스텝/초 (4096 스텝 = 
 REACH_TOL = 30  # 이만큼 가까우면 도착으로 본다 (스텝)
 DWELL_S = 0.5  # 도착 뒤 쉬는 시간
 AFTER_STOP_S = 1.0  # 정지 뒤 더 기록하는 시간
+STREAM_PERIOD_S = 0.02  # 계속 보내기 간격 (50Hz)
+STREAM_STOP_MAX_S = 30.0  # 정지 중 이만큼 지나면 보내기를 끝냄
 SETTLE_TOL = 3  # 마지막 위치에서 이만큼 안이면 선 것으로 본다 (스텝)
 STEP_DEG = 360.0 / 4096
 TRACE_DIR = Path.home() / "Thursday_logs" / "estop_trace"
@@ -176,6 +181,18 @@ def save_trace(trace: list[tuple[float, int]], t_stop: float, motor: int) -> Pat
         return None
 
 
+def triangle(x: float) -> float:
+    """0→1→0→1… 을 오가는 값 (x 가 1 늘 때마다 한쪽 끝에서 다른 끝)."""
+    x = abs(x) % 2.0
+    return x if x <= 1.0 else 2.0 - x
+
+
+def stream_setpoint(a: list[int], b: list[int], u: float) -> list[int]:
+    """두 자세 사이 (u=0 → a, u=1 → b). 어떤 u 여도 두 자세 범위 밖으로 안 나감."""
+    u = min(1.0, max(0.0, u))
+    return [round(x + (y - x) * u) for x, y in zip(a, b, strict=True)]
+
+
 def valid_pose(v) -> bool:
     return (
         isinstance(v, list)
@@ -268,7 +285,9 @@ class MotionWorker:
     """버튼 명령을 차례로 처리한다. 결과는 events 큐에 (종류, 글) 로 넣는다.
 
     find_port() → 팔로워 포트 이름, is_stopped() → Pico 가 정지 상태인가,
-    stop_time() → Pico 의 STOP 줄을 받은 시각 (time.perf_counter, 모르면 None).
+    stop_time() → Pico 의 STOP 줄을 받은 시각 (time.perf_counter, 모르면 None),
+    blocked_count() → Pico 가 이 팔에서 막은 쓰기 수 (STATUS 의 ARM 줄),
+    request_status() → STATUS 새로 받기.
     """
 
     def __init__(
@@ -276,8 +295,12 @@ class MotionWorker:
         find_port: Callable[[], str | None],
         is_stopped: Callable[[], bool],
         stop_time: Callable[[], float | None] = lambda: None,
+        blocked_count: Callable[[], int | None] = lambda: None,
+        request_status: Callable[[], object] = lambda: None,
     ):
         self.find_port, self.is_stopped, self.stop_time = find_port, is_stopped, stop_time
+        self.blocked_count, self.request_status = blocked_count, request_status
+        self.stream = False  # True 면 "계속 보내기" (막기 시험)
         self.trace: list[tuple[float, int]] = []
         self.motor = 0
         self.cmds: queue.Queue = queue.Queue()
@@ -337,7 +360,10 @@ class MotionWorker:
                 elif cmd[0] == "torque":
                     self._do_torque(cmd[1])
                 elif cmd[0] == "start":
-                    self._do_round_trip()
+                    if self.stream:
+                        self._do_stream()
+                    else:
+                        self._do_round_trip()
             except Exception as e:  # 포트가 빠지는 등
                 self._drop_bus(f"서보 통신 오류: {e}")
                 self.running, self.status = False, "대기"
@@ -422,21 +448,28 @@ class MotionWorker:
             self._say("info", f"위치 기록 저장: {path}")
         self._say("info", "다시 하려면: 비상 정지 버튼 올리기 → 풀기 → 왕복 시작")
 
-    def _do_round_trip(self) -> None:
+    def _ready(self) -> ServoBus | None:
+        """움직이기 전 검사. 통과하면 버스, 아니면 None (이유는 기록에)."""
         if self.running:
-            return
+            return None
         if not all(self.poses):
             self._say("warn", "자세 1 · 자세 2 를 먼저 저장하세요")
-            return
+            return None
         if self.is_stopped():
             self._say("warn", "Pico 가 정지 상태 — 풀고 나서 시작")
-            return
+            return None
         bus = self._get_bus()
         if bus is None:
-            return
+            return None
         tq = bus.torque_states()
         if tq is None or not all(tq):
             self._say("warn", "토크가 꺼진 모터가 있음 — 토크 켜기를 먼저 누르세요")
+            return None
+        return bus
+
+    def _do_round_trip(self) -> None:
+        bus = self._ready()
+        if bus is None:
             return
         self._halt.clear()
         self.motor = main_motor(self.poses[0], self.poses[1])
@@ -475,3 +508,108 @@ class MotionWorker:
                     time.sleep(0.02)
         finally:
             self.running, self.status = False, "대기"
+
+    # ----- 계속 보내기 (막기 시험) -----
+    def _hold_here(self, bus: ServoBus) -> None:
+        cur = bus.positions()
+        if cur and not self.is_stopped():
+            bus.write(goal_packet(cur, SPEED_MIN))
+
+    def _do_stream(self) -> None:
+        bus = self._ready()
+        if bus is None:
+            return
+        a, b = self.poses
+        self._halt.clear()
+        self.motor = main_motor(a, b)
+        self.trace = []
+        self.running = True
+        span = max(1, abs(b[self.motor] - a[self.motor]))
+        sent = sent_in_stop = 0
+        stop_seen = None  # 정지를 처음 본 시각
+        blocked0 = None
+        try:
+            # 먼저 자세 1 로 (보통 왕복과 같게)
+            self.status = "자세 1 로 가는 중"
+            bus.write(goal_packet(a, self.speed))
+            if self._wait_reach(bus, a) != "ok":
+                self._say("warn", "자세 1 에 못 감 — 계속 보내기 안 함")
+                return
+            self._say(
+                "run",
+                f"계속 보내기 시작 · {1 / STREAM_PERIOD_S:.0f}Hz · 속도 {clamp_speed(self.speed)}",
+            )
+            t0 = time.perf_counter()
+            next_t = t0
+            while True:
+                now = time.perf_counter()
+                stopped = self.is_stopped()
+                if stopped and stop_seen is None:
+                    stop_seen = now
+                    self._seen_stop_t = now
+                    blocked0 = self.blocked_count()
+                    self._say("stop", "정지 걸림 — 그래도 계속 보냄 (Pico 가 막는지 보기)")
+                if stop_seen is not None and not stopped:
+                    self._hold_here(bus)  # 풀리면 바로 지금 위치에 세우고 끝냄
+                    self._stream_report(bus, sent_in_stop, blocked0, "풀림")
+                    return
+                if self._halt.is_set():
+                    self._hold_here(bus)
+                    if stop_seen is not None:
+                        self._stream_report(bus, sent_in_stop, blocked0, "멈춤 버튼")
+                    else:
+                        self._say("info", f"계속 보내기 멈춤 (보낸 쓰기 {sent}개)")
+                    return
+                if stop_seen is not None and now - stop_seen > STREAM_STOP_MAX_S:
+                    self._stream_report(
+                        bus, sent_in_stop, blocked0, f"{STREAM_STOP_MAX_S:.0f}초 지남"
+                    )
+                    return
+                u = triangle((now - t0) * clamp_speed(self.speed) / span)
+                bus.write(goal_packet(stream_setpoint(a, b, u), self.speed))
+                sent += 1
+                if stop_seen is not None:
+                    sent_in_stop += 1
+                p = bus.position(self.motor)
+                if p is not None:
+                    self._record(p)
+                self.status = f"계속 보내는 중 · 보낸 쓰기 {sent}" + (
+                    f" · 정지 중 {sent_in_stop}" if stop_seen is not None else ""
+                )
+                next_t += STREAM_PERIOD_S
+                time.sleep(max(0.0, next_t - time.perf_counter()))
+        finally:
+            self.running, self.status = False, "대기"
+
+    def _stream_report(self, bus: ServoBus, sent_in_stop: int, blocked0, why: str) -> None:
+        """정지 중 보낸 쓰기 · Pico 가 막은 쓰기 · 그동안 팔이 움직인 거리."""
+        self.request_status()
+        time.sleep(0.4)  # 새 ARM 줄을 받을 시간
+        blocked1 = self.blocked_count()
+        blocked = blocked1 - blocked0 if blocked0 is not None and blocked1 is not None else None
+        t_stop = self.stop_time()
+        if t_stop is None or not self.trace or t_stop < self.trace[0][0]:
+            t_stop = self._seen_stop_t
+        # 정지하고 0.3초 뒤(제동이 끝난 뒤)부터 끝까지 움직인 폭
+        held = [p for t, p in self.trace if t >= t_stop + 0.3]
+        drift = (max(held) - min(held)) if len(held) >= 2 else None
+        b_txt = f"{blocked}개" if blocked is not None else "모름 (STATUS 못 받음)"
+        d_txt = f"{drift} 스텝 ≈ {drift * STEP_DEG:.1f}°" if drift is not None else "모름"
+        self._say(
+            "stop",
+            f"막기 시험 끝 ({why}): 정지 중 보낸 쓰기 {sent_in_stop}개 · Pico 가 막은 쓰기 {b_txt}",
+        )
+        self._say(
+            "stop",
+            f"정지 0.3초 뒤부터 팔이 움직인 폭: {d_txt} ({NAMES[self.motor]}, 기록 {len(held)}개)",
+        )
+        if len(self.trace) >= 3:
+            r = analyze_brake(self.trace, t_stop)
+            self._say(
+                "stop",
+                f"제동: 최대 {r['peak']:.0f} 스텝 ≈ {r['peak_deg']:.1f}° 밀림 "
+                f"({r['peak_s'] * 1000:.0f}ms)",
+            )
+            path = save_trace(self.trace, t_stop, self.motor)
+            if path:
+                self._say("info", f"위치 기록 저장: {path}")

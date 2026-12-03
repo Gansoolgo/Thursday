@@ -168,8 +168,8 @@ class Panel:
         self.stop_since: float | None = None
         self.last_status_t = 0.0
         root.title("Thursday · Pico 비상 정지")
-        root.geometry(f"{px(1120)}x{px(770)}")
-        root.minsize(px(1000), px(740))
+        root.geometry(f"{px(1120)}x{px(800)}")
+        root.minsize(px(1000), px(770))
         root.configure(bg=BG)
 
         # 머리줄
@@ -291,6 +291,8 @@ class Panel:
             lambda: pl.scan().get("follower_1"),
             lambda: not (self.link.state.connected and self.link.state.state == "RUN"),
             lambda: self.link.state.stop_t,
+            lambda: self.link.state.arms.get("follower_1", {}).get("blocked"),
+            lambda: self.link.send("STATUS"),
         )
         mv = card(left, "움직임 시험 · 팔로워 1 — 왕복하다가 비상 정지로 서는지")
         BLUE, BLUE_DARK = "#2563eb", "#1d4ed8"
@@ -326,6 +328,16 @@ class Panel:
             side="left", padx=(6, 12))  # fmt: skip
         small(r3, "▶  왕복 시작", self.motion.start, GREEN, "#15803d", w=130).pack(side="left")
         small(r3, "멈춤", self.motion.halt, SLATE, SLATE_DARK, w=70).pack(side="left", padx=8)
+        r4 = tk.Frame(mv, bg=CARD)
+        r4.pack(fill="x", pady=(8, 0))
+        self.stream_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(
+            r4,
+            text="정지 중에도 계속 보내기 (막기 시험 · 20ms 마다 쓰기, 풀리면 바로 세우고 끝냄)",
+            variable=self.stream_var,
+            command=lambda: setattr(self.motion, "stream", self.stream_var.get()),
+            bg=CARD, fg=INK, activebackground=CARD, font=(FONT, 9), anchor="w",
+        ).pack(side="left")  # fmt: skip
         self.motion_status = tk.Label(mv, text="", bg=CARD, fg=SUB, font=(FONT, 9))
         self.motion_status.pack(anchor="w", pady=(6, 0))
 

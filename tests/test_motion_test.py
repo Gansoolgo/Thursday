@@ -203,3 +203,53 @@ def test_save_pose_writes_file(monkeypatch, tmp_path):
     w.save_pose(1)
     wait_events(w, "자세 2 저장")
     assert mt.load_poses(f) == [None, [1234] * 6]
+
+
+def test_triangle_and_setpoint_stay_between_poses():
+    assert [mt.triangle(x) for x in (0, 0.5, 1, 1.5, 2, 2.25)] == [0, 0.5, 1, 0.5, 0, 0.25]
+    a, b = [1000, 2000], [2000, 1000]
+    assert mt.stream_setpoint(a, b, 0.5) == [1500, 1500]
+    assert mt.stream_setpoint(a, b, 7) == b and mt.stream_setpoint(a, b, -3) == a
+
+
+class PicoLikeBus(FakeBus):
+    """정지 중에는 쓰기를 막는 (Pico 흉내) 가짜 버스."""
+
+    def __init__(self, pos, stopped):
+        super().__init__(pos)
+        self.stopped = stopped
+        self.blocked = 0
+
+    def write(self, pkt):
+        if self.stopped["v"]:
+            self.blocked += 1
+            return
+        super().write(pkt)
+
+
+def test_stream_keeps_sending_during_stop_and_holds_on_release(monkeypatch):
+    stopped = {"v": False}
+    bus = PicoLikeBus([1000] * 6, stopped)
+    w = mt.MotionWorker(lambda: "COMX", lambda: stopped["v"], blocked_count=lambda: bus.blocked)
+    w._bus = bus
+    w.poses = [[1000] * 6, [1400] * 6]
+    w.stream = True
+    w.start()
+    wait_events(w, "계속 보내기 시작")
+    time.sleep(0.15)
+    stopped["v"] = True  # 비상 정지
+    wait_events(w, "그래도 계속 보냄")
+    frozen = list(bus.pos)
+    time.sleep(0.3)
+    assert bus.blocked >= 5  # 노트북은 계속 보냈고 Pico(가짜)가 막음
+    assert bus.pos == frozen  # 팔은 그대로
+    stopped["v"] = False  # 풀기
+    seen = wait_events(w, "막기 시험 끝 (풀림)")
+    text = " ".join(t for _, t in seen)
+    assert "Pico 가 막은 쓰기" in text
+    n = len(bus.writes)
+    last = bus.writes[-1]
+    assert last[5] == mt.ADDR_GOAL  # 풀린 뒤 보낸 것은 '지금 위치에 서기' 하나뿐
+    assert [last[8 + i * 7] | last[9 + i * 7] << 8 for i in range(6)] == frozen
+    time.sleep(0.2)
+    assert len(bus.writes) == n and not w.running  # 그 뒤로 저절로 안 움직임
