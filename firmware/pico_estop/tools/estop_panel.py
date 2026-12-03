@@ -4,10 +4,10 @@
     python firmware/pico_estop/tools/estop_panel.py   # Pico 포트는 USB 인터페이스 번호로 찾음
     python firmware/pico_estop/tools/estop_panel.py --port COM10
 
-보이는 것: 큰 상태(초록 RUN / 빨강 STOP + 원인), 비상 정지 버튼 · 풀기 버튼 · 위험 신호,
-heartbeat, 팔별 숫자(넘김 · 막음 · 마지막 정지 시간), 기록.
+보이는 것: 큰 상태 배너(정상 / 정지 + 원인 · 정지한 시간), 비상 정지 · 풀기 버튼 · 위험 신호,
+heartbeat, 팔별 카드(넘김 · 막음 · 마지막 정지 시간), 색으로 나눈 기록.
 할 수 있는 것: [노트북에서 정지] · heartbeat 켜기/끄기. **풀기는 Pico 의 실물 풀기 버튼으로만.**
-팔은 움직이지 않는다 (Pico 에 정지 · heartbeat 만 보냄).
+팔은 움직이지 않는다 (Pico 에 정지 · heartbeat 만 보냄). tkinter 만 쓴다 (따로 설치 없음).
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ import sys
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import ttk
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pico_link as pl  # noqa: E402
@@ -30,100 +29,273 @@ REASON_TEXT = {
     "HEARTBEAT": "heartbeat 끊김",
     "WATCHDOG": "Pico 재시작",
 }
-GREEN, RED, GRAY, AMBER = "#1e8e3e", "#d93025", "#9aa0a6", "#f29900"
 STATUS_EVERY_S = 2.0
+
+# 색 (밝은 바탕 + 흰 카드)
+BG = "#f3f5f8"
+CARD = "#ffffff"
+LINE = "#e3e7ee"
+INK = "#1f2933"
+SUB = "#6b7785"
+GREEN, GREEN_SOFT = "#16a34a", "#dcfce7"
+RED, RED_SOFT, RED_DARK = "#dc2626", "#fee2e2", "#b91c1c"
+AMBER, AMBER_SOFT = "#d97706", "#fef3c7"
+GRAY, GRAY_SOFT = "#94a3b8", "#eef1f5"
+FONT = "Malgun Gothic"
+K = 1.0  # 화면 배율 (고해상도면 1.5 등). main() 에서 정함
+
+
+def px(v: float) -> int:
+    """96dpi 기준 픽셀 → 지금 화면 픽셀 (글자와 같이 커지게)."""
+    return int(round(v * K))
 
 
 def reasons_text(reasons: list[str]) -> str:
     return ", ".join(REASON_TEXT.get(r, r) for r in reasons) or "-"
 
 
+def since_text(seconds: float) -> str:
+    """정지한 지 얼마나 됐나: 8초 · 2분 5초 · 1시간 3분."""
+    s = int(max(0, seconds))
+    if s < 60:
+        return f"{s}초"
+    if s < 3600:
+        return f"{s // 60}분 {s % 60}초"
+    return f"{s // 3600}시간 {s % 3600 // 60}분"
+
+
+# ---------------- 둥근 모양 위젯 (Canvas) ----------------
+def round_rect(cv: tk.Canvas, x0, y0, x1, y1, r, **kw):
+    r = min(r, (x1 - x0) / 2, (y1 - y0) / 2)
+    pts = [x0 + r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y1 - r, x1, y1, x1 - r, y1,
+           x0 + r, y1, x0, y1, x0, y1 - r, x0, y0 + r, x0, y0]  # fmt: skip
+    return cv.create_polygon(pts, smooth=True, **kw)
+
+
+class Pill(tk.Canvas):
+    """둥근 이름표 (상태 표시)."""
+
+    def __init__(self, master, width=150, height=34, **kw):
+        width, height = px(width), px(height)
+        super().__init__(master, width=width, height=height, bg=CARD, highlightthickness=0, **kw)
+        self.w, self.h = width, height
+        self.set("-", GRAY_SOFT, SUB)
+
+    def set(self, text, fill, fg):
+        self.delete("all")
+        round_rect(self, 1, 1, self.w - 1, self.h - 1, self.h / 2, fill=fill, outline="")
+        d = px(5)
+        self.create_oval(
+            px(16) - d, self.h / 2 - d, px(16) + d, self.h / 2 + d, fill=fg, outline=""
+        )
+        self.create_text(
+            px(30), self.h / 2, text=text, fill=fg, font=(FONT, 11, "bold"), anchor="w"
+        )
+
+
+class RoundButton(tk.Canvas):
+    """둥근 버튼 (마우스를 올리면 진해짐)."""
+
+    def __init__(self, master, text, command, fill, hover, width=260, height=52, bg=CARD):
+        width, height = px(width), px(height)
+        super().__init__(master, width=width, height=height, bg=bg, highlightthickness=0,
+                         cursor="hand2")  # fmt: skip
+        self.text, self.command, self.fill, self.hover = text, command, fill, hover
+        self.w, self.h = width, height
+        self._draw(fill)
+        self.bind("<Enter>", lambda _e: self._draw(self.hover))
+        self.bind("<Leave>", lambda _e: self._draw(self.fill))
+        self.bind("<ButtonRelease-1>", lambda _e: self.command())
+
+    def _draw(self, color):
+        self.delete("all")
+        round_rect(self, 1, 1, self.w - 1, self.h - 1, px(14), fill=color, outline="")
+        self.create_text(self.w / 2, self.h / 2, text=self.text, fill="white",
+                         font=(FONT, 14, "bold"))  # fmt: skip
+
+
+class Switch(tk.Canvas):
+    """켜기/끄기 스위치."""
+
+    def __init__(self, master, command, bg=CARD):
+        super().__init__(master, width=px(52), height=px(28), bg=bg, highlightthickness=0,
+                         cursor="hand2")  # fmt: skip
+        self.on, self.command = False, command
+        self._draw()
+        self.bind("<ButtonRelease-1>", self._toggle)
+
+    def _toggle(self, _e=None):
+        self.on = not self.on
+        self._draw()
+        self.command(self.on)
+
+    def _draw(self):
+        self.delete("all")
+        w, h = px(52), px(28)
+        round_rect(
+            self, 1, 1, w - 1, h - 1, h / 2, fill=GREEN if self.on else "#cbd5e1", outline=""
+        )
+        x = w - h / 2 if self.on else h / 2
+        r = h / 2 - px(4)
+        self.create_oval(x - r, h / 2 - r, x + r, h / 2 + r, fill="white", outline="")
+
+    def set(self, on: bool):
+        self.on = on
+        self._draw()
+
+
+def card(master, title: str | None = None) -> tk.Frame:
+    """흰 카드 + 위쪽 제목. 안쪽 프레임을 돌려준다."""
+    outer = tk.Frame(master, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+    outer.pack(fill="x", pady=(0, 12))
+    if title:
+        tk.Label(outer, text=title, bg=CARD, fg=SUB, font=(FONT, 10, "bold")).pack(
+            anchor="w", padx=16, pady=(12, 0)
+        )
+    inner = tk.Frame(outer, bg=CARD)
+    inner.pack(fill="both", expand=True, padx=16, pady=(8, 14))
+    return inner
+
+
+# ---------------- 패널 ----------------
 class Panel:
     def __init__(self, root: tk.Tk, link: pl.PicoLink):
         self.root, self.link = root, link
         self.last_state = None
+        self.stop_since: float | None = None
         self.last_status_t = 0.0
-        root.title("Thursday Pico 비상 정지")
-        root.geometry("760x620")
-        root.minsize(680, 560)
-        font = ("Malgun Gothic", 11)
-        big = ("Malgun Gothic", 30, "bold")
+        root.title("Thursday · Pico 비상 정지")
+        root.geometry(f"{px(1120)}x{px(640)}")
+        root.minsize(px(1000), px(600))
+        root.configure(bg=BG)
 
-        # 상태 (크게)
-        self.state_box = tk.Label(root, text="연결 중…", font=big, fg="white", bg=GRAY, height=2)
-        self.state_box.pack(fill="x", padx=10, pady=(10, 4))
-        self.reason_lbl = tk.Label(root, text="", font=("Malgun Gothic", 13))
-        self.reason_lbl.pack(fill="x", padx=10)
+        # 머리줄
+        head = tk.Frame(root, bg=BG)
+        head.pack(fill="x", padx=16, pady=(16, 12))
+        tk.Label(head, text="Pico 비상 정지", bg=BG, fg=INK, font=(FONT, 18, "bold")).pack(
+            side="left"
+        )
+        tk.Label(head, text="  Thursday · #13", bg=BG, fg=SUB, font=(FONT, 11)).pack(
+            side="left", pady=(6, 0)
+        )
+        self.conn = tk.Label(head, text="● 연결 중…", bg=BG, fg=SUB, font=(FONT, 11, "bold"))
+        self.conn.pack(side="right")
 
-        # 입력 상태
-        f = ttk.LabelFrame(root, text="Pico 입력")
-        f.pack(fill="x", padx=10, pady=6)
-        self.pin_lbls = {}
-        for col, (key, name) in enumerate(
-            (("estop", "비상 정지 버튼"), ("release", "풀기 버튼"), ("danger", "위험 신호"))
-        ):
-            tk.Label(f, text=name, font=font).grid(row=0, column=col, padx=14, pady=(6, 0))
-            lbl = tk.Label(
-                f, text="-", font=("Malgun Gothic", 12, "bold"), width=14, fg="white", bg=GRAY
+        # 상태 배너
+        # 두 칸: 왼쪽 = 상태 · 입력 · 조작, 오른쪽 = 팔 · 기록
+        self.foot = tk.Label(root, text="", anchor="w", bg=BG, fg=SUB, font=(FONT, 9))
+        self.foot.pack(side="bottom", fill="x", padx=18, pady=(0, 10))
+        body = tk.Frame(root, bg=BG)
+        body.pack(fill="both", expand=True, padx=16)
+        left = tk.Frame(body, bg=BG)
+        left.pack(side="left", fill="both", expand=True, padx=(0, 6))
+        right = tk.Frame(body, bg=BG)
+        right.pack(side="left", fill="both", expand=True, padx=(6, 0))
+
+        self.hero = tk.Frame(left, bg=GRAY, height=px(150))
+        self.hero.pack(fill="x", pady=(0, 12))
+        self.hero.pack_propagate(False)
+        self.hero_icon = tk.Label(self.hero, text="…", bg=GRAY, fg="white", font=(FONT, 44, "bold"))
+        self.hero_icon.pack(side="left", padx=(28, 16))
+        box = tk.Frame(self.hero, bg=GRAY)
+        box.pack(side="left", fill="y", pady=px(26))
+        self.hero_title = tk.Label(
+            box, text="연결 중", bg=GRAY, fg="white", font=(FONT, 28, "bold")
+        )
+        self.hero_title.pack(anchor="w")
+        self.hero_sub = tk.Label(box, text="", bg=GRAY, fg="white", font=(FONT, 13))
+        self.hero_sub.pack(anchor="w", pady=(4, 0))
+        self._hero_widgets = (self.hero, self.hero_icon, box, self.hero_title, self.hero_sub)
+
+        # 입력
+        inp = card(left, "Pico 입력")
+        self.pills = {}
+        for col, (key, name, hint) in enumerate(
+            (
+                ("estop", "비상 정지 버튼", "GP14 · NC"),
+                ("release", "풀기 버튼", "GP15"),
+                ("danger", "위험 신호", "GP16 · 라이다 자리"),
             )
-            lbl.grid(row=1, column=col, padx=14, pady=6)
-            self.pin_lbls[key] = lbl
-            f.columnconfigure(col, weight=1)
+        ):
+            cell = tk.Frame(inp, bg=CARD)
+            cell.grid(row=0, column=col, sticky="w", padx=(0, 18))
+            tk.Label(cell, text=name, bg=CARD, fg=INK, font=(FONT, 11, "bold")).pack(anchor="w")
+            tk.Label(cell, text=hint, bg=CARD, fg=SUB, font=(FONT, 9)).pack(anchor="w", pady=(0, 6))
+            pill = Pill(cell, width=180)
+            pill.pack(anchor="w")
+            self.pills[key] = pill
+            inp.columnconfigure(col, weight=1)
 
         # 조작
-        c = ttk.Frame(root)
-        c.pack(fill="x", padx=10, pady=4)
-        self.stop_btn = tk.Button(
-            c,
-            text="■ 노트북에서 정지",
-            font=("Malgun Gothic", 14, "bold"),
-            fg="white",
-            bg=RED,
-            activebackground="#b3261e",
-            command=self.on_stop,
-        )
-        self.stop_btn.pack(side="left", padx=(0, 12), ipadx=10, ipady=4)
-        self.hb_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(c, text="heartbeat 보내기", variable=self.hb_var, command=self.on_hb).pack(
+        ctl = card(left, "조작")
+        RoundButton(ctl, "■  노트북에서 정지", self.on_stop, RED, RED_DARK, width=280).pack(
             side="left"
         )
-        ttk.Label(c, text="  끊기면 정지(ms)").pack(side="left")
+        hb = tk.Frame(ctl, bg=CARD)
+        hb.pack(side="left", padx=(28, 0))
+        row = tk.Frame(hb, bg=CARD)
+        row.pack(anchor="w")
+        self.switch = Switch(row, self.on_hb)
+        self.switch.set(self.link.hb_enabled)
+        self.switch.pack(side="left")
+        tk.Label(row, text="  heartbeat 보내기", bg=CARD, fg=INK, font=(FONT, 11, "bold")).pack(
+            side="left"
+        )
+        row2 = tk.Frame(hb, bg=CARD)
+        row2.pack(anchor="w", pady=(6, 0))
+        tk.Label(row2, text="끊기면 정지", bg=CARD, fg=SUB, font=(FONT, 10)).pack(side="left")
         self.hb_ms = tk.IntVar(value=500)
-        ttk.Spinbox(c, from_=200, to=5000, increment=100, width=6, textvariable=self.hb_ms).pack(
-            side="left"
-        )
+        tk.Spinbox(row2, from_=200, to=5000, increment=100, width=6, textvariable=self.hb_ms,
+                   font=(FONT, 10), relief="flat", bg=GRAY_SOFT, justify="center").pack(
+            side="left", padx=6)  # fmt: skip
+        tk.Label(row2, text="ms", bg=CARD, fg=SUB, font=(FONT, 10)).pack(side="left")
         tk.Label(
-            root,
-            text="풀기는 Pico 의 실물 풀기 버튼으로만 합니다 (비상 정지 버튼을 돌려 올린 뒤).",
-            font=("Malgun Gothic", 10),
-            fg="#5f6368",
-        ).pack(fill="x", padx=10)
+            ctl.master,
+            text="🔒 풀기는 Pico 의 실물 풀기 버튼으로만 — 비상 정지 버튼을 돌려 올린 뒤 누릅니다.",
+            bg=CARD, fg=SUB, font=(FONT, 10),
+        ).pack(anchor="w", padx=16, pady=(0, 12))  # fmt: skip
 
-        # 팔별
-        a = ttk.LabelFrame(root, text="팔 (서보 버스)")
-        a.pack(fill="x", padx=10, pady=6)
-        cols = ("arm", "forwarded", "blocked", "hold")
-        self.arm_tbl = ttk.Treeview(a, columns=cols, show="headings", height=2)
-        for col, name, w in zip(
-            cols,
-            ("팔", "넘긴 패킷", "막은 쓰기", "마지막 정지 (세운 모터 · 시간)"),
-            (110, 110, 110, 330),
-            strict=True,
-        ):
-            self.arm_tbl.heading(col, text=name)
-            self.arm_tbl.column(col, width=w, anchor="center")
-        self.arm_tbl.pack(fill="x", padx=6, pady=6)
-        for arm in ("follower_1", "follower_2"):
-            self.arm_tbl.insert("", "end", iid=arm, values=(arm, "-", "-", "-"))
+        # 팔
+        arms = card(right, "팔 (서보 버스)")
+        self.arm_labels = {}
+        for col, arm in enumerate(("follower_1", "follower_2")):
+            box = tk.Frame(arms, bg=GRAY_SOFT)
+            box.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 8, 0))
+            arms.columnconfigure(col, weight=1)
+            tk.Label(
+                box, text=f"팔로워 {col + 1}", bg=GRAY_SOFT, fg=INK, font=(FONT, 12, "bold")
+            ).grid(row=0, column=0, columnspan=3, sticky="w", padx=14, pady=(10, 4))
+            labels = {}
+            for c in range(3):
+                box.columnconfigure(c, weight=1)
+            for c, (key, name) in enumerate(
+                (("forwarded", "넘긴 패킷"), ("blocked", "막은 쓰기"), ("hold", "마지막 정지"))
+            ):
+                tk.Label(box, text=name, bg=GRAY_SOFT, fg=SUB, font=(FONT, 9)).grid(
+                    row=1, column=c, sticky="w", padx=14
+                )
+                v = tk.Label(box, text="-", bg=GRAY_SOFT, fg=INK, font=(FONT, 15, "bold"))
+                v.grid(row=2, column=c, sticky="w", padx=14)
+                labels[key] = v
+            note = tk.Label(box, text="", bg=GRAY_SOFT, fg=SUB, font=(FONT, 9))
+            note.grid(row=3, column=2, sticky="w", padx=14, pady=(0, 12))
+            labels["hold_note"] = note
+            tk.Label(box, text="", bg=GRAY_SOFT).grid(row=3, column=0, pady=(0, 12))
+            self.arm_labels[arm] = labels
 
         # 기록
-        lg = ttk.LabelFrame(root, text="기록")
-        lg.pack(fill="both", expand=True, padx=10, pady=(4, 6))
-        self.log = tk.Listbox(lg, font=("Consolas", 10))
-        self.log.pack(fill="both", expand=True, padx=6, pady=6)
-
-        self.foot = tk.Label(root, text="", anchor="w", font=("Malgun Gothic", 9), fg="#5f6368")
-        self.foot.pack(fill="x", padx=10, pady=(0, 6))
+        lg_outer = tk.Frame(right, bg=CARD, highlightthickness=1, highlightbackground=LINE)
+        lg_outer.pack(fill="both", expand=True, pady=(0, 12))
+        tk.Label(lg_outer, text="기록", bg=CARD, fg=SUB, font=(FONT, 10, "bold")).pack(
+            anchor="w", padx=16, pady=(12, 4)
+        )
+        self.log = tk.Text(lg_outer, bg=CARD, fg=INK, relief="flat", font=(FONT, 10), height=8,
+                           wrap="none", padx=16, pady=4, cursor="arrow")  # fmt: skip
+        self.log.pack(fill="both", expand=True, pady=(0, 10))
+        for tag, color in (("stop", RED), ("run", GREEN), ("warn", AMBER), ("info", SUB)):
+            self.log.tag_configure(tag, foreground=color)
+        self.log.tag_configure("time", foreground="#9aa5b1", font=("Consolas", 10))
+        self.log.configure(state="disabled")
 
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         root.after(100, self.tick)
@@ -131,13 +303,17 @@ class Panel:
     # ----- 조작 -----
     def on_stop(self):
         ok = self.link.stop("panel")
-        self.add_log("노트북에서 정지 보냄" if ok else "정지를 못 보냄 (연결 안 됨)")
+        self.add_log(
+            "노트북에서 정지를 보냄" if ok else "정지를 못 보냄 (연결 안 됨)",
+            "stop" if ok else "warn",
+        )
 
-    def on_hb(self):
-        on = self.hb_var.get()
+    def on_hb(self, on: bool):
         ms = max(200, int(self.hb_ms.get() or 500))
         self.link.set_heartbeat(on, ms)
-        self.add_log(f"heartbeat 켬 ({ms}ms 끊기면 정지)" if on else "heartbeat 끔")
+        self.add_log(
+            f"heartbeat 켬 — {ms}ms 넘게 끊기면 Pico 가 정지" if on else "heartbeat 끔", "info"
+        )
 
     def on_close(self):
         if (
@@ -148,36 +324,45 @@ class Panel:
         self.link.close()
         self.root.destroy()
 
-    # ----- 화면 갱신 -----
-    def add_log(self, text: str):
-        self.log.insert(0, f"{time.strftime('%H:%M:%S')}  {text}")
-        if self.log.size() > 300:
-            self.log.delete(300, "end")
+    # ----- 기록 -----
+    def add_log(self, text: str, tag: str = "info"):
+        self.log.configure(state="normal")
+        self.log.insert("1.0", f"{text}\n", tag)
+        self.log.insert("1.0", f"{time.strftime('%H:%M:%S')}   ", "time")
+        lines = int(self.log.index("end-1c").split(".")[0])
+        if lines > 300:
+            self.log.delete("301.0", "end")
+        self.log.configure(state="disabled")
 
     def handle(self, ev: dict):
         k = ev["kind"]
         if k == "state":
             key = (ev["state"], tuple(ev["reasons"]))
             if key != self.last_state:
+                was_run = self.last_state is None or self.last_state[0] != "STOP"
                 self.last_state = key
-                self.add_log(
-                    "정상 (RUN)"
-                    if ev["state"] == "RUN"
-                    else f"정지 — {reasons_text(ev['reasons'])}"
-                )
+                if ev["state"] == "RUN":
+                    self.stop_since = None
+                    self.add_log("정상 — 움직일 수 있음", "run")
+                else:
+                    if was_run:
+                        self.stop_since = time.time()
+                    self.add_log(f"정지 — {reasons_text(ev['reasons'])}", "stop")
         elif k == "hold":
             self.add_log(
-                f"{ev['arm']} 세움: 모터 {ev['ok']}/{ev['total']} · {ev['us'] / 1000:.1f}ms"
+                f"{ev['arm']} 세움 · 모터 {ev['ok']}/{ev['total']} · {ev['us'] / 1000:.1f}ms",
+                "stop" if ev["ok"] == ev["total"] and ev["total"] else "warn",
             )
         elif k == "release_blocked":
-            self.add_log(f"풀기 거부 — 아직: {reasons_text(ev['reasons'])}")
-        elif k in ("connected", "disconnected"):
-            self.add_log(
-                f"연결됨 ({ev['port']})" if k == "connected" else f"연결 끊김: {ev['text']}"
-            )
-        elif k in ("ok", "err", "text") and ev.get("text"):
-            self.add_log(ev["text"])
+            self.add_log(f"풀기 거부 — 아직 {reasons_text(ev['reasons'])}", "warn")
+        elif k == "connected":
+            self.add_log(f"Pico 연결됨 ({ev['port']})", "info")
+        elif k == "disconnected":
+            self.add_log(f"연결 끊김 — {ev['text']}", "warn")
+        elif k == "err" and ev.get("text"):
+            self.add_log(ev["text"], "warn")
 
+    # ----- 화면 갱신 -----
     def tick(self):
         try:
             while True:
@@ -190,43 +375,55 @@ class Panel:
         self.redraw()
         self.root.after(100, self.tick)
 
+    def _hero(self, color, icon, title, sub):
+        for w in self._hero_widgets:
+            w.configure(bg=color)
+        self.hero_icon.configure(text=icon)
+        self.hero_title.configure(text=title)
+        self.hero_sub.configure(text=sub)
+
     def redraw(self):
         s = self.link.state
         if not s.connected:
-            self.state_box.config(text="연결 안 됨", bg=GRAY)
-            self.reason_lbl.config(text=s.error)
-        elif s.state == "RUN":
-            self.state_box.config(text="정상 · 움직일 수 있음", bg=GREEN)
-            self.reason_lbl.config(text="")
-        elif s.state == "STOP":
-            self.state_box.config(text="■ 정지", bg=RED)
-            self.reason_lbl.config(text=f"원인: {reasons_text(s.reasons)}")
+            self._hero(GRAY, "…", "연결 안 됨", s.error or "Pico 를 찾는 중")
+            self.conn.configure(text="● 연결 안 됨", fg=GRAY)
+        else:
+            self.conn.configure(text=f"● 연결됨 · {s.port}", fg=GREEN)
+            if s.state == "RUN":
+                self._hero(
+                    GREEN, "✓", "정상", "움직일 수 있음 · 위험 신호가 오면 Pico 가 바로 세웁니다"
+                )
+            elif s.state == "STOP":
+                since = (
+                    f" · {since_text(time.time() - self.stop_since)}째" if self.stop_since else ""
+                )
+                self._hero(RED, "■", "정지", f"원인: {reasons_text(s.reasons)}{since}")
         p = s.pins
         if p:
-            self._pin(
-                "estop",
-                "눌림 (정지)" if p["estop_open"] else "올라옴",
-                RED if p["estop_open"] else GREEN,
-            )
-            self._pin(
-                "release",
-                "누르는 중" if p["release_down"] else "-",
-                AMBER if p["release_down"] else GRAY,
-            )
-            self._pin("danger", "위험" if p["danger"] else "없음", RED if p["danger"] else GREEN)
-        for arm in ("follower_1", "follower_2"):
+            if p["estop_open"]:
+                self.pills["estop"].set("눌림 · 정지", RED_SOFT, RED)
+            else:
+                self.pills["estop"].set("올라옴", GREEN_SOFT, GREEN)
+            if p["release_down"]:
+                self.pills["release"].set("누르는 중", AMBER_SOFT, AMBER)
+            else:
+                self.pills["release"].set("안 누름", GRAY_SOFT, SUB)
+            if p["danger"]:
+                self.pills["danger"].set("위험", RED_SOFT, RED)
+            else:
+                self.pills["danger"].set("없음", GREEN_SOFT, GREEN)
+        for arm, labels in self.arm_labels.items():
             a, h = s.arms.get(arm, {}), s.holds.get(arm)
-            hold = f"{h['ok']}/{h['total']} · {h['us'] / 1000:.1f}ms" if h else "-"
-            self.arm_tbl.item(
-                arm, values=(arm, a.get("forwarded", "-"), a.get("blocked", "-"), hold)
-            )
+            labels["forwarded"].configure(text=f"{a['forwarded']:,}" if "forwarded" in a else "-")
+            labels["blocked"].configure(text=f"{a['blocked']:,}" if "blocked" in a else "-")
+            if h:
+                ok = h["ok"] == h["total"] and h["total"]
+                labels["hold"].configure(text=f"{h['us'] / 1000:.1f}ms", fg=INK if ok else AMBER)
+                labels["hold_note"].configure(
+                    text=f"모터 {h['ok']}/{h['total']} 세움", fg=SUB if ok else AMBER
+                )
         hb = f"heartbeat {'켬' if self.link.hb_enabled else '끔'} (Pico 검사 {s.hb_timeout_ms}ms)"
-        self.foot.config(
-            text=f"포트 {s.port or '-'} · {hb} · 루프 최대 {s.loop_max_us / 1000:.1f}ms"
-        )
-
-    def _pin(self, key, text, color):
-        self.pin_lbls[key].config(text=text, bg=color)
+        self.foot.configure(text=f"{hb}   ·   루프 한 바퀴 최대 {s.loop_max_us / 1000:.1f}ms")
 
 
 def main(argv=None) -> None:
@@ -235,9 +432,23 @@ def main(argv=None) -> None:
     args = ap.parse_args(argv)
     link = pl.PicoLink(args.port)
     link.start()
-    root = tk.Tk()
+    root = make_root()
     Panel(root, link)
     root.mainloop()
+
+
+def make_root() -> tk.Tk:
+    """고해상도 화면에서 흐리지 않게 창을 만들고, 화면 배율 K 를 정한다."""
+    global K
+    try:
+        from ctypes import windll
+
+        windll.shcore.SetProcessDpiAwareness(1)  # 창을 만들기 전에
+    except Exception:
+        pass
+    root = tk.Tk()
+    K = root.winfo_fpixels("1i") / 96.0
+    return root
 
 
 if __name__ == "__main__":
