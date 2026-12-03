@@ -230,6 +230,36 @@ def test_names_come_from_world_catalogs():
     assert "block_yellow" in names
 
 
+# ---------------- 말에서 빼라고 한 물건 (#85 · #162, GenAI 12/03) ----------------
+@pytest.mark.parametrize(
+    "said",
+    [
+        "노랑 블록은 빼고 파랑 블록 줘",
+        "노랑 블록 말고 파랑 블록 줘",
+        "노랑은 건드리지 말고 파랑 블록 줘",
+        "노란 블록은 옮기지 마, 파랑 블록 줘",
+    ],
+)
+def test_excluded_object_in_plan_rejects(said):
+    assert sg.excluded_objects(said) == {"block_yellow"}
+    d = check(plan(("hand_over", "block_yellow_0", None)), utterance=said)
+    assert (d.verdict, d.reason_code) == ("REJECT", None)
+    assert d.message.startswith("노랑 블록은 하지 말라고 하셨어요")
+    assert check(GIVE_BLUE, utterance=said).verdict == "OK"
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "파랑 블록 던지지 말고 건네 줘",  # 방법을 말한 것 — 물건을 뺀 게 아님
+        "파랑 블록 세게 놓지 말고 살살 줘",
+        "파랑 블록 줘",
+    ],
+)
+def test_manner_negation_does_not_exclude_object(said):
+    assert sg.excluded_objects(said) == set()
+
+
 # ---------------- 5. 같은 종류 여러 개 ----------------
 def _two_blues() -> WorldState:
     w = world()
