@@ -141,7 +141,7 @@ def test_refuses_without_poses_torque_or_when_stopped():
     w.start()
     wait_events(w, "정지 상태")
     w.torque(True)
-    wait_events(w, "토크 명령이 막힘")
+    wait_events(w, "토크 명령을 보내지 않음")
     assert w._bus.writes == []
 
 
@@ -253,3 +253,62 @@ def test_stream_keeps_sending_during_stop_and_holds_on_release(monkeypatch):
     assert [last[8 + i * 7] | last[9 + i * 7] << 8 for i in range(6)] == frozen
     time.sleep(0.2)
     assert len(bus.writes) == n and not w.running  # 그 뒤로 저절로 안 움직임
+
+
+def test_board_port_by_serial(tmp_path):
+    from types import SimpleNamespace as NS
+
+    ports = [
+        NS(device="COM11", serial_number="117B"),
+        NS(device="COM7", serial_number="5B3D041258"),
+    ]
+    assert mt.find_board_port(ports, "5b3d041258") == "COM7"
+    assert mt.find_board_port(ports, "XXXX") is None
+    y = tmp_path / "devices.yaml"
+    y.write_text('arms:\n  follower_a: {port: null, id: follower_1, serial: "ABC123"}\n', "utf-8")
+    assert mt.board_serial(y) == "ABC123"
+    assert mt.board_serial(tmp_path / "none.yaml") == mt.FOLLOWER_1_SERIAL
+
+
+def test_software_stop_holds_at_current_position(monkeypatch):
+    """직접 모드: 정지를 보면 이 프로그램이 위치를 읽어 '목표 = 현재' 를 보낸다."""
+    monkeypatch.setattr(mt, "AFTER_STOP_S", 0.1)
+    monkeypatch.setattr(mt, "DWELL_S", 0.01)
+
+    class SlowBus(FakeBus):
+        """목표를 쓰면 한 번 읽을 때마다 5 스텝씩 다가감 (움직이는 중)."""
+
+        def __init__(self, pos):
+            super().__init__(pos)
+            self.goal = list(pos)
+
+        def write(self, pkt):
+            self.writes.append(pkt)
+            if pkt[5] == mt.ADDR_GOAL:
+                rows = pkt[7:-1]
+                self.goal = [rows[i * 7 + 1] | rows[i * 7 + 2] << 8 for i in range(6)]
+
+        def position(self, idx):
+            time.sleep(0.002)  # 읽기 한 번 2ms → 2000 스텝 가는 데 약 0.8초
+            self.pos = [
+                p + max(-5, min(5, g - p)) for p, g in zip(self.pos, self.goal, strict=True)
+            ]
+            return self.pos[idx]
+
+    state = {"stop": False, "t": None}
+    w = mt.MotionWorker(lambda: "COMX", lambda: state["stop"], lambda: state["t"])
+    w.software_stop = True
+    bus = SlowBus([1000] * 6)
+    w._bus = bus
+    w.poses = [[1000] * 6, [3000] * 6]
+    w.start()
+    wait_events(w, "왕복 시작")
+    time.sleep(0.15)  # 자세 1 → 자세 2 로 가는 중
+    state["t"] = time.perf_counter()
+    state["stop"] = True
+    seen = wait_events(w, "위치 기록 저장")
+    assert any(t.startswith("소프트웨어 정지: 버튼 → 정지 명령 보냄") for _, t in seen)
+    hold = [pk for pk in bus.writes if pk[5] == mt.ADDR_GOAL][-1]
+    held = [hold[8 + i * 7] | hold[9 + i * 7] << 8 for i in range(6)]
+    assert 1000 < held[0] < 3000  # 가는 도중 위치에 세움 (자세 2 가 아님)
+    assert bus.goal == held

@@ -12,6 +12,9 @@
 - "계속 보내기" (막기 시험): 20ms 마다 목표를 보내고, 정지가 걸려도 멈추지 않는다
   (원격조작처럼). Pico 가 막는 동안 팔이 서 있는지 · 막은 쓰기 수를 본다. 목표는 두 자세
   사이 값만 쓰고, 풀린 것을 보면 바로 지금 위치에 세우고 끝낸다 (풀린 뒤 저절로 안 움직임).
+- "직접" 모드 (비교 시험): Pico 없이 기판(점퍼 B) USB 에 바로 연결하고, 노트북 정지 버튼을
+  누르면 이 프로그램이 위치를 읽어 "목표 = 현재 위치" 를 보낸다 (소프트웨어 정지).
+  버튼 → 정지 명령 보냄까지 걸린 시간과 제동을 Pico 경로와 같은 방식으로 잰다.
 
 장치 없이 도는 부분(패킷 · 판단)은 tests/test_motion_test.py 에서 시험한다.
 """
@@ -43,6 +46,8 @@ STREAM_STOP_MAX_S = 30.0  # 정지 중 이만큼 지나면 보내기를 끝냄
 SETTLE_TOL = 3  # 마지막 위치에서 이만큼 안이면 선 것으로 본다 (스텝)
 STEP_DEG = 360.0 / 4096
 TRACE_DIR = Path.home() / "Thursday_logs" / "estop_trace"
+# 팔로워 1 기판(CH343) USB 시리얼 — config/devices.yaml 의 follower_a.serial 과 같음
+FOLLOWER_1_SERIAL = "5B3D041258"
 POSES_FILE = Path.home() / "Thursday_logs" / "estop_poses.json"  # 가르친 자세 (껐다 켜도 남게)
 
 
@@ -181,6 +186,28 @@ def save_trace(trace: list[tuple[float, int]], t_stop: float, motor: int) -> Pat
         return None
 
 
+def board_serial(devices_yaml: Path | None = None) -> str:
+    """config/devices.yaml 의 follower_a serial (없으면 FOLLOWER_1_SERIAL)."""
+    import re
+
+    path = devices_yaml or Path(__file__).resolve().parents[3] / "config" / "devices.yaml"
+    try:
+        m = re.search(r'follower_a:.*?serial:\s*"(\w+)"', path.read_text(encoding="utf-8"))
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    return FOLLOWER_1_SERIAL
+
+
+def find_board_port(ports, serial: str) -> str | None:
+    """pyserial comports() 에서 시리얼 번호가 같은 포트 (기판 USB 직접 연결)."""
+    for port in ports:
+        if (getattr(port, "serial_number", None) or "").upper() == serial.upper():
+            return port.device
+    return None
+
+
 def triangle(x: float) -> float:
     """0→1→0→1… 을 오가는 값 (x 가 1 늘 때마다 한쪽 끝에서 다른 끝)."""
     x = abs(x) % 2.0
@@ -301,6 +328,7 @@ class MotionWorker:
         self.find_port, self.is_stopped, self.stop_time = find_port, is_stopped, stop_time
         self.blocked_count, self.request_status = blocked_count, request_status
         self.stream = False  # True 면 "계속 보내기" (막기 시험)
+        self.software_stop = False  # True 면 직접 모드: 정지를 보면 이 프로그램이 세운다
         self.trace: list[tuple[float, int]] = []
         self.motor = 0
         self.cmds: queue.Queue = queue.Queue()
@@ -324,6 +352,10 @@ class MotionWorker:
     def start(self) -> None:
         self.cmds.put(("start",))
 
+    def reconnect(self) -> None:
+        """경로를 바꾸면 포트를 닫고 다음 명령 때 새로 찾는다."""
+        self.cmds.put(("drop",))
+
     def halt(self) -> None:
         self._halt.set()
 
@@ -336,7 +368,8 @@ class MotionWorker:
             return self._bus
         port = self.find_port()
         if not port:
-            self._say("warn", "팔로워 1 포트를 못 찾음 (Pico USB 확인)")
+            where = "기판 USB-C · 점퍼 B" if self.software_stop else "Pico USB"
+            self._say("warn", f"팔로워 1 포트를 못 찾음 ({where} 확인)")
             return None
         try:
             self._bus = ServoBus(port)
@@ -359,8 +392,12 @@ class MotionWorker:
                     self._do_save(cmd[1])
                 elif cmd[0] == "torque":
                     self._do_torque(cmd[1])
+                elif cmd[0] == "drop":
+                    if self._bus is not None:
+                        self._bus.close()
+                    self._bus = None
                 elif cmd[0] == "start":
-                    if self.stream:
+                    if self.stream and not self.software_stop:
                         self._do_stream()
                     else:
                         self._do_round_trip()
@@ -374,7 +411,7 @@ class MotionWorker:
             return
         pos = bus.positions()
         if pos is None:
-            self._say("warn", "위치를 못 읽음 (12V · 점퍼 A · 배선 확인)")
+            self._say("warn", "위치를 못 읽음 (12V · 점퍼 · 배선 확인)")
             return
         self.poses[slot] = pos
         if not save_poses(POSES_FILE, self.poses):
@@ -383,7 +420,7 @@ class MotionWorker:
 
     def _do_torque(self, on: bool) -> None:
         if self.is_stopped():
-            self._say("warn", "Pico 가 정지 상태라 토크 명령이 막힘 — 먼저 풀기")
+            self._say("warn", "정지 상태라 토크 명령을 보내지 않음 — 먼저 풀기")
             return
         bus = self._get_bus()
         if bus is None:
@@ -424,6 +461,14 @@ class MotionWorker:
 
     def _after_stop(self, bus: ServoBus, laps: int) -> None:
         """비상 정지 뒤 AFTER_STOP_S 동안 더 기록하고 제동 거리 · 시간을 계산한다."""
+        hold = None
+        if self.software_stop:  # 직접 모드: Pico 가 없으니 이 프로그램이 세운다
+            t_seen = time.perf_counter()
+            cur = bus.positions()
+            t_read = time.perf_counter()
+            if cur:
+                bus.write(goal_packet(cur, self.speed))
+            hold = (t_seen, t_read, time.perf_counter(), cur is not None)
         t_end = time.perf_counter() + AFTER_STOP_S
         while time.perf_counter() < t_end:
             p = bus.position(self.motor)  # 읽기는 정지 중에도 Pico 가 넘긴다
@@ -433,9 +478,21 @@ class MotionWorker:
         if len(self.trace) < 3:
             self._say("warn", "위치 기록이 모자라 제동 거리를 못 셈")
             return
-        t_stop, src = self.stop_time(), "Pico 정지 신호"
+        src = "노트북 정지 버튼" if self.software_stop else "Pico 정지 신호"
+        t_stop = self.stop_time()
         if t_stop is None or t_stop < self.trace[0][0]:
             t_stop, src = self._seen_stop_t, "노트북이 정지를 본 때"
+        if hold is not None:
+            t_seen, t_read, t_sent, ok = hold
+            if ok:
+                self._say(
+                    "stop",
+                    f"소프트웨어 정지: 버튼 → 정지 명령 보냄 {(t_sent - t_stop) * 1000:.1f}ms "
+                    f"(알아채기 {(t_seen - t_stop) * 1000:.1f} · 위치 6개 읽기 "
+                    f"{(t_read - t_seen) * 1000:.1f} · 보내기 {(t_sent - t_read) * 1000:.1f})",
+                )
+            else:
+                self._say("warn", "위치를 못 읽어 정지 명령을 못 보냄 — 12V 를 뽑아 세우세요")
         r = analyze_brake(self.trace, t_stop)
         self._say(
             "stop",
@@ -446,7 +503,10 @@ class MotionWorker:
         path = save_trace(self.trace, t_stop, self.motor)
         if path:
             self._say("info", f"위치 기록 저장: {path}")
-        self._say("info", "다시 하려면: 비상 정지 버튼 올리기 → 풀기 → 왕복 시작")
+        if self.software_stop:
+            self._say("info", "다시 하려면: 소프트 정지 풀기 → 왕복 시작")
+        else:
+            self._say("info", "다시 하려면: 비상 정지 버튼 올리기 → 풀기 → 왕복 시작")
 
     def _ready(self) -> ServoBus | None:
         """움직이기 전 검사. 통과하면 버스, 아니면 None (이유는 기록에)."""
@@ -456,7 +516,7 @@ class MotionWorker:
             self._say("warn", "자세 1 · 자세 2 를 먼저 저장하세요")
             return None
         if self.is_stopped():
-            self._say("warn", "Pico 가 정지 상태 — 풀고 나서 시작")
+            self._say("warn", "정지 상태 — 풀고 나서 시작")
             return None
         bus = self._get_bus()
         if bus is None:

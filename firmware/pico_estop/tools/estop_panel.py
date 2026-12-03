@@ -168,8 +168,8 @@ class Panel:
         self.stop_since: float | None = None
         self.last_status_t = 0.0
         root.title("Thursday · Pico 비상 정지")
-        root.geometry(f"{px(1120)}x{px(800)}")
-        root.minsize(px(1000), px(770))
+        root.geometry(f"{px(1120)}x{px(840)}")
+        root.minsize(px(1000), px(810))
         root.configure(bg=BG)
 
         # 머리줄
@@ -287,10 +287,14 @@ class Panel:
             self.arm_labels[arm] = labels
 
         # 움직임 시험 (사람이 버튼을 눌러야 움직임)
+        # 직접 모드: Pico 없이 기판(점퍼 B) USB 에 바로 → 정지는 노트북 소프트웨어가
+        self.direct_mode = False
+        self.sw_stop, self.sw_stop_t = False, None
+        self.board_serial = mt.board_serial()
         self.motion = mt.MotionWorker(
-            lambda: pl.scan().get("follower_1"),
-            lambda: not (self.link.state.connected and self.link.state.state == "RUN"),
-            lambda: self.link.state.stop_t,
+            self._find_follower_port,
+            self._motion_stopped,
+            lambda: self.sw_stop_t if self.direct_mode else self.link.state.stop_t,
             lambda: self.link.state.arms.get("follower_1", {}).get("blocked"),
             lambda: self.link.send("STATUS"),
         )
@@ -328,16 +332,31 @@ class Panel:
             side="left", padx=(6, 12))  # fmt: skip
         small(r3, "▶  왕복 시작", self.motion.start, GREEN, "#15803d", w=130).pack(side="left")
         small(r3, "멈춤", self.motion.halt, SLATE, SLATE_DARK, w=70).pack(side="left", padx=8)
+        r5 = tk.Frame(mv, bg=CARD)
+        r5.pack(fill="x", pady=(8, 0))
+        tk.Label(r5, text="서보 경로", bg=CARD, fg=INK, font=(FONT, 10, "bold")).pack(side="left")
+        self.mode_var = tk.StringVar(value="pico")
+        for val, txt in (
+            ("pico", "Pico 거쳐 (점퍼 A)"),
+            ("direct", "직접 · 기판 USB (점퍼 B, Pico 없음)"),
+        ):
+            tk.Radiobutton(r5, text=txt, value=val, variable=self.mode_var, command=self.on_mode,
+                           bg=CARD, fg=INK, activebackground=CARD, font=(FONT, 9)).pack(
+                side="left", padx=(8, 0))  # fmt: skip
+        small(r5, "소프트 정지 풀기", self.on_sw_release, SLATE, SLATE_DARK, w=130).pack(
+            side="right"
+        )
         r4 = tk.Frame(mv, bg=CARD)
         r4.pack(fill="x", pady=(8, 0))
         self.stream_var = tk.BooleanVar(value=False)
-        tk.Checkbutton(
+        self.stream_check = tk.Checkbutton(
             r4,
             text="정지 중에도 계속 보내기 (막기 시험 · 20ms 마다 쓰기, 풀리면 바로 세우고 끝냄)",
             variable=self.stream_var,
             command=lambda: setattr(self.motion, "stream", self.stream_var.get()),
             bg=CARD, fg=INK, activebackground=CARD, font=(FONT, 9), anchor="w",
-        ).pack(side="left")  # fmt: skip
+        )  # fmt: skip
+        self.stream_check.pack(side="left")
         self.motion_status = tk.Label(mv, text="", bg=CARD, fg=SUB, font=(FONT, 9))
         self.motion_status.pack(anchor="w", pady=(6, 0))
 
@@ -359,7 +378,55 @@ class Panel:
         root.after(100, self.tick)
 
     # ----- 조작 -----
+    def _find_follower_port(self):
+        if self.direct_mode:
+            from serial.tools import list_ports
+
+            return mt.find_board_port(list_ports.comports(), self.board_serial)
+        return pl.scan().get("follower_1")
+
+    def _motion_stopped(self) -> bool:
+        if self.direct_mode:
+            return self.sw_stop
+        return not (self.link.state.connected and self.link.state.state == "RUN")
+
+    def on_mode(self):
+        direct = self.mode_var.get() == "direct"
+        if self.motion.running:
+            self.mode_var.set("direct" if self.direct_mode else "pico")
+            self.add_log("움직이는 중에는 경로를 못 바꿈 — 멈춤 먼저", "warn")
+            return
+        self.direct_mode = direct
+        self.motion.software_stop = direct
+        self.sw_stop, self.sw_stop_t = False, None
+        if direct:  # 막아 줄 Pico 가 없으니 계속 보내기는 끈다
+            self.stream_var.set(False)
+            self.motion.stream = False
+            self.stream_check.configure(state="disabled")
+        else:
+            self.stream_check.configure(state="normal")
+        self.motion.reconnect()
+        self.add_log(
+            f"서보 경로: 직접 (기판 USB, 시리얼 {self.board_serial}) — 정지는 [노트북에서 정지]"
+            if direct
+            else "서보 경로: Pico 거쳐",
+            "info",
+        )
+
+    def on_sw_release(self):
+        if not self.direct_mode:
+            self.add_log("Pico 경로에서는 Pico 의 실물 풀기 버튼으로만 풉니다", "warn")
+            return
+        if self.sw_stop:
+            self.sw_stop, self.sw_stop_t = False, None
+            self.add_log("소프트 정지 풀림 — 왕복 시작을 다시 눌러야 움직임", "run")
+
     def on_stop(self):
+        if self.direct_mode:  # Pico 없이: 이 프로그램이 세운다
+            self.sw_stop_t = time.perf_counter()
+            self.sw_stop = True
+            self.add_log("노트북 정지 (소프트웨어) — 이 프로그램이 위치를 읽어 세움", "stop")
+            return
         ok = self.link.stop("panel")
         self.add_log(
             "노트북에서 정지를 보냄" if ok else "정지를 못 보냄 (연결 안 됨)",
@@ -460,7 +527,15 @@ class Panel:
 
     def redraw(self):
         s = self.link.state
-        if not s.connected:
+        if self.direct_mode:  # Pico 없이 기판에 바로 — 정지는 노트북 소프트웨어만
+            if self.sw_stop:
+                self._hero(RED, "■", "정지 (소프트웨어)", "직접 모드 · [소프트 정지 풀기] 로 풂")
+            else:
+                self._hero(
+                    AMBER, "!", "직접 모드", "Pico 없음 · 정지는 [노트북에서 정지] 뿐 (12V 가까이)"
+                )
+            self.conn.configure(text="● 직접 · 기판 USB", fg=AMBER)
+        elif not s.connected:
             self._hero(GRAY, "…", "연결 안 됨", s.error or "Pico 를 찾는 중")
             self.conn.configure(text="● 연결 안 됨", fg=GRAY)
         else:
