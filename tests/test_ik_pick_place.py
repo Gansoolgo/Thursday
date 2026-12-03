@@ -1,5 +1,7 @@
 """#4 IK 집어 옮기기 시험 도구 — 계산 · 순서 · 멈춤을 가짜 팔로 확인한다 (실제 팔 없음)."""
 
+import math
+
 import numpy as np
 import pytest
 
@@ -166,6 +168,9 @@ class FakeArm:
     def stop(self):
         self.stops += 1
 
+    def release_stop(self):
+        pass
+
 
 def _plan():
     return pp.plan_pick_place(fake_solver(), fake_tip, [150, 330, 80, 0, 0, 40], A, B, 40, 5)
@@ -328,3 +333,389 @@ def test_execute_not_released_when_gripper_stays_where_it_held():
     arm.joints = [150, 330, 80, 0, 0, 40]
     r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0, guard=_guard())
     assert r.status == "NOT_RELEASED" and r.at == "집게 열기"
+
+
+def test_execute_squeezes_lightly_after_grasp():
+    # 쥔 위치 15 → 옮기는 동안 집게 명령 10 (닫기값 5 까지 밀지 않음, 12/03 집게 65°C)
+    arm = FakeArm()
+    r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0)
+    assert r.status == "DONE" and "15.0 → 옮기는 동안 10.0" in r.message
+    grips = [j[pp.GRIPPER] for j in arm.sent]
+    assert grips == [40, 40, 5, 10.0, 10.0, 10.0, 40, 40]
+
+
+def test_squeeze_never_below_close():
+    arm = FakeArm(gripper_after_close=9.0)  # 쥔 위치 9 − 5 = 4 < 닫기 5 → 5
+    r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0)
+    assert r.status == "DONE"
+    assert [j[pp.GRIPPER] for j in arm.sent][3:6] == [5, 5, 5]
+
+
+def test_probe_steps_go_down_and_back_up():
+    steps, up = pp.probe_steps(fake_solver(), A, START, 5, pp.GRASP_Z_MM, pp.ABOVE_MM)
+    assert [s.joints[:3] for s in steps] == [(150, 330, pp.ABOVE_MM), (150, 330, pp.GRASP_Z_MM)]
+    assert steps[1].spot_xy == (150, 330) and up.joints == steps[0].joints
+    assert all(s.joints[pp.GRIPPER] == 5 for s in [*steps, up])  # 닫은 채로 내려가 손끝 한 점
+
+
+def test_probe_run_with_guard():
+    steps, up = pp.probe_steps(fake_solver(), A, START, 5, pp.GRASP_Z_MM, pp.ABOVE_MM)
+    arm = FakeArm()
+    arm.joints = [150, 330, 80, 0, 0, 5]
+    r = pp.execute(arm, pp.Plan(steps), 10, 5, 40, settle_s=0, guard=_guard())
+    assert r.status == "DONE" and len(arm.sent) == 2
+    r = pp.execute(arm, pp.Plan([up]), 10, 5, 40, settle_s=0, guard=_guard())
+    assert r.status == "DONE"
+
+
+def test_mat_solver_down_bias_switch():
+    on = pp.mat_solver("follower_1", down_bias=True)(150, 330, 12.5, 0, None, True)
+    off = pp.mat_solver("follower_1", down_bias=False)(150, 330, 12.5, 0, None, True)
+    assert on is not None and off is not None
+    assert abs((off[2] - on[2]) - 2.3) < 0.2  # 팔꿈치만 2.3° 차이
+
+
+def test_cli_probe_needs_no_to_but_run_needs_to():
+    with pytest.raises(SystemExit):
+        pp.main("--from 150 330 0 --open 90 --close 5 --plan-only".split())
+
+
+def test_grasp_probe_grips_then_holds_lightly_and_releases():
+    down, up = pp.grasp_probe_steps(fake_solver(), A, START, 40, 5, pp.GRASP_Z_MM, pp.ABOVE_MM)
+    assert [s.kind for s in down] == ["move", "move", "close", "move"]
+    assert [s.kind for s in up] == ["open", "move"]
+    arm = FakeArm()
+    arm.joints = [150, 330, 80, 0, 0, 40]
+    r = pp.execute(arm, pp.Plan(down), 10, 5, 40, settle_s=0, guard=_guard())
+    assert r.status == "DONE"
+    assert [j[pp.GRIPPER] for j in arm.sent] == [40, 40, 5, 10.0]  # 쥔 15 − 5 로 늦춤
+    r = pp.execute(arm, pp.Plan(up), 10, 5, 40, settle_s=0, guard=_guard())
+    assert r.status == "DONE" and [j[pp.GRIPPER] for j in arm.sent][-2:] == [40, 40]
+
+
+def test_grasp_probe_missed_without_piece():
+    down, _ = pp.grasp_probe_steps(fake_solver(), A, START, 40, 5, pp.GRASP_Z_MM, pp.ABOVE_MM)
+    arm = FakeArm(gripper_after_close=5.0)
+    arm.joints = [150, 330, 80, 0, 0, 40]
+    r = pp.execute(arm, pp.Plan(down), 10, 5, 40, settle_s=0, guard=_guard())
+    assert r.status == "MISSED"
+
+
+def _axes(flip=False):
+    """IK 방향(관절값 4번 자리에 넣은 yaw) 그대로 집게 x 축, 그 왼쪽 90° 가 y 축인 가짜."""
+
+    def axes(q):
+        r = math.radians(q[3])
+        gx = np.array([math.cos(r), math.sin(r)])
+        gy = np.array([-math.sin(r), math.cos(r)])
+        return (-gx, -gy) if flip else (gx, gy)
+
+    return axes
+
+
+def test_aim_grasp_turns_yaw_and_shifts_toward_fixed_jaw():
+    # 앞뒤로 닫힘(90°) → IK 방향 0°, 집게 y = 매트 +y (고정 손가락 쪽) → 손끝 목표는 +y 로 8.75
+    g = pp.aim_grasp(fake_solver(), _axes(), pp.Spot(150, 330, 90), 50, None, (0.0, -8.75))
+    assert g.tip == pp.Spot(150, 338.75, 0)
+    assert g.fixed_side == (0.0, 1.0)
+    # 손목이 반대 해면 고정 손가락도 반대 → 목표도 반대쪽
+    g = pp.aim_grasp(fake_solver(), _axes(True), pp.Spot(150, 330, 90), 50, None, (0.0, -8.75))
+    assert g.tip == pp.Spot(150, 321.25, 0) and g.fixed_side == (-0.0, -1.0)
+
+
+def test_aim_grasp_zero_shift_keeps_point():
+    g = pp.aim_grasp(fake_solver(), _axes(), pp.Spot(220, 360, 0), 50, None, (0.0, 0.0))
+    assert (g.tip.x, g.tip.y, g.tip.yaw) == (220, 360, -90)
+
+
+def test_side_word():
+    assert pp.side_word((0, -1)) == "사용자 쪽(-y)"
+    assert pp.side_word((0.2, 0.9)) == "로봇 쪽(+y)"
+    assert pp.side_word((-1, 0.1)) == "왼쪽(-x)"
+    assert "고정 손가락 로봇 쪽(+y) · 움직이는 손가락 사용자 쪽(-y)" in pp.describe_aim(
+        "A",
+        pp.Spot(150, 330, 90),
+        pp.aim_grasp(fake_solver(), _axes(), pp.Spot(150, 330, 90), 50, None),
+    )
+
+
+def test_jaw_problem_when_wrist_flips():
+    g = pp.aim_grasp(fake_solver(), _axes(), pp.Spot(150, 330, 90), 50, None)
+    q_same = (150, 338.75, 12.5, 0.0, 0.0)
+    q_flip = (150, 338.75, 12.5, 180.0, 0.0)
+    assert pp.jaw_problem(_axes(), q_same, g) == ""
+    assert "반대쪽" in pp.jaw_problem(_axes(), q_flip, g)
+
+
+def test_grip_axes_real_arm_matches_12_03_finding():
+    # 12/03 A 에서 쥔 자세: 집게 x 축 ≈ 매트 +x, y 축 ≈ 매트 +y (실제로는 y 로 닫힘)
+    gx, gy = pp.grip_axes("follower_1", [-39.3, 5.7, 24.4, 69.8, 60.2])
+    assert gx[0] > 0.99 and gy[1] > 0.99
+
+
+class _M:
+    def __init__(self, temp, load=0.0, name="gripper", mid=6):
+        self.id, self.name, self.temp_c, self.load_pct = mid, name, temp, load
+
+
+class _MotorArm:
+    """read_motors 가 차례로 주어진 집게 온도를 돌려주는 가짜 (None = 읽기 실패)."""
+
+    def __init__(self, temps, load=0.0):
+        self.temps, self.load, self.calls = list(temps), load, 0
+
+    def read_motors(self):
+        self.calls += 1
+        t = self.temps.pop(0) if self.temps else 39.0
+        if t is None:
+            return None
+        return [_M(40.0, self.load, "shoulder_lift", 2), _M(t)]
+
+
+def test_danger_ignores_single_bogus_temperature():
+    ignored = []
+    check = pp.danger_check(_MotorArm([150.0, 39.0, 39.0]), on_ignore=ignored.append, gap_s=0)
+    assert check() == ""
+    assert ignored == ["6 gripper 온도 값 이상 150"]
+    check = pp.danger_check(_MotorArm([76.0, 39.0, 40.0]), gap_s=0)
+    assert check() == ""
+
+
+def test_danger_stops_when_hot_twice():
+    arm = _MotorArm([70.0, 39.0, 71.0])
+    assert pp.danger_check(arm, gap_s=0)() == "6 gripper 온도 71°C (3번 중 2번)"
+    assert arm.calls == 3
+
+
+def test_danger_stops_when_reread_fails_or_load_high():
+    assert "다시 읽기 실패" in pp.danger_check(_MotorArm([150.0, None]), gap_s=0)()
+    arm = _MotorArm([39.0], load=90.0)
+    assert pp.danger_check(arm, gap_s=0)() == "2 shoulder_lift 부하 90%"  # 부하는 바로
+    assert arm.calls == 1
+
+
+def test_danger_normal_reads_once():
+    arm = _MotorArm([39.0])
+    assert pp.danger_check(arm, gap_s=0)() == "" and arm.calls == 1
+
+
+def test_aim_grasp_adds_mat_bias():
+    g = pp.aim_grasp(
+        fake_solver(), _axes(), pp.Spot(150, 330, 90), 50, None, (8.5, -6.0), (4.25, -2.75)
+    )
+    assert (g.tip.x, g.tip.y) == (137.25, 338.75)  # 12/03 A 에서 잰 (12.75, -8.75) 그대로
+
+
+def test_default_correction_reproduces_12_03_measurements():
+    # 실제 팔 1 자세로: 쥐어 보기 4값 (A 12.75 · -8.75, B 10.25 · 5.75) 에서 닫힘 방향만 7mm
+    # 고정 손가락 쪽으로 덜 뺀다 (20회의 틈) → A (12.75, -1.75), B (3.25, 5.75)
+    # 그 뒤 4회에서 옆 방향 차이 10mm 를 반씩 → A x 7.75, B y 10.75
+    solve = pp.mat_solver("follower_1")
+    axes = lambda q: pp.grip_axes("follower_1", q)  # noqa: E731
+    ga = pp.aim_grasp(solve, axes, pp.Spot(150, 330, 90), 50, None, bias=pp.MAT_BIAS_MM)
+    gb = pp.aim_grasp(solve, axes, pp.Spot(220, 360, 0), 50, ga.seed, bias=pp.MAT_BIAS_MM)
+    assert abs(150 - ga.tip.x - 7.75) < 0.5 and abs(330 - ga.tip.y + 1.75) < 0.5
+    assert abs(220 - gb.tip.x - 3.25) < 0.5 and abs(360 - gb.tip.y - 10.75) < 0.5
+
+
+def test_place_error():
+    assert pp.place_error(3, -4) == 5.0
+    assert pp.place_error(None, 7) is None  # 한 축만 알면 거리를 모른다
+    assert pp.place_error(7, None) is None
+    assert pp.place_error(None, None) is None
+
+
+def test_place_height_separate_from_grasp():
+    plan = pp.plan_pick_place(fake_solver(), fake_tip, None, A, B, 40, 5, 12.5, 50, place_z=17.5)
+    assert plan.steps[1].joints[2] == 12.5  # A 로 내려감
+    assert plan.steps[5].joints[2] == 17.5  # B 로 내려감 (놓기)
+    with pytest.raises(ValueError, match="놓는 높이"):
+        pp.plan_pick_place(fake_solver(), fake_tip, None, A, B, 40, 5, 12.5, 50, place_z=10)
+
+
+def test_height_problem():
+    assert pp.height_problem(12.5, 50, 17.5) == ""
+    assert pp.height_problem(-10, 50) != ""  # 매트 아래
+    assert pp.height_problem(12.5, 20) != ""  # 위 높이가 너무 낮음
+    assert pp.height_problem(12.5, 50, 10) != ""  # 놓는 높이 < 잡는 높이
+    assert pp.height_problem(float("nan"), 50) != ""
+
+
+def test_probe_steps_reject_low_height():
+    with pytest.raises(ValueError):
+        pp.probe_steps(fake_solver(), A, START, 5, -10, pp.ABOVE_MM)
+    with pytest.raises(ValueError):
+        pp.grasp_probe_steps(fake_solver(), A, START, 40, 5, 2, pp.ABOVE_MM)
+
+
+def _no_connect(_arm_id):
+    raise AssertionError("팔에 연결하면 안 됨")
+
+
+def test_cli_rejects_probe_with_plan_only(monkeypatch):
+    monkeypatch.setattr(pp, "connect", _no_connect)
+    for flag in ("--probe", "--probe-grasp"):
+        with pytest.raises(SystemExit):
+            pp.main(f"--from 150 330 90 --open 90 --close 5 {flag} --plan-only".split())
+
+
+def test_cli_rejects_bad_squeeze_and_height(monkeypatch):
+    monkeypatch.setattr(pp, "connect", _no_connect)
+    base = "--from 150 330 90 --to 220 360 0 --open 90 --close 5"
+    for extra in ("--squeeze -3", "--squeeze nan", "--squeeze 50", "--grasp-z -10 --probe"):
+        with pytest.raises(SystemExit):
+            pp.main(f"{base} {extra}".split())
+
+
+def test_cli_checks_distance_between_piece_centers():
+    # 가운데는 20mm 인데 보정한 손끝 목표는 더 멀어서 계획 검사만으로는 통과하던 경우
+    with pytest.raises(SystemExit):
+        pp.main("--from 150 330 90 --to 170 330 0 --open 90 --close 5 --plan-only".split())
+
+
+def test_execute_negative_squeeze_never_opens():
+    arm = FakeArm()
+    r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0, squeeze_pct=-10)
+    assert r.status == "DONE"
+    assert [j[pp.GRIPPER] for j in arm.sent][3:6] == [15.0, 15.0, 15.0]
+
+
+class _StopCounter:
+    def __init__(self):
+        self.stops = 0
+
+    def stop(self):
+        self.stops += 1
+
+
+def test_hold_watch_stops_on_timeout():
+    arm = _StopCounter()
+    with pp.HoldWatch(arm, lambda: "", limit_s=0.05, every_s=0.01) as w:
+        pp.time.sleep(0.3)
+    assert arm.stops == 1 and "지남" in w.reason
+
+
+def test_hold_watch_stops_on_danger():
+    arm = _StopCounter()
+    with pp.HoldWatch(arm, lambda: "6 gripper 온도 70°C", limit_s=60, every_s=0.01) as w:
+        pp.time.sleep(0.2)
+    assert arm.stops == 1 and "70" in w.reason
+
+
+def test_hold_watch_quiet_when_done_early():
+    arm = _StopCounter()
+    with pp.HoldWatch(arm, lambda: "", limit_s=60, every_s=0.01) as w:
+        pass
+    assert arm.stops == 0 and w.reason == ""
+
+
+def _probe_setup(monkeypatch):
+    """run_probe 를 가짜 IK 로 (조각 없이 재기). 진짜 IK 는 느려서 쓰지 않는다."""
+    import argparse
+
+    monkeypatch.setattr(pp, "mat_solver", lambda _arm, down_bias=True: fake_solver())
+    args = argparse.Namespace(
+        arm="follower_1",
+        probe_grasp=False,
+        no_down_bias=False,
+        above=pp.ABOVE_MM,
+        grasp_z=pp.GRASP_Z_MM,
+        close=5.0,
+        open=90.0,
+        speed=10.0,
+        squeeze=pp.SQUEEZE_PCT,
+        grasp_shift=list(pp.GRASP_SHIFT_MM),
+        mat_bias=list(pp.MAT_BIAS_MM),
+    )
+    arm = FakeArm()
+    arm.joints = [150.0, 330.0, pp.ABOVE_MM, 0.0, 0.0, 5.0]  # A 위, 집게 닫음
+    return args, arm
+
+
+def test_probe_retreat_needs_blank_enter(monkeypatch, tmp_path):
+    args, arm = _probe_setup(monkeypatch)
+    answers = iter(["", "150", "330", "q"])  # 출발 → 눈금 두 개 → 올라가기에서 q
+    monkeypatch.setattr("builtins.input", lambda _t="": next(answers))
+    pp.run_probe(arm, args, pp.Spot(150, 330, 90), None, None, fake_tip, tmp_path / "log.jsonl")
+    assert len(arm.sent) == 2  # 내려가는 두 걸음만, 올라가지 않음
+    assert arm.stops >= 1
+
+
+def test_gripper_problem_and_probe_rejects_swapped_values(monkeypatch):
+    assert pp.gripper_problem(90, 5) == ""
+    assert pp.gripper_problem(5, 90) != ""  # 뒤집힘 → 닫은 채 내려감
+    assert pp.gripper_problem(float("nan"), 5) != ""
+    with pytest.raises(ValueError):
+        pp.grasp_probe_steps(fake_solver(), A, START, 5, 90, pp.GRASP_Z_MM, pp.ABOVE_MM)
+    monkeypatch.setattr(pp, "connect", _no_connect)
+    with pytest.raises(SystemExit):
+        pp.main("--from 150 330 90 --open 5 --close 90 --probe-grasp".split())
+
+
+def test_probe_watch_covers_retreat_prompt(monkeypatch, tmp_path):
+    """올라가기 확인을 기다리는 동안 위험이 생겨도 멈춤을 보낸다."""
+    args, arm = _probe_setup(monkeypatch)
+    state = {"hot": False}
+    answers = iter(["", "150", "330"])
+
+    def fake_input(text=""):
+        if "올라갑니다" in text:  # 올라가기 확인 중에 뜨거워짐 → 감시가 멈춤을 보낼 때까지 기다림
+            state["hot"] = True
+            for _ in range(300):
+                if arm.stops:
+                    break
+                pp.time.sleep(0.01)
+            return "q"
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+
+    def danger():
+        return "6 gripper 온도 70°C" if state["hot"] else ""
+
+    pp.run_probe(arm, args, pp.Spot(150, 330, 90), None, danger, fake_tip, tmp_path / "log.jsonl")
+    rows = (tmp_path / "log.jsonl").read_text(encoding="utf-8")
+    assert "70°C" in rows  # 감시가 멈춤을 보낸 이유가 hold_stop 에 남음
+    assert len(arm.sent) == 2
+
+
+def _hot_during_retreat(monkeypatch, arm, retreat_answer):
+    """올라가기 확인 중 뜨거워지고, 감시가 멈춘 뒤 retreat_answer 를 입력."""
+    state = {"hot": False}
+    answers = iter(["", "150", "330"])
+
+    def fake_input(text=""):
+        if "올라갑니다" in text:
+            state["hot"] = True
+            for _ in range(300):
+                if arm.stops:
+                    break
+                pp.time.sleep(0.01)
+            state["hot"] = False  # 다시 읽으면 정상 — 그래도 올라가면 안 됨
+            return retreat_answer
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    return lambda: "4 wrist_flex 부하 90%" if state["hot"] else ""
+
+
+def test_probe_danger_stop_is_not_released_by_enter(monkeypatch, tmp_path):
+    args, arm = _probe_setup(monkeypatch)
+    danger = _hot_during_retreat(monkeypatch, arm, "")
+    pp.run_probe(arm, args, pp.Spot(150, 330, 90), None, danger, fake_tip, tmp_path / "log.jsonl")
+    assert len(arm.sent) == 2  # Enter 를 눌렀어도 올라가지 않음
+    assert arm.stops >= 1
+
+
+def test_probe_cancel_stops_even_if_log_fails(monkeypatch, tmp_path):
+    args, arm = _probe_setup(monkeypatch)
+    answers = iter(["", "150", "330", "q"])
+    monkeypatch.setattr("builtins.input", lambda _t="": next(answers))
+
+    def broken_log(_path, _row):
+        raise OSError("디스크 가득")
+
+    monkeypatch.setattr(pp, "log_row", broken_log)
+    with pytest.raises(OSError):
+        pp.run_probe(arm, args, pp.Spot(150, 330, 90), None, None, fake_tip, tmp_path / "x.jsonl")
+    assert arm.stops >= 1  # 기록 전에 멈춤을 보냄
