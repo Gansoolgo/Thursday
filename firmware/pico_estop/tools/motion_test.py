@@ -125,6 +125,7 @@ def analyze_brake(trace: list[tuple[float, int]], t_stop: float, tol: int = SETT
     - final: 마지막 3개 기록의 가운데 값 (선 위치)
     - dist: t_stop 순간 위치 → final (스텝)
     - settle_s: t_stop 부터, final ± tol 밖이던 마지막 기록 다음 기록까지 (그 뒤로 계속 안)
+    - peak / peak_s: t_stop 뒤 정지 순간 위치에서 가장 멀리 간 거리 (스텝) 와 그 시각
     - speed: t_stop 직전 0.15초 동안의 평균 속도 (스텝/초)
     """
     tail = sorted(p for _, p in trace[-3:])
@@ -140,11 +141,19 @@ def analyze_brake(trace: list[tuple[float, int]], t_stop: float, tol: int = SETT
     if len(before) >= 2 and before[-1][0] > before[0][0]:
         speed = abs(before[-1][1] - before[0][1]) / (before[-1][0] - before[0][0])
     dist = abs(final - at_stop)
+    # 가장 멀리 밀려난 거리 (서보는 목표가 바뀐 뒤에도 잠깐 더 갔다가 되돌아온다)
+    peak, peak_t = 0.0, t_stop
+    for t, p in after:
+        if abs(p - at_stop) > peak:
+            peak, peak_t = abs(p - at_stop), t
     return {
         "at_stop": at_stop,
         "final": final,
         "dist": dist,
         "deg": dist * STEP_DEG,
+        "peak": peak,
+        "peak_deg": peak * STEP_DEG,
+        "peak_s": peak_t - t_stop,
         "settle_s": max(0.0, settle_t - t_stop),
         "speed": speed,
         "samples": len(trace),
@@ -373,8 +382,9 @@ class MotionWorker:
         r = analyze_brake(self.trace, t_stop)
         self._say(
             "stop",
-            f"제동 ({NAMES[self.motor]}, {src} 기준): {r['dist']:.0f} 스텝 ≈ {r['deg']:.1f}° · "
-            f"{r['settle_s'] * 1000:.0f}ms 만에 섬 · 직전 속도 {r['speed']:.0f} 스텝/초",
+            f"제동 ({NAMES[self.motor]}, {src} 기준, 직전 속도 {r['speed']:.0f} 스텝/초): "
+            f"최대 {r['peak']:.0f} 스텝 ≈ {r['peak_deg']:.1f}° 밀림 ({r['peak_s'] * 1000:.0f}ms) "
+            f"→ {r['dist']:.0f} 스텝 ≈ {r['deg']:.1f}° 자리에서 섬 ({r['settle_s'] * 1000:.0f}ms)",
         )
         path = save_trace(self.trace, t_stop, self.motor)
         if path:

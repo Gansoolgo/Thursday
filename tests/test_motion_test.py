@@ -165,6 +165,7 @@ def test_analyze_brake():
     assert abs(r["deg"] - 20 * 360 / 4096) < 1e-9
     assert abs(r["settle_s"] - 0.02) < 1e-9  # 1.01(2010) 이 마지막으로 3 넘게 벗어남 → 다음 1.02
     assert abs(r["speed"] - 1000) < 1
+    assert r["peak"] == 21 and abs(r["peak_s"] - 0.04) < 1e-9  # 2021 @ 1.04
 
 
 def test_analyze_brake_already_still():
