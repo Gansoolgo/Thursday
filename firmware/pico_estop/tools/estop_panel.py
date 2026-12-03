@@ -20,6 +20,7 @@ import tkinter as tk
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import motion_test as mt  # noqa: E402
 import pico_link as pl  # noqa: E402
 
 REASON_TEXT = {
@@ -96,11 +97,13 @@ class Pill(tk.Canvas):
 class RoundButton(tk.Canvas):
     """둥근 버튼 (마우스를 올리면 진해짐)."""
 
-    def __init__(self, master, text, command, fill, hover, width=260, height=52, bg=CARD):
+    def __init__(self, master, text, command, fill, hover, width=260, height=52, bg=CARD,
+                 size=14):  # fmt: skip
         width, height = px(width), px(height)
         super().__init__(master, width=width, height=height, bg=bg, highlightthickness=0,
                          cursor="hand2")  # fmt: skip
         self.text, self.command, self.fill, self.hover = text, command, fill, hover
+        self.size = size
         self.w, self.h = width, height
         self._draw(fill)
         self.bind("<Enter>", lambda _e: self._draw(self.hover))
@@ -111,7 +114,7 @@ class RoundButton(tk.Canvas):
         self.delete("all")
         round_rect(self, 1, 1, self.w - 1, self.h - 1, px(14), fill=color, outline="")
         self.create_text(self.w / 2, self.h / 2, text=self.text, fill="white",
-                         font=(FONT, 14, "bold"))  # fmt: skip
+                         font=(FONT, self.size, "bold"))  # fmt: skip
 
 
 class Switch(tk.Canvas):
@@ -165,8 +168,8 @@ class Panel:
         self.stop_since: float | None = None
         self.last_status_t = 0.0
         root.title("Thursday · Pico 비상 정지")
-        root.geometry(f"{px(1120)}x{px(640)}")
-        root.minsize(px(1000), px(600))
+        root.geometry(f"{px(1120)}x{px(770)}")
+        root.minsize(px(1000), px(740))
         root.configure(bg=BG)
 
         # 머리줄
@@ -283,6 +286,48 @@ class Panel:
             tk.Label(box, text="", bg=GRAY_SOFT).grid(row=3, column=0, pady=(0, 12))
             self.arm_labels[arm] = labels
 
+        # 움직임 시험 (사람이 버튼을 눌러야 움직임)
+        self.motion = mt.MotionWorker(
+            lambda: pl.scan().get("follower_1"),
+            lambda: not (self.link.state.connected and self.link.state.state == "RUN"),
+        )
+        mv = card(left, "움직임 시험 · 팔로워 1 — 왕복하다가 비상 정지로 서는지")
+        BLUE, BLUE_DARK = "#2563eb", "#1d4ed8"
+        SLATE, SLATE_DARK = "#64748b", "#475569"
+
+        def small(master, text, cmd, fill, hover, w=120):
+            return RoundButton(master, text, cmd, fill, hover, width=w, height=36, size=10)
+
+        r1 = tk.Frame(mv, bg=CARD)
+        r1.pack(fill="x")
+        on = small(r1, "토크 켜기", lambda: self.motion.torque(True), SLATE, SLATE_DARK)
+        on.pack(side="left")
+        small(r1, "토크 끄기", self.on_torque_off, SLATE, SLATE_DARK).pack(side="left", padx=8)
+        tk.Label(r1, text="끄기 전에 팔을 손으로 받치기", bg=CARD, fg=SUB,
+                 font=(FONT, 9)).pack(side="left", padx=4)  # fmt: skip
+        self.pose_labels = []
+        for slot in (0, 1):
+            r = tk.Frame(mv, bg=CARD)
+            r.pack(fill="x", pady=(8, 0))
+            small(r, f"자세 {slot + 1} 저장", lambda s=slot: self.motion.save_pose(s),
+                  BLUE, BLUE_DARK).pack(side="left")  # fmt: skip
+            lb = tk.Label(r, text="저장 안 됨", bg=CARD, fg=SUB, font=("Consolas", 9))
+            lb.pack(side="left", padx=10)
+            self.pose_labels.append(lb)
+        r3 = tk.Frame(mv, bg=CARD)
+        r3.pack(fill="x", pady=(10, 0))
+        tk.Label(r3, text="속도", bg=CARD, fg=INK, font=(FONT, 10, "bold")).pack(side="left")
+        self.speed = tk.IntVar(value=mt.SPEED_DEFAULT)
+        tk.Scale(r3, from_=mt.SPEED_MIN, to=mt.SPEED_MAX, resolution=10, orient="horizontal",
+                 variable=self.speed, showvalue=True, length=px(170), bg=CARD, fg=INK,
+                 highlightthickness=0, troughcolor=GRAY_SOFT, font=(FONT, 8),
+                 command=lambda v: setattr(self.motion, "speed", int(float(v)))).pack(
+            side="left", padx=(6, 12))  # fmt: skip
+        small(r3, "▶  왕복 시작", self.motion.start, GREEN, "#15803d", w=130).pack(side="left")
+        small(r3, "멈춤", self.motion.halt, SLATE, SLATE_DARK, w=70).pack(side="left", padx=8)
+        self.motion_status = tk.Label(mv, text="", bg=CARD, fg=SUB, font=(FONT, 9))
+        self.motion_status.pack(anchor="w", pady=(6, 0))
+
         # 기록
         lg_outer = tk.Frame(right, bg=CARD, highlightthickness=1, highlightbackground=LINE)
         lg_outer.pack(fill="both", expand=True, pady=(0, 12))
@@ -315,12 +360,19 @@ class Panel:
             f"heartbeat 켬 — {ms}ms 넘게 끊기면 Pico 가 정지" if on else "heartbeat 끔", "info"
         )
 
+    def on_torque_off(self):
+        from tkinter import messagebox
+
+        if messagebox.askokcancel("토크 끄기", "토크를 끄면 팔이 처집니다. 팔을 손으로 받쳤나요?"):
+            self.motion.torque(False)
+
     def on_close(self):
         if (
             self.link.hb_enabled
         ):  # 정상 종료면 heartbeat 검사도 끄고 닫음 (멈춤 · 강제 종료는 Pico 가 정지)
             self.link.set_heartbeat(False)
             time.sleep(0.1)
+        self.motion.halt()
         self.link.close()
         self.root.destroy()
 
@@ -369,6 +421,17 @@ class Panel:
                 self.handle(self.link.events.get_nowait())
         except queue.Empty:
             pass
+        try:
+            while True:
+                kind, text = self.motion.events.get_nowait()
+                self.add_log(text, kind)
+        except queue.Empty:
+            pass
+        for lb, pose in zip(self.pose_labels, self.motion.poses, strict=True):
+            lb.configure(text=mt.pose_text(pose), fg=INK if pose else SUB)
+        self.motion_status.configure(
+            text=f"상태: {self.motion.status}", fg=GREEN if self.motion.running else SUB
+        )
         if self.link.state.connected and time.time() - self.last_status_t > STATUS_EVERY_S:
             self.last_status_t = time.time()
             self.link.send("STATUS")
