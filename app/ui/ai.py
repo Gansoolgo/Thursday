@@ -123,15 +123,18 @@ parse_json = planner.parse_json
 
 
 def with_world_state(messages: list[dict], world_state: dict | None) -> list[dict]:
-    """World State 요약(보이는 물건 · 빈 칸, 좌표 없음)을 시스템 문장 끝에 붙인다 (#87, interfaces.md 3장).
+    """World State 요약(보이는 물건 · 빈 칸, 좌표 없음)을 사용자 말 바로 앞에 붙인다 (#87, interfaces.md 3장).
 
+    매번 바뀌는 내용이라 시스템 문장(고정) 뒤 · 마지막 사용자 말 앞에 둔다 — 고정된 앞부분은
+    그대로라 접두 캐시(앞부분 계산 재사용)를 해치지 않는다 (#163 리뷰).
     World State 가 없으면 그대로 — 지금처럼 등록된 물건 · Skill · 칸 목록만.
     """
     summary = logic.world_state_summary(world_state)
     if not summary:
         return messages
     out = [dict(m) for m in messages]
-    out[0]["content"] = f"{out[0]['content']}\n{summary}"
+    last = max(i for i, m in enumerate(out) if m.get("role") == "user")
+    out[last]["content"] = f"{summary}\n\n{out[last]['content']}"
     return out
 
 

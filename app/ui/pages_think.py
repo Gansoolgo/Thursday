@@ -192,6 +192,11 @@ def think() -> None:
         st.markdown(
             f"**② 아는 것** 물건 {len(ctx['objects'])}개 · Skill {len(ctx['skills'])}개 · 칸 {len(ctx['slots'])}개 (팔이 닿는 칸 {len(ctx['reachable'])}) · 비상정지 {'눌림' if ss.get('estop') else '아님'}"
         )
+        bad_arms = lg.uncalibrated_arms(ctx["world_state"])
+        if bad_arms:  # 공통 Gate 는 이 팔을 고르지 않는다 (#157). 다 미보정이면 거절
+            st.warning(
+                f"보정 안 된 팔: {', '.join(bad_arms)} — 이 팔은 쓰지 않습니다. 0-7 에서 보정하세요."
+            )
         st.markdown(f"**③ AI 계획 (Plan JSON)** · {r['lat']['plan']} ms")
         st.code(
             json.dumps(r["plan"], ensure_ascii=False, indent=1)
