@@ -448,6 +448,12 @@ def make_root() -> tk.Tk:
         pass
     root = tk.Tk()
     K = root.winfo_fpixels("1i") / 96.0
+    # 창 아이콘 (노란 안전모). exe 로 묶으면 압축 푼 임시 폴더(sys._MEIPASS)에 있다
+    icon = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "helmet.ico"
+    try:
+        root.iconbitmap(default=str(icon))
+    except Exception:
+        pass  # 아이콘이 없어도 패널은 뜬다
     return root
 
 
