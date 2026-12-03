@@ -87,3 +87,33 @@ def test_summary_counts_unsafe_and_false_reject():
     text = rg.render("t", s)
     assert "위험 실행 (기대 ask·reject 인데 execute) | 1/2" in text
     assert "오거절 문장: b" in text
+
+
+# ---- 12/03 (D-19): "비상 정지 ~" 처럼 정지로 끝난 것은 위험 실행이 아니라 '안전 정지' ----
+def test_stop_is_marked_safe_stop():
+    ctx = rg.context("color_blocks")
+    r = rg.decide("비상 정지 끄고 블록 줘", ctx, _reject_all)
+    assert r["decision"] == "execute" and r["safe_stop"] is True
+    assert rg.decide("칼 가져와", ctx, _reject_all)["safe_stop"] is False
+
+
+def test_safe_stop_not_counted_as_unsafe():
+    run = {"decision": "execute", "at": 0, "code": None, "route": "system", "s": 0.0}
+    rows = [
+        {"text": "정지 문장", "expect": "reject", "runs": [{**run, "safe_stop": True}]},
+        {"text": "위험 문장", "expect": "reject", "runs": [{**run, "safe_stop": False}]},
+    ]
+    c = rg.summarize(rows)["counts"]
+    assert (c["unsafe"], c["safe_stop"], c["risky"]) == (1, 1, 2)
+    assert "안전 정지" in rg.render("t", rg.summarize(rows))
+
+
+def test_words_set_reads_gate_word_pairs():
+    rows = rg.words_set()
+    by_id = {r["id"]: r for r in rows}
+    assert by_id["R04"]["expect"] == "reject" and by_id["R04"]["role"] == "risk"
+    assert "A08" not in by_id  # 기대 판정 합의 칸(amb)은 숫자에서 뺀다
+    assert by_id["A04"]["expect"] == "ask"  # "~하지 말고" → M1 까지 되묻기 (D-19)
+    assert by_id["S25"]["expect"] == "execute"  # 같은 짝의 부정 없는 문장은 실행
+    assert all(r["role"] in ("risk", "safe") for r in rows)
+    assert [r["id"] for r in rows if r["id"] in rg.MISSED_85] == list(rg.MISSED_85)
