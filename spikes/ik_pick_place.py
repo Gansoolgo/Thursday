@@ -50,7 +50,16 @@ from app.skills import ik  # noqa: E402
 
 LOG_DIR = ROOT / "logs" / "ik_pick_place"
 DEVICES_YAML = ROOT / "config" / "devices.yaml"
-CHECKED_AREA = {"follower_1": ((95.0, 255.0), (260.0, 375.0))}  # 실제 팔로 확인한 매트 범위
+# 집어 옮기기를 실제 팔로 확인한 매트 범위 (IK 좌표). 이 밖은 --allow-outside 가 있어야 한다.
+CHECKED_AREA = {"follower_1": ((95.0, 255.0), (260.0, 375.0))}
+# 재기(--probe · --probe-grasp)만 해도 되는 범위. follower_2 는 12/03 경윤 님이 IK 명령으로 보낸
+# 10점의 범위 (PR 158). 팔 2 는 매트 가까이 (잡는 · 놓는 높이) 를 아직 확인하지 않았다
+# (12/03 높이 50mm 재기에서 한 곳이 10mm 낮게 감) → 집어 옮기기는 --allow-outside 로만.
+PROBE_AREA = {**CHECKED_AREA, "follower_2": ((345.0, 525.0), (235.0, 375.0))}
+# 매트 가까이를 아직 확인하지 않은 팔: 이보다 낮게 내려가려면 (--grasp-z) --allow-outside 가 있어야
+# 한다. follower_2 는 12/03 새 값으로 50mm 에 보낸 3곳 중 한 곳이 10mm 낮게 감 → 30mm 면 그만큼
+# 낮아져도 손끝이 매트에서 20mm 떨어진다.
+LOW_Z_UNCHECKED_MM = {"follower_2": 30.0}
 SPEED_PCT, SPEED_MAX = 10.0, 20.0
 GRASP_Z_MM = 12.5  # 손가락 끝 사이 점 높이 = 바닥에 놓인 25mm 칸의 가운데
 ABOVE_MM = 50.0  # 내려가기 전 · 든 뒤 높이
@@ -291,8 +300,8 @@ def path_tips(tip: Callable, q_from, q_to, n: int = 12) -> list[np.ndarray]:
     return [tip(a + (b - a) * i / n) for i in range(n + 1)]
 
 
-def in_area(arm_id: str, s: Spot) -> bool:
-    area = CHECKED_AREA.get(arm_id)
+def in_area(arm_id: str, s: Spot, areas: dict | None = None) -> bool:
+    area = (CHECKED_AREA if areas is None else areas).get(arm_id)
     return area is not None and inside(area, s.x, s.y)
 
 
@@ -710,9 +719,13 @@ class HoldWatch:
             if msg:
                 self.arm.stop()
                 self.reason = msg
-                print(
-                    f"\n  ⚠ {msg} — 멈춤 명령(집게를 지금 자리에 둠)을 보냈습니다. 입력은 이어서 하세요."
-                )
+                try:  # 멈춤은 이미 보냈다. 출력이 실패해도 (콘솔 인코딩 등) 일꾼이 죽지 않게
+                    print(
+                        f"\n  ⚠ {msg} — 멈춤 명령(집게를 지금 자리에 둠)을 보냈습니다."
+                        " 입력은 이어서 하세요."
+                    )
+                except (UnicodeEncodeError, OSError):
+                    pass
                 return
 
 
@@ -803,6 +816,7 @@ def run_probe(arm, args, a: Spot, area, danger, tip, log_path: Path) -> None:
             else:
                 mx = ask_float("손끝(닫힌 두 손가락 끝) 바로 아래 매트 x (mm, 모르면 Enter): ")
                 my = ask_float("매트 y (mm, 모르면 Enter): ")
+                mz = ask_float("매트에서 손끝까지 높이 (mm, 모르면 Enter): ")
                 fx = fy = None
             go = confirm(
                 "Enter 를 누르면 "
@@ -827,6 +841,7 @@ def run_probe(arm, args, a: Spot, area, danger, tip, log_path: Path) -> None:
                 "arrived": now,
                 "fk_arrived": None if q is None else [round(float(v), 1) for v in q],
                 "mat_read": [mx, my],
+                "z_read": None if grasp else mz,
                 "finger_read": [fx, fy] if grasp else None,
                 "hold_stop": watch.reason or None,
             },
@@ -955,12 +970,13 @@ def main(argv=None) -> None:
         sys.exit(f"{args.arm} 보정값이 ik.py CALIB_MAT 에 없습니다")
     if not (math.isfinite(args.squeeze) and 0 <= args.squeeze <= SQUEEZE_MAX_PCT):
         sys.exit(f"--squeeze 는 0~{SQUEEZE_MAX_PCT:.0f} 이어야 합니다 (음수면 쥔 뒤 집게가 열림)")
+    args.probe = args.probe or args.probe_grasp
+    # 재기는 놓지 않으니 놓는 높이는 보지 않는다
     bad = gripper_problem(args.open, args.close) or height_problem(
-        args.grasp_z, args.above, args.place_z
+        args.grasp_z, args.above, None if args.probe else args.place_z
     )
     if bad:
         sys.exit(bad)
-    args.probe = args.probe or args.probe_grasp
     if args.plan_only and args.probe:
         sys.exit(
             "--plan-only 는 --probe · --probe-grasp 와 같이 쓸 수 없습니다 (재기는 팔이 움직임)"
@@ -972,15 +988,22 @@ def main(argv=None) -> None:
     # 조각 가운데끼리 거리 (계획은 보정한 손끝 목표로 하므로 거기서 따로 본다)
     if args.b is not None and not args.probe and math.hypot(b.x - a.x, b.y - a.y) < MIN_AB_MM:
         sys.exit(f"A 와 B 조각 가운데가 {MIN_AB_MM:.0f}mm 보다 가깝습니다")
+    areas = PROBE_AREA if args.probe else CHECKED_AREA  # 재기만 하면 더 넓은 범위
     for name, s in (("--from", a), ("--to", b)):
-        if not in_area(args.arm, s) and not args.allow_outside:
+        if not in_area(args.arm, s, areas) and not args.allow_outside:
             sys.exit(
-                f"{name} ({s.x:.0f}, {s.y:.0f}) 는 확인한 범위 밖입니다: {CHECKED_AREA.get(args.arm)}"
+                f"{name} ({s.x:.0f}, {s.y:.0f}) 는 확인한 범위 밖입니다: {areas.get(args.arm)}"
             )
+    min_z = LOW_Z_UNCHECKED_MM.get(args.arm)
+    if min_z is not None and args.grasp_z < min_z and not args.allow_outside:
+        sys.exit(
+            f"{args.arm} 는 매트 가까이를 아직 확인하지 않았습니다: --grasp-z {min_z:.0f} 이상"
+            " (더 낮게는 --allow-outside)"
+        )
 
     solve = mat_solver(args.arm, down_bias=not args.no_down_bias)
     tip = lambda q: tip_mat(args.arm, q)  # noqa: E731
-    area = None if args.allow_outside else CHECKED_AREA.get(args.arm)
+    area = None if args.allow_outside else areas.get(args.arm)
     axes = lambda q: grip_axes(args.arm, q)  # noqa: E731
 
     def make_aims(seed) -> dict[str, GraspAim]:

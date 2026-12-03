@@ -634,7 +634,7 @@ def _probe_setup(monkeypatch):
 
 def test_probe_retreat_needs_blank_enter(monkeypatch, tmp_path):
     args, arm = _probe_setup(monkeypatch)
-    answers = iter(["", "150", "330", "q"])  # 출발 → 눈금 두 개 → 올라가기에서 q
+    answers = iter(["", "150", "330", "40", "q"])  # 출발 → 눈금 x · y · 높이 → 올라가기에서 q
     monkeypatch.setattr("builtins.input", lambda _t="": next(answers))
     pp.run_probe(arm, args, pp.Spot(150, 330, 90), None, None, fake_tip, tmp_path / "log.jsonl")
     assert len(arm.sent) == 2  # 내려가는 두 걸음만, 올라가지 않음
@@ -656,7 +656,7 @@ def test_probe_watch_covers_retreat_prompt(monkeypatch, tmp_path):
     """올라가기 확인을 기다리는 동안 위험이 생겨도 멈춤을 보낸다."""
     args, arm = _probe_setup(monkeypatch)
     state = {"hot": False}
-    answers = iter(["", "150", "330"])
+    answers = iter(["", "150", "330", "40"])
 
     def fake_input(text=""):
         if "올라갑니다" in text:  # 올라가기 확인 중에 뜨거워짐 → 감시가 멈춤을 보낼 때까지 기다림
@@ -682,7 +682,7 @@ def test_probe_watch_covers_retreat_prompt(monkeypatch, tmp_path):
 def _hot_during_retreat(monkeypatch, arm, retreat_answer):
     """올라가기 확인 중 뜨거워지고, 감시가 멈춘 뒤 retreat_answer 를 입력."""
     state = {"hot": False}
-    answers = iter(["", "150", "330"])
+    answers = iter(["", "150", "330", "40"])
 
     def fake_input(text=""):
         if "올라갑니다" in text:
@@ -709,7 +709,7 @@ def test_probe_danger_stop_is_not_released_by_enter(monkeypatch, tmp_path):
 
 def test_probe_cancel_stops_even_if_log_fails(monkeypatch, tmp_path):
     args, arm = _probe_setup(monkeypatch)
-    answers = iter(["", "150", "330", "q"])
+    answers = iter(["", "150", "330", "40", "q"])
     monkeypatch.setattr("builtins.input", lambda _t="": next(answers))
 
     def broken_log(_path, _row):
@@ -719,3 +719,55 @@ def test_probe_cancel_stops_even_if_log_fails(monkeypatch, tmp_path):
     with pytest.raises(OSError):
         pp.run_probe(arm, args, pp.Spot(150, 330, 90), None, None, fake_tip, tmp_path / "x.jsonl")
     assert arm.stops >= 1  # 기록 전에 멈춤을 보냄
+
+
+def test_probe_logs_height_reading(monkeypatch, tmp_path):
+    args, arm = _probe_setup(monkeypatch)
+    answers = iter(["", "150", "330", "38.5", "q"])
+    monkeypatch.setattr("builtins.input", lambda _t="": next(answers))
+    log = tmp_path / "log.jsonl"
+    pp.run_probe(arm, args, pp.Spot(150, 330, 90), None, None, fake_tip, log)
+    import json
+
+    row = json.loads(log.read_text(encoding="utf-8").splitlines()[0])
+    assert row["mat_read"] == [150.0, 330.0] and row["z_read"] == 38.5
+
+
+def test_arm2_area_only_for_probe(monkeypatch):
+    # 팔 2 범위는 재기에만. 집어 옮기기는 매트 가까이 확인 전이라 --allow-outside 가 있어야 한다
+    assert pp.in_area("follower_2", pp.Spot(430, 300, 0), pp.PROBE_AREA)
+    assert not pp.in_area("follower_2", pp.Spot(150, 330, 0), pp.PROBE_AREA)
+    assert not pp.in_area("follower_2", pp.Spot(430, 300, 0))
+    with pytest.raises(SystemExit):
+        pp.main(
+            "--arm follower_2 --from 430 300 90 --to 480 340 0 --open 90 --close 5 "
+            "--plan-only".split()
+        )
+
+
+def test_arm2_probe_needs_height(monkeypatch):
+    # 팔 2 는 매트 가까이 확인 전 → 30mm 아래로 재려면 --allow-outside
+    def reached(_arm_id):
+        raise AssertionError("높이 검사에서 멈춰야 함")
+
+    monkeypatch.setattr(pp, "connect", reached)
+    for extra in ("--probe", "--probe-grasp", "--probe --grasp-z 25 --above 50"):
+        with pytest.raises(SystemExit, match="--grasp-z 30"):
+            pp.main(f"--arm follower_2 --from 450 310 90 --open 90 --close 5 {extra}".split())
+
+
+def test_cli_probe_ignores_place_height(monkeypatch):
+    """재기는 놓지 않으니 위 높이 = 잡는 높이 + 20 이면 된다 (놓는 높이 + 20 을 요구하지 않음)."""
+
+    class _Reached(Exception):
+        pass
+
+    def reached(_arm_id):
+        raise _Reached
+
+    monkeypatch.setattr(pp, "connect", reached)
+    with pytest.raises(_Reached):  # 높이 검사를 지나 연결까지 감
+        pp.main(
+            "--arm follower_2 --from 500 360 90 --open 90 --close 5 --probe --no-down-bias "
+            "--grasp-z 40 --above 60".split()
+        )
