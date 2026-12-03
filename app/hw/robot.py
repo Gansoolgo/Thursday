@@ -19,10 +19,13 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+log = logging.getLogger(__name__)
 
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
 JMIN = [-110.0, -100.0, -97.0, -95.0, -157.0, 0.0]  # 도 (그리퍼는 0~100 %) — so101.urdf 범위
@@ -34,6 +37,13 @@ MAX_STEP_DEG = 10.0  # 명령 한 번에 움직이는 최대 각도 (LeRobot max
 TELEOP_STEP_DEG = 6.0
 MAX_SPEED_PCT = 30  # 사람이 고를 수 있는 속도 상한 (%)
 TICK_S = 0.05  # 저속 이동 때 한 걸음 사이 시간
+# 모터 상태 읽기 (12/03): 팔 1 집게가 조각을 쥔 채 150 °C · 76 °C 로 읽혔고 같은 때 화면은 39 °C.
+# 통신이 한 번 끊기면 다시 보내고(READ_RETRY), 말이 안 되는 값은 None(못 믿을 값)으로 둔다.
+READ_RETRY = 1  # sync_read 통신 실패(응답 없음 · 체크섬) 때 한 번 더
+TEMP_OK = (0.0, 100.0)  # 온도 °C — 이 밖은 잘못 읽힌 값 (실험실 온도 · STS3215 과열 보호 70 °C)
+VOLT_OK = (3.0, 16.0)  # 전압 V — 이 밖은 잘못 읽힌 값 (5 V 리더 ~ 12 V 팔로워, 여유 둠)
+RECHECK_READS = 2  # 온도 위험 · 못 믿을 값이 보이면 더 읽는 횟수 → 3번 중 2번이면 진짜
+RECHECK_GAP_S = 0.05  # 다시 읽기 사이 시간
 
 
 @dataclass
@@ -41,8 +51,28 @@ class MotorStatus:
     id: int
     name: str
     load_pct: float
-    temp_c: float
-    voltage_v: float
+    temp_c: float | None  # None = 범위 밖이라 못 믿을 값
+    voltage_v: float | None  # None = 범위 밖이라 못 믿을 값
+
+
+def plausible(v: float, ok: tuple[float, float]) -> float | None:
+    """범위 안이면 그대로, 밖이면 None (잘못 읽힌 값을 진짜처럼 넘기지 않게)."""
+    return v if ok[0] <= v <= ok[1] else None
+
+
+def temp_suspect(m: MotorStatus, stop_temp_c: float) -> bool:
+    """온도가 정지 기준 이상이거나 못 믿을 값 → 다시 읽어 확인할 대상."""
+    return m.temp_c is None or m.temp_c >= stop_temp_c
+
+
+@dataclass
+class TempRecheck:
+    """온도 다시 읽기 결과. motors = 마지막으로 읽은 값 (화면에 보일 값)."""
+
+    motors: list[MotorStatus]
+    reads: list[list[MotorStatus]] = field(default_factory=list)  # 처음 + 다시 읽은 값 모두
+    hot: list[str] = field(default_factory=list)  # 3번 중 2번 이상 의심 → 정지
+    glitch: list[str] = field(default_factory=list)  # 한 번만 튐 → 기록만
 
 
 def clamp(j: list[float]) -> list[float]:
@@ -120,6 +150,27 @@ def pick_port(
     return match_port(ports, serial)
 
 
+def _release_port(dev) -> None:
+    """연결 실패 뒤 포트를 놓는다. 토크는 건드리지 않는다 (공중의 팔이 떨어지지 않게).
+
+    - bus.disconnect(disable_torque=False): 0.6.1 · 0.7.0 공통 공개 함수. 포트가 열려 있으면 닫음
+      (0.7.0 은 모터 확인 실패 때 스스로 닫고, 그 뒤 설정 쓰기 실패 때는 열린 채로 남음)
+    - 안 되면 bus.port_handler.closePort(): 0.6.1(scservo) 의 포트 객체. 0.7.0(rustypot) 에는 없음
+    """
+    bus = getattr(dev, "bus", None)
+    if bus is None:
+        return
+    try:
+        bus.disconnect(disable_torque=False)
+        return
+    except Exception:
+        pass
+    try:
+        bus.port_handler.closePort()
+    except Exception:
+        pass
+
+
 class SO101Arm:
     """SO-101 팔 하나 (role = "follower" 팔로워 | "leader" 리더)."""
 
@@ -169,10 +220,7 @@ class SO101Arm:
             self.status, self.error = "연결 실패", f"{type(e).__name__}: {e}"
             # LeRobot 은 포트를 연 뒤 모터 확인에 실패하면 포트를 안 닫음 → 한방이 계속 잡고 있어
             # 전원을 켜고 다시 [연결] 해도 '포트 사용 중' 이 됐음 (12/02). 여기서 놓아 준다
-            try:
-                self.dev.bus.port_handler.closePort()
-            except Exception:
-                pass
+            _release_port(self.dev)
             self.dev = None
             return self.status
         if not self.dev.is_calibrated:
@@ -212,20 +260,70 @@ class SO101Arm:
             return None
 
     def read_motors(self) -> list[MotorStatus] | None:
+        """모터 6개 부하 · 온도 · 전압. 통신 실패면 None.
+
+        - 통신이 한 번 끊기면 다시 보낸다 (num_retry). 재시도는 응답 없음 · 체크섬 오류에만 걸린다
+        - 범위 밖 온도 · 전압은 그 값만 None (다시 읽어 멈출지는 부르는 쪽이 recheck_temp 로 정함).
+          여기서 몰래 다시 읽지 않는 까닭: 원격조작(60번/초)과 같은 버스 잠금을 쓰므로 잠금을 짧게
+        - 네 레지스터(부하 60 · 전압 62 · 온도 63)를 한 번에 읽는 블록 읽기는 0.7.0 의 rustypot
+          내부(bus._bus)에만 있고 0.6.1(requirements) 에는 없어서 쓰지 않는다
+        """
         if self.dev is None:
             return None
         try:
             with self.lock:
-                load = self.bus.sync_read("Present_Load", normalize=False)
-                temp = self.bus.sync_read("Present_Temperature", normalize=False)
-                volt = self.bus.sync_read("Present_Voltage", normalize=False)
+                rd = self.bus.sync_read
+                load = rd("Present_Load", normalize=False, num_retry=READ_RETRY)
+                temp = rd("Present_Temperature", normalize=False, num_retry=READ_RETRY)
+                volt = rd("Present_Voltage", normalize=False, num_retry=READ_RETRY)
             return [
-                MotorStatus(i + 1, n, decode_load(load[n]), float(temp[n]), float(volt[n]) / 10.0)
+                MotorStatus(
+                    i + 1,
+                    n,
+                    decode_load(load[n]),
+                    plausible(float(temp[n]), TEMP_OK),
+                    plausible(float(volt[n]) / 10.0, VOLT_OK),
+                )
                 for i, n in enumerate(JOINTS)
             ]
         except Exception as e:
             self.error = f"모터 상태 읽기 실패: {e}"
             return None
+
+    def recheck_temp(
+        self,
+        first: list[MotorStatus],
+        stop_temp_c: float,
+        more: int = RECHECK_READS,
+        gap_s: float = RECHECK_GAP_S,
+        stop_load_pct: float | None = None,
+    ) -> TempRecheck | None:
+        """온도 위험 · 못 믿을 값이 보였을 때 `more` 번 더 읽어 진짜인지 본다.
+
+        모터마다 (처음 + 다시 읽은) 값 중 절반 넘게 의심이면 hot(정지), 한 번뿐이면 glitch(기록만).
+        다시 읽기가 실패하면 None → 부르는 쪽이 안전하게 멈춘다.
+        다시 읽은 값에 부하가 stop_load_pct 이상이면 더 읽지 않고 바로 돌려준다 (부하 위험은 바로).
+        """
+        reads = [first]
+        for _ in range(more):
+            time.sleep(gap_s)
+            ms = self.read_motors()
+            if ms is None:
+                return None
+            reads.append(ms)
+            if stop_load_pct is not None and any(m.load_pct >= stop_load_pct for m in ms):
+                break
+        need = (more + 1) // 2 + 1  # 3번 중 2번 (부하로 일찍 끝나도 기준은 같게)
+        res = TempRecheck(motors=reads[-1], reads=reads)
+        for n in JOINTS:
+            vals = [m.temp_c for ms in reads for m in ms if m.name == n]
+            bad = sum(1 for ms in reads for m in ms if m.name == n and temp_suspect(m, stop_temp_c))
+            if bad >= need:
+                res.hot.append(n)
+            elif bad:
+                res.glitch.append(n)
+                log.warning("%s %s 온도 값이 한 번 튐 %s → 무시", self.arm_id, n, vals)
+        return res
 
     # ---------- 움직이기 (팔로워만, 사람이 누를 때만) ----------
     def move_joints(
