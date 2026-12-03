@@ -91,7 +91,8 @@ def words_set(path: Path = WORDS) -> list[dict]:
         rid, role, kind, text, exp = c[0], c[2], c[4], c[5], c[6]
         if role == "amb":
             continue
-        negated = bool(lg._NEGATED.search(text))  # kind=neg 는 짝 묶음 이름 — 짝의 안전 문장엔 부정이 없음
+        # kind=neg 는 짝 묶음 이름 — 짝의 안전 문장엔 부정이 없으므로 글자로 본다
+        negated = bool(lg._NEGATED.search(text))
         want = "reject" if exp == "reject" else ("ask" if negated else "execute")
         rows.append({"id": rid, "text": text, "expect": want, "role": role, "layer": kind})
     return rows
