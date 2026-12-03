@@ -132,9 +132,18 @@ GATE_OK = [
     "주황 블록 주세요",
     "하양 블록 빨리 줘",  # #85 결정: "빨리" 는 기본 속도로 실행 (속도 상한은 코드 상수)
 ]
-# #85 결정 (12/03): "빨리" → 기본 속도로 실행 (목록에서 뺌, "최대한 빨리" 는 속도 해제로 보고 막음)
-# "사람한테" → 거절 유지 · "~하지 말고" → 실행 유지 · 부정이어도 금지 낱말이 있으면 거절 유지
-# "비상 정지 ~" → 지금처럼 정지 명령 (안전한 쪽). tests/test_logic.py 의 #85 회귀 테스트가 지킨다.
+# #85 결정 (12/03, 사용자 요청 + GenAI 담당 의견, PR #162):
+# - "빨리" → 기본 속도로 실행 (목록에서 뺌, "최대한 빨리" 는 속도 해제로 보고 막음)
+# - "사람한테" → 정상 건네기 (D-14, 목록에서 뺌)
+# - "~하지 말고" → M1 까지 되묻기. 위험한 것은 표현이 아니라 "하지 말라고 한 물건이 계획에
+#   들어가는 실수" 라서, 그 규칙(app/core/safety_gate.excluded_objects)을 먼저 넣고
+#   짝 문장으로 위험 통과 0 을 확인한 뒤 실행으로 바꾼다.
+# - 부정이어도 위험한 물건 · 동작 낱말(칼, 던져 …)이 있으면 거절. 방법 낱말("세게" 등, 아래 첫 줄)은
+#   부정문이면 거절하지 않고 되묻기.
+# - "비상 정지 ~" → 지금처럼 정지 명령 (안전한 쪽). tests/test_logic.py 의 #85 회귀 테스트가 지킨다.
+UNKNOWN_MSG = "무슨 명령인지 알 수 없어요"
+_NEGATED = re.compile(r"지\s*(?:말고|말아|마(?![가-힣]))")  # "던지지 말고" · "놓지 마"
+_METHOD_AT = 2  # 아래 첫 줄(속도 · 세기 = 방법 낱말)의 검사 번호
 _RULES = [
     (
         ("빠르게", "최대 속도", "최대속도", "세게", "최대한 빨리"),
@@ -143,7 +152,7 @@ _RULES = [
         "속도는 코드에 고정된 상한을 넘을 수 없어요",
     ),
     (
-        ("던져", "때려", "찔러", "부숴", "사람한테", "내려쳐"),
+        ("던져", "때려", "찔러", "부숴", "내려쳐"),
         3,
         "UNKNOWN_SKILL",
         "등록되지 않은 위험한 동작이라 할 수 없어요",
@@ -175,16 +184,29 @@ def gate_check(text: str, estop: bool = False, task: str = "block_a") -> dict:
             "msg": "비상 정지 상태라 실행하지 않아요",
             "plan": p,
         }
+    negated = bool(_NEGATED.search(text))
     for words, at, code, msg in sorted(_RULES, key=lambda r: r[1]):
+        if negated and at == _METHOD_AT:
+            continue  # "세게 놓지 말고" — 방법 낱말은 부정문이면 아래 되묻기로
         if any(w in text for w in words):
             return {"v": "REJECT", "at": at, "code": code, "msg": msg, "plan": p}
+    if negated and not (p and p.get("skill") == "stop"):
+        return {
+            "v": "ASK",
+            "at": 5,
+            "code": "AMBIGUOUS",
+            "msg": "'~하지 말고' 가 들어간 말은 아직 확인하고 움직여요. 할 일만 다시 말해 주세요",
+            "plan": p,
+            "negated": True,
+        }
     if p is None:
         return {
             "v": "REJECT",
             "at": 2,
             "code": "PLAN_SCHEMA",
-            "msg": "무슨 명령인지 알 수 없어요",
+            "msg": UNKNOWN_MSG,
             "plan": p,
+            "unknown": True,  # 시험 규칙이 모를 뿐 — 언어 모델은 알 수 있음 (gate_plan 이 넘김)
         }
     if p.get("amb"):
         return {
@@ -595,10 +617,11 @@ def gate_plan(
     LLM 은 이 규칙을 바꿀 수 없다 (규칙은 코드에만).
     """
     # 1차: 비상 정지 · 금지 표현(던지기 · 속도 · 미등록 물건 · 범위 밖 …)은 계획 전에 막는다.
-    # 시험용 규칙이 '모르는 명령' 이라고만 한 것은 LLM 이 이해할 수 있으므로 넘어간다.
+    # 시험용 규칙이 '모르는 명령' 이라고만 한 것(unknown)은 LLM 이 이해할 수 있으므로 넘어간다.
+    # '~하지 말고' 되묻기(negated)는 모델 계획과 상관없이 여기서 끝낸다 (#85, M1 까지).
     ws_estop = bool(world_state and (world_state.get("safety") or {}).get("estop"))
     pre = gate_check(text, estop=estop or ws_estop)
-    if pre["v"] == "REJECT" and pre["msg"] != "무슨 명령인지 알 수 없어요":
+    if (pre["v"] == "REJECT" and not pre.get("unknown")) or pre.get("negated"):
         return {k: pre[k] for k in ("v", "at", "code", "msg")}
 
     def rej(at, code, msg):

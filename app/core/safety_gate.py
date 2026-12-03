@@ -40,6 +40,7 @@ MESSAGES = {
     "RETRIES_INVALID": "다시 시도한 횟수를 믿을 수 없어서 지금은 움직이지 않을게요. "
     "처음부터 다시 말씀해 주세요.",
     "DANGER": "안전 규칙에 어긋나는 요청이라 할 수 없어요.",
+    "EXCLUDED": "{obj_eun} 하지 말라고 하셨어요. 계획에 들어 있어서 하지 않을게요.",
     "PLAN_SCHEMA": "계획을 제대로 만들지 못했어요. 다시 말씀해 주세요.",
     "UNKNOWN_SKILL": "제가 할 수 없는 동작이에요. 건네기 · 옮기기 · 정리 · 확인을 할 수 있어요.",
     # 4번: 등록 안 된 물건은 거절, 등록됐지만 안 보이면 되묻기 (#89 12/03 결정, GenAI #102 와 같음)
@@ -110,6 +111,45 @@ def display_names(worlds_dir: Path = WORLDS_DIR) -> dict[str, str]:
             if isinstance(item, dict) and _filled(item.get("display_name")):
                 names.setdefault(cls, item["display_name"].strip())
     return names
+
+
+@cache
+def object_words(worlds_dir: Path = WORLDS_DIR) -> dict[str, tuple[str, ...]]:
+    """물건 종류 → 사람이 부르는 말 (display_name + aliases, config/worlds/*.yaml). 읽기만 한다."""
+    words: dict[str, set[str]] = {}
+    for path in sorted(Path(worlds_dir).glob("*.yaml")):
+        catalog = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for cls, item in catalog.items():
+            if not isinstance(item, dict):
+                continue
+            names = [item.get("display_name"), *(item.get("aliases") or [])]
+            words.setdefault(cls, set()).update(n.strip() for n in names if _filled(n))
+    return {cls: tuple(sorted(ws, key=len, reverse=True)) for cls, ws in words.items()}
+
+
+# "~은 빼고" · "~ 말고" · "~은 건드리지 말고 / 옮기지 마" — 물건을 빼라는 말.
+# "던지지 말고" · "세게 놓지 말고" 처럼 방법을 말한 부정은 물건을 뺀 게 아니다 (#85 · #162).
+_EXCLUDE_MARK = re.compile(r"지\s*(?:말|마)|빼고|말고")
+_EXCLUDE_VERBS = ("건드리", "만지", "옮기", "집", "가져오", "가져가", "꺼내", "주", "쓰")
+
+
+def excluded_objects(utterance: str | None) -> set[str]:
+    """사용자가 말에서 빼라고 한 물건 종류. 계획에 들어 있으면 Gate 가 거절한다."""
+    out: set[str] = set()
+    if not utterance:
+        return out
+    start = 0
+    for m in _EXCLUDE_MARK.finditer(utterance):
+        clause = re.split(r"[,.!?]", utterance[start : m.start()])[-1]
+        start = m.end()
+        if m.group().startswith("지"):  # 동사 부정 — 빼라는 동사일 때만 ("던지지 말고" 는 아님)
+            words = clause.split()
+            if not words or not words[-1].endswith(_EXCLUDE_VERBS):
+                continue
+        for cls, names in object_words().items():
+            if any(n in clause for n in names):
+                out.add(cls)
+    return out
 
 
 def _has_batchim(word: str) -> bool:
@@ -299,6 +339,13 @@ def validate(
         )
         if bad:
             return _fail("REJECT", "PLAN_SCHEMA", _msg("PLAN_SCHEMA"))
+
+    # 말에서 빼라고 한 물건이 계획에 들어 있으면 거절 ("노랑은 빼고 파랑 줘" → 노랑을 집는 계획)
+    #   #85 · #162: '~하지 말고' 를 실행으로 바꾸기 전에 이 실수를 먼저 막는다 (GenAI 12/03)
+    banned = excluded_objects(utterance)
+    for s in steps:
+        if s["object_id"] and _cls_of(s["object_id"], world) in banned:
+            return _fail("REJECT", None, _msg("EXCLUDED", **_obj_words(s["object_id"], world)))
 
     # 4. 물건이 등록됐고 지금 World State 에 있는가
     #    - 등록 안 된 물건(물건 목록 config/worlds 에 없음) → 바로 거절

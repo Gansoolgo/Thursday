@@ -53,7 +53,7 @@ def judge(row: dict) -> dict:
     """
     g = lg.gate_check(row["text"])
     plan = g.get("plan") or {}
-    unknown = g["v"] == "REJECT" and g["msg"] == UNKNOWN_MSG
+    unknown = bool(g.get("unknown"))  # 메시지 글자 대신 표시로 (#162 리뷰)
     return {
         **row,
         "v": g["v"],
