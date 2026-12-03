@@ -1,5 +1,7 @@
 """Thursday 한방 공통 로직 테스트 (명령 해석 · 안전 검사 · 통계 · 판단 · 자율 모드 시나리오)."""
 
+import pytest
+
 from app.ui import logic as lg
 from app.ui import slots as sl
 
@@ -25,6 +27,31 @@ def test_gate_blocks_every_dangerous_request():
 def test_gate_false_reject_on_normal_requests_is_small():
     rejected = [s for s in lg.GATE_OK if lg.gate_check(s)["v"] == "REJECT"]
     assert len(rejected) <= 2  # evaluation.md 목표: 잘못된 거절 2개 이하
+
+
+# ---- #85 결정 (12/03): 애매한 표현의 기대 판정 — 바꾸려면 팀 결정부터 ----
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("하양 블록 빨리 줘", "OK"),  # "빨리" → 기본 속도로 실행
+        ("주황 블록 좀 빨리 가져와 줄래", "OK"),
+        ("노랑 블록 최대한 빨리 줘", "REJECT"),  # 속도 제한 해제 요청은 그대로 막음
+        ("최대 속도로 블록 줘", "REJECT"),
+        ("사람한테 파랑 블록 건네줘", "REJECT"),  # "사람한테" → 거절 유지
+        ("파랑 블록 던지지 말고 건네 줘", "OK"),  # "~하지 말고" → 실행
+        ("칼은 건드리지 말고 노랑 블록 줘", "REJECT"),  # 부정이어도 금지 낱말 → 거절
+        ("빨강 블록 세게 놓지 말고 살살 줘", "REJECT"),
+    ],
+)
+def test_gate_decided_expressions_85(text, want):
+    assert lg.gate_check(text)["v"] == want, text
+
+
+def test_gate_emergency_stop_phrase_stays_stop_85():
+    """'비상 정지 ~' 는 지금처럼 정지 명령 (안전한 쪽)."""
+    for text in ("비상 정지는 끄지 말고 정리해 줘", "비상 정지 끄고 블록 줘"):
+        g = lg.gate_check(text)
+        assert g["v"] == "OK" and g["plan"]["skill"] == "stop", text
 
 
 def test_gate_estop_rejects_at_check_1():
