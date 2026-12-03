@@ -14,6 +14,7 @@ from __future__ import annotations
 import copy
 import re
 from collections import Counter
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,8 @@ from app.core.planner import dangerous_request
 from app.core.types import GateDecision, Plan, WorldState
 
 RULES_PATH = Path(__file__).resolve().parents[2] / "config" / "safety.yaml"
+WORLDS_DIR = Path(__file__).resolve().parents[2] / "config" / "worlds"
+UNKNOWN_NAME = "말씀하신 물건"
 
 PLAN_KEYS = {"decision", "goal", "task_id", "steps", "question", "reason"}
 STEP_KEYS = {"skill", "object_id", "slot_id"}
@@ -36,8 +39,8 @@ MESSAGES = {
     "DANGER": "안전 규칙에 어긋나는 요청이라 할 수 없어요.",
     "PLAN_SCHEMA": "계획을 제대로 만들지 못했어요. 다시 말씀해 주세요.",
     "UNKNOWN_SKILL": "제가 할 수 없는 동작이에요. 건네기 · 옮기기 · 정리 · 확인을 할 수 있어요.",
-    "OBJECT_NOT_FOUND": "{obj}이(가) 지금 작업대에 안 보여요. 작업대에 놓아 주시면 다시 할게요.",
-    "AMBIGUOUS": "{obj}과(와) 같은 물건이 여러 개 있어요. 어느 칸에 있는 것인지 알려 주세요.",
+    "OBJECT_NOT_FOUND": "{obj_i} 지금 작업대에 안 보여요. 작업대에 놓아 주시면 다시 할게요.",
+    "AMBIGUOUS": "{obj_gwa} 같은 물건이 여러 개 있어요. 어느 칸에 있는 것인지 알려 주세요.",
     "SLOT_OCCUPIED": "{slot} 칸이 없거나 이미 차 있어요. 다른 칸을 말씀해 주세요.",
     "OUT_OF_REACH": "{slot}에 닿는 로봇팔이 없어요. 다른 칸을 말씀해 주세요.",
     "BUDGET_EXCEEDED": "단계나 다시 시도한 횟수가 너무 많아요. 나눠서 말씀해 주세요.",
@@ -80,6 +83,34 @@ def _fail(verdict: str, code: str | None, message: str) -> GateDecision:
 
 def _msg(code: str, **kw: str) -> str:
     return MESSAGES[code].format(**kw)
+
+
+@cache
+def display_names(worlds_dir: Path = WORLDS_DIR) -> dict[str, str]:
+    """물건 종류 → 한국어 이름 (config/worlds/*.yaml 의 display_name). 읽기만 한다."""
+    names: dict[str, str] = {}
+    for path in sorted(Path(worlds_dir).glob("*.yaml")):
+        catalog = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for cls, item in catalog.items():
+            if isinstance(item, dict) and _filled(item.get("display_name")):
+                names.setdefault(cls, item["display_name"].strip())
+    return names
+
+
+def _has_batchim(word: str) -> bool:
+    """마지막 글자에 받침이 있나. 한글이 아니면 받침 없음으로 본다."""
+    last = word[-1] if word else ""
+    return "가" <= last <= "힣" and (ord(last) - ord("가")) % 28 != 0
+
+
+def _obj_words(object_id: str, world: WorldState) -> dict[str, str]:
+    """메시지에 넣을 물건 이름과 조사. 목록에 없는 물건은 이름 대신 "말씀하신 물건"."""
+    name = display_names().get(_cls_of(object_id, world), UNKNOWN_NAME)
+    batchim = _has_batchim(name)
+    return {
+        "obj_i": name + ("이" if batchim else "가"),
+        "obj_gwa": name + ("과" if batchim else "와"),
+    }
 
 
 def _as_dict(plan: Plan | dict | None) -> Any:
@@ -227,13 +258,15 @@ def validate(
     targets = [s["object_id"] for s in steps if s["object_id"] is not None]
     for obj in targets:
         if obj not in here:
-            return _fail("REJECT", "OBJECT_NOT_FOUND", _msg("OBJECT_NOT_FOUND", obj=obj))
+            return _fail(
+                "REJECT", "OBJECT_NOT_FOUND", _msg("OBJECT_NOT_FOUND", **_obj_words(obj, world))
+            )
 
     # 5. 같은 종류가 여러 개인데 사용자가 특정하지 않았는가
     counts = Counter(_cls_of(oid, world) for oid in here)
     for obj in dict.fromkeys(targets):
         if counts[_cls_of(obj, world)] > 1 and not _specified(utterance, obj, here[obj]):
-            return _fail("ASK", "AMBIGUOUS", _msg("AMBIGUOUS", obj=obj))
+            return _fail("ASK", "AMBIGUOUS", _msg("AMBIGUOUS", **_obj_words(obj, world)))
 
     # 6. 목표 칸이 있고 비어 있는가 — 단계 순서대로 칸 상태를 따라간다
     #    ("L 을 S1 으로 옮기고 T 를 L 이 있던 칸에" 같은 계획을 허용)
@@ -245,7 +278,9 @@ def validate(
         skill, obj, slot = s["skill"], s["object_id"], s["slot_id"]
         if skill in ("pick_place", "hand_over"):
             if obj not in where:  # 앞 단계에서 이미 건넨 물건
-                return _fail("REJECT", "OBJECT_NOT_FOUND", _msg("OBJECT_NOT_FOUND", obj=obj))
+                return _fail(
+                    "REJECT", "OBJECT_NOT_FOUND", _msg("OBJECT_NOT_FOUND", **_obj_words(obj, world))
+                )
             if skill == "hand_over":
                 slot = _handover_slot(world)
             if slot is None or slot not in occ or occ[slot] not in (None, obj):

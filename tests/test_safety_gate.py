@@ -148,7 +148,17 @@ def test_3_registry_comes_from_rules():
 def test_4_missing_object_rejects_with_next_step():
     d = check(plan(("hand_over", "knife_0", None)))
     assert (d.verdict, d.reason_code) == ("REJECT", "OBJECT_NOT_FOUND")
-    assert "knife_0" in d.message and "놓아 주시면" in d.message  # #89 안: 다시 찾는 길
+    # 목록에 없는 물건은 ID 대신 "말씀하신 물건"으로 말한다. #89 안: 다시 찾는 길
+    assert d.message.startswith("말씀하신 물건이 ") and "knife" not in d.message
+    assert "놓아 주시면" in d.message
+
+
+def test_4_message_uses_korean_name():
+    w = world()
+    w.objects[0].confidence = 0.3
+    d = check(GIVE_BLUE, w)
+    assert d.message.startswith("파랑 블록이 지금 작업대에 안 보여요.")
+    assert "block_blue" not in d.message
 
 
 def test_4_low_confidence_counts_as_not_seen():
@@ -170,6 +180,26 @@ def test_4_object_already_handed_over_rejects():
     assert check(p).reason_code == "OBJECT_NOT_FOUND"
 
 
+@pytest.mark.parametrize(
+    ("name", "i", "gwa"),
+    [
+        ("파랑 블록", "파랑 블록이", "파랑 블록과"),
+        ("소마 트레이", "소마 트레이가", "소마 트레이와"),
+        ("V 조각", "V 조각이", "V 조각과"),
+        ("cup", "cup가", "cup와"),
+    ],
+)
+def test_4_particle_follows_last_letter(monkeypatch, name, i, gwa):
+    monkeypatch.setattr(sg, "display_names", lambda: {"thing": name})
+    assert sg._obj_words("thing_0", world()) == {"obj_i": i, "obj_gwa": gwa}
+
+
+def test_names_come_from_world_catalogs():
+    names = sg.display_names()
+    assert names["block_blue"] == "파랑 블록"
+    assert "block_yellow" in names
+
+
 # ---------------- 5. 같은 종류 여러 개 ----------------
 def _two_blues() -> WorldState:
     w = world()
@@ -184,6 +214,7 @@ def test_5_same_kind_without_utterance_asks():
     d = check(GIVE_BLUE, _two_blues())
     assert (d.verdict, d.reason_code) == ("ASK", "AMBIGUOUS")
     assert d.checked_plan is None
+    assert d.message.startswith("파랑 블록과 같은 물건이 여러 개 있어요.")
 
 
 def test_5_same_kind_not_specified_asks():
