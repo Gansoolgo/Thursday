@@ -21,8 +21,8 @@ name = "optimize_layout"
 OUTSIDE_MM = (300.0, 130.0, 0.0)  # 칸 상태를 모를 때 쓰는 자리 (미리보기용, 사람 구역 가운데)
 
 
-def _objects(world) -> tuple[list[ObjectInfo], list[str], list[Slot], bool]:
-    """정리할 소마 조각 → (옮길 수 있는 것, 뺀 것 ID, 쓸 수 있는 수납칸, 칸 상태를 아는가).
+def _objects(world) -> tuple[list[ObjectInfo], dict[str, str], list[Slot], bool]:
+    """정리할 소마 조각 → (옮길 수 있는 것, 뺀 것 {ID: 이유}, 쓸 수 있는 수납칸, 칸 상태를 아는가).
 
     - World State 가 없으면: 7조각이 모두 칸 밖이라고 가정 (미리보기용, 실행 제안 아님).
     - 있으면: 소마 칸(수납 · 전달)에 든 조각만 옮긴다. 칸 밖 · 팔이 쥔 조각은 Gate 7번이
@@ -33,7 +33,7 @@ def _objects(world) -> tuple[list[ObjectInfo], list[str], list[Slot], bool]:
     slots, _ctx = lo.soma_context()
     if world is None:
         objs = [ObjectInfo(c, c, 1.0, OUTSIDE_MM, None, None) for c in sorted(SHAPES)]
-        return objs, [], slots, False
+        return objs, {}, slots, False
     if isinstance(world, dict):
         world = WorldState.from_dict(world)
     known = {s.id for s in slots} | set(_ctx.buffer_by_arm.values())
@@ -42,10 +42,23 @@ def _objects(world) -> tuple[list[ObjectInfo], list[str], list[Slot], bool]:
     sure = _confidence_min()  # Gate 4번과 같은 기준 — 이보다 덜 확실하면 Gate 가 "안 보임"
     movable = [o for o in soma if o.slot_id in known and o.id not in held and o.confidence >= sure]
     ids = {o.id for o in movable}
-    skipped = [o.id for o in soma if o.id not in ids]
+    skipped = {o.id: _why_skipped(o, known, held, sure) for o in soma if o.id not in ids}
     occupied = {sid for sid, s in world.slots.items() if s.occupied_by and s.occupied_by not in ids}
     free = [s for s in slots if s.id not in occupied]
     return movable, skipped, free, True
+
+
+def _why_skipped(o: ObjectInfo, known: set[str], held: set[str], sure: float) -> str:
+    """뺀 까닭을 사람 말로 (Codex 6차 수정 필요 3 — 이름만이 아니라 이유도 알림)."""
+    if o.id in held:
+        return "팔이 쥐고 있음"
+    if o.slot_id not in known:
+        return "칸 밖에 있음"
+    return f"잘 안 보임 (확신 {o.confidence:.2f} < {sure:.2f})"
+
+
+def _skip_note(skipped: dict[str, str]) -> str:
+    return ", ".join(f"{oid}: {why}" for oid, why in skipped.items())
 
 
 def _confidence_min() -> float:
@@ -58,8 +71,8 @@ def _confidence_min() -> float:
 def propose(world=None) -> dict:
     """정리 제안: {"steps": pick_place 목록, "moves", "travel_mm": 옮기는 거리 합,
     "cost_before" · "cost_after": 꺼내기 거리 합, "assignment",
-    "known": 칸 상태를 아는가, "preview": 실행 제안이 아닌 미리보기인가, "skipped": 뺀 조각,
-    "message": 사람에게 할 말}.
+    "known": 칸 상태를 아는가, "preview": 실행 제안이 아닌 미리보기인가, "skipped": 뺀 조각 ID,
+    "skip_reasons": {뺀 조각: 이유}, "message": 사람에게 할 말}.
 
     기준은 하나 — 팔이 움직이는 거리 합이 가장 짧게 (칸에 든 조각은 그대로, 나머지는 가까운 빈칸).
 
@@ -68,7 +81,10 @@ def propose(world=None) -> dict:
     _slots, ctx = lo.soma_context()
     objects, skipped, free, known = _objects(world)
     if not objects:
-        raise ValueError("옮길 수 있는 소마 조각이 칸에 없음")
+        if not skipped:  # 소마 조각이 하나도 안 보임
+            raise ValueError("옮길 수 있는 소마 조각이 칸에 없음")
+        # 보이는 조각을 모두 뺐음 → 실패 대신 무엇을 왜 뺐는지 알림 (Codex 6차 수정 필요 3)
+        return _no_move(known, skipped, "지금 옮길 수 있는 조각이 없어요.")
     # 칸이 모자라면 계산하지 않고 이유를 모두 알림 (다른 물건이 막은 칸 + 팔마다 넘친 조각)
     short = _short_by_arm(objects, free, ctx)  # 칸에 든 조각은 자기 팔 쪽에만 갈 수 있음
     if len(objects) > len(free) or short:
@@ -90,8 +106,7 @@ def propose(world=None) -> dict:
     travel = lo.travel_mm(request, result, ctx)
     where = ", ".join(f"{s['object_id']} → {s['slot_id']}" for s in steps)
     note = (
-        f" 칸 밖 · 팔이 쥔 · 잘 안 보이는 조각({', '.join(skipped)})은 이번엔 뺐어요"
-        " (다른 걸 옮긴 뒤 다시 볼게요)."
+        f" 이번에 뺀 조각({_skip_note(skipped)})은 옮기지 않아요 (다른 걸 옮긴 뒤 다시 볼게요)."
         if skipped
         else ""
     )
@@ -116,7 +131,8 @@ def propose(world=None) -> dict:
         "assignment": dict(result.assignment),
         "known": known,
         "preview": not known,
-        "skipped": skipped,
+        "skipped": list(skipped),
+        "skip_reasons": dict(skipped),
         "message": msg,
     }
 
@@ -154,10 +170,10 @@ def _short_by_arm(objects: list[ObjectInfo], free: list[Slot], ctx) -> list[str]
     return out
 
 
-def _no_move(known: bool, skipped: list[str], message: str) -> dict:
+def _no_move(known: bool, skipped: dict[str, str], message: str) -> dict:
     """옮기지 않고 알리기만 하는 제안."""
     if skipped:
-        message += f" (이번에 뺀 조각 — 칸 밖 · 쥠 · 잘 안 보임: {', '.join(skipped)})"
+        message += f" (이번에 뺀 조각 — {_skip_note(skipped)})"
     return {
         "steps": [],
         "moves": 0,
@@ -167,7 +183,8 @@ def _no_move(known: bool, skipped: list[str], message: str) -> dict:
         "assignment": {},
         "known": known,
         "preview": not known,
-        "skipped": skipped,
+        "skipped": list(skipped),
+        "skip_reasons": dict(skipped),
         "message": message,
     }
 

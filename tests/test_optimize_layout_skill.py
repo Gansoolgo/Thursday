@@ -445,6 +445,53 @@ def test_reply_before_the_question_was_shown_is_not_taken(auto, monkeypatch, sai
     assert "pending" in L
 
 
+@pytest.mark.parametrize("said", ["응", "아니"])
+def test_mic_reply_started_before_the_question_is_not_taken(auto, monkeypatch, said):
+    """질문이 뜨기 전에 누르기 시작한 녹음이 뜬 뒤에 끝나 들어와도 대답으로 받지 않는다 (6차 1)."""
+    pa, L, ss = auto
+    ss["world_state"] = _world(L_ON_H1)
+    _tidy(pa, L)
+    _shown(L, ss)
+    L["pending"]["shown_t"] = 100.0
+    monkeypatch.setattr(pa.pt, "run_pipeline", _no_pipeline)
+    pa._handle_utterance(L, said, 300, "CPU", mic=True, mic_start=97.0)  # 3초 먼저 시작
+    assert "pending" in L
+    assert "질문을 보고 다시 대답해 주세요" in _say(L)[-1]
+    pa._handle_utterance(L, said, 300, "CPU", mic=True, mic_start=None)  # 길이 모름 → 안전하게 거절
+    assert "pending" in L
+    del L["pending"]["shown_t"]  # 뜬 시각 모름 → 거절
+    pa._handle_utterance(L, said, 300, "CPU", mic=True, mic_start=101.0)
+    assert "pending" in L
+
+
+def test_mic_reply_started_after_the_question_is_taken(auto, monkeypatch):
+    pa, L, ss = auto
+    ss["world_state"] = _world(L_ON_H1)
+    _tidy(pa, L)
+    _shown(L, ss)
+    L["pending"]["shown_t"] = 100.0
+    monkeypatch.setattr(pa.pt, "run_pipeline", _no_pipeline)
+    pa._handle_utterance(L, "아니", 300, "CPU", mic=True, mic_start=102.0)
+    assert "pending" not in L
+    assert L["events"][-1]["res"] == "CANCEL"
+
+
+def test_wav_seconds_reads_length_or_none():
+    import io
+    import wave
+
+    from app.ui import pages_auto as pa
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(16000)
+        f.writeframes(bytes(48000))
+    assert pa._wav_seconds(buf.getvalue()) == pytest.approx(1.5)
+    assert pa._wav_seconds(b"not a wav") is None
+
+
 # ---------------- 먼저 말 걸기 (능동 정리 제안) ----------------
 
 
@@ -645,3 +692,30 @@ def test_robot_does_not_offer_or_talk_when_handover_is_unchecked(auto, monkeypat
     assert "pending" not in L
     assert not any(t.startswith("로봇 말:") for t in _say(L))
     assert any(t.startswith("안전 검사(정리 제안): REJECT") for t in _say(L))
+
+
+@pytest.mark.parametrize(
+    "conf, held, slot, why",
+    [
+        (0.3, None, "H1", "잘 안 보임"),
+        (0.9, "soma_l", "H1", "팔이 쥐고 있음"),
+        (0.9, None, None, "칸 밖에 있음"),
+    ],
+)
+def test_all_pieces_skipped_tells_names_and_reasons(conf, held, slot, why):
+    """보이는 조각을 모두 뺐으면 실패(ValueError) 대신 이름과 이유를 알린다 (Codex 6차 3)."""
+    ws = _world({"soma_l": slot}, held={"follower_1": held} if held else None)
+    ws["objects"][0]["confidence"] = conf
+    p = ol.propose(ws)
+    assert p["steps"] == [] and p["skipped"] == ["soma_l"]
+    assert why in p["skip_reasons"]["soma_l"]
+    assert "soma_l" in p["message"] and why in p["message"]
+    r = ol.execute(STEP, ws)
+    assert r.status == "HOLD"  # 실패가 아니라 알림
+
+
+def test_skip_reason_shown_next_to_moves():
+    ws = _world(dict(L_ON_H1, soma_v=None))
+    p = ol.propose(ws)
+    assert p["skip_reasons"] == {"soma_v": "칸 밖에 있음"}
+    assert "soma_v: 칸 밖에 있음" in p["message"] and "옮길까요" in p["message"]

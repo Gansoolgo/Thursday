@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import io
 import json
 import re
 import time
+import wave
 
 import streamlit as st
 
@@ -206,6 +208,27 @@ def _shown_before(p: dict) -> bool:
     return run is not None and run < st.session_state.get("live_run", 0)
 
 
+def _wav_seconds(data: bytes) -> float | None:
+    """녹음(WAV) 길이 초. 읽지 못하면 None."""
+    try:
+        with wave.open(io.BytesIO(data)) as f:
+            rate = f.getframerate()
+            return f.getnframes() / rate if rate else None
+    except (wave.Error, EOFError, ValueError):
+        return None
+
+
+def _heard_after_shown(p: dict, mic_start: float | None) -> bool:
+    """마이크 대답: 녹음을 시작한 때가 질문이 화면에 뜬 뒤인가 (Codex 6차 수정 필요 1).
+
+    질문이 뜨기 전에 누르기 시작한 녹음이 뜬 뒤에 끝나 들어오면 회차 검사(_shown_before)로는
+    못 거른다. 녹음 길이로 시작 시각을 거꾸로 셈해 질문이 뜬 시각(shown_t)과 비교한다.
+    시작 시각이나 뜬 시각을 모르면 받지 않는다 (안전한 쪽).
+    """
+    shown = p.get("shown_t")
+    return mic_start is not None and shown is not None and mic_start >= shown
+
+
 def _answer_yes(L) -> None:
     """'응': 버튼과 같은 길 (정리면 다시 계산 · 검사 뒤 실행)."""
     _add(L, "hear", "OBSERVE", '사람: "응"')
@@ -307,11 +330,22 @@ def _maybe_nudge(L) -> bool:
     return "pending" in L
 
 
-def _handle_utterance(L, text: str, asr_ms: int | None, device: str) -> None:
+def _handle_utterance(
+    L,
+    text: str,
+    asr_ms: int | None,
+    device: str,
+    mic: bool = False,
+    mic_start: float | None = None,
+) -> None:
+    """mic=True 면 마이크로 들은 말이고 mic_start 는 녹음을 시작한 시각(모르면 None)."""
     L["t_active"] = time.time()
     _add(L, "hear", "OBSERVE", f'들음: "{text}"', asr_ms)
     kind = reply_kind(text) if L.get("pending") else None
-    if kind and not _shown_before(L["pending"]):  # 질문이 뜨기 전에 한 대답 → 받지 않음
+    early = kind and (
+        not _shown_before(L["pending"]) or (mic and not _heard_after_shown(L["pending"], mic_start))
+    )
+    if early:  # 질문이 뜨기 전에 한 (또는 말하기 시작한) 대답 → 받지 않음
         _add(
             L,
             "say",
@@ -601,6 +635,7 @@ def live() -> None:
     dev = ss.get("llm_dev", ai.default_device("llm"))
     if L.get("pending"):
         L["pending"].setdefault("shown_run", ss.live_run)  # 이 회차에 처음 사람 눈앞에 뜸
+        L["pending"].setdefault("shown_t", time.time())  # 처음 뜬 시각 (마이크 대답 비교용)
         st.warning(L["pending"].get("prompt") or L["stream"][-1]["t"])  # 기다리는 그 제안
         c1, c2 = st.columns(2)
         if c1.button("응", type="primary"):
@@ -624,12 +659,14 @@ def live() -> None:
         h = hashlib.sha1(audio.getvalue()).hexdigest()
         if ss.get("live_audio_last") != h:
             ss.live_audio_last = h
+            secs = _wav_seconds(audio.getvalue())
+            start = time.time() - secs if secs is not None else None  # 녹음을 시작한 때
             r = ai.transcribe(audio.getvalue(), ss.get("asr_dev", ai.default_device("asr")))
             if r["silent"]:
                 st.warning("소리가 너무 작아요")
             else:
                 with st.spinner("생각하는 중…"):
-                    _handle_utterance(L, r["text"], r["ms"], dev)
+                    _handle_utterance(L, r["text"], r["ms"], dev, mic=True, mic_start=start)
                 st.rerun()
     c1, c2 = st.columns([4, 1])
     text = c1.text_input("키보드로 말하기", key="live_text", placeholder="노랑 블록 줘")
