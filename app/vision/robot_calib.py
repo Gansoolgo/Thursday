@@ -12,7 +12,7 @@
 - "z":   높이만 아는 점 (높이를 잰 상자 윗면, 매트 아무 곳) — 높이 · 기울기 보정
 
 값 모양은 PR #126 의 ArmMount(app/skills/ik.py)와 같다: x_mm · y_mm 은 받침 원점(URDF base_link),
-forward_deg 는 팔 앞(+x)이 작업대 +x 에서 +y 쪽으로 잰 각도. 카메라 보정 좌표계(y = 사용자 쪽)는
+forward_deg 는 팔 앞(+x)이 작업대 +x 에서 +y 쪽으로 잰 각도. 작업대 좌표(D-16 12/03, y = 로봇 쪽)는
 위에서 봐서 x→y 가 반시계(오른손 좌표계)라 table_y_is_left=True 가 기본 (12/02 실제 팔 점으로 확인:
 False 로 맞추면 평면 오차 평균 34mm, True 면 8mm).
 fk 는 인자로 받는다 (기본: app.skills.ik.fk). fk(q_deg(5), offsets_deg(5)) → 4x4 또는 xyz.
@@ -306,7 +306,8 @@ def summarize(calib: ArmCalibration, points: Sequence[TouchPoint], fk: FkFn | No
 HEADER = """\
 # 카메라 작업대 좌표(table, mm) ↔ 팔 받침 좌표 보정값 — Issue #9. spikes/robot_calib.py fit 이 쓴다.
 # 작업대 좌표는 config/camera_calibration.yaml 과 같음
-#   (원점 = 매트 격자 로봇 쪽 왼쪽 모서리, y = 사용자 쪽, 위에서 봐서 반시계).
+#   (D-16 12/03: 원점 = 사용자가 볼 때 매트 왼쪽 아래 (0, 0) = 2번 마커 모서리, x = 오른쪽,
+#    y = 로봇 쪽, 위에서 봐서 반시계).
 # x_mm · y_mm: 팔 받침 원점(URDF base_link) 위치, z_mm: 받침 원점 높이, forward_deg: 팔 앞 방향
 #   (작업대 +x 에서 +y 쪽으로 잰 각도), offsets_deg: URDF 각도 = 읽은 관절값 + 보정.
 # 모양은 app/skills/ik.py ArmMount · ArmCalib 와 같음. 팔이나 카메라를 옮기면 다시 보정.

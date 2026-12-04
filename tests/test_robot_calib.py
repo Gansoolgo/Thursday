@@ -84,7 +84,7 @@ def test_same_as_pr126_armmount():
 
 
 def test_forward_points_to_plus_y():
-    """forward 90° 이고 카메라 좌표(y = 사용자 쪽)면 팔 앞은 작업대 +y."""
+    """forward 90° 이고 작업대 좌표가 반시계(오른손)면 팔 앞은 작업대 +y."""
     c = rc.ArmCalibration("a", 0.0, 0.0, 90.0, 0.0, False)
     assert np.allclose(c.base_to_table((100.0, 0.0, 0.0)), (0.0, 100.0, 0.0), atol=1e-9)
 
