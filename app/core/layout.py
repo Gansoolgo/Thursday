@@ -249,7 +249,8 @@ def assign(request: LayoutRequest, ctx: SomaLayoutContext, method: str = "fusion
         key = (round(weighted(t, method, a, b, ctx), 6), t.moves, perm)  # 같으면 덜 옮기는 쪽
         if best is None or key < best:
             best = key
-    assert best is not None
+    if best is None:  # 모든 배치가 옮길 수 없음 (예: 한 팔 쪽 조각이 그 팔 칸보다 많음)
+        raise ValueError("옮길 수 있는 배치가 없음 — 팔마다 빈 수납칸이 모자람")
     return LayoutResult(dict(zip(ids, best[2], strict=True)), before, best[0], method)
 
 

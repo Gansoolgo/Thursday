@@ -725,8 +725,7 @@ def _extra_verify_ok(steps, requested):
             skill == "verify_result"
             and (skill, obj, slot) not in requested
             and result_at.get(obj) != slot
-            and not (result_at.get(obj) == "H" and is_handover_id(slot))
-        ):
+        ):  # 건네기 결과는 "H" 로만 따라간다 — H1 · H2 는 Gate 가 고르므로 덧붙인 확인은 되묻기
             return False
     return True
 

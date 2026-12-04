@@ -58,22 +58,20 @@ def propose(world=None, usage: dict[str, float] | None = None) -> dict:
         raise ValueError("옮길 수 있는 소마 조각이 칸에 없음")
     if len(objects) > len(free):  # 다른 물건이 수납칸을 차지함 → 계산하지 않고 알림
         taken = sorted({s.id for s in _slots} - {s.id for s in free})
-        return {
-            "steps": [],
-            "moves": 0,
-            "cost_before": 0.0,
-            "cost_after": 0.0,
-            "assignment": {},
-            "known": known,
-            "preview": not known,
-            "skipped": skipped,
-            "message": (
-                f"빈 수납칸이 모자라요: 조각 {len(objects)}개, 쓸 수 있는 칸 {len(free)}개 "
-                f"(다른 물건이 든 칸: {', '.join(taken)}). 그 칸을 비워 주세요."
-            ),
-        }
+        return _no_move(
+            known,
+            skipped,
+            f"빈 수납칸이 모자라요: 조각 {len(objects)}개, 쓸 수 있는 칸 {len(free)}개 "
+            f"(다른 물건이 든 칸: {', '.join(taken)}). 그 칸을 비워 주세요.",
+        )
+    short = _short_by_arm(objects, free, ctx)  # 칸에 든 조각은 자기 팔 쪽에만 갈 수 있음
+    if short:
+        return _no_move(known, skipped, "빈 수납칸이 모자라요: " + " · ".join(short) + ".")
     request = LayoutRequest(objects, free, usage or {}, None, 1.0, 1.0)
-    result = lo.assign(request, ctx, METHOD)
+    try:
+        result = lo.assign(request, ctx, METHOD)
+    except ValueError as e:  # 옮길 수 있는 배치가 하나도 없음 → 실패 대신 알림
+        return _no_move(known, skipped, f"지금은 정리할 수 없어요: {e}.")
     steps = lo.to_steps(request, result, ctx)
     before, after = result.cost_before, result.cost_after
     where = ", ".join(f"{s['object_id']} → {s['slot_id']}" for s in steps)
@@ -102,6 +100,38 @@ def propose(world=None, usage: dict[str, float] | None = None) -> dict:
         "preview": not known,
         "skipped": skipped,
         "message": msg,
+    }
+
+
+def _short_by_arm(objects: list[ObjectInfo], free: list[Slot], ctx) -> list[str]:
+    """팔마다 (그 팔 쪽 칸에 든 조각 수) > (그 팔이 닿는 빈 수납칸 수) 이면 안내 문장."""
+    arm_of = {**ctx.arm_of, **{h: a for a, h in ctx.buffer_by_arm.items()}}
+    out = []
+    for arm in sorted(set(ctx.arm_of.values())):
+        n = sum(1 for o in objects if arm_of.get(o.slot_id) == arm)
+        cap = [s.id for s in free if ctx.arm_of.get(s.id) == arm]
+        if n > len(cap):
+            out.append(
+                f"{arm} 쪽 조각 {n}개인데 그 팔이 닿는 빈 수납칸은 {len(cap)}개"
+                f"({', '.join(cap) or '없음'}) — 그쪽 칸을 비워 주세요"
+            )
+    return out
+
+
+def _no_move(known: bool, skipped: list[str], message: str) -> dict:
+    """옮기지 않고 알리기만 하는 제안."""
+    if skipped:
+        message += f" (위치를 몰라 뺀 조각: {', '.join(skipped)})"
+    return {
+        "steps": [],
+        "moves": 0,
+        "cost_before": 0.0,
+        "cost_after": 0.0,
+        "assignment": {},
+        "known": known,
+        "preview": not known,
+        "skipped": skipped,
+        "message": message,
     }
 
 

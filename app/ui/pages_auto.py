@@ -142,12 +142,14 @@ def _offer_layout(L, text: str, proposal: dict) -> None:
         _add(L, "say", "IDLE", f'로봇 말: "정리 제안이 안전 검사를 못 지났어요: {g["msg"]}"')
         return
     moves = ", ".join(f"{a['args']['object_id']} → {a['args']['slot_id']}" for a in plan["steps"])
-    _add(L, "ask", "ASK", f'로봇: "{proposal["message"]}" ({moves})')
+    prompt = f'로봇: "{proposal["message"]}" ({moves})'
+    _add(L, "ask", "ASK", prompt)
     L["pending"] = {
         "text": f"{text} (정리 제안)",
         "plan": plan,
         "lat": {"asr": None, "plan": None, "gate": gate_ms},
         "layout": {"text": text, "steps": proposal["steps"]},
+        "prompt": prompt,  # '응' 버튼 위에 이 제안을 그대로 보여 줌
     }
 
 
@@ -178,6 +180,10 @@ def _recheck_layout(L, p: dict, world_name: str) -> bool:
 
 def _handle_utterance(L, text: str, asr_ms: int | None, device: str) -> None:
     _add(L, "hear", "OBSERVE", f'들음: "{text}"', asr_ms)
+    if L.get("pending"):  # 새 말이 앞 제안을 대신한다 — 옛 계획이 '응' 으로 실행되지 않게
+        old = L.pop("pending")
+        _add(L, "say", "IDLE", f'로봇 말: "앞의 제안({old["text"]})은 취소했어요."')
+        _event(L, old["text"], "CANCEL", old["lat"], 1)
     r = pt.run_pipeline(text, device, asr_ms)
     _add(
         L,
@@ -235,7 +241,9 @@ def _handle_utterance(L, text: str, asr_ms: int | None, device: str) -> None:
         _add(L, "say", "EXECUTE", f'로봇 말: "{r["plan"].get("reply") or "할게요"}" (자동 모드)')
         _execute(L, asked=0)
     else:
-        _add(L, "ask", "ASK", f'로봇: "{r["plan"].get("reply") or "이렇게 할까요?"}" — 실행할까요?')
+        prompt = f'로봇: "{r["plan"].get("reply") or "이렇게 할까요?"}" — 실행할까요?'
+        _add(L, "ask", "ASK", prompt)
+        L["pending"]["prompt"] = prompt
 
 
 def _execute(L, asked: int) -> None:
@@ -443,7 +451,7 @@ def live() -> None:
     _eyes()
     dev = ss.get("llm_dev", ai.default_device("llm"))
     if L.get("pending"):
-        st.warning(L["stream"][-1]["t"])
+        st.warning(L["pending"].get("prompt") or L["stream"][-1]["t"])  # 기다리는 그 제안
         c1, c2 = st.columns(2)
         if c1.button("응", type="primary"):
             _add(L, "hear", "OBSERVE", '사람: "응"')

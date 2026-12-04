@@ -284,3 +284,81 @@ def test_tidy_on_block_world_is_unavailable(auto):
     pa, _L, _ss = auto
     status, _ms, obs = pa._run_skill(STEP, "color_blocks")
     assert status == "UNAVAILABLE" and obs == {}
+
+
+# ---------------- Codex 3차 검증 ----------------
+
+
+def test_one_arm_side_full_is_explained_not_crashed():
+    """팔 1 쪽(S1~S4) 이 꽉 찬데 V 를 H1 에 둠 → 팔 1 조각 5개 > 칸 4개 → 이유를 알림."""
+    p = ol.propose(_world(dict(NOW, soma_v="H1")))
+    assert p["steps"] == [] and "follower_1" in p["message"] and "모자라요" in p["message"]
+
+
+@pytest.mark.parametrize(("obj", "slot"), [("soma_v", "H2"), ("soma_l", "H1")])
+def test_gate_hands_over_on_the_arms_own_side(obj, slot):
+    """건네기 전달 칸은 그 물건을 집는 팔이 닿는 쪽 (S5 의 V → H2, S2 의 L → H1)."""
+    from app.core import safety_gate
+    from app.core.types import WorldState
+    from app.ui import logic as lg
+    from app.ui import slots as sl
+
+    reach = {sid: [a] for sid, a in sl.soma_arm_of().items()}
+    ws = _world(NOW)
+    plan = {
+        "decision": "act",
+        "steps": [{"skill": "hand_over", "args": {"object_id": obj, "slot_id": None}}],
+        "question": None,
+    }
+    assert lg.core_gate("줘", plan, ws, ["hand_over"], reach)["v"] == "OK"
+    world = WorldState.from_dict(ws)
+    arm = sl.soma_arm_of()[NOW[obj]]
+
+    def ok(h):
+        return arm in reach.get(h, [])
+
+    assert safety_gate._handover_slot(world, None, ok) == slot
+
+
+def test_model_added_verify_on_h1_h2_after_hand_over_asks():
+    """건네기 뒤 모델이 덧붙인 H2 확인 → 어느 전달 칸인지 Gate 가 고르므로 되묻기."""
+    from app.core import planner
+
+    world = planner.load_world("soma")
+    slots = {"S1", "S2", "S3", "S4", "S5", "S6", "S7", "H1", "H2"}
+    skills = ["hand_over", "pick_place", "verify_result", "optimize_layout"]
+    plan = {
+        "decision": "execute",
+        "goal": "물건 전달",
+        "task_id": None,
+        "steps": [
+            {"skill": "hand_over", "object_id": "soma_l", "slot_id": None},
+            {"skill": "verify_result", "object_id": "soma_l", "slot_id": "H2"},
+        ],
+        "question": None,
+        "reason": None,
+    }
+    out, changed = planner.check_llm_plan(plan, "L 조각 줘", world, skills, slots)
+    assert changed and out["decision"] == "ask"
+
+
+def test_new_utterance_cancels_waiting_offer(auto, monkeypatch):
+    """정리 제안을 기다리는 중 다른 말 → 앞 제안 취소 (옛 계획이 '응' 으로 실행되지 않게)."""
+    pa, L, ss = auto
+    ss["world_state"] = _world(L_ON_H1)
+    _tidy(pa, L)
+    assert "pending" in L and L["pending"]["prompt"].startswith("로봇:")
+    rej = {
+        "plan": None,
+        "raw": "",
+        "v": "REJECT",
+        "at": 1,
+        "code": "X",
+        "msg": "안 돼요",
+        "lat": {"asr": None, "plan": 1, "gate": 1},
+    }
+    monkeypatch.setattr(pa.pt, "run_pipeline", lambda *a, **k: rej)
+    pa._handle_utterance(L, "던져 줘", None, "CPU")
+    assert "pending" not in L
+    assert any("취소했어요" in t for t in _say(L))
+    assert L["events"][-2]["res"] == "CANCEL"
