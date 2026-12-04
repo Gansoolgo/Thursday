@@ -92,14 +92,16 @@ HOLD ESTOP · 전달 칸 위 (가르친 자세) · 지나는 길에서 손가락
 |---|---|---|---|---|
 | 팔 1 · soma_t 방향 0° → 새 H1, 손목 0° (15:18) | 1 | 1 | 24.2초 | 칸 안에 놓기 |
 | 팔 2 · soma_l 방향 270° → 새 H2, 손목 +90° (15:21) | 1 | 1 | 39.0초 | 칸 안에 놓기 |
+| 팔 2 · soma_l 방향 270° → 새 H2, H2 자세 x −10mm 더 옮김 (16:04) | 1 | 1 | 32.3초 | 칸 안에 놓기 |
 
 - 자세: config/handover_poses.yaml H1 follower_1 above [-4.56, 23.61, -30.82, 51.6, 4.9] · release [-4.98, 38.4, -14.27, 27.56, 5.0] (커밋 e2791b8). 계산한 놓는 자세 손끝 (45, 127, 29), 조각 최저 8mm.
 - 잡은 칸 (1, 1, 0), 집게 방향 0°. 쥔 집게 12.6 → 옮기는 동안 7.6. 사람 답: y (기록 success true).
 - 팔 1 soma_t 는 잡기 전에 사람이 조각을 약 5mm 옮겨 집게 가운데에 맞춰 줬다 (사람 말, 12/04 저녁). 방향은 y (사람 말). y 의 + · − (로봇 쪽 · 사람 쪽) 와 어느 회차 (13:36 · 15:18) 인지는 (확인 필요). 잡는 손끝 계산은 꼭지 칸 (1, 1, 0) 가운데 (175, 339) 근처 (180, 340) 로 계획대로였다. 그래서 팔 1 soma_t 성공은 사람이 도운 성공이다.
 - 팔 2: H2 follower_2 above [-0.33, 25.9, -15.9, 36.99, 5.7] · release [-0.34, 41.27, -24.53, 38.56, 5.5]. 가운데 (430, 330), 방향 270°, --open 90 --close 5 --allow-outside. 잡은 칸 (1, 0, 0), 놓을 때 손목 +90°. 사람 답: 잘 됨 (말로 전함, 기록 파일은 y/n 에 Enter 로 success false).
 - 팔 2 는 오후 수납 칸 시험에서 x 약 +10mm 어긋남이 보였는데 (PR #184 쪽, 받침 보정은 브랜치에만), 이번 집기 · 놓기는 그 보정 없이 성공했다.
+- 16:04: H2 는 오전 (팔 2 받침이 x +10mm 밀리기 전) 에 가르쳐서 x 를 10mm 더 당긴 값 above [1.26, 25.74, -15.65, 36.9, 5.7] · release [1.23, 41.08, -24.21, 38.42, 5.5] 로 바꾼 뒤 (커밋 1dd0101) 다시 놓음. 사람 답: 잘 됨 (말로 전함, 기록 파일에는 결과 줄만 있음). 놓인 조각 가운데 x 는 (확인 필요).
 - 팔 2 soma_t 방향 0° 는 대기 자세 출발 계산에서 옛 값 · 새 값 모두 거절돼 안 했다.
-- 기록 파일: `logs/ik_pick_place/20261204_151830_follower_1_to_slot.jsonl`, `logs/ik_pick_place/20261204_152123_follower_2_to_slot.jsonl`
+- 기록 파일: `logs/ik_pick_place/20261204_151830_follower_1_to_slot.jsonl`, `logs/ik_pick_place/20261204_152123_follower_2_to_slot.jsonl`, `logs/ik_pick_place/20261204_160446_follower_2_to_slot.jsonl`
 - 명령:
   - `& "..\Thursday\.venv\Scripts\python.exe" -X utf8 spikes/ik_pick_place.py --arm follower_1 --from 175 320 0 --to-slot H1 --piece soma_t --open 40 --close 5`
   - `& "..\Thursday\.venv\Scripts\python.exe" -X utf8 spikes/ik_pick_place.py --arm follower_2 --from 430 330 270 --to-slot H2 --piece soma_l --open 90 --close 5 --allow-outside`
