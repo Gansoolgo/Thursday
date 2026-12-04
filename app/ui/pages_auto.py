@@ -16,15 +16,12 @@ from __future__ import annotations
 
 import hashlib
 import importlib
-import io
 import json
 import re
 import time
-import wave
 
 import streamlit as st
 
-from app.core import planner
 from app.ui import ai
 from app.ui import devices as dv
 from app.ui import logic as lg
@@ -131,6 +128,22 @@ def _run_layout(L, p: dict, asked: int, world_name: str) -> None:
     _event(L, p["text"], res, dict(p["lat"], motion=None), asked)
     if offer is not None:
         _offer_layout(L, p["text"], offer)
+
+
+def _layout_ready(L, p: dict, asked: int) -> bool:
+    """정리 계획이면 여기서 처리한다. 아래 실행 길로 계속 가도 되면 True.
+
+    - '정리해 줘'(optimize_layout 하나): 계산 · 제안만 하고 False (팔은 안 움직임).
+    - 정리 제안에 '응': 지금 상태로 다시 계산 · 검사해 같으면 True (pick_place 실행 길로).
+    - 그 밖의 계획: 그대로 True.
+    """
+    if not (is_layout_plan(p["plan"]) or p.get("layout")):
+        return True
+    world_name = pt.plan_context()["world_name"]
+    if not p.get("layout"):
+        _run_layout(L, p, asked, world_name)
+        return False
+    return _recheck_layout(L, p, world_name)
 
 
 def layout_offer_plan(proposal: dict) -> dict:
@@ -252,6 +265,9 @@ def _shown_before(p: dict) -> bool:
 
 def _wav_seconds(data: bytes) -> float | None:
     """녹음(WAV) 길이 초. 읽지 못하면 None."""
+    import io  # 맨 위 import 줄은 #181 과 같은 자리라 겹치지 않게 여기서
+    import wave
+
     try:
         with wave.open(io.BytesIO(data)) as f:
             rate = f.getframerate()
@@ -453,8 +469,10 @@ def _handle_utterance(
         )
         _event(L, text, "ASK", lat, asked=1)
         return
+    from app.core.planner import is_handover_id  # 맨 위 import 줄은 #181 과 겹쳐서 여기서
+
     near_h = any(
-        planner.is_handover_id((s.get("args") or {}).get("slot_id")) or s["skill"] == "hand_over"
+        is_handover_id((s.get("args") or {}).get("slot_id")) or s["skill"] == "hand_over"
         for s in r["plan"]["steps"]
     )
     conf = w.cfg("confirm")
@@ -471,6 +489,8 @@ def _execute(L, asked: int) -> None:
     L["t_active"] = time.time()
     p = L.pop("pending")
     t0 = time.perf_counter()
+    if not _layout_ready(L, p, asked):  # 정리 (#16) — 계산 · '응' 직전 다시 계산은 따로
+        return
     sysc = p["plan"].get("system")
     if sysc == "stop":
         dv.stop_all()
@@ -494,14 +514,6 @@ def _execute(L, asked: int) -> None:
         _add(L, "say", "IDLE", "단계 진행으로 표시 (팔 움직임 없음)")
         _event(L, p["text"], "OK", p["lat"], asked)
         return
-    if is_layout_plan(p["plan"]) or p.get("layout"):  # 정리 (#16) — 계산 · 다시 계산은 따로
-        world_name = pt.plan_context()["world_name"]
-        if not p.get("layout"):
-            _run_layout(L, p, asked, world_name)
-            return
-        if not _recheck_layout(L, p, world_name):
-            return
-
     statuses = []
     for step in p["plan"]["steps"]:
         if st.session_state.get("estop"):
