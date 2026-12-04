@@ -11,15 +11,15 @@
 
 좌표 약속 (app/skills/grasp.py · app/skills/ik.py 와 같음)
 - 매트 눈금 좌표: x 왼→오, y 사람 쪽→로봇 쪽, z 위. 위에서 봐서 반시계 (오른손).
-- 카메라 보정 좌표 (config/camera_calibration.yaml): 원점 = 로봇 쪽 왼쪽 0번 마커,
-  y = 사용자 쪽 → 시계 방향. CameraToMat 이 y 를 뒤집는다.
-  안 뒤집으면 조각이 거울에 비친 모양이 된다 (A · B 는 서로 거울상!).
+- 카메라 보정 좌표 (config/camera_calibration.yaml, #141 뒤) = 매트 눈금 좌표 그대로 (D-16, #168).
+  계산 · 뒤집기 없이 쓴다 (#191). 예전 보정(원점 0번 마커, y 사용자 쪽)은 y 를 뒤집어야 했다 —
+  옛 값으로 돌리면 조각이 거울에 비친 모양이 된다 (A · B 는 서로 거울상!).
 - yaw_deg: 조각 자기 x 축이 매트 x 축에서 반시계로 돈 각도.
   pose_mm (x, y) = 칸들의 무게중심, z = 조각 높이의 절반.
 
 한계 (spike)
 - 초점 거리를 H 에서 어림한다 (렌즈 값 모름). 렌즈 휨도 무시.
-- CameraToMat 원점 (0번 마커 중심의 매트 눈금 값) 은 아직 안 잼 → 재기 전 로봇 값 쓰지 말 것.
+- 격자 580 × 420 이 매트 눈금 (0, 0) 과 정확히 같은지 자로 확인 전 (#154 · #190).
 """
 
 from __future__ import annotations
@@ -295,14 +295,13 @@ def _cube_corners(cells, yaw_deg, center_xy, cube):
     return np.asarray(out)
 
 
-def render_mask(cam: CameraModel, frame: CameraToMat, cells, yaw_deg, center_xy, cube, shape):
+def render_mask(cam: CameraModel, cells, yaw_deg, center_xy, cube, shape):
     """그 자세 · 위치의 조각이 사진에 보일 모양 (bool 마스크, shape = (높이, 너비))."""
     import cv2
 
     img = np.zeros(shape, np.uint8)
     for k in _cube_corners(cells, yaw_deg, center_xy, cube):
-        cam_xyz = np.c_[frame.to_camera(k[:, :2]), k[:, 2]]
-        hull = cv2.convexHull(np.round(cam.project(cam_xyz) * 16).astype(np.int32))
+        hull = cv2.convexHull(np.round(cam.project(k) * 16).astype(np.int32))
         cv2.fillConvexPoly(img, hull, 1, shift=4)
     return img.astype(bool)
 
@@ -311,7 +310,6 @@ def fit_piece_image(
     mask,
     piece: str,
     cam: CameraModel,
-    frame: CameraToMat,
     cube_mm: float,
     shapes: dict | None = None,
     step_deg: float = 6.0,
@@ -322,7 +320,7 @@ def fit_piece_image(
     옆면 · 윗면 높이까지 사진에 그려서 비교하므로 비스듬한 측면 카메라에서도 쓸 수 있다.
     카메라가 여러 대면 fit_piece_views 를 쓴다 (자세를 더 잘 가린다).
     """
-    return fit_piece_views([(mask, cam)], piece, frame, cube_mm, shapes, step_deg)
+    return fit_piece_views([(mask, cam)], piece, cube_mm, shapes, step_deg)
 
 
 class _View:
@@ -341,21 +339,21 @@ class _View:
         self.x0, self.x1 = max(0, xs.min() - pad), min(self.mask.shape[1], xs.max() + pad + 1)
         self.crop = self.mask[self.y0 : self.y1, self.x0 : self.x1]
 
-    def render(self, frame, cells, yaw, xy, cube):
-        return render_mask(self.cam, frame, cells, yaw, xy, cube, self.mask.shape)
+    def render(self, cells, yaw, xy, cube):
+        return render_mask(self.cam, cells, yaw, xy, cube, self.mask.shape)
 
     def iou(self, sil) -> float:
         s = sil[self.y0 : self.y1, self.x0 : self.x1]
         u = (s | self.crop).sum()
         return float((s & self.crop).sum() / u) if u else 0.0
 
-    def align(self, frame, p, yaw, cube) -> np.ndarray:
+    def align(self, p, yaw, cube) -> np.ndarray:
         """이 카메라에서 마스크 무게중심과 실루엣 무게중심이 맞는 위치 (매트 x, y)."""
         target = self.c.copy()
         h = p.layers * cube / 2
         for _ in range(3):
-            xy = frame.point(self.cam.ray_to_plane(target, h)[:2])
-            sy, sx = np.nonzero(self.render(frame, p.cells, yaw, xy, cube))
+            xy = self.cam.ray_to_plane(target, h)[:2]
+            sy, sx = np.nonzero(self.render(p.cells, yaw, xy, cube))
             if not len(sx):
                 break
             target = target + (self.c - (sx.mean(), sy.mean()))
@@ -365,7 +363,6 @@ class _View:
 def fit_piece_views(
     views,
     piece: str,
-    frame: CameraToMat,
     cube_mm: float,
     shapes: dict | None = None,
     step_deg: float = 6.0,
@@ -384,8 +381,8 @@ def fit_piece_views(
 
     def place(p, yaw):
         """(평균 겹침, 위치, 카메라별 겹침)"""
-        xy = np.mean([v.align(frame, p, yaw, cube_mm) for v in vs], axis=0)
-        ious = [v.iou(v.render(frame, p.cells, yaw, xy, cube_mm)) for v in vs]
+        xy = np.mean([v.align(p, yaw, cube_mm) for v in vs], axis=0)
+        ious = [v.iou(v.render(p.cells, yaw, xy, cube_mm)) for v in vs]
         return float(np.mean(ious)), xy, ious
 
     out = []
@@ -402,7 +399,7 @@ def fit_piece_views(
         iou, xy, ious = place(p, yaw)
         yaw = (yaw + p.period_deg / 2) % p.period_deg - p.period_deg / 2
         ratio = np.mean(
-            [v.mask.sum() / max(v.render(frame, p.cells, yaw, xy, cube_mm).sum(), 1) for v in vs]
+            [v.mask.sum() / max(v.render(p.cells, yaw, xy, cube_mm).sum(), 1) for v in vs]
         )
         out.append(
             PieceFit(
@@ -447,30 +444,10 @@ def choose_by_height(
 
 
 # ---------------- ④ 좌표계 ----------------
-@dataclass(frozen=True)
-class CameraToMat:
-    """카메라 보정 좌표(원점 0번 마커, y 사용자 쪽) → 매트 눈금 좌표(y 로봇 쪽).
+def pixels_to_mat(px, H) -> np.ndarray:
+    """픽셀 (N, 2) → 매트 눈금 mm (N, 2). H 는 그 사진을 찍을 때의 카메라 보정값.
 
-    origin_mat_mm: 0번 마커 중심을 매트 눈금으로 잰 값 (x, y). ⚠️ 아직 안 잼 — 재서 넣기.
-    """
-
-    origin_mat_mm: tuple[float, float]
-
-    def point(self, p) -> tuple[float, float]:
-        return (self.origin_mat_mm[0] + p[0], self.origin_mat_mm[1] - p[1])
-
-    def points(self, pts) -> np.ndarray:
-        a = np.asarray(pts, float).reshape(-1, 2)
-        return np.c_[self.origin_mat_mm[0] + a[:, 0], self.origin_mat_mm[1] - a[:, 1]]
-
-    def to_camera(self, pts) -> np.ndarray:
-        """거꾸로: 매트 눈금 → 카메라 보정 좌표."""
-        a = np.asarray(pts, float).reshape(-1, 2)
-        return np.c_[a[:, 0] - self.origin_mat_mm[0], self.origin_mat_mm[1] - a[:, 1]]
-
-
-def pixels_to_mat(px, H, frame: CameraToMat) -> np.ndarray:
-    """픽셀 (N, 2) → 매트 눈금 mm (N, 2). H 는 그 사진을 찍을 때의 카메라 보정값."""
+    #141 뒤 카메라 보정은 매트 눈금 그대로라 뒤집지 않는다 (D-16, #191)."""
     from app.vision.calib import to_mm
 
-    return frame.points(to_mm(H, px))
+    return np.asarray(to_mm(H, px), float).reshape(-1, 2)

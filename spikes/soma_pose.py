@@ -17,7 +17,7 @@
 
 고칠 숫자: CUBE_MM (한 칸), CAMS (카메라 이름 → 보정 이름), --focal (초점 거리 px, 안 주면 H 로
 어림)
-매트 원점은 상관없다 (두 카메라를 같은 CameraToMat 으로 비교) → (0, 0) 사용.
+카메라 보정 좌표가 곧 매트 눈금 좌표다 (D-16, #141 뒤 · #191) — 뒤집기 없이 쓴다.
 """
 
 from __future__ import annotations
@@ -69,11 +69,9 @@ def poly_mask(px, shape):
     return m.astype(bool)
 
 
-def draw(img, px, fit, cam, frame):
+def draw(img, px, fit, cam):
     cv2.polylines(img, [np.round(px).astype(np.int32)], True, (0, 255, 0), 1)
-    sil = sp.render_mask(
-        cam, frame, fit.cells, fit.yaw_deg, fit.pose_mm[:2], CUBE_MM, img.shape[:2]
-    )
+    sil = sp.render_mask(cam, fit.cells, fit.yaw_deg, fit.pose_mm[:2], CUBE_MM, img.shape[:2])
     cs, _ = cv2.findContours(sil.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.drawContours(img, cs, -1, (0, 0, 255), 1)
     u, v = px.mean(axis=0)
@@ -90,7 +88,6 @@ def cmd_dataset(a):
     root = Path(a.folder)
     names = list(yaml.safe_load((root / "data.yaml").read_text(encoding="utf-8"))["names"].values())
     cams = load_cams((640, 480), a.focal)
-    frame = sp.CameraToMat((0.0, 0.0))
     rows = list(csv.DictReader((root / "manifest.csv").open(encoding="utf-8")))
     rows = [
         r for r in rows if r["cam"] in a.cam and (a.all or not r["clip"].startswith("20261202"))
@@ -111,13 +108,13 @@ def cmd_dataset(a):
         lab = root / (img_rel.replace("images", "labels", 1).rsplit(".", 1)[0] + ".txt")
         labels = list(read_labels(lab, w, h, names))
         for piece, px in labels:
-            fits = sp.fit_piece_image(poly_mask(px, (h, w)), piece, cams[r["cam"]], frame, CUBE_MM)
+            fits = sp.fit_piece_image(poly_mask(px, (h, w)), piece, cams[r["cam"]], CUBE_MM)
             if not fits:
                 continue
             fit = fits[0]
             stats[(r["cam"], piece)].append((fit.iou, fit.area_ratio, fit.layers))
             by_moment[(r["clip"], r["frame"])][(r["cam"], piece)] = fit
-            draw(img, px, fit, cams[r["cam"]], frame)
+            draw(img, px, fit, cams[r["cam"]])
         if drawn < a.draw and (len(labels) > 1 or n % 25 == 0):
             cv2.imwrite(str(out_dir / f"{drawn:02d}_{Path(img_rel).stem}.png"), img)
             drawn += 1

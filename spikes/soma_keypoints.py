@@ -110,7 +110,7 @@ def chamfer(a, b) -> float:
 _DIRS = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
 
 
-def render_faces(cam, frame, cells, yaw_deg, center_xy, cube, shape) -> np.ndarray:
+def render_faces(cam, cells, yaw_deg, center_xy, cube, shape) -> np.ndarray:
     """조각의 보이는 면을 '면 방향 번호(1~6)' 로 칠한 그림 (0 = 바깥). 먼 면부터 칠해 가림 처리.
 
     방향이 다른 면끼리 만나는 선 = 윤곽 + 안쪽 모서리. 같은 방향으로 이어진 면(칸 사이 이음매)은
@@ -125,7 +125,7 @@ def render_faces(cam, frame, cells, yaw_deg, center_xy, cube, shape) -> np.ndarr
     def to_cam(p):  # 조각 자기 좌표(칸 단위) (N, 3) → 카메라 보정 좌표 mm
         p = np.asarray(p, float) * cube
         xy = (p[:, :2] - c0) @ rot.T + np.asarray(center_xy, float)
-        return np.c_[frame.to_camera(xy), p[:, 2]]
+        return np.c_[np.asarray(xy, float).reshape(-1, 2), p[:, 2]]
 
     faces = []
     for x, y, z in cells:
@@ -173,7 +173,7 @@ def image_edge_dist(gray, mask, lo=30, hi=90) -> np.ndarray:
 EDGE_CLIP = 6.0
 
 
-def fit_edges(mask, piece, cam, frame, dist, w_edge=1.0, step_deg=STEP_DEG):
+def fit_edges(mask, piece, cam, dist, w_edge=1.0, step_deg=STEP_DEG):
     """점수 = IoU - w_edge × (모델 모서리 → 사진 경계 평균 거리, EDGE_CLIP px 에서 자름) / EDGE_CLIP.
     [(점수, PieceFit, 평균거리px)] 자세마다 하나, 좋은 순."""
     v = sp._View(mask, cam)
@@ -183,8 +183,8 @@ def fit_edges(mask, piece, cam, frame, dist, w_edge=1.0, step_deg=STEP_DEG):
     dcrop = dist[y0:y1, x0:x1]
 
     def evaluate(p, yaw):
-        xy = v.align(frame, p, yaw, CUBE_MM)
-        lab = render_faces(cam, frame, p.cells, yaw, xy, CUBE_MM, mask.shape)
+        xy = v.align(p, yaw, CUBE_MM)
+        lab = render_faces(cam, p.cells, yaw, xy, CUBE_MM, mask.shape)
         iou = v.iou(lab > 0)
         e = label_edges(lab[y0:y1, x0:x1])
         ed = float(np.minimum(dcrop[e[:, 1], e[:, 0]], EDGE_CLIP).mean()) if len(e) else EDGE_CLIP
@@ -217,7 +217,7 @@ def fit_edges(mask, piece, cam, frame, dist, w_edge=1.0, step_deg=STEP_DEG):
 
 
 # ---------------- ③ 자세 · 각도 ----------------
-def fit_keypoints(mask, piece, cam, frame, corners, w_vert=W_VERT, step_deg=STEP_DEG):
+def fit_keypoints(mask, piece, cam, corners, w_vert=W_VERT, step_deg=STEP_DEG):
     """[(점수, PieceFit, 챔퍼px, 모델꼭짓점)] 자세마다 하나, 좋은 순."""
     v = sp._View(mask, cam)
     if not v.ok:
@@ -226,8 +226,8 @@ def fit_keypoints(mask, piece, cam, frame, corners, w_vert=W_VERT, step_deg=STEP
     size = max(np.ptp(xs), np.ptp(ys), 1)
 
     def evaluate(p, yaw):
-        xy = v.align(frame, p, yaw, CUBE_MM)
-        sil = v.render(frame, p.cells, yaw, xy, CUBE_MM)
+        xy = v.align(p, yaw, CUBE_MM)
+        sil = v.render(p.cells, yaw, xy, CUBE_MM)
         iou = v.iou(sil)
         mc = corners_from_mask(sil)
         ch = chamfer(corners, mc)
@@ -311,10 +311,8 @@ def summarize(name, fits_by_key, centers):
     return r
 
 
-def draw_fit(img, fit, cam, frame, color):
-    sil = sp.render_mask(
-        cam, frame, fit.cells, fit.yaw_deg, fit.pose_mm[:2], CUBE_MM, img.shape[:2]
-    )
+def draw_fit(img, fit, cam, color):
+    sil = sp.render_mask(cam, fit.cells, fit.yaw_deg, fit.pose_mm[:2], CUBE_MM, img.shape[:2])
     cs, _ = cv2.findContours(sil.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     cv2.drawContours(img, cs, -1, color, 1)
 
@@ -363,7 +361,6 @@ def main(argv=None):
 
     # ②③ 자세
     cams = load_cams((640, 480))
-    frame = sp.CameraToMat((0.0, 0.0))
     sel = {
         k: r
         for k, r in images.items()
@@ -387,21 +384,21 @@ def main(argv=None):
             mask = poly_mask(px, (h, w))
             key = (r["clip"], r["frame"], r["cam"], piece)
             centers[key] = tuple(px.mean(axis=0))
-            f_old = sp.fit_piece_image(mask, piece, cam, frame, CUBE_MM)
+            f_old = sp.fit_piece_image(mask, piece, cam, CUBE_MM)
             corners = corners_from_mask(mask, gray)
             n_corners[piece].append(len(corners))
-            f_new = fit_keypoints(mask, piece, cam, frame, corners, a.w_vert)
-            f_edge = fit_edges(mask, piece, cam, frame, image_edge_dist(gray, mask), a.w_edge)
+            f_new = fit_keypoints(mask, piece, cam, corners, a.w_vert)
+            f_edge = fit_edges(mask, piece, cam, image_edge_dist(gray, mask), a.w_edge)
             if not f_old or not f_new or not f_edge:
                 continue
             old[key], new[key], edge[key] = f_old[0], f_new[0][1], f_edge[0][1]
             fe = f_edge[0][1]
-            lab = render_faces(cam, frame, fe.cells, fe.yaw_deg, fe.pose_mm[:2], CUBE_MM, (h, w))
+            lab = render_faces(cam, fe.cells, fe.yaw_deg, fe.pose_mm[:2], CUBE_MM, (h, w))
             for x, y in label_edges(lab):
                 img[y, x] = (255, 0, 255)
             # 가려진 꼭짓점까지 전부 = 맞춘 모델의 정육면체 꼭짓점 (흰 점)
             for k in sp._cube_corners(fe.cells, fe.yaw_deg, fe.pose_mm[:2], CUBE_MM):
-                for uv in cam.project(np.c_[frame.to_camera(k[:, :2]), k[:, 2]]):
+                for uv in cam.project(np.c_[k[:, :2], k[:, 2]]):
                     cv2.circle(img, (int(round(uv[0])), int(round(uv[1]))), 1, (255, 255, 255), -1)
             u, v = px.mean(axis=0)
             cv2.putText(
@@ -414,8 +411,8 @@ def main(argv=None):
                 1,
             )
             cv2.polylines(img, [np.round(px).astype(np.int32)], True, (0, 255, 0), 1)
-            draw_fit(img, f_old[0], cam, frame, (255, 0, 0))
-            draw_fit(img, f_new[0][1], cam, frame, (0, 0, 255))
+            draw_fit(img, f_old[0], cam, (255, 0, 0))
+            draw_fit(img, f_new[0][1], cam, (0, 0, 255))
             for x, y in corners:
                 cv2.circle(img, (int(round(x)), int(round(y))), 2, (0, 255, 255), -1)
             u, v = px.mean(axis=0)
