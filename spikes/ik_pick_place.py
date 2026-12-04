@@ -110,7 +110,8 @@ from app.skills.motion import (  # noqa: E402, F401 — 시험 도구 · 테스�
 
 
 # ---------------- 장치 (사람이 실행) ----------------
-def connect(arm_id: str):
+def connect(arm_id: str, role: str = "follower"):
+    """config/devices.yaml 의 id 로 팔을 찾아 연결한다. role="leader" 는 리더암 (가르치기 도구)."""
     import yaml
 
     from app.hw import robot as rb
@@ -127,7 +128,7 @@ def connect(arm_id: str):
         sys.exit(
             f"{arm_id} 포트를 못 찾았습니다 (시리얼 {cfg.get('serial')}). 한방을 끄고 USB · 전원 확인"
         )
-    arm = rb.SO101Arm(port, "follower", arm_id)
+    arm = rb.SO101Arm(port, role, arm_id)
     print(f"연결: {port} ({arm_id}) → {arm.connect()} {arm.error}")
     if not arm.ok:
         sys.exit("연결 실패")

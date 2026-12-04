@@ -31,6 +31,8 @@ def fake_kin(_arm_id):
         solve,
         lambda q: (np.array([1.0, 0.0]), np.array([0.0, 1.0])),
         lambda q: np.array([q[0], q[1], q[2]], float),
+        None,  # 관절 자리에 매트 좌표 → 관절 범위는 보지 않음
+        lambda q: np.eye(3),  # 집게는 늘 수직 (기울지 않음)
     )
 
 
@@ -71,8 +73,8 @@ def world(objs=None, slots=None, robots=None, estop=False, valid=True, hands=Non
     objs = objs or [piece()]
     slots = slots or {
         "2": Slot("2", "storage", (215.0, 365.0, 0.0), (50.0, 50.0), None),
-        "H1": Slot("H1", "handover", (60.0, 130.0, 0.0), (50.0, 50.0), None),
-        "H2": Slot("H2", "handover", (520.0, 130.0, 0.0), (50.0, 50.0), None),
+        "H1": Slot("H1", "handover", (45.0, 145.0, 0.0), (50.0, 50.0), None),
+        "H2": Slot("H2", "handover", (535.0, 145.0, 0.0), (50.0, 50.0), None),
     }
     robots = robots or {a: RobotState("IDLE", True, None) for a in ("follower_1", "follower_2")}
     return WorldState("t", 0.0, objs, slots, robots, hands or [], SafetyState(estop, False), valid)
@@ -82,8 +84,11 @@ def skill(cls=pk.PickPlaceSkill, arms=None, setups=None, observe=None, **kw):
     arms = arms or {"follower_1": arm(), "follower_2": arm()}
     setups = setups or {a: setup() for a in arms}
     kw.setdefault("posture", pk.canonical_posture)
+    if cls is pk.HandOverSkill:
+        kw.setdefault("handover_poses", {})  # 저장소의 가르친 자세 파일과 상관없이
     kw.setdefault("allow_unverified", observe is None)
-    return cls(arms, setups, observe, danger=lambda _a: lambda: "", kinematics=fake_kin, **kw)
+    kw.setdefault("kinematics", fake_kin)
+    return cls(arms, setups, observe, danger=lambda _a: lambda: "", **kw)
 
 
 PICK = PlanStep("pick_place", "L0", "2")
@@ -317,9 +322,9 @@ def test_invalid_observation_is_not_trusted():
 
 
 def test_default_hand_over_is_out_of_reach_without_motion():
-    """F4: 기본 설정(팔 1 확인 범위 y 260~375)으로는 전달 칸 (y 130) 에 갈 길이 없다."""
+    """F4: 기본 설정(팔 1 확인 범위 y 260~375)에 가르친 자세가 없으면 전달 칸 (y 145) 에 못 간다."""
     a1 = MockJointArm()
-    sk = pk.HandOverSkill({"follower_1": a1, "follower_2": MockJointArm()})
+    sk = pk.HandOverSkill({"follower_1": a1, "follower_2": MockJointArm()}, handover_poses={})
     w = world(objs=[piece(cls="soma_t")])
     assert sk.check_precondition(GIVE, w) == "OUT_OF_REACH"
     r = sk.execute(GIVE, w)
@@ -347,7 +352,7 @@ def test_hand_over_tries_next_handover_slot():
     w = world(
         slots={
             "H1": Slot("H1", "handover", (60.0, 60.0, 0.0), (50.0, 50.0), None),  # y 60 범위 밖
-            "H2": Slot("H2", "handover", (520.0, 130.0, 0.0), (50.0, 50.0), None),
+            "H2": Slot("H2", "handover", (535.0, 145.0, 0.0), (50.0, 50.0), None),
         }
     )
     sk = skill(
@@ -471,3 +476,763 @@ def test_real_ik_refuses_lower_row_it_cannot_reach_vertically():
     """칸 1 → 칸 4 (215, 285): 놓는 점 위 50mm 를 수직으로 못 풀어 출발 전에 막힌다 (12/04)."""
     choice, why = _real_choose("soma_v", 0.0, (135.0, 365.0), (215.0, 285.0))
     assert choice is None and why["code"] == "OUT_OF_REACH"
+
+
+# ---------------- 손으로 가르친 자세로 전달 칸에 놓기 (12/04) ----------------
+CHECKED = ((95.0, 255.0), (260.0, 375.0))  # 팔 1 확인 범위 (전달 칸은 밖)
+# 가짜 IK 에서 관절 = (x, y, z, yaw, 0) → 칸 위 (45, 160, 70), 놓는 자세 (45, 150, 30)
+TAUGHT_H1 = motion.TaughtPlace((45.0, 160.0, 70.0, 0.0, 0.0), (45.0, 150.0, 30.0, 0.0, 0.0))
+
+
+def taught_skill(place=TAUGHT_H1, **kw):
+    a1 = MockJointArm([175.0, 320.0, 80.0, 0.0, 0.0, OPEN])
+    return skill(
+        pk.HandOverSkill,
+        arms={"follower_1": a1},
+        setups={"follower_1": setup(area=CHECKED)},
+        handover_poses={"H1": {"follower_1": place}},
+        **kw,
+    )
+
+
+def test_hand_over_places_with_taught_pose_outside_checked_area():
+    sk = taught_skill()
+    w = world(objs=[piece(cls="soma_t", x=175.0, y=320.0)])
+    assert sk.check_precondition(GIVE, w) is None
+    r = sk.execute(GIVE, w)
+    assert r.status == "SUCCESS", r.observations
+    assert r.observations["placed_on"] == "H1" and r.observations["taught_place"] is True
+    sent = sk.arms["follower_1"].sent
+    assert [tuple(q[:5]) for q in sent[-5:-1]] == [
+        TAUGHT_H1.above,
+        TAUGHT_H1.release,
+        TAUGHT_H1.release,
+        TAUGHT_H1.above,
+    ]
+    assert sent[-3][5] == OPEN and sent[-4][5] < OPEN  # 놓는 자세에서 처음 집게를 연다
+    assert all(q[2] >= 12.5 for q in sent)  # 가짜 IK: 손끝 높이
+    # 끝나면 확인 범위 안 (A 위) 으로 돌아와 있다
+    assert motion.inside(CHECKED, sent[-1][0], sent[-1][1]) and sent[-1][2] == 50.0
+
+
+def test_two_handovers_in_a_row_start_inside_checked_area():
+    """가르친 자세로 놓은 뒤에도 다음 명령이 확인 범위 안에서 출발한다 (Codex R7)."""
+    sk = taught_skill()
+    r1 = sk.execute(GIVE, world(objs=[piece(cls="soma_t", x=175.0, y=320.0)]))
+    r2 = sk.execute(GIVE, world(objs=[piece(cls="soma_t", x=200.0, y=330.0)]))
+    assert (r1.status, r2.status) == ("SUCCESS", "SUCCESS"), r2.observations
+
+
+def test_taught_plan_guards_carry_height_and_slot():
+    sk = taught_skill()
+    w = world(objs=[piece(cls="soma_t", x=175.0, y=320.0)])
+    choice, _ = sk.choose(GIVE, w, w.objects[0])
+    st = choice.plan.steps
+    h1 = pk.slot_box(w.slots["H1"])
+    wide = motion.cover_area(CHECKED, h1)
+    # 쥐고 옮기기 · 쥔 채 내리기는 쥔 조각까지 넣은 가장 낮은 점으로 본다
+    assert (st[4].guard_area, st[4].guard_floor_mm) == (wide, motion.CARRY_CLEAR_MM)
+    assert all((x.guard_area, x.guard_floor_mm) == (h1, 0.0) for x in st[5:7])
+    assert all(x.guard_tip is not None for x in st[4:7])
+    # 놓은 뒤 (빈 집게): 손끝으로, 칸 위로 빠지기 → 확인 범위로 돌아오기
+    assert (st[7].guard_area, st[7].guard_floor_mm, st[7].guard_tip) == (h1, 25.0, None)
+    assert (st[8].guard_area, st[8].guard_floor_mm) == (wide, motion.MIN_PATH_Z_MM)
+    low = st[5].guard_tip(st[5].joints)  # 가짜 IK 손끝 (45, 150, 30), 집게 수직 → 바닥 17.5
+    assert tuple(round(float(v), 3) for v in low) == (45.0, 150.0, 17.5)
+
+
+def _tilt_kin(_arm_id):
+    """가짜 IK + 관절 5 를 집게가 y 축으로 기우는 각도(도)로 쓰는 축 계산."""
+
+    def frame(q):
+        t = np.radians(q[4])
+        c, s = np.cos(t), np.sin(t)
+        return np.array([[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]])
+
+    return fake_kin(_arm_id)._replace(frame=frame)
+
+
+def test_tilted_taught_release_checks_held_piece_corner_not_just_tip():
+    """손끝은 30mm 여도 집게가 60° 기울면 쥔 조각 끝 모서리가 매트 아래 → 거절 (Codex R7).
+
+    가운데 칸을 쥔 3칸 막대 (x 로 ±37.5mm): 수직이면 바닥 17.5mm, 60° 기울면 약 −8.7mm.
+    """
+    from app.skills import grasp
+
+    kin = _tilt_kin("follower_1")
+    corners = grasp.piece_corners([(0, 0, 0), (1, 0, 0), (2, 0, 0)], (175.0, 320.0), 0.0, 25.0)
+
+    def held_at(q):
+        return motion.held_low(kin.tip, kin.frame, q, corners)
+
+    def plan(release):
+        return motion.plan_pick_taught(
+            kin.solve,
+            kin.tip,
+            None,
+            motion.Spot(175.0, 320.0, 0.0),
+            motion.TaughtPlace((45, 160, 90, 0, 0), release),
+            ((20.0, 70.0), (120.0, 170.0)),
+            OPEN,
+            CLOSE,
+            area=CHECKED,
+            limits=None,
+            held_at=held_at,
+        )
+
+    for tilt in (60, -60):
+        with pytest.raises(ValueError, match="쥔 조각의 가장 낮은 곳"):
+            plan((45, 150, 30, 0, tilt))
+    p = plan((45, 150, 30, 0, 0))
+    assert round(float(p.steps[5].guard_tip(p.steps[5].joints)[2]), 3) == 17.5
+
+
+def test_held_low_pivots_on_computed_tip_at_grasp():
+    """집게와 함께 도는 점은 집는 자세의 계산 손끝 (보정으로 잡는 점과 다를 수 있음) (Codex R7)."""
+    kin = _tilt_kin("follower_1")
+    # 집는 자세 손끝 (0, 0, 10), 모서리는 손끝에서 x +10 · z −10
+    f = motion.held_low(kin.tip, kin.frame, (0, 0, 10, 0, 0), [(10.0, 0.0, 0.0)])
+    assert round(float(f((0, 0, 50, 0, 0))[2]), 6) == 40.0  # 그대로 올림
+    assert round(float(f((0, 0, 50, 0, 90))[2]), 6) == 40.0  # 90°: 모서리가 손끝 아래 10mm
+    assert round(float(f((0, 0, 50, 0, -90))[2]), 6) == 50.0  # 반대로 기울면 손끝이 가장 낮음
+
+
+def test_carry_height_clears_tallest_other_object():
+    """세운 조각(50mm)이 있으면 쥐고 지나가는 높이도 그 위로 (Codex R7)."""
+    low_above = motion.TaughtPlace((45.0, 160.0, 60.0, 0.0, 0.0), TAUGHT_H1.release)
+    give = piece(cls="soma_t", x=175.0, y=320.0)
+    tall = piece(cls="soma_v", x=400.0, y=330.0, z=25.0, oid="V0")  # 높이 50mm
+    sk = taught_skill(place=low_above)
+    r = sk.execute(GIVE, world(objs=[give, tall]))
+    assert r.failure_code == "OUT_OF_REACH" and sk.arms["follower_1"].sent == []
+    assert any("52.5mm 보다 낮으면" in x for x in r.observations["reasons"])
+    assert taught_skill(place=low_above).execute(GIVE, world(objs=[give])).status == "SUCCESS"
+    ok = taught_skill().execute(GIVE, world(objs=[give, tall]))  # 칸 위 70mm → 조각 최저 57.5
+    assert ok.status == "SUCCESS"
+
+
+def test_piece_corners_match_cells():
+    from app.skills import grasp
+
+    pts = grasp.piece_corners([(0, 0, 0), (1, 0, 0)], (100.0, 200.0), 0.0, 25.0)
+    xs, ys, zs = zip(*pts, strict=True)
+    assert (min(xs), max(xs), min(ys), max(ys), min(zs), max(zs)) == (
+        75.0,
+        125.0,
+        187.5,
+        212.5,
+        0.0,
+        25.0,
+    )
+
+
+def test_arm1_wrist_roll_limit_applies_to_taught_poses(tmp_path):
+    """팔 1 손목 돌리기는 -70° 까지 (케이블). 공통 범위(-157°) 안이어도 거절 (Codex R7)."""
+    assert motion.joint_limits("follower_1")[0][4] == -70.0
+    assert pk.real_kinematics("follower_1").limits == motion.joint_limits("follower_1")
+    f = tmp_path / "poses.yaml"
+    f.write_text(
+        "H1:\n  follower_1:\n    above: [0, 0, 0, 0, -100]\n    release: [0, 0, 0, 0, 0]\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="관절 5"):
+        pk.load_handover_poses(f)
+
+
+@pytest.mark.parametrize(
+    "place, why",
+    [
+        (motion.TaughtPlace((45, 160, 70, 0, 0), (100, 150, 30, 0, 0)), "고른 칸 밖"),
+        (motion.TaughtPlace((45, 240, 70, 0, 0), (45, 150, 30, 0, 0)), "넘게 벗어납니다"),
+    ],
+)
+def test_taught_pose_must_match_the_chosen_slot(place, why):
+    """가르친 자세가 그 칸 자리가 아니면 (칸 id 잘못 · 칸 옮김) 집기 전에 거절한다."""
+    sk = taught_skill(place=place)
+    r = sk.execute(GIVE, world(objs=[piece(cls="soma_t", x=175.0, y=320.0)]))
+    assert r.failure_code == "OUT_OF_REACH" and sk.arms["follower_1"].sent == []
+    assert any(why in x for x in r.observations["reasons"])
+
+
+def test_taught_pose_out_of_joint_range_is_refused_when_given_in_code():
+    """설정 파일을 거치지 않고 넘긴 자세도 관절 범위를 본다 (Kinematics.limits)."""
+    sk = taught_skill(kinematics=lambda a: fake_kin(a)._replace(limits=motion.JOINT_LIMITS))
+    r = sk.execute(GIVE, world(objs=[piece(cls="soma_t", x=175.0, y=320.0)]))
+    assert r.failure_code == "OUT_OF_REACH" and sk.arms["follower_1"].sent == []
+    assert any("범위" in x and "관절 2" in x for x in r.observations["reasons"])
+
+
+def test_hand_near_handover_slot_waits_in_any_zone():
+    """전달 칸은 사람 쪽 — 그 가까이 손이 있으면 사람 구역이어도 놓지 않고 기다린다."""
+    sk = taught_skill()
+    hand = HandInfo((45.0, 150.0, 30.0), False, "human")
+    w = world(objs=[piece(cls="soma_t", x=175.0, y=320.0)], hands=[hand])
+    assert sk.check_precondition(GIVE, w) == "ARM_CONFLICT"
+    r = sk.execute(GIVE, w)
+    assert r.failure_code == "ARM_CONFLICT" and sk.arms["follower_1"].sent == []
+    far = HandInfo((400.0, 60.0, 30.0), False, "human")
+    w2 = world(objs=[piece(cls="soma_t", x=175.0, y=320.0)], hands=[far])
+    assert sk.execute(GIVE, w2).status == "SUCCESS"
+
+
+def test_taught_release_too_low_is_refused_without_motion():
+    low = motion.TaughtPlace(TAUGHT_H1.above, (45.0, 150.0, 5.0, 0.0, 0.0))
+    sk = taught_skill(place=low)
+    r = sk.execute(GIVE, world(objs=[piece(cls="soma_t", x=175.0, y=320.0)]))
+    assert (r.status, r.failure_code) == ("FAILED", "OUT_OF_REACH")
+    assert any("매트를 누릅니다" in x for x in r.observations["reasons"])
+    assert sk.arms["follower_1"].sent == []
+
+
+def test_taught_above_too_low_is_refused():
+    low_above = motion.TaughtPlace((45.0, 160.0, 30.0, 0.0, 0.0), TAUGHT_H1.release)
+    sk = taught_skill(place=low_above)
+    r = sk.execute(GIVE, world(objs=[piece(cls="soma_t", x=175.0, y=320.0)]))
+    assert r.failure_code == "OUT_OF_REACH" and sk.arms["follower_1"].sent == []
+    assert any("다른 칸의 조각" in x for x in r.observations["reasons"])
+
+
+def test_taught_pose_only_for_its_arm():
+    """가르친 자세는 그 팔 것만 쓴다 — 팔 2 자세로 팔 1 을 보내지 않는다."""
+    sk = taught_skill()
+    sk.handover_poses = {"H1": {"follower_2": TAUGHT_H1}}
+    w = world(objs=[piece(cls="soma_t", x=175.0, y=320.0)])
+    assert sk.check_precondition(GIVE, w) == "OUT_OF_REACH"
+
+
+def test_step_guard_uses_taught_area_and_floor():
+    guard = motion.step_guard(lambda q: np.asarray(q[:3], float), CHECKED)
+    cur, target = [45.0, 160.0, 70.0, 0.0, 0.0, 5.0], [45.0, 150.0, 30.0, 0.0, 0.0, 5.0]
+    assert "범위 밖" in guard(cur, target)  # 확인 범위만으로는 막힘
+    wide = motion.cover_area(CHECKED, ((20.0, 70.0), (120.0, 170.0)))
+    assert guard(cur, target, None, wide, 25.0) == ""
+    assert "내려갑니다" in guard(cur, target, None, wide, 40.0)
+
+
+def test_load_handover_poses(tmp_path):
+    f = tmp_path / "poses.yaml"
+    assert pk.load_handover_poses(f) == {}
+    f.write_text(
+        "H1:\n  follower_1:\n    above: [1, 2, 3, 4, 5, 40]\n    release: [1, 2, 3, 4, 5]\n",
+        encoding="utf-8",
+    )
+    got = pk.load_handover_poses(f)
+    assert got["H1"]["follower_1"] == motion.TaughtPlace((1, 2, 3, 4, 5), (1, 2, 3, 4, 5))
+    f.write_text("H1:\n  follower_1:\n    above: [1, 2, 3, 4, 5]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="release"):
+        pk.load_handover_poses(f)
+    f.write_text(
+        "H1:\n  follower_1:\n    above: [1, 200, 3, 4, 5]\n    release: [1, 2, 3, 4, 5]\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="관절 2"):
+        pk.load_handover_poses(f)
+    f.write_text(
+        "H1:\n  follower_1:\n    above: '12345'\n    release: [1, 2, 3, 4, 5]\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="목록"):
+        pk.load_handover_poses(f)
+
+
+def test_repo_handover_poses_file_is_valid():
+    pk.load_handover_poses()  # 저장소 파일이 틀리면 Skill 을 만들 때 멈춘다
+
+
+def test_teach_handover_save_keeps_header_and_is_loadable(tmp_path):
+    from spikes import teach_handover as th
+
+    f = tmp_path / "handover_poses.yaml"
+    f.write_text("# 설명 줄" + chr(10) + "{}" + chr(10), encoding="utf-8")
+    pose = {"above": [1.0, 2.0, 3.0, 4.0, 5.0], "release": [1.0, 2.0, 3.0, 4.0, 6.0]}
+    th.save(f, "H1", "follower_1", pose, "2026-12-04")
+    th.save(f, "H2", "follower_2", pose, "2026-12-04")
+    assert f.read_text(encoding="utf-8").startswith("# 설명 줄" + chr(10))
+    got = pk.load_handover_poses(f)
+    assert got["H1"]["follower_1"].release == (1.0, 2.0, 3.0, 4.0, 6.0)
+    assert set(got) == {"H1", "H2"}
+
+
+# ---------------- 가르치기 도구 (spikes/teach_handover.py, 팔 없이 가짜로) ----------------
+class _TeachArm:
+    def __init__(self, reads, move="SUCCESS"):
+        self.reads = list(reads)
+        self.move = move
+        self.error = ""
+        self.calls: list = []
+
+    def read_joints(self):
+        self.calls.append("read")
+        return self.reads.pop(0) if self.reads else None
+
+    def move_joints(self, target, speed_pct=20, should_stop=None):
+        self.calls.append(("move", tuple(target)))
+        return self.move
+
+    def torque(self, on):
+        self.calls.append(("torque", on))
+        return True
+
+    def close(self):
+        self.calls.append("close")
+
+
+Q1 = [10.0, 20.0, 30.0, 40.0, 50.0, 5.0]
+
+
+def _run_teach(monkeypatch, tmp_path, arm, answers):
+    import builtins
+
+    from spikes import ik_pick_place
+    from spikes import teach_handover as th
+
+    monkeypatch.setattr(ik_pick_place, "connect", lambda _a: arm)
+    it = iter(answers)
+
+    def fake_input(_msg=""):
+        try:
+            return next(it)
+        except StopIteration:
+            raise EOFError from None
+
+    monkeypatch.setattr(builtins, "input", fake_input)
+    monkeypatch.setattr(th, "check", lambda *a: ("", True))
+    out = tmp_path / "poses.yaml"
+    return th, out, ["--arm", "follower_1", "--slot", "H1", "--out", str(out)]
+
+
+def test_teach_saves_after_torque_restored(monkeypatch, tmp_path):
+    arm = _TeachArm([Q1, Q1, Q1])
+    th, out, argv = _run_teach(monkeypatch, tmp_path, arm, ["y", "", "", "", "", ""])
+    th.main(argv)
+    assert ("move", tuple(Q1)) in arm.calls and arm.calls[-2:] == [("torque", True), "close"]
+    assert pk.load_handover_poses(out)["H1"]["follower_1"].release == tuple(Q1[:5])
+
+
+@pytest.mark.parametrize("reads, move", [([Q1, Q1], "SUCCESS"), ([Q1, Q1, Q1], "FAILED")])
+def test_teach_does_not_enable_torque_or_save_if_goal_not_written(
+    monkeypatch, tmp_path, reads, move
+):
+    """복구 때 관절 읽기 · 목표 보내기가 실패하면 토크를 켜지 않고 저장도 안 한다 (Codex R7)."""
+    arm = _TeachArm(reads, move)
+    th, out, argv = _run_teach(monkeypatch, tmp_path, arm, ["y", "", "", "", "", ""])
+    with pytest.raises(SystemExit):
+        th.main(argv)
+    assert ("torque", True) not in arm.calls and arm.calls[-1] == "close"
+    if move == "FAILED":  # 목표를 받은 모터만 켜졌을 수 있음 → 모두 다시 풂
+        assert arm.calls[-2] == ("torque", False)
+    assert not out.exists()
+
+
+def test_teach_cancel_sends_nothing(monkeypatch, tmp_path):
+    arm = _TeachArm([Q1])
+    th, out, argv = _run_teach(monkeypatch, tmp_path, arm, ["n"])
+    th.main(argv)
+    assert arm.calls == [] and not out.exists()  # 연결 전에 물음 → 연결도 안 함 (Codex R7)
+
+
+def test_teach_input_cut_after_release_closes_without_torque(monkeypatch, tmp_path):
+    """토크를 푼 뒤 입력이 끊겨도 연결은 닫고, 확인 없이 토크를 켜지 않는다 (Codex R7)."""
+    arm = _TeachArm([Q1])
+    th, out, argv = _run_teach(monkeypatch, tmp_path, arm, ["y"])
+    with pytest.raises(EOFError):
+        th.main(argv)
+    assert ("torque", False) in arm.calls and ("torque", True) not in arm.calls
+    assert arm.calls[-1] == "close" and not out.exists()
+
+
+def test_teach_save_keeps_old_file_when_new_pose_is_bad(tmp_path):
+    """새 자세가 틀리면 (관절 범위 밖) 기존 파일을 그대로 둔다 (Codex R7)."""
+    from spikes import teach_handover as th
+
+    f = tmp_path / "handover_poses.yaml"
+    good = {"above": [0.0, 0.0, 0.0, 0.0, 0.0], "release": [0.0, 0.0, 0.0, 0.0, 1.0]}
+    th.save(f, "H1", "follower_1", good, "x")
+    before = f.read_text(encoding="utf-8")
+    bad = {"above": [0.0, 0.0, 0.0, 0.0, -100.0], "release": [0.0, 0.0, 0.0, 0.0, 0.0]}
+    with pytest.raises(ValueError, match="관절 5"):
+        th.save(f, "H1", "follower_1", bad, "y")
+    assert f.read_text(encoding="utf-8") == before
+    assert [x.name for x in tmp_path.iterdir()] == ["handover_poses.yaml"]  # 임시 · 잠금 파일 없음
+
+
+def test_teach_save_refuses_while_another_save_holds_the_lock(tmp_path):
+    from spikes import teach_handover as th
+
+    f = tmp_path / "handover_poses.yaml"
+    (tmp_path / "handover_poses.yaml.lock").write_text("", encoding="utf-8")
+    good = {"above": [0.0, 0.0, 0.0, 0.0, 0.0], "release": [0.0, 0.0, 0.0, 0.0, 1.0]}
+    with pytest.raises(RuntimeError, match="저장 중"):
+        th.save(f, "H1", "follower_1", good, "x")
+    assert not f.exists()
+
+
+def test_teach_warned_value_needs_explicit_y(monkeypatch, tmp_path):
+    """Skill 이 거절할 높이면 Enter 로는 저장되지 않고 다시 묻는다."""
+    arm = _TeachArm([Q1, Q1, Q1, Q1])
+    th, out, argv = _run_teach(monkeypatch, tmp_path, arm, ["y", "", "", "", "", "", ""])
+    monkeypatch.setattr(th, "check", lambda *a: ("낮음", False))
+    with pytest.raises(EOFError):  # Enter 만 치면 계속 다시 → 입력이 끝남
+        th.main(argv)
+    assert not out.exists()
+
+
+# ---------------- 가르치기 도구 리더 모드 (가짜 리더 · 팔로워) ----------------
+class _TeleFollower:
+    """send_joints 로 받은 목표를 _teleop_goal 에 두고, 읽으면 관절 2 가 2° 처진 값을 준다."""
+
+    def __init__(self, pos):
+        self.pos, self._teleop_goal, self.error, self.calls = list(pos), None, "", []
+
+    def read_joints(self):
+        g = self._teleop_goal or self.pos
+        return [v - (2.0 if i == 1 else 0.0) for i, v in enumerate(g)]
+
+    def teleop_reset(self):
+        self._teleop_goal = None
+
+    def send_joints(self, t):
+        base = self._teleop_goal or self.pos
+        self._teleop_goal = [b + max(-6.0, min(6.0, w - b)) for b, w in zip(base, t, strict=True)]
+        return True
+
+    def move_joints(self, target, speed_pct=20, should_stop=None):
+        self.calls.append(("move", tuple(target), speed_pct))
+        self.pos, self._teleop_goal = list(target), None
+        return "SUCCESS"
+
+    def stop(self):
+        self.calls.append("stop")
+
+    def close(self):
+        self.calls.append("close")
+
+
+class _Leader:
+    def __init__(self, pos):
+        self.pos, self.error, self.calls = list(pos), "", []
+
+    def read_joints(self):
+        return list(self.pos)
+
+    def close(self):
+        self.calls.append("close")
+
+
+# 팔 1 실제 자세 (12/04): 대기 · H1 칸 위 · H1 놓기 — 자동 이동의 손끝 높이 · 범위 검사를 지난다
+P0 = [-43.0, 16.2, -12.3, 94.8, 55.7, 5.0]
+PA = [-1.9, 12.2, -13.8, 46.0, 4.9, 5.0]
+PB = [-2.5, 29.16, 0.84, 21.69, 5.0, 5.0]
+
+
+def _leader_run(monkeypatch, tmp_path, lead, fol, script):
+    """script: 프롬프트에 들어 있는 글 → (돌려줄 답, 그 전에 리더를 옮길 자세 또는 None)."""
+    import builtins
+    import time as _t
+
+    from spikes import ik_pick_place
+    from spikes import teach_handover as th
+
+    monkeypatch.setattr(
+        ik_pick_place, "connect", lambda a, role="follower": lead if role == "leader" else fol
+    )
+    monkeypatch.setattr(th, "check", lambda *a: ("", True))
+    seen = []
+
+    def fake_input(msg=""):
+        for key, (ans, move) in script.items():
+            if key in msg:
+                seen.append((key, None if fol._teleop_goal is None else list(fol._teleop_goal)))
+                if move is not None:
+                    lead.pos = list(move)
+                    _t.sleep(0.4)  # 원격조작 일꾼이 따라가게
+                return ans
+        return ""
+
+    monkeypatch.setattr(builtins, "input", fake_input)
+    out = tmp_path / "poses.yaml"
+    th.main(["--arm", "follower_1", "--slot", "H1", "--out", str(out), "--leader"])
+    return out, seen
+
+
+def test_leader_mode_saves_sent_goal_not_sagged_reading(monkeypatch, tmp_path):
+    """리더 모드는 보낸 목표를 저장한다 — 읽은 자세(처진 값)가 아니라."""
+    lead, fol = _Leader(P0), _TeleFollower(P0)
+    script = {
+        "리더를 손에 쥐었으면": ("y", None),
+        "[칸 위]": ("", PA),
+        "[놓는 자세]": ("", PB),
+    }
+    out, _ = _leader_run(monkeypatch, tmp_path, lead, fol, script)
+    got = pk.load_handover_poses(out)["H1"]["follower_1"]
+    assert got.above == tuple(PA[:5]) and got.release == tuple(PB[:5])  # 관절 2 처짐 없음
+    assert fol.calls[-1] == "close" and lead.calls == ["close"]
+
+
+def test_leader_mode_catches_up_slowly_before_teleop(monkeypatch, tmp_path):
+    """리더와 멀면 원격조작 전에 팔로워를 저속으로 리더 자세에 옮긴다 (손으로 맞추지 않음)."""
+    far = [-20.0, 10.0, -5.0, 70.0, 30.0, 5.0]
+    lead, fol = _Leader(far), _TeleFollower(P0)
+    script = {
+        "리더를 손에 쥐었으면": ("y", None),
+        "[칸 위]": ("", PA),
+        "[놓는 자세]": ("", PB),
+    }
+    out, _ = _leader_run(monkeypatch, tmp_path, lead, fol, script)
+    moves = [c for c in fol.calls if isinstance(c, tuple) and c[0] == "move"]
+    assert moves[0] == ("move", tuple(far), 10.0)  # 첫 동작은 저속 옮기기
+    assert pk.load_handover_poses(out)["H1"]["follower_1"].above == tuple(PA[:5])
+
+
+def test_leader_mode_interrupt_stops_follower_and_saves_nothing(monkeypatch, tmp_path):
+    lead, fol = _Leader(P0), _TeleFollower(P0)
+
+    def boom(*_a, **_k):
+        raise KeyboardInterrupt
+
+    script = {"리더를 손에 쥐었으면": ("y", None)}
+    from spikes import teach_handover as th
+
+    monkeypatch.setattr(th, "catch_up", boom)
+    out, _ = _leader_run(monkeypatch, tmp_path, lead, fol, script)
+    assert "stop" in fol.calls and fol.calls[-1] == "close" and not out.exists()
+
+
+# ---------- Codex R8 ----------
+def test_leader_mode_keeps_follower_1_wrist_roll_inside_its_limit(monkeypatch, tmp_path):
+    """리더가 손목을 -100° 로 돌려도 팔 1 팔로워에는 -70° 까지만 보낸다 (케이블, Codex R8)."""
+    twist = [-1.9, 12.2, -13.8, 46.0, -100.0, 5.0]
+    lead, fol = _Leader(twist), _TeleFollower(P0)
+    script = {
+        "리더를 손에 쥐었으면": ("y", None),
+        "[칸 위]": ("", twist),
+        "[놓는 자세]": ("", twist),
+    }
+    out, _ = _leader_run(monkeypatch, tmp_path, lead, fol, script)
+    moves = [c[1] for c in fol.calls if isinstance(c, tuple) and c[0] == "move"]
+    assert moves and all(m[4] >= -70.0 for m in moves)  # 처음 따라잡기도 잘림
+    got = pk.load_handover_poses(out)["H1"]["follower_1"]
+    assert got.above[4] == -70.0 and got.release[4] == -70.0
+
+
+def test_limit_goal_is_per_arm():
+    from spikes import teach_handover as th
+
+    q = [0.0, 0.0, 0.0, 0.0, -100.0, 5.0]
+    assert th.limit_goal("follower_1", q)[4] == -70.0
+    assert th.limit_goal("follower_2", q)[4] == -100.0
+    assert th.limit_goal("follower_1", q)[5] == 5.0  # 집게는 그대로
+
+
+class _HalfTorqueArm(_TeachArm):
+    """torque(True) 가 실패하는 팔 (일부 모터만 켜짐). off_ok: 다시 풀기 성공 여부."""
+
+    def __init__(self, reads, off_ok=True):
+        super().__init__(reads)
+        self.off_ok = off_ok
+
+    def torque(self, on):
+        self.calls.append(("torque", on))
+        if on:
+            return False
+        return self.off_ok or self.calls.count(("torque", False)) == 1  # 처음 풀기는 됨
+
+
+@pytest.mark.parametrize("off_ok", [True, False])
+def test_teach_partial_torque_enable_is_rolled_back(monkeypatch, tmp_path, capsys, off_ok):
+    """토크 켜기가 실패하면 다시 풀어 보고, 그것도 안 되면 상태를 모른다고 알린다 (Codex R8)."""
+    arm = _HalfTorqueArm([Q1, Q1, Q1], off_ok)
+    th, out, argv = _run_teach(monkeypatch, tmp_path, arm, ["y", "", "", "", "", ""])
+    with pytest.raises(SystemExit):
+        th.main(argv)
+    assert arm.calls[-3:] == [("torque", True), ("torque", False), "close"]
+    text = capsys.readouterr().out
+    assert ("다시 풀었습니다" in text) if off_ok else ("토크 상태를 모릅니다" in text)
+    if not off_ok:  # 상태를 모르면 "풀린 채" 라고 안내하지 않는다
+        assert "토크가 풀린 채" not in text
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("cls", ["soma_t", "soma_z", "soma_l", "soma_v"])
+@pytest.mark.parametrize("x", [21.0, 69.0])
+def test_taught_release_keeps_held_piece_center_inside_slot(cls, x):
+    """손끝이 칸 가장자리여도, 쥔 조각 가운데가 칸 밖이 되는 잡는 법은 고르지 않는다 (Codex R8)."""
+    sk = taught_skill(
+        place=motion.TaughtPlace((x, 160.0, 70.0, 0.0, 0.0), (x, 150.0, 30.0, 0.0, 0.0))
+    )
+    o = piece(cls=cls, x=175.0, y=320.0)
+    c, why = sk.choose(GIVE, world(objs=[o]), o)
+    if c is None:
+        assert any("조각 가운데" in r for r in why["reasons"]), why
+        return
+    dn, rel = c.plan.steps[1].joints, c.plan.steps[5].joints
+    center = (o.pose_mm[0] + rel[0] - dn[0], o.pose_mm[1] + rel[1] - dn[1])
+    assert motion.inside(pk.slot_box(c.dest), *center), (cls, x, center)
+
+
+def test_off_center_grasp_is_refused_when_piece_center_leaves_slot():
+    # 쥔 조각 가운데가 손끝에서 x +25mm (집는 손끝 (175, 320) → 가운데 (200, 320))
+    kin = fake_kin("follower_1")
+
+    def plan(rx):
+        return motion.plan_pick_taught(
+            kin.solve,
+            kin.tip,
+            None,
+            motion.Spot(175.0, 320.0, 0.0),
+            motion.TaughtPlace((rx, 160, 90, 0, 0), (rx, 150, 30, 0, 0)),
+            ((20.0, 70.0), (120.0, 170.0)),
+            OPEN,
+            CLOSE,
+            area=CHECKED,
+            limits=None,
+            center_at=lambda q: (
+                lambda v: motion.held_points(kin.tip, kin.frame, q, [(200.0, 320.0, 12.5)])(v)[0]
+            ),
+        )
+
+    plan(30.0)  # 가운데 55 → 칸 안
+    with pytest.raises(ValueError, match="조각 가운데"):
+        plan(60.0)  # 가운데 85 → 칸 밖
+
+
+def test_hand_blocked_slot_that_would_work_is_arm_conflict_not_out_of_reach():
+    """H1 은 손이 막고 H2 는 가르친 자세가 안 맞으면: 손이 비키면 되니 기다린다 (Codex R8)."""
+    bad_h2 = motion.TaughtPlace((535.0, 160.0, 70.0, 0.0, 0.0), (535.0, 150.0, 5.0, 0.0, 0.0))
+    a1 = MockJointArm([175.0, 320.0, 80.0, 0.0, 0.0, OPEN])
+    sk = skill(
+        pk.HandOverSkill,
+        arms={"follower_1": a1},
+        setups={"follower_1": setup(area=CHECKED)},
+        handover_poses={"H1": {"follower_1": TAUGHT_H1}, "H2": {"follower_1": bad_h2}},
+    )
+    hand = HandInfo((45.0, 150.0, 30.0), False, "human")
+    w = world(objs=[piece(cls="soma_t", x=175.0, y=320.0)], hands=[hand])
+    r = sk.execute(GIVE, w)
+    assert r.failure_code == "ARM_CONFLICT" and a1.sent == []
+    w2 = world(objs=[piece(cls="soma_t", x=175.0, y=320.0)])
+    assert sk.execute(GIVE, w2).observations["placed_on"] == "H1"
+
+
+def test_try_handover_refuses_low_standby_and_low_path():
+    from spikes import try_handover as tr
+
+    with pytest.raises(SystemExit):
+        tr.legs("follower_1", "H1", (175.0, 320.0, -5.0))
+    with pytest.raises(SystemExit):
+        tr.legs("follower_1", "H1", (400.0, 320.0, 60.0))  # 팔 1 확인 범위 밖
+    with pytest.raises(SystemExit):
+        tr.legs("follower_1", "H9", (175.0, 320.0, 60.0))
+    leg = tr.legs("follower_1", "H1", (175.0, 320.0, 60.0))[0]
+    up = motion.mat_solver("follower_1")(175.0, 320.0, 60.0, 0.0, None, False)
+    low = motion.mat_solver("follower_1")(175.0, 320.0, 5.0, 0.0, list(up[:5]), True)
+    assert tr.path_problem("follower_1", up[:5], up[:5], leg) == ""
+    if low is not None:
+        assert "내려갑니다" in tr.path_problem("follower_1", up[:5], low[:5], leg)
+
+
+def test_try_handover_guards_every_step_from_actual_pose(monkeypatch):
+    """실제로 움직일 때 걸음마다 지금 읽은 자세에서 길을 다시 본다 (Codex R8)."""
+    import builtins
+
+    from spikes import ik_pick_place
+    from spikes import try_handover as tr
+
+    up = motion.mat_solver("follower_1")(175.0, 320.0, 60.0, 0.0, None, False)
+    a = MockJointArm([*map(float, up[:5]), 3.0])
+    a.close = lambda: None  # 실제 SO101Arm 처럼 닫기
+    monkeypatch.setattr(ik_pick_place, "connect", lambda _a: a)
+    monkeypatch.setattr(builtins, "input", lambda _m="": "")
+    monkeypatch.setattr(motion, "danger_check", lambda _arm: lambda: "")
+    seen = []
+
+    def fake_execute(arm, plan, speed, c, o, danger=None, guard=None, **kw):
+        st = plan.steps[0]
+        seen.append((st.name, st.guard_floor_mm, guard is not None))
+        return motion.RunResult("DONE", st.name, 0.0)
+
+    monkeypatch.setattr(motion, "execute", fake_execute)
+    tr.main(["--arm", "follower_1", "--slot", "H1"])
+    assert len(seen) == 5 and all(g for *_x, g in seen)
+    assert [f for _n, f, _g in seen] == [
+        motion.MIN_PATH_Z_MM,
+        motion.MIN_PATH_Z_MM,
+        motion.RELEASE_MIN_Z_MM,
+        motion.RELEASE_MIN_Z_MM,
+        motion.MIN_PATH_Z_MM,
+    ]
+
+
+def test_leader_mode_moves_follower_into_range_before_teleop_even_if_close():
+    """팔로워가 이미 범위 밖(-79°)이면 리더와 가까워도 먼저 저속으로 범위 안에 옮긴다 (Codex R8)."""
+    from spikes import teach_handover as th
+
+    lead = _Leader([*PA[:4], -75.0, 5.0])
+    fol = _TeleFollower([*PA[:4], -79.0, 5.0])
+    th.catch_up(lead, fol, arm_id="follower_1")
+    assert fol.calls and fol.calls[0][0] == "move" and fol.calls[0][1][4] == -70.0
+    th.catch_up(lead, fol, arm_id="follower_1")  # 범위 안이고 가까우면 다시 옮기지 않는다
+    assert len(fol.calls) == 1
+
+
+def test_try_handover_arm2_paths_are_area_limited():
+    """확인 범위가 없는 팔 2 도 시험용 범위 밖으로 가는 길은 거절한다 (Codex R8)."""
+    from spikes import try_handover as tr
+
+    far, *_rest = tr.legs("follower_2", "H2", (435.0, 320.0, 70.0))
+    assert far[0] is not None
+    stand = motion.mat_solver("follower_2")(435.0, 320.0, 70.0, 0.0, None, False)
+    away = motion.mat_solver("follower_2")(180.0, 380.0, 70.0, 0.0, list(stand[:5]), False)
+    assert tr.path_problem("follower_2", stand[:5], stand[:5], far) == ""
+    if away is not None:
+        assert "범위 밖" in tr.path_problem("follower_2", away[:5], stand[:5], far)
+
+
+class _StuckFollower(_TeleFollower):
+    """move_joints 는 SUCCESS 인데 손목이 -79° 에 남는 팔로워 (막힘 · 처짐)."""
+
+    def move_joints(self, target, speed_pct=20, should_stop=None):
+        super().move_joints(target, speed_pct, should_stop)
+        self.pos[4] = -79.0
+        return "SUCCESS"
+
+
+def test_leader_mode_refuses_teleop_if_follower_did_not_reach_range():
+    """옮긴 뒤 읽어서 아직 범위 밖이면 원격조작을 켜지 않는다 (Codex R8 3차)."""
+    from spikes import teach_handover as th
+
+    fol = _StuckFollower([*PA[:4], -79.0, 5.0])
+    with pytest.raises(RuntimeError, match="범위 안으로 오지 못했습니다"):
+        th.catch_up(_Leader([*PA[:4], -75.0, 5.0]), fol, arm_id="follower_1")
+
+
+def test_leader_mode_does_not_auto_move_below_mat():
+    """리더 자세의 계산 손끝이 매트 아래면 자동으로 옮기지 않는다 (Codex R8 3차 NEW)."""
+    from spikes import teach_handover as th
+
+    low = [10.0, 30.0, 30.0, 40.0, 50.0, 5.0]  # 계산 손끝 높이 약 −80mm
+    fol = _TeleFollower(P0)
+    with pytest.raises(th.MoveRefused, match="자동으로 옮기지 않습니다"):
+        th.catch_up(_Leader(low), fol, arm_id="follower_1")
+    assert fol.calls == []
+
+
+def test_teach_interrupt_during_torque_restore_is_not_reported_as_released(
+    monkeypatch, tmp_path, capsys
+):
+    """토크를 켜는 도중 끊기면 다시 풀어 보고, 안 되면 상태를 모른다고만 한다 (Codex R8 3차)."""
+
+    class _CutArm(_HalfTorqueArm):
+        def torque(self, on):
+            if on:
+                self.calls.append(("torque", on))
+                raise KeyboardInterrupt
+            return super().torque(on)
+
+    arm = _CutArm([Q1, Q1, Q1], off_ok=False)
+    th, out, argv = _run_teach(monkeypatch, tmp_path, arm, ["y", "", "", "", "", ""])
+    with pytest.raises(SystemExit):
+        th.main(argv)
+    text = capsys.readouterr().out
+    assert "토크 상태를 모릅니다" in text and "토크가 풀린 채" not in text
+    assert arm.calls[-2:] == [("torque", False), "close"] and not out.exists()

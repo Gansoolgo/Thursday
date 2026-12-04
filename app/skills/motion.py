@@ -96,6 +96,11 @@ class Step:
     # 집기 · 놓기 자리 위에서 수직으로만 움직이는 걸음 (내려가기 · 들기 · 집게) 이면
     # 그 자리 매트 x · y
     spot_xy: tuple[float, float] | None = None
+    # 손으로 가르친 자세로 가는 걸음만: step_guard 의 범위 · 가장 낮은 높이를 이 값으로 바꾼다
+    guard_area: object = None
+    guard_floor_mm: float | None = None
+    # 쥔 조각이 있는 걸음: 관절 → (손끝 x, 손끝 y, 손끝과 쥔 조각 중 가장 낮은 높이) (held_low)
+    guard_tip: object = None
 
 
 @dataclass
@@ -190,6 +195,18 @@ def grip_axes(arm_id: str, q5: Sequence[float]) -> tuple[np.ndarray, np.ndarray]
         w = np.array([v[0] * ca - v[1] * sa, v[0] * sa + v[1] * ca])
         out.append(w / max(float(np.linalg.norm(w)), 1e-9))
     return out[0], out[1]
+
+
+def grip_frame(arm_id: str, q5: Sequence[float]) -> np.ndarray:
+    """명령 관절 5개 → 집게 x · y · z 축 (매트 좌표, 3×3 열). 쥔 조각이 기울어진 모양 계산용."""
+    c = ik.CALIB_MAT[arm_id]
+    m = c.mount
+    if not m.table_y_is_left:
+        raise ValueError("table_y_is_left=False 는 지원하지 않습니다")
+    r = ik.fk(list(q5[:5]), offsets_deg=c.offsets_deg)[:3, :3]
+    a = math.radians(m.forward_deg)
+    ca, sa = math.cos(a), math.sin(a)
+    return np.array([[ca, -sa, 0.0], [sa, ca, 0.0], [0.0, 0.0, 1.0]]) @ r
 
 
 def describe_aim(name: str, s: Spot, g: GraspAim) -> str:
@@ -398,6 +415,259 @@ def plan_pick_place(
     return Plan(steps, notes)
 
 
+# ---------------- 손으로 가르친 자세에 놓기 (전달 칸) ----------------
+# 가르친 자세의 높이 기준 — 손끝과 쥔 조각 모서리 중 가장 낮은 점 (held_low, 집게가 기울면
+# 조각 모서리가 손끝보다 많이 낮아진다).
+# - 쥐고 옮기는 길 · 칸 위: 가장 낮은 점 ≥ (다른 물체 중 가장 높은 꼭대기, 적어도 한 칸 25mm)
+#   + CARRY_MARGIN_MM. 기본 CARRY_CLEAR_MM = 25 + 2.5.
+# - 칸 위 ↔ 놓는 자세 (칸 ± AREA_MARGIN_MM 안에서만): 가장 낮은 점 ≥ 0 → 매트를 누르지 않는다.
+CARRY_MARGIN_MM = 2.5
+CARRY_CLEAR_MM = 25.0 + CARRY_MARGIN_MM
+# 가르치기 도구 표시용 손끝 기준 (집게가 수직, 바닥 칸 가운데 12.5mm 를 쥘 때와 같은 값)
+RELEASE_MIN_Z_MM = GRASP_Z_MM
+TAUGHT_ABOVE_MIN_Z_MM = GRASP_Z_MM + CARRY_CLEAR_MM  # 40mm
+JOINT_LIMITS = (tuple(float(v) for v in ik.QMIN), tuple(float(v) for v in ik.QMAX))
+
+
+def joint_limits(arm_id: str) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """그 팔이 실제로 갈 수 있는 관절 1~5 범위.
+
+    손목 돌리기는 팔마다 다르다 (ik.ArmCalib.roll_range_deg, 팔 1 은 케이블 때문에 -70° 까지).
+    """
+    lo, hi = list(JOINT_LIMITS[0]), list(JOINT_LIMITS[1])
+    c = ik.CALIB_MAT.get(arm_id)
+    if c is not None:
+        lo[4], hi[4] = max(lo[4], c.roll_range_deg[0]), min(hi[4], c.roll_range_deg[1])
+    return tuple(lo), tuple(hi)
+
+
+def held_low(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    frame: Callable[[Sequence[float]], np.ndarray],
+    q_grasp: Sequence[float],
+    corners: Sequence[Sequence[float]],
+) -> Callable[[Sequence[float]], np.ndarray]:
+    """쥔 조각을 따라가는 '가장 낮은 점' 함수.
+
+    관절 → (손끝 x, 손끝 y, 손끝 · 조각 모서리 중 가장 낮은 z).
+
+    집는 자세 q_grasp 의 계산 손끝 tip(q_grasp) 과 조각 모서리 corners (매트 좌표) 의 관계를
+    집게 축 (frame) 기준으로 고정해 두고, 다른 자세에서 같은 관계로 모서리를 옮긴다.
+    잡는 점이 아니라 계산 손끝을 기준으로 삼는다 — 쥘 때 손끝을 보정만큼 옮겨 보내므로
+    (aim_grasp) 집게와 함께 도는 점은 계산 손끝이다.
+    """
+    pts = held_points(tip, frame, q_grasp, corners)
+
+    def f(q: Sequence[float]) -> np.ndarray:
+        t = np.asarray(tip(q), float)
+        low = min([float(t[2])] + [float(p[2]) for p in pts(q)])
+        return np.array([t[0], t[1], low])
+
+    return f
+
+
+def held_points(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    frame: Callable[[Sequence[float]], np.ndarray],
+    q_grasp: Sequence[float],
+    points: Sequence[Sequence[float]],
+) -> Callable[[Sequence[float]], list[np.ndarray]]:
+    """쥔 조각의 점들 (집을 때 매트 좌표) 이 다른 자세 q 에서 어디 있나 (held_low 와 같은 기준)."""
+    r0 = np.asarray(frame(q_grasp), float)
+    c0 = np.asarray(tip(q_grasp), float)
+    local = [r0.T @ (np.asarray(p, float) - c0) for p in points]
+
+    def f(q: Sequence[float]) -> list[np.ndarray]:
+        t = np.asarray(tip(q), float)
+        r = np.asarray(frame(q), float)
+        return [t + r @ v for v in local]
+
+    return f
+
+
+@dataclass(frozen=True)
+class TaughtPlace:
+    """손으로 가르친 놓는 자세 — 관절 5개 (도, 집게 빼고). 집게 값은 실행할 때 정한다.
+
+    above: 칸 위 (쥔 조각이 매트 · 이웃 칸에 닿지 않는 높이).
+    release: 놓는 자세 (쥔 조각 바닥이 매트 위 약 1cm).
+    읽은 관절값을 그대로 보낸다 (IK 보정 · 처짐 보정을 더하지 않음) → 실제로는 처짐만큼 조금
+    낮게 갈 수 있으니 조각이 매트에 닿기 전 높이로 가르친다.
+    """
+
+    above: tuple[float, ...]
+    release: tuple[float, ...]
+
+
+def taught_problem(t: TaughtPlace, limits=JOINT_LIMITS) -> str:
+    """관절 수 · 숫자 · 범위를 본다. 문제가 없으면 "".
+
+    limits: (최소 5개, 최대 5개). 범위 밖 값은 서보가 잘라서 계획과 다른 길로 가므로 거절한다.
+    None (범위 안 봄) 은 관절 자리에 매트 좌표를 쓰는 가짜 IK 테스트만 쓴다 (Kinematics.limits).
+    """
+    for name, q in (("above", t.above), ("release", t.release)):
+        if len(q) != 5:
+            return f"{name}: 관절 5개가 아닙니다 ({len(q)}개)"
+        for i, v in enumerate(q):
+            if not math.isfinite(v):
+                return f"{name}: 관절 {i + 1} 값 {v} 이 숫자가 아닙니다"
+            if limits is not None and not limits[0][i] <= v <= limits[1][i]:
+                lim = f"{limits[0][i]:.0f} ~ {limits[1][i]:.0f}"
+                return f"{name}: 관절 {i + 1} 값 {v} 이 범위 ({lim}) 밖"
+    return ""
+
+
+def cover_area(*boxes):
+    """네모들 ((x0, x1), (y0, y1)) 을 함께 덮는 네모. 하나라도 None 이면 None (범위 검사 없음)."""
+    if any(b is None for b in boxes):
+        return None
+    return (
+        (min(b[0][0] for b in boxes), max(b[0][1] for b in boxes)),
+        (min(b[1][0] for b in boxes), max(b[1][1] for b in boxes)),
+    )
+
+
+def plan_pick_taught(
+    solve: Solver,
+    tip: Callable[[Sequence[float]], np.ndarray],
+    start: Sequence[float] | None,
+    a: Spot,
+    place: TaughtPlace,
+    slot_area,
+    open_pct: float,
+    close_pct: float,
+    grasp_z: float = GRASP_Z_MM,
+    above: float = ABOVE_MM,
+    area=None,
+    limits=JOINT_LIMITS,
+    held_at: Callable[[Sequence[float]], Callable] | None = None,
+    obstacle_top_mm: float = 25.0,
+    center_at: Callable[[Sequence[float]], Callable] | None = None,
+) -> Plan:
+    """A 에서 수직으로 집어, 손으로 가르친 자세(place)로 전달 칸(slot_area)에 놓는 자세 목록.
+
+    수직 IK 가 닿지 않는 전달 칸에 쓴다. 못 풀면 ValueError. 집기는 plan_pick_place 와 같은 검사.
+    slot_area: 고른 칸 ((x0, x1), (y0, y1)). 길의 범위는 가르친 자세가 아니라 이 칸으로 정한다.
+    - 놓는 자세 손끝은 칸 안, 칸 위 자세 손끝은 칸 ± AREA_MARGIN_MM 안
+      (다른 칸에 적은 자세 · 옮긴 칸 거절).
+    - center_at(집는 자세) 가 준 함수 (관절 → 쥔 조각 가운데 매트 좌표) 가 있으면, 놓는 자세에서
+      조각 가운데도 칸 안이어야 한다 (가운데에서 먼 칸을 쥐면 손끝은 칸 안이어도 조각이 밖).
+    - 높이는 held_at(집는 자세) 가 준 함수 (held_low: 손끝과 쥔 조각 모서리 중 가장 낮은 점) 로
+      본다. None 이면 집게가 수직인 채 바닥 칸을 쥔 것으로 보고 손끝 − grasp_z 를 쓴다.
+    - 쥐고 옮기는 길 (A 위 → 칸 위): 확인 범위 area 와 칸을 함께 덮는 네모 안,
+      가장 낮은 점 ≥ max(obstacle_top_mm, 25) + CARRY_MARGIN_MM
+      (obstacle_top_mm: 매트 위 다른 물체 중 가장 높은 꼭대기 — 세운 조각은 50mm).
+    - 칸 위 ↔ 놓는 자세 · 집게 열기: 칸 ± AREA_MARGIN_MM 안, 가장 낮은 점 ≥ 0 (매트를 누르지 않게).
+    - 놓은 뒤 빈 집게로 칸 위 → A 위 (확인 범위 안) 로 돌아온다 → 다음 명령도 확인 범위에서 출발.
+    실제로 움직일 때도 같은 기준으로 걸음마다 다시 본다
+    (Step.guard_area · guard_floor_mm · guard_tip).
+    """
+    bad = gripper_problem(open_pct, close_pct) or height_problem(grasp_z, above)
+    bad = bad or taught_problem(place, limits)
+    if bad:
+        raise ValueError(bad)
+    carry_z = max(float(obstacle_top_mm), 25.0) + CARRY_MARGIN_MM
+    # A 위: 쥔 조각 바닥(손끝 − grasp_z)이 carry_z 이상 — 세운 조각이 있으면 더 높게
+    above = max(above, carry_z + grasp_z)
+    seed = None if start is None else list(start[:5])
+    q_up = solve(a.x, a.y, above, a.yaw, seed, False)
+    q_dn = None if q_up is None else solve(a.x, a.y, grasp_z, a.yaw, list(q_up[:5]), True)
+    if q_up is None or q_dn is None:
+        raise ValueError(
+            f"A ({a.x:.0f}, {a.y:.0f}, 방향 {a.yaw:.0f}°) 를 집게 수직으로 풀 수 없습니다"
+        )
+    up = tuple(float(v) for v in q_up[:5])
+    dn = tuple(float(v) for v in q_dn[:5])
+    t_up = tuple(float(v) for v in place.above)
+    t_rel = tuple(float(v) for v in place.release)
+    if held_at is not None:
+        held = held_at(dn)
+    else:
+
+        def held(q: Sequence[float]) -> np.ndarray:
+            t = np.asarray(tip(q), float)
+            return np.array([t[0], t[1], t[2] - grasp_z])
+
+    tip_up, tip_rel = tip(t_up), tip(t_rel)
+    low_up, low_rel = float(held(t_up)[2]), float(held(t_rel)[2])
+    if not inside(slot_area, tip_rel[0], tip_rel[1]):
+        raise ValueError(
+            f"가르친 놓는 자세의 손끝 ({tip_rel[0]:.0f}, {tip_rel[1]:.0f}) 이 고른 칸 밖입니다 "
+            "— 칸 id · 팔이 맞는지, 칸을 옮겼는지 확인하고 다시 가르치세요"
+        )
+    if center_at is not None:
+        c = np.asarray(center_at(dn)(t_rel), float)
+        if not inside(slot_area, c[0], c[1]):
+            raise ValueError(
+                f"이 잡는 자리로는 놓을 때 조각 가운데 ({c[0]:.0f}, {c[1]:.0f}) 가 고른 칸 밖입니다"
+            )
+    if not inside(slot_area, tip_up[0], tip_up[1], AREA_MARGIN_MM):
+        raise ValueError(
+            f"가르친 칸 위 자세의 손끝 ({tip_up[0]:.0f}, {tip_up[1]:.0f}) 이 고른 칸에서 "
+            f"{AREA_MARGIN_MM:.0f}mm 넘게 벗어납니다 — 칸 바로 위로 다시 가르치세요"
+        )
+    if low_rel < 0.0:
+        raise ValueError(
+            f"가르친 놓는 자세에서 쥔 조각의 가장 낮은 곳이 {low_rel:.1f}mm — 0 보다 낮으면 "
+            "쥔 조각이 매트를 누릅니다. 조금 높게 (또는 덜 기울여) 다시 가르치세요"
+        )
+    if low_up < carry_z:
+        raise ValueError(
+            f"가르친 칸 위 자세에서 쥔 조각의 가장 낮은 곳이 {low_up:.1f}mm — "
+            f"{carry_z:.1f}mm 보다 낮으면 옮기는 동안 쥔 조각이 다른 칸의 조각에 닿을 수 "
+            "있습니다. 더 높게 다시 가르치세요"
+        )
+    wide = cover_area(area, slot_area)
+    notes = [
+        f"가르친 칸 위 손끝 {tip_up[2]:.0f}mm (조각 최저 {low_up:.0f}mm) · "
+        f"놓는 자세 손끝 {tip_rel[2]:.0f}mm (조각 최저 {low_rel:.0f}mm)"
+    ]
+    pts = path_tips(tip, up, dn)
+    bad = area_problem(pts, area)
+    if bad:
+        raise ValueError(f"a_above→a_down: {bad}")
+    drift = max(math.hypot(p[0] - a.x, p[1] - a.y) for p in pts)
+    if drift > CORRIDOR_MM:
+        raise ValueError(f"a_above→a_down: 내려가는 길이 수직선에서 {drift:.0f}mm 벗어납니다")
+    out = {"guard_area": area, "guard_floor_mm": MIN_PATH_Z_MM}  # 출발 (빈 집게)
+    # 쥐고 옮기는 걸음 · 칸 위에서 쥔 채 내리는 걸음 (높이 = 쥔 조각 포함 가장 낮은 점)
+    carry = {"guard_area": wide, "guard_floor_mm": carry_z, "guard_tip": held}
+    near = {"guard_area": slot_area, "guard_floor_mm": 0.0, "guard_tip": held}
+    # 놓은 뒤 빈 집게: 칸 위로 빠지기 (놓는 손끝 − 5mm 까지) · 확인 범위로 돌아오기
+    leave = {"guard_area": slot_area, "guard_floor_mm": float(tip_rel[2]) - 5.0}
+    back = {"guard_area": wide, "guard_floor_mm": MIN_PATH_Z_MM}
+    paths = [
+        ("A 위→전달 칸 위", up, t_up, carry),
+        ("전달 칸 위→놓는 자세", t_up, t_rel, near),
+        ("놓는 자세→전달 칸 위 (빈 집게)", t_rel, t_up, leave),
+        ("전달 칸 위→A 위 (돌아오기)", t_up, up, back),
+    ]
+    if start is not None:
+        paths.insert(0, ("출발→A 위", tuple(start[:5]), up, out))
+    for name, q0, q1, g in paths:
+        pts = path_tips(g.get("guard_tip") or tip, q0, q1)
+        bad = area_problem(pts, g["guard_area"]) or floor_problem(pts, g["guard_floor_mm"])
+        if bad:
+            raise ValueError(f"{name}: {bad}")
+        notes.append(f"{name}: 가장 낮은 곳 {min(p[2] for p in pts):.0f}mm")
+
+    def j(q: tuple[float, ...], grip: float) -> tuple[float, ...]:
+        return (*q, float(grip))
+
+    steps = [
+        Step("A 위 (집게 열기)", j(up, open_pct)),
+        Step("A 로 내려감", j(dn, open_pct), spot_xy=(a.x, a.y)),
+        Step("집게 닫기", j(dn, close_pct), "close", spot_xy=(a.x, a.y)),
+        Step("A 위로 들기", j(up, close_pct), spot_xy=(a.x, a.y)),
+        Step("전달 칸 위 (가르친 자세)", j(t_up, close_pct), **carry),
+        Step("놓는 자세 (가르친 자세)", j(t_rel, close_pct), **near),
+        Step("집게 열기", j(t_rel, open_pct), "open", **near),
+        Step("전달 칸 위로 빠지기", j(t_up, open_pct), **leave),
+        Step("확인 범위로 돌아오기 (A 위)", j(up, open_pct), **back),
+    ]
+    return Plan(steps, notes)
+
+
 def area_problem(pts, area) -> str:
     """지나는 점 중 확인 범위(여유 AREA_MARGIN_MM) 밖이 있으면 그 설명, 없으면 ""."""
     if area is None:
@@ -437,11 +707,16 @@ def step_guard(tip: Callable[[Sequence[float]], np.ndarray], area) -> Callable:
         cur: Sequence[float],
         target: Sequence[float],
         spot_xy: tuple[float, float] | None = None,
+        area_override=None,
+        floor_mm: float | None = None,
+        tip_override: Callable | None = None,
     ) -> str:
-        pts = path_tips(tip, cur, target)
-        bad = area_problem(pts, area)
+        pts = path_tips(tip if tip_override is None else tip_override, cur, target)
+        bad = area_problem(pts, area if area_override is None else area_override)
         if bad:
             return bad
+        if floor_mm is not None:  # 가르친 자세로 가는 걸음 (Step.guard_floor_mm)
+            return floor_problem(pts, floor_mm)
         if spot_xy is None:
             return floor_problem(pts, MIN_PATH_Z_MM)
         sx, sy = spot_xy
@@ -537,7 +812,10 @@ def execute(
         if cur is None:
             return halt("FAILED", st.name, "관절 읽기 실패")
         if guard is not None:
-            bad = guard(cur, target, st.spot_xy)
+            if st.guard_area is None and st.guard_floor_mm is None:
+                bad = guard(cur, target, st.spot_xy)
+            else:
+                bad = guard(cur, target, st.spot_xy, st.guard_area, st.guard_floor_mm, st.guard_tip)
             if bad:
                 return halt("ESTOP", st.name, bad)
         res = arm.move_joints(target, speed, should_stop)
