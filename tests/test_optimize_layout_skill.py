@@ -220,14 +220,19 @@ def test_tidy_without_world_only_previews(auto):
 
 
 def test_yes_rechecks_then_runs_moves(auto):
-    """'응' → 같은 상태면 다시 검사를 지나고 pick_place 로 (Skill 이 아직 없어 UNAVAILABLE)."""
+    """'응' → 같은 상태면 다시 검사를 지나고 pick_place 계획이 실행 길로 넘어간다.
+
+    실행 길 자체(지금 _run_skill, #181 뒤 registry)는 여기서 보지 않는다 — 두 PR 어느 순서로
+    병합돼도 이 테스트가 그대로 맞게.
+    """
     pa, L, ss = auto
     ss["world_state"] = _world(L_ON_H1)
     _tidy(pa, L)
-    pa._execute(L, asked=1)
+    p = L.pop("pending")
+    assert pa._layout_ready(L, p, asked=1) is True
     texts = _say(L)
     assert sum(t.startswith("안전 검사(정리 제안): OK") for t in texts) == 2  # 제안 때 · '응' 직전
-    assert any("pick_place" in t and "Skill 구현 전" in t for t in texts)
+    assert [s["skill"] for s in p["plan"]["steps"]] == ["pick_place"]
 
 
 def test_yes_after_table_changed_reoffers_instead_of_moving(auto):
@@ -290,13 +295,13 @@ def test_layout_does_not_go_through_motion_skill_path(auto, monkeypatch):
     """정리 계산은 팔을 움직이는 Skill 실행 길(_run_skill, #180 registry)을 타지 않는다."""
     pa, L, ss = auto
     called = []
-    monkeypatch.setattr(pa, "_run_skill", lambda step: called.append(step) or ("SUCCESS", 0))
+    # 지금 main 의 실행 길(_run_skill)과 #181 의 실행 길(_start_skills) 둘 다 막아 둔다
+    monkeypatch.setattr(pa, "_run_skill", lambda *a: called.append(a), raising=False)
+    monkeypatch.setattr(pa, "_start_skills", lambda *a: called.append(a), raising=False)
     ss["world_state"] = _world(L_ON_H1)
     _tidy(pa, L)
     assert called == []  # 계산 · 제안만
     assert L["pending"]["check"] is False  # 실행 직전 다시 검사도 물건 이름 검사 없이 (#180)
-    pa._execute(L, asked=1)
-    assert [s["skill"] for s in called] == ["pick_place"]  # '응' 뒤에는 옮기기만 실행 길로
 
 
 # ---------------- Codex 3차 검증 ----------------
