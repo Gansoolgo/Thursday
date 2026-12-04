@@ -1,8 +1,10 @@
 """카메라 픽셀 → 작업대 좌표(mm) 보정과 오차 측정 — Issue #5.
 
 작업대 좌표계 `table` (D-16, 이 Issue 에서 확정):
-- 원점 = 로봇 쪽 왼쪽 모서리 마커(0번) 중심. 로봇 뒤에서 사용자 쪽을 바라볼 때 왼쪽
-- x = 로봇 쪽 긴 변을 따라 오른쪽 (1번 마커 쪽), y = 사용자 쪽 (3번 마커 쪽), z = 위 (매트 표면 0)
+- 원점 = 사용자가 볼 때 매트 왼쪽 아래 인쇄 눈금 (0, 0) = 2번 마커 바깥 모서리 (12/03 회의 · PR #168.
+  12/02 에는 0번 쪽 모서리였음 → spikes/table_frame_1203.py 로 180° 돌려 옮김). 마커는 검은 모서리를
+  격자 모서리에 맞춰 안쪽에 붙인다 (markers --grid)
+- x = 사용자가 볼 때 오른쪽 (3번 마커 쪽), y = 로봇 쪽 (1번 마커 쪽), z = 위 (매트 표면 0). 0번 쪽이 (+, +)
 - 매트 60 × 45cm, 네 모서리에 ArUco 마커 0~3번 (DICT_4X4_50, 한 변 50mm)
 
 마커 4개 × 모서리 4점 = 16점으로 호모그래피(평면 → 평면 변환)를 맞춘다. 마커를 어느 방향으로
@@ -36,19 +38,19 @@ LOG_DIR = ROOT / "logs" / "calibration"
 
 CAM_KEYS = {0: "front", 1: "side"}
 CAM_LABELS = {0: "정면", 1: "측면"}
-MARKER_PLACES = {
-    0: "로봇 쪽 왼쪽 (원점)",
-    1: "로봇 쪽 오른쪽",
-    2: "사용자 쪽 오른쪽",
-    3: "사용자 쪽 왼쪽",
+MARKER_PLACES = {  # 사용자 자리에서 본 위치 (12/03)
+    0: "로봇 쪽 오른쪽",
+    1: "로봇 쪽 왼쪽",
+    2: "사용자 쪽 왼쪽 (원점)",
+    3: "사용자 쪽 오른쪽",
 }
 
-# 마커 중심 위치 (mm, 0번 중심 기준). 마커 종이를 흰 여백 10mm 를 두고 잘라 매트 모서리에 맞춰
-# 붙이면 중심은 모서리에서 35mm 안쪽 → 600-70, 450-70. 붙인 뒤 자로 재서 config 값을 고친다.
+# 마커 중심 위치 (mm, 격자 모서리 원점). 격자 580 x 420 의 네 모서리에서 안쪽 25mm (grid_marker_centers).
+# 격자를 자로 재서 다르면 config 값을 고친다.
 DEFAULT_MARKERS = {
     "dictionary": "DICT_4X4_50",
     "size_mm": 50.0,
-    "centers_mm": {0: [0.0, 0.0], 1: [530.0, 0.0], 2: [530.0, 380.0], 3: [0.0, 380.0]},
+    "centers_mm": {0: [555.0, 395.0], 1: [25.0, 395.0], 2: [25.0, 25.0], 3: [555.0, 25.0]},
 }
 GO_MEAN_MM = 10.0  # Issue #5 GO 기준: 평균 오차 10mm 이하
 # 보정 틀어짐 경고: 코너 마커 중심이 저장된 보정으로 정답에서 이만큼 넘게 벗어나면 경고.
@@ -58,9 +60,10 @@ DRIFT_WARN_MM = 5.0
 
 HEADER = """\
 # 카메라 → 작업대 좌표(table, mm) 보정값 — Issue #5. spikes/calibration.py calibrate 가 쓴다.
-# 좌표계 (D-16): 원점 = 로봇 쪽 왼쪽 모서리 ArUco 0번 마커 중심, x = 로봇 쪽 긴 변을 따라 오른쪽,
-#   y = 사용자 쪽, z = 위 (매트 표면 0). 매트 60 x 45cm.
-# markers.centers_mm 는 붙인 마커 중심을 자로 잰 값으로 고친다 (고치면 다시 calibrate).
+# 좌표계 (D-16 12/03): 원점 = 사용자가 볼 때 매트 왼쪽 아래 눈금 (0, 0) = 2번 마커 바깥 모서리,
+#   x = 사용자가 볼 때 오른쪽, y = 로봇 쪽, z = 위 (매트 표면 0). 0번 쪽이 (580, 420). 격자 580 x 420mm.
+# 마커는 검은 사각형 바깥 모서리를 격자 네 모서리에 맞춰 붙인다 (markers --grid 인쇄) → 중심 = 모서리에서 안쪽 25mm.
+# 격자를 자로 재서 다르면 markers.centers_mm 를 고친다 (고치면 다시 calibrate).
 # cameras.<front|side>.H : 픽셀 (u, v, 1) → 작업대 (x, y, 1) 호모그래피. 카메라를 옮기면 다시 보정.
 """
 
@@ -434,12 +437,132 @@ def _verify_pages():
     return pages
 
 
+# ---------------- 격자 모서리 원점용 마커 (12/02, 원점은 12/03 에 2번 쪽으로) ----------------
+# 원점 = 2번 마커 바깥 모서리 (사용자가 볼 때 왼쪽 아래). 격자선은 매트 실제 가장자리에서
+# 긴 변(로봇 쪽 · 사용자 쪽) 15mm, 짧은 변(왼쪽 · 오른쪽) 10mm 안쪽에 있다.
+# 종이의 실선 두 변을 매트 실제 가장자리에 맞추면 마커 검은 사각형의 바깥 모서리가 격자 모서리에 온다.
+EDGE_LONG_MM = 15.0  # 긴 변 가장자리 → 격자선
+EDGE_SHORT_MM = 10.0  # 짧은 변 가장자리 → 격자선
+GRID_W_MM = 600.0 - 2 * EDGE_SHORT_MM  # 격자 가로 (x, 긴 변 방향) 580 (자로 재면 고친다)
+GRID_H_MM = 450.0 - 2 * EDGE_LONG_MM  # 격자 세로 (y, 짧은 변 방향) 420
+
+
+def grid_marker_centers(
+    w: float = GRID_W_MM, h: float = GRID_H_MM, size: float = 50.0
+) -> dict[int, list[float]]:
+    """마커 검은 사각형 모서리를 격자 네 모서리에 맞춰 안쪽에 붙였을 때 마커 중심 (mm, 12/03 기준)."""
+    s = size / 2
+    return {0: [w - s, h - s], 1: [s, h - s], 2: [s, s], 3: [w - s, s]}
+
+
+def _grid_page():
+    """A4 한 장에 격자 모서리용 마커 조각 4개. 조각마다 실선 두 변 = 매트 가장자리에 맞추는 변."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    cv2 = _cv2()
+    mk = DEFAULT_MARKERS
+    dic = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, mk["dictionary"]))
+    px = 10  # 1mm = 10픽셀 (254 dpi)
+    size = mk["size_mm"]
+    side = int(size * px)
+    inner, label_h = 15.0, 22.0  # 안쪽 흰 여백 · 글씨 칸
+    pw = EDGE_SHORT_MM + size + inner  # 조각 가로 80
+    ph = EDGE_LONG_MM + size + label_h  # 조각 세로 82
+    page = Image.new("L", (210 * px, 297 * px), 255)
+    draw = ImageDraw.Draw(page)
+    font_path = Path("C:/Windows/Fonts/malgun.ttf")
+    has_font = font_path.exists()
+
+    def f(n):
+        return ImageFont.truetype(str(font_path), n) if has_font else ImageFont.load_default()
+
+    centers = grid_marker_centers(size=size)
+    # 종이 위 배치: 로봇 쪽에서 내려다본 매트처럼 (사용자 쪽이 위, 로봇 쪽이 아래).
+    # 조각 모양은 12/02 와 같다 (실물 그대로). left = 종이에서 왼쪽 = 사용자가 볼 때 오른쪽
+    spots = {3: (20, 20), 2: (110, 20), 0: (20, 118), 1: (110, 118)}
+    for n, (ox, oy) in spots.items():
+        left, robot = n in (0, 3), n in (0, 1)
+        # 마커 왼쪽 위 (조각 안 mm): 가장자리 쪽 여백 = 짧은 변 15 · 긴 변 10
+        mx = EDGE_SHORT_MM if left else pw - EDGE_SHORT_MM - size
+        my = ph - EDGE_LONG_MM - size if robot else EDGE_LONG_MM
+        page.paste(
+            Image.fromarray(cv2.aruco.generateImageMarker(dic, n, side)),
+            (int((ox + mx) * px), int((oy + my) * px)),
+        )
+        x0, y0, x1, y1 = (int(v * px) for v in (ox, oy, ox + pw, oy + ph))
+        edges = {
+            "left": ((x0, y0), (x0, y1), left),
+            "right": ((x1, y0), (x1, y1), not left),
+            "top": ((x0, y0), (x1, y0), not robot),
+            "bottom": ((x0, y1), (x1, y1), robot),
+        }
+        for a, b, flush in edges.values():
+            if flush:  # 실선 = 매트 실제 가장자리에 맞추는 변 (정확히 이 선을 따라 자름)
+                draw.line([a, b], fill=0, width=3)
+            else:  # 점선 = 대충 잘라도 되는 변
+                n_seg = int(max(abs(b[0] - a[0]), abs(b[1] - a[1])) // 40)
+                for k in range(n_seg + 1):
+                    t0, t1 = k * 40, k * 40 + 20
+                    if a[0] == b[0]:
+                        draw.line(
+                            [(a[0], a[1] + t0), (a[0], min(a[1] + t1, b[1]))], fill=0, width=2
+                        )
+                    else:
+                        draw.line(
+                            [(a[0] + t0, a[1]), (min(a[0] + t1, b[0]), a[1])], fill=0, width=2
+                        )
+        # 글씨는 가장자리 반대쪽 안쪽 칸 (마커와 5mm 이상 띄움)
+        ty = oy + (3 if robot else ph - label_h + 4)
+        cx, cy = centers[n]
+        side_txt = "아래" if robot else "위"
+        lr_txt = "왼쪽" if left else "오른쪽"
+        draw.text(((ox + 3) * px, ty * px), f"{n}번 · {MARKER_PLACES[n]}", font=f(30), fill=0)
+        draw.text(
+            ((ox + 3) * px, (ty + 5.5) * px),
+            f"{side_txt} 실선 = 긴 변 ({EDGE_LONG_MM / 10:g}cm) · "
+            f"{lr_txt} 실선 = 짧은 변 ({EDGE_SHORT_MM / 10:g}cm)",
+            font=f(22),
+            fill=0,
+        )
+        draw.text(
+            ((ox + 3) * px, (ty + 10) * px),
+            f"마커 중심 = ({cx:g}, {cy:g}) mm",
+            font=f(22),
+            fill=0,
+        )
+    y = 222 * px
+    draw.line([(55 * px, y), (155 * px, y)], fill=0, width=4)
+    for x in (55, 155):
+        draw.line([(x * px, y - 30), (x * px, y + 30)], fill=0, width=4)
+    notes = [
+        "인쇄 후 이 선이 100mm 인지 자로 확인 (아니면 '실제 크기 100%'로 다시 인쇄)",
+        "실선은 선을 따라 정확히, 점선은 대충 자른다. 실선 두 변을 매트 실제 가장자리에 딱 붙인다",
+        "→ 마커 바깥 모서리 = 격자선 교차점. 2번 모서리 = 원점 (0,0), 0번 쪽 = (580, 420)",
+        f"격자 {GRID_W_MM:g} × {GRID_H_MM:g} mm 기준 · ArUco DICT_4X4_50 · 한 변 {size:g}mm",
+    ]
+    for k, t in enumerate(notes):
+        draw.text((20 * px, y + 45 + k * 48), t, font=f(30), fill=0)
+    return page
+
+
 def cmd_markers(args) -> None:
     """A4 한 장에 마커 0~3번 (한 변 50mm) + 100mm 눈금. 254 dpi = 1mm 당 10픽셀.
 
-    --verify: 검증 종이 두 장 (verify 명령용)."""
+    --verify: 검증 종이 두 장 (verify 명령용). --grid: 격자 모서리 원점용 조각 4개."""
     from PIL import Image, ImageDraw, ImageFont
 
+    if args.grid:
+        page = _grid_page()
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        out = LOG_DIR / "aruco_grid_markers_A4.pdf"
+        page.save(out, resolution=254.0)
+        page.save(out.with_suffix(".png"), dpi=(254, 254))
+        print(f"저장: {out}\n      {out.with_suffix('.png')}")
+        print("인쇄할 때 배율은 '실제 크기(100%)'.")
+        print("붙인 뒤 config/camera_calibration.yaml markers.centers_mm 를 바꾼다:")
+        for n, c in grid_marker_centers().items():
+            print(f"    {n}: {c}")
+        return
     if args.verify:
         pages = _verify_pages()
         LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -780,6 +903,7 @@ def main(argv=None) -> None:
     sub = p.add_subparsers(dest="cmd", required=True)
     m = sub.add_parser("markers", help="인쇄할 마커 PDF 만들기")
     m.add_argument("--verify", action="store_true", help="검증 종이 (번호 10~15, 20~25)")
+    m.add_argument("--grid", action="store_true", help="격자 모서리 원점용 마커 조각 4개")
     v = sub.add_parser("verify", help="검증 종이로 자동 오차 측정")
     v.add_argument("--cams", default="0,1", help="카메라 번호 (쉼표)")
     v.add_argument("--image", help="카메라 하나일 때 사진 파일")

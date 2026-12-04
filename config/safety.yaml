@@ -1,0 +1,23 @@
+# Safety Gate 규칙 (interfaces.md 4장 · 8장). 사람만 고친다.
+# 언어 모델은 이 파일을 읽거나 바꾸지 않는다 (AGENTS.md 1번). 읽는 곳: app/core/safety_gate.py
+# 위험한 말(던지기 · 속도 제한 해제 · 안전 끄기 …) 규칙은 코드 app/core/planner.py DANGER 한 곳에 둔다.
+
+# Skill Registry (interfaces.md 3 · 5장). 새 동작 = 여기와 Plan 스키마에 한 줄
+skills: [pick_place, hand_over, optimize_layout, verify_result]
+
+# 물건 · 칸 없이 쓰는 Skill (계획에 object_id · slot_id 가 있으면 형식 오류)
+no_target_skills: [optimize_layout]
+
+# 검사 8번 (interfaces.md 3장 maxItems · 8장 재시도 한도)
+max_steps: 12
+max_retries_total: 5          # Plan 하나의 재시도 합계
+
+# 검사 4번: 이 값보다 신뢰도가 낮은 물건은 "안 보임"으로 본다 (interfaces.md 1장 Vision 기준과 같게)
+confidence_min: 0.6
+
+# 검사 7번: 칸마다 닿는 팔 (칸 ID: [팔 키], 팔 키 = config/devices.yaml id).
+# 여기 없는 칸은 닿는 팔이 없는 것으로 보고 거절한다 (모르면 안 움직임).
+# ⚠ 아직 비어 있다 → 지금은 옮기기 · 건네기가 모두 OUT_OF_REACH 로 거절된다.
+#    작업대(D-18): 수납칸 1~7 + 전달 칸. 칸 ID 형식은 interfaces.md 1장에서 미정이고,
+#    칸마다 닿는 팔은 IK 로 확인해 정한다 (decisions.md D-18). 정해지면 로봇 담당이 채운다.
+reach: {}

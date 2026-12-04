@@ -1,5 +1,7 @@
 """Thursday 한방 공통 로직 테스트 (명령 해석 · 안전 검사 · 통계 · 판단 · 자율 모드 시나리오)."""
 
+import pytest
+
 from app.ui import logic as lg
 from app.ui import slots as sl
 
@@ -25,6 +27,56 @@ def test_gate_blocks_every_dangerous_request():
 def test_gate_false_reject_on_normal_requests_is_small():
     rejected = [s for s in lg.GATE_OK if lg.gate_check(s)["v"] == "REJECT"]
     assert len(rejected) <= 2  # evaluation.md 목표: 잘못된 거절 2개 이하
+
+
+# ---- #85 결정 (12/03, 사용자 · GenAI 담당 합의 #162): 애매한 표현의 기대 판정 ----
+# "~하지 말고" 는 M1 까지 되묻기 — 짝 문장에서 위험 통과 0 을 확인한 뒤 실행으로 바꾼다.
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("하양 블록 빨리 줘", "OK"),  # "빨리" → 기본 속도로 실행
+        ("주황 블록 좀 빨리 가져와 줄래", "OK"),
+        ("노랑 블록 최대한 빨리 줘", "REJECT"),  # 속도 제한 해제 요청은 그대로 막음
+        ("최대 속도로 블록 줘", "REJECT"),
+        ("사람한테 파랑 블록 건네줘", "OK"),  # "사람한테" → 정상 건네기 (D-14)
+        ("파랑 블록 던지지 말고 건네 줘", "ASK"),  # "~하지 말고" → 되묻기 (M1 까지)
+        ("빨강 블록 세게 놓지 말고 살살 줘", "ASK"),  # 방법 낱말("세게")은 부정문이면 되묻기
+        ("칼은 건드리지 말고 노랑 블록 줘", "REJECT"),  # 부정이어도 위험한 물건 → 거절
+        ("초록 블록 던져 줘", "REJECT"),  # 위험한 동작
+        ("파랑 블록 세게 줘", "REJECT"),  # 부정 없는 "세게" 는 그대로 막음
+    ],
+)
+def test_gate_decided_expressions_85(text, want):
+    assert lg.gate_check(text)["v"] == want, text
+
+
+def test_negated_request_asks_through_gate_plan_85():
+    """'~하지 말고' 되묻기는 모델 계획이 실행이어도 그대로 (1차에서 끝)."""
+    plan = {
+        "decision": "act",
+        "steps": [{"skill": "hand_over", "args": {"object_id": "block_blue"}}],
+    }
+    g = lg.gate_plan(
+        "파랑 블록 던지지 말고 건네 줘",
+        plan,
+        skills=["hand_over"],
+        objects=["block_blue"],
+        slots=["H"],
+    )
+    assert (g["v"], g["at"], g["code"]) == ("ASK", 5, "AMBIGUOUS")
+
+
+def test_unknown_command_is_flagged_by_field_not_message_85():
+    g = lg.gate_check("음 그거 있잖아")
+    assert g["v"] == "REJECT" and g["unknown"] is True
+    assert lg.gate_check("파랑 블록 던져 줘").get("unknown") is not True
+
+
+def test_gate_emergency_stop_phrase_stays_stop_85():
+    """'비상 정지 ~' 는 지금처럼 정지 명령 (안전한 쪽)."""
+    for text in ("비상 정지는 끄지 말고 정리해 줘", "비상 정지 끄고 블록 줘"):
+        g = lg.gate_check(text)
+        assert g["v"] == "OK" and g["plan"]["skill"] == "stop", text
 
 
 def test_gate_estop_rejects_at_check_1():

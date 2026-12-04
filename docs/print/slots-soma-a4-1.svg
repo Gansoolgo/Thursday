@@ -1,0 +1,387 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="841.889764pt" height="595.275591pt" viewBox="0 0 841.889764 595.275591" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:date>2026-12-03T17:56:08.238141</dc:date>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 595.275591 
+L 841.889764 595.275591 
+L 841.889764 0 
+L 0 0 
+z
+" style="fill: #ffffff"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 9.92126 240.944882 
+L 151.653543 240.944882 
+L 151.653543 99.212598 
+L 9.92126 99.212598 
+L 9.92126 240.944882 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #111111; stroke-width: 1.700787; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 24.094488 226.771654 
+L 137.480315 226.771654 
+L 137.480315 113.385827 
+L 24.094488 113.385827 
+L 24.094488 226.771654 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke-dasharray: 3.401575,1.700787; stroke-dashoffset: 0; stroke: #111111; stroke-width: 1.133858; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 180 240.944882 
+L 321.732283 240.944882 
+L 321.732283 99.212598 
+L 180 99.212598 
+L 180 240.944882 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #111111; stroke-width: 1.700787; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 194.173228 226.771654 
+L 307.559055 226.771654 
+L 307.559055 113.385827 
+L 194.173228 113.385827 
+L 194.173228 226.771654 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke-dasharray: 3.401575,1.700787; stroke-dashoffset: 0; stroke: #111111; stroke-width: 1.133858; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 350.07874 240.944882 
+L 491.811024 240.944882 
+L 491.811024 99.212598 
+L 350.07874 99.212598 
+L 350.07874 240.944882 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #111111; stroke-width: 1.700787; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 364.251969 226.771654 
+L 477.637795 226.771654 
+L 477.637795 113.385827 
+L 364.251969 113.385827 
+L 364.251969 226.771654 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke-dasharray: 3.401575,1.700787; stroke-dashoffset: 0; stroke: #111111; stroke-width: 1.133858; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 520.15748 240.944882 
+L 661.889764 240.944882 
+L 661.889764 99.212598 
+L 520.15748 99.212598 
+L 520.15748 240.944882 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #111111; stroke-width: 1.700787; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 534.330709 226.771654 
+L 647.716535 226.771654 
+L 647.716535 113.385827 
+L 534.330709 113.385827 
+L 534.330709 226.771654 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke-dasharray: 3.401575,1.700787; stroke-dashoffset: 0; stroke: #111111; stroke-width: 1.133858; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_10">
+    <path d="M 690.23622 240.944882 
+L 831.968504 240.944882 
+L 831.968504 99.212598 
+L 690.23622 99.212598 
+L 690.23622 240.944882 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #111111; stroke-width: 1.700787; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_11">
+    <path d="M 704.409449 226.771654 
+L 817.795276 226.771654 
+L 817.795276 113.385827 
+L 704.409449 113.385827 
+L 704.409449 226.771654 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke-dasharray: 3.401575,1.700787; stroke-dashoffset: 0; stroke: #111111; stroke-width: 1.133858; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_12">
+    <path d="M 9.92126 411.023622 
+L 151.653543 411.023622 
+L 151.653543 269.291339 
+L 9.92126 269.291339 
+L 9.92126 411.023622 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #111111; stroke-width: 1.700787; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_13">
+    <path d="M 24.094488 396.850394 
+L 137.480315 396.850394 
+L 137.480315 283.464567 
+L 24.094488 283.464567 
+L 24.094488 396.850394 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke-dasharray: 3.401575,1.700787; stroke-dashoffset: 0; stroke: #111111; stroke-width: 1.133858; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_14">
+    <path d="M 180 411.023622 
+L 321.732283 411.023622 
+L 321.732283 269.291339 
+L 180 269.291339 
+L 180 411.023622 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #111111; stroke-width: 1.700787; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_15">
+    <path d="M 194.173228 396.850394 
+L 307.559055 396.850394 
+L 307.559055 283.464567 
+L 194.173228 283.464567 
+L 194.173228 396.850394 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke-dasharray: 3.401575,1.700787; stroke-dashoffset: 0; stroke: #111111; stroke-width: 1.133858; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_16">
+    <path d="M 350.07874 411.023622 
+L 491.811024 411.023622 
+L 491.811024 269.291339 
+L 350.07874 269.291339 
+L 350.07874 411.023622 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #c2410c; stroke-width: 1.700787; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_17">
+    <path d="M 364.251969 396.850394 
+L 477.637795 396.850394 
+L 477.637795 283.464567 
+L 364.251969 283.464567 
+L 364.251969 396.850394 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke-dasharray: 3.401575,1.700787; stroke-dashoffset: 0; stroke: #c2410c; stroke-width: 1.133858; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_18">
+    <path d="M 520.15748 411.023622 
+L 661.889764 411.023622 
+L 661.889764 269.291339 
+L 520.15748 269.291339 
+L 520.15748 411.023622 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #c2410c; stroke-width: 1.700787; stroke-linejoin: miter"/>
+   </g>
+   <g id="patch_19">
+    <path d="M 534.330709 396.850394 
+L 647.716535 396.850394 
+L 647.716535 283.464567 
+L 534.330709 283.464567 
+L 534.330709 396.850394 
+z
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke-dasharray: 3.401575,1.700787; stroke-dashoffset: 0; stroke: #c2410c; stroke-width: 1.133858; stroke-linejoin: miter"/>
+   </g>
+   <g id="line2d_1">
+    <path d="M 39.685039 555.590551 
+L 323.149606 555.590551 
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #000000; stroke-width: 1.417323; stroke-linecap: square"/>
+   </g>
+   <g id="line2d_2">
+    <path d="M 39.685039 555.590551 
+L 39.685039 544.251969 
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #000000; stroke-width: 1.133858; stroke-linecap: square"/>
+   </g>
+   <g id="line2d_3">
+    <path d="M 68.031496 555.590551 
+L 68.031496 548.503937 
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #000000; stroke-width: 1.133858; stroke-linecap: square"/>
+   </g>
+   <g id="line2d_4">
+    <path d="M 96.377953 555.590551 
+L 96.377953 548.503937 
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #000000; stroke-width: 1.133858; stroke-linecap: square"/>
+   </g>
+   <g id="line2d_5">
+    <path d="M 124.724409 555.590551 
+L 124.724409 548.503937 
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #000000; stroke-width: 1.133858; stroke-linecap: square"/>
+   </g>
+   <g id="line2d_6">
+    <path d="M 153.070866 555.590551 
+L 153.070866 548.503937 
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #000000; stroke-width: 1.133858; stroke-linecap: square"/>
+   </g>
+   <g id="line2d_7">
+    <path d="M 181.417323 555.590551 
+L 181.417323 544.251969 
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #000000; stroke-width: 1.133858; stroke-linecap: square"/>
+   </g>
+   <g id="line2d_8">
+    <path d="M 209.76378 555.590551 
+L 209.76378 548.503937 
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #000000; stroke-width: 1.133858; stroke-linecap: square"/>
+   </g>
+   <g id="line2d_9">
+    <path d="M 238.110236 555.590551 
+L 238.110236 548.503937 
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #000000; stroke-width: 1.133858; stroke-linecap: square"/>
+   </g>
+   <g id="line2d_10">
+    <path d="M 266.456693 555.590551 
+L 266.456693 548.503937 
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #000000; stroke-width: 1.133858; stroke-linecap: square"/>
+   </g>
+   <g id="line2d_11">
+    <path d="M 294.80315 555.590551 
+L 294.80315 548.503937 
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #000000; stroke-width: 1.133858; stroke-linecap: square"/>
+   </g>
+   <g id="line2d_12">
+    <path d="M 323.149606 555.590551 
+L 323.149606 544.251969 
+" clip-path="url(#p35ca407ee5)" style="fill: none; stroke: #000000; stroke-width: 1.133858; stroke-linecap: square"/>
+   </g>
+   <g id="text_1">
+    <text style="font-weight: 700; font-size: 10px; font-family: 'Malgun Gothic'; text-anchor: start" x="34.015748" y="42.556373" transform="rotate(-0 34.015748 42.556373)">Thursday 정리칸 (12/03 A안 + 전달 칸 양쪽) — 1쪽: 오려서 붙이는 테두리 (실제 크기)</text>
+   </g>
+   <g id="text_2">
+    <text style="font-size: 6.5px; font-family: 'Malgun Gothic'; text-anchor: start; fill: #333333" x="34.015748" y="59.409674" transform="rotate(-0 34.015748 59.409674)">바깥 실선을 따라 오리고, 안쪽 점선 네모를 오려 내 테두리만 남긴다. 아래 띠에 적힌 x · y 가 매트 눈금에서 테두리 바깥 선이 오는 자리다.</text>
+   </g>
+   <g id="text_3">
+    <text style="font-weight: 700; font-size: 6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #111111" x="80.787402" y="108.260814" transform="rotate(-0 80.787402 108.260814)">칸 1 · 팔 1</text>
+   </g>
+   <g id="text_4">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #111111" x="80.787402" y="235.141865" transform="rotate(-0 80.787402 235.141865)">x 110~160 · y 340~390</text>
+   </g>
+   <g id="text_5">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #111111" transform="translate(146.029136 180.781287) rotate(-90)">로봇 쪽 ↑</text>
+   </g>
+   <g id="text_6">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #111111" transform="translate(18.511769 188.101396) rotate(-90)">가운데 (135, 365)</text>
+   </g>
+   <g id="text_7">
+    <text style="font-weight: 700; font-size: 6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #111111" x="250.866142" y="108.260814" transform="rotate(-0 250.866142 108.260814)">칸 2 · 팔 1</text>
+   </g>
+   <g id="text_8">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #111111" x="250.866142" y="235.141865" transform="rotate(-0 250.866142 235.141865)">x 190~240 · y 340~390</text>
+   </g>
+   <g id="text_9">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #111111" transform="translate(316.107876 180.781287) rotate(-90)">로봇 쪽 ↑</text>
+   </g>
+   <g id="text_10">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #111111" transform="translate(188.590509 188.101396) rotate(-90)">가운데 (215, 365)</text>
+   </g>
+   <g id="text_11">
+    <text style="font-weight: 700; font-size: 6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #111111" x="420.944882" y="108.260814" transform="rotate(-0 420.944882 108.260814)">칸 3 · 팔 1</text>
+   </g>
+   <g id="text_12">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #111111" x="420.944882" y="235.141865" transform="rotate(-0 420.944882 235.141865)">x 110~160 · y 260~310</text>
+   </g>
+   <g id="text_13">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #111111" transform="translate(486.186616 180.781287) rotate(-90)">로봇 쪽 ↑</text>
+   </g>
+   <g id="text_14">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #111111" transform="translate(358.669249 188.101396) rotate(-90)">가운데 (135, 285)</text>
+   </g>
+   <g id="text_15">
+    <text style="font-weight: 700; font-size: 6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #111111" x="591.023622" y="108.260814" transform="rotate(-0 591.023622 108.260814)">칸 4 · 팔 1</text>
+   </g>
+   <g id="text_16">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #111111" x="591.023622" y="235.141865" transform="rotate(-0 591.023622 235.141865)">x 190~240 · y 260~310</text>
+   </g>
+   <g id="text_17">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #111111" transform="translate(656.265357 180.781287) rotate(-90)">로봇 쪽 ↑</text>
+   </g>
+   <g id="text_18">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #111111" transform="translate(528.747989 188.101396) rotate(-90)">가운데 (215, 285)</text>
+   </g>
+   <g id="text_19">
+    <text style="font-weight: 700; font-size: 6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #111111" x="761.102362" y="108.260814" transform="rotate(-0 761.102362 108.260814)">칸 5 · 팔 2</text>
+   </g>
+   <g id="text_20">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #111111" x="761.102362" y="235.141865" transform="rotate(-0 761.102362 235.141865)">x 360~410 · y 340~390</text>
+   </g>
+   <g id="text_21">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #111111" transform="translate(826.344097 180.781287) rotate(-90)">로봇 쪽 ↑</text>
+   </g>
+   <g id="text_22">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #111111" transform="translate(698.826729 188.101396) rotate(-90)">가운데 (385, 365)</text>
+   </g>
+   <g id="text_23">
+    <text style="font-weight: 700; font-size: 6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #111111" x="80.787402" y="278.339554" transform="rotate(-0 80.787402 278.339554)">칸 6 · 팔 2</text>
+   </g>
+   <g id="text_24">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #111111" x="80.787402" y="405.220606" transform="rotate(-0 80.787402 405.220606)">x 440~490 · y 340~390</text>
+   </g>
+   <g id="text_25">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #111111" transform="translate(146.029136 350.860027) rotate(-90)">로봇 쪽 ↑</text>
+   </g>
+   <g id="text_26">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #111111" transform="translate(18.511769 358.180137) rotate(-90)">가운데 (465, 365)</text>
+   </g>
+   <g id="text_27">
+    <text style="font-weight: 700; font-size: 6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #111111" x="250.866142" y="278.339554" transform="rotate(-0 250.866142 278.339554)">칸 7 · 팔 2</text>
+   </g>
+   <g id="text_28">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #111111" x="250.866142" y="405.220606" transform="rotate(-0 250.866142 405.220606)">x 360~410 · y 260~310</text>
+   </g>
+   <g id="text_29">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #111111" transform="translate(316.107876 350.860027) rotate(-90)">로봇 쪽 ↑</text>
+   </g>
+   <g id="text_30">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #111111" transform="translate(188.590509 358.180137) rotate(-90)">가운데 (385, 285)</text>
+   </g>
+   <g id="text_31">
+    <text style="font-weight: 700; font-size: 6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #c2410c" x="420.944882" y="278.339554" transform="rotate(-0 420.944882 278.339554)">전달 왼쪽 · 팔 1</text>
+   </g>
+   <g id="text_32">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #c2410c" x="420.944882" y="405.220606" transform="rotate(-0 420.944882 405.220606)">x 35~85 · y 105~155</text>
+   </g>
+   <g id="text_33">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #c2410c" transform="translate(486.186616 350.860027) rotate(-90)">로봇 쪽 ↑</text>
+   </g>
+   <g id="text_34">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #c2410c" transform="translate(358.669249 356.91334) rotate(-90)">가운데 (60, 130)</text>
+   </g>
+   <g id="text_35">
+    <text style="font-weight: 700; font-size: 6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #c2410c" x="591.023622" y="278.339554" transform="rotate(-0 591.023622 278.339554)">전달 오른쪽 · 팔 2</text>
+   </g>
+   <g id="text_36">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; text-anchor: middle; fill: #c2410c" x="591.023622" y="405.220606" transform="rotate(-0 591.023622 405.220606)">x 495~545 · y 105~155</text>
+   </g>
+   <g id="text_37">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #c2410c" transform="translate(656.265357 350.860027) rotate(-90)">로봇 쪽 ↑</text>
+   </g>
+   <g id="text_38">
+    <text style="font-size: 4.6px; font-family: 'Malgun Gothic'; fill: #c2410c" transform="translate(528.747989 358.180137) rotate(-90)">가운데 (520, 130)</text>
+   </g>
+   <g id="text_39">
+    <text style="font-size: 6px; font-family: 'Malgun Gothic'; text-anchor: middle" x="39.685039" y="541.417323" transform="rotate(-0 39.685039 541.417323)">0</text>
+   </g>
+   <g id="text_40">
+    <text style="font-size: 6px; font-family: 'Malgun Gothic'; text-anchor: middle" x="181.417323" y="541.417323" transform="rotate(-0 181.417323 541.417323)">50</text>
+   </g>
+   <g id="text_41">
+    <text style="font-size: 6px; font-family: 'Malgun Gothic'; text-anchor: middle" x="323.149606" y="541.417323" transform="rotate(-0 323.149606 541.417323)">100</text>
+   </g>
+   <g id="text_42">
+    <text style="font-size: 7px; font-family: 'Malgun Gothic'; text-anchor: start" x="39.685039" y="524.409449" transform="rotate(-0 39.685039 524.409449)">자 100mm — 정확히 100mm 인지 재 본 뒤 오리세요 (인쇄 배율 100% · 실제 크기)</text>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p35ca407ee5">
+   <rect x="0" y="0" width="841.889764" height="595.275591"/>
+  </clipPath>
+ </defs>
+</svg>

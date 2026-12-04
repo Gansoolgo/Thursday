@@ -112,12 +112,18 @@ TOUCH = {
         ((255, 358, 33), (-62.7, 29.0, -20.4, 86.1, 32.9)),
         ((108, 282, 40), (-22.9, 10.0, 5.6, 79.2, 73.0)),
     ],
-    # 12/01: 손으로 손가락 끝을 매트에 대고 읽은 4점
+    # 12/03: IK 값(높이 50mm)으로 실제 팔을 보낸 뒤 도착 관절값 ·
+    # 닫은 손가락 끝 위치 · 높이 (맞출 때 쓴 9점)
     "follower_2": [
-        ((300, 265, 0), (46.9, 34.8, -2.4, 44.7, 40.4)),
-        ((500, 350, 0), (9.8, -22.0, 63.0, 55.3, 40.4)),
-        ((400, 300, 0), (36.4, 23.5, 14.9, 63.4, 40.4)),
-        ((450, 320, 50), (27.4, -5.3, 24.3, 80.4, 33.7)),
+        ((440, 370, 50), (38.9, -29.5, 46.5, 78.8, -47.5)),
+        ((385, 367, 35), (51.9, -9.3, 29.9, 74.5, -34.7)),
+        ((350, 358, 30), (56.6, 10.6, 9.1, 76.3, -29.8)),
+        ((354, 304, 15), (45.8, 31.4, -16.7, 82.9, -40.8)),
+        ((395, 310, 24), (39.7, 12.7, 9.1, 76.1, -46.8)),
+        ((450, 310, 30), (26.5, -1.8, 25.0, 74.4, -60.1)),
+        ((502, 320, 34), (10.2, -15.3, 36.8, 75.5, -76.4)),
+        ((507, 268, 30), (7.4, 8.0, 11.9, 76.0, -78.7)),
+        ((405, 260, 13), (31.2, 36.0, -22.4, 85.1, -55.4)),
     ],
 }
 # 12/02 에 맞추는 데 안 쓰고 처음 보낸 점: 도착 관절값 → 잰 위치 (검증용)
@@ -127,7 +133,7 @@ FRESH_1 = [
     ((150, 372, 35), (-48.7, -11.2, 32.8, 79.4, 49.2)),
     ((158, 370, 40), (-48.7, -11.2, 29.9, 79.5, 49.3)),
 ]
-TOL = {"follower_1": 8, "follower_2": 15}  # 맞춤 오차: 팔 1 은 1~5mm, 팔 2 는 6~13mm
+TOL = {"follower_1": 8, "follower_2": 8}  # 맞춤 오차: 팔 1 은 1~5mm, 팔 2 는 1~6mm
 
 
 @pytest.mark.parametrize("arm", sorted(TOUCH))
@@ -156,11 +162,48 @@ def test_pan_axis_mount_puts_axis_in_front():
 
 @pytest.mark.parametrize(("arm", "x", "y"), [("follower_1", 150, 320), ("follower_2", 400, 300)])
 def test_mat_to_joints_reaches_storage_area(arm, x, y):
-    r = mat_to_joints(arm, x, y, 30, 0)  # 기본: 명령 보정 없음 → 명령값 = fk 에 넣는 값
+    r = mat_to_joints(arm, x, y, 30, 0)  # 기본: 늘 더하는 보정만 → 그것을 빼면 fk 에 넣는 값
     assert r is not None
     c = CALIB_MAT[arm]
-    got = fk(r.q_deg, offsets_deg=c.offsets_deg)[:3, 3]
+    q_fk = np.asarray(r.q_deg) - np.asarray(c.hold_bias_deg)
+    got = fk(q_fk, offsets_deg=c.offsets_deg)[:3, 3]
     assert np.linalg.norm(got - c.mount.to_base((x, y, 30))) < 1.0
+
+
+def test_arm2_lift_hold_bias_always_added():
+    # 팔 2: 도착 lift 가 명령보다 평균 1.76° 처짐 (12/03 13점) → 출발과 상관없이 lift -1.8° 명령
+    c = CALIB_MAT["follower_2"]
+    assert c.hold_bias_deg == (0.0, -1.8, 0.0, 0.0, 0.0)
+    assert CALIB_MAT["follower_1"].hold_bias_deg == (0.0,) * 5
+    for folded in (False, True):
+        r = mat_to_joints("follower_2", 450, 310, 30, 90, from_folded=folded)
+        assert r is not None
+        q = np.asarray(r.q_deg)
+        assert np.all(q >= QMIN - 1e-6) and np.all(q <= QMAX + 1e-6)
+        q_fk = q - np.asarray(c.hold_bias_deg)
+        got = fk(q_fk, offsets_deg=c.offsets_deg)[:3, 3]
+        assert np.linalg.norm(got - c.mount.to_base((450, 310, 30))) < 1.0
+        # 부호 확인: 도착 lift 가 + 로 처지면 손끝이 낮아진다 (13차: +2.7° 에 -10mm) → 보정은 - 쪽
+        sagged = fk(q_fk + np.array([0.0, 1.8, 0.0, 0.0, 0.0]), offsets_deg=c.offsets_deg)
+        assert sagged[2, 3] < got[2] - 3
+
+
+def test_hold_and_folded_bias_add_up(monkeypatch):
+    # 늘 더하는 보정과 접힌 자세 보정이 둘 다 있으면 둘 다 더한다
+    import app.skills.ik as ik
+
+    c = ik.CALIB_MAT["follower_1"]
+    both = ik.ArmCalib(
+        c.mount, c.offsets_deg, c.cmd_bias_deg, c.roll_range_deg, (0.0, -1.0, 0.0, 0.0, 0.0)
+    )
+    monkeypatch.setitem(ik.CALIB_MAT, "follower_1", both)
+    plain = mat_to_joints("follower_1", 160, 370, 40, 0)
+    folded = mat_to_joints("follower_1", 160, 370, 40, 0, from_folded=True)
+    assert folded.q_deg[1] == pytest.approx(plain.q_deg[1], abs=1e-3)
+    assert folded.q_deg[2] == pytest.approx(plain.q_deg[2] - 2.3, abs=1e-3)
+    for r, bias in ((plain, both.hold_bias_deg), (folded, (0.0, -1.0, -2.3, 0.0, 0.0))):
+        got = fk(np.asarray(r.q_deg) - np.asarray(bias), offsets_deg=c.offsets_deg)[:3, 3]
+        assert np.linalg.norm(got - c.mount.to_base((160, 370, 40))) < 1.0
 
 
 def test_elbow_command_bias_only_from_folded():

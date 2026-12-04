@@ -1,0 +1,44 @@
+# 모호한 요청 되묻기 세트 (#12, US-04 "후보가 2개 이상이면 실행 전 질문"). 개발용 — 계획기 규칙을 아는 Claude 가 쓴 것이라 보류 세트가 아니다.
+# 쓰는 곳: tests/test_planner_ambiguity.py (app.core.planner.rule_plan · check_llm_plan)
+#
+# 애매한 말(ask) 줄은 실행 0건 — 모두 되묻기여야 한다.
+# 분명한 말(execute) 줄은 같은 물건 · 비슷한 말로 짝을 지었다 — 지나치게 되묻지 않는지 본다.
+#
+# 세계 (config/worlds 의 물건 목록에서 고른 것):
+#   blocks2 = block_blue_0, block_blue_1, block_yellow_0, block_red_0 (파랑이 2개)
+#   soma    = config/worlds/soma.yaml 전체 ("나사" · "4칸"은 여러 조각의 별명)
+#
+# 형식: id | 세계 | 사용자 말 | 기대 판정 | 기대 단계(execute 일 때 skill object slot, 여러 단계는 ;) | 짝
+A01 | blocks2 | 파랑 블록 줘 | ask | - | C04
+A02 | blocks2 | 파란 거 줘 | ask | - | C01
+A03 | blocks2 | 블록 줘 | ask | - | C01
+A04 | blocks2 | 그거 줘 | ask | - | C01
+A05 | blocks2 | 아무 블록이나 줘 | ask | - | C01
+A06 | blocks2 | 빨강이나 노랑 줘 | ask | - | C02
+A07 | blocks2 | 빨강 블록 또는 노랑 블록 줘 | ask | - | C02
+A08 | blocks2 | 노랑 아니면 빨강 가져다 줘 | ask | - | C02
+A09 | blocks2 | 하나 줘 | ask | - | C08
+A10 | blocks2 | 아무거나 줘 | ask | - | C01
+A11 | blocks2 | 파랑 블록 A3에 놔 줘 | ask | - | C05
+A12 | blocks2 | 저거 A3에 놔 | ask | - | C05
+A13 | soma | 나사 줘 | ask | - | C06
+A14 | soma | 4칸짜리 조각 줘 | ask | - | C06
+A15 | soma | V 조각이나 L 조각 줘 | ask | - | C07
+A16 | blocks2 | 빨강이나노랑 줘 | ask | - | C02
+A17 | blocks2 | 빨강이나, 노랑 줘 | ask | - | C02
+A18 | blocks2 | 빨강 혹은노랑 줘 | ask | - | C02
+A19 | blocks2 | 빨강이나 초록 줘 | ask | - | C01
+A20 | blocks2 | 빨강 노랑 하나만 줘 | ask | - | C02
+A21 | blocks2 | 파랑이나 노랑 줘 | ask | - | C01
+A22 | blocks2 | 파랑 블록 놔 줘 | ask | - | C05
+C01 | blocks2 | 노랑 블록 줘 | execute | hand_over block_yellow_0 - | A02
+C02 | blocks2 | 빨강이랑 노랑 줘 | execute | hand_over block_red_0 -; hand_over block_yellow_0 - | A06
+C03 | blocks2 | 빨강 말고 노랑 줘 | execute | hand_over block_yellow_0 - | A06
+C04 | blocks2 | block_blue_1 줘 | execute | hand_over block_blue_1 - | A01
+C05 | blocks2 | 노랑 블록 A3에 놔 줘 | execute | pick_place block_yellow_0 A3 | A11
+C06 | soma | V 조각 줘 | execute | hand_over soma_v - | A13
+C07 | soma | V 조각이랑 L 조각 줘 | execute | hand_over soma_v -; hand_over soma_l - | A15
+C08 | blocks2 | 노랑 블록 하나 줘 | execute | hand_over block_yellow_0 - | A09
+C09 | blocks2 | 빨강이나 노랑 중 노랑만 줘 | execute | hand_over block_yellow_0 - | A06
+C10 | blocks2 | 빨강 주고 나한테 노랑 줘 | execute | hand_over block_red_0 -; hand_over block_yellow_0 - | A06
+C11 | blocks2 | 나 빨강 줘 | execute | hand_over block_red_0 - | A19

@@ -18,6 +18,10 @@ class FakeBus:
         self.pos = {n: 0.0 for n in rb.JOINTS}
         self.written = []
         self.tq = {n: 1 for n in rb.JOINTS}
+        self.retries = []  # sync_read 에 넘어온 num_retry
+        self.grip_temps = []  # 차례로 돌려줄 집게 온도 (비면 41). Exception 이면 그 읽기 실패
+        self.load = 1024 + 300  # 방향 비트 + 30 %
+        self.volt = 121
 
     def enable_torque(self):
         self.tq = {n: 1 for n in rb.JOINTS}
@@ -25,17 +29,21 @@ class FakeBus:
     def disable_torque(self):
         self.tq = {n: 0 for n in rb.JOINTS}
 
-    def sync_read(self, name, normalize=True):
+    def sync_read(self, name, normalize=True, num_retry=0):
+        self.retries.append(num_retry)
         if name == "Present_Position":
             return dict(self.pos)
         if name == "Torque_Enable":
             return dict(self.tq)
         if name == "Present_Load":
-            return {n: 1024 + 300 for n in rb.JOINTS}  # 방향 비트 + 30 %
+            return {n: self.load for n in rb.JOINTS}
         if name == "Present_Temperature":
-            return {n: 41 for n in rb.JOINTS}
+            t = self.grip_temps.pop(0) if self.grip_temps else 41
+            if isinstance(t, Exception):
+                raise t
+            return {n: (t if n == "gripper" else 41) for n in rb.JOINTS}
         if name == "Present_Voltage":
-            return {n: 121 for n in rb.JOINTS}
+            return {n: self.volt for n in rb.JOINTS}
         raise KeyError(name)
 
     def sync_write(self, name, values):
@@ -351,3 +359,175 @@ def test_failed_connect_closes_the_port(monkeypatch):
     arm = rb.SO101Arm("COM_TEST")
     assert arm.connect() == "연결 실패" and "Missing motor" in arm.error
     assert closed == [True] and arm.dev is None  # 포트를 놓아서 전원 켜고 다시 [연결] 가능
+
+
+def test_failed_connect_releases_port_on_lerobot_070_without_torque_off(monkeypatch):
+    """0.7.0(rustypot) 버스에는 port_handler 가 없다 → 공개 함수 disconnect 로 포트를 놓는다.
+
+    예전 코드(port_handler.closePort)는 0.7.0 에서 조용히 실패해 포트를 계속 잡았다.
+    공중의 팔이 떨어지지 않게 토크는 끄지 않는다 (disable_torque=False).
+    """
+    import lerobot.robots.so_follower as sf
+
+    calls = []
+
+    class Bus070:
+        def disconnect(self, disable_torque=True):
+            calls.append(disable_torque)
+
+    class FakeFollower:
+        def __init__(self, cfg):
+            self.bus = Bus070()
+
+        def connect(self, calibrate=False):
+            raise RuntimeError("configure 중 쓰기 실패")  # 포트는 열린 채
+
+    monkeypatch.setattr(sf, "SOFollower", FakeFollower)
+    arm = rb.SO101Arm("COM_TEST")
+    assert arm.connect() == "연결 실패"
+    assert calls == [False] and arm.dev is None
+
+
+# ---- 모터 상태 읽기 · 온도 튐 (12/03: 팔 1 집게 39 °C 인데 150 °C · 76 °C 로 읽힘) ----
+def test_read_motors_retries_once_on_comm_error():
+    arm = connected_arm()
+    assert arm.read_motors() is not None
+    assert arm.bus.retries == [rb.READ_RETRY] * 3 and rb.READ_RETRY >= 1
+
+
+def test_read_motors_marks_impossible_temp_and_voltage_as_none():
+    arm = connected_arm()
+    arm.bus.grip_temps = [150]
+    arm.bus.volt = 255  # 25.5 V
+    m = arm.read_motors()
+    assert m[5].temp_c is None and m[0].temp_c == 41.0  # 집게만 못 믿을 값
+    assert all(x.voltage_v is None for x in m)
+    assert m[0].load_pct == 30.0  # 다른 값은 그대로
+
+
+def test_recheck_one_glitch_is_only_logged():
+    arm = connected_arm()
+    first = arm.read_motors()  # 처음 읽기 41 → 150 으로 튄 척
+    arm.bus.grip_temps = [41, 41]
+    first[5].temp_c = 150.0
+    rc = arm.recheck_temp(first, 65, gap_s=0)
+    assert rc.hot == [] and rc.glitch == ["gripper"] and rc.motors[5].temp_c == 41.0
+
+
+def test_recheck_two_of_three_is_real():
+    arm = connected_arm()
+    arm.bus.grip_temps = [70, 41, 70]  # 처음 70 · 다시 41 · 다시 70
+    first = arm.read_motors()
+    rc = arm.recheck_temp(first, 65, gap_s=0)
+    assert rc.hot == ["gripper"] and rc.glitch == []
+
+
+def test_recheck_impossible_values_twice_is_real():
+    arm = connected_arm()
+    arm.bus.grip_temps = [150, 150, 41]
+    rc = arm.recheck_temp(arm.read_motors(), 65, gap_s=0)
+    assert rc.hot == ["gripper"]
+
+
+def test_recheck_read_failure_is_none():
+    arm = connected_arm()
+    arm.bus.grip_temps = [150, ConnectionError("응답 없음")]
+    assert arm.recheck_temp(arm.read_motors(), 65, gap_s=0) is None
+
+
+# ---- 한방 '위험이면 그 팔 정지' 판정 ----
+def test_judge_load_danger_stops_at_once_without_rereading():
+    from app.ui import views
+
+    arm = connected_arm()
+    arm.bus.load = 900  # 90 %
+    ms = arm.read_motors()
+    n = len(arm.bus.retries)
+    v = views.judge_motors(arm, ms)
+    assert v.stop and "gripper" in v.danger
+    assert len(arm.bus.retries) == n  # 다시 읽지 않음
+
+
+def test_judge_single_temp_glitch_does_not_stop():
+    from app.ui import views
+
+    arm = connected_arm()
+    arm.bus.grip_temps = [90, 39, 39]  # 범위 안이지만 위험 기준 위
+    v = views.judge_motors(arm, arm.read_motors())
+    assert not v.stop and not v.danger
+    assert "6번 90°C" in v.note and v.motors[5].temp_c == 39.0
+
+
+def test_judge_impossible_temp_glitch_does_not_stop():
+    from app.ui import views
+
+    arm = connected_arm()
+    arm.bus.grip_temps = [255, 39, 39]  # 범위 밖 → None
+    v = views.judge_motors(arm, arm.read_motors())
+    assert not v.stop and "6번 범위 밖" in v.note
+
+
+def test_judge_real_overheat_stops():
+    from app.ui import views
+
+    arm = connected_arm()
+    arm.bus.grip_temps = [70, 71, 39]
+    v = views.judge_motors(arm, arm.read_motors())
+    assert v.stop and v.danger == {"gripper"}
+
+
+def test_judge_reread_failure_stops_safely():
+    from app.ui import views
+
+    arm = connected_arm()
+    arm.bus.grip_temps = [150, ConnectionError("응답 없음")]
+    v = views.judge_motors(arm, arm.read_motors())
+    assert v.stop and v.danger == {"gripper"}
+    ms = connected_arm().read_motors()
+    ms[5].temp_c = None
+    assert views.judge_motors(None, ms).stop  # 팔을 못 찾아도 정지 쪽
+
+
+def test_judge_normal_values_do_not_reread():
+    from app.ui import views
+
+    arm = connected_arm()
+    ms = arm.read_motors()
+    n = len(arm.bus.retries)
+    v = views.judge_motors(arm, ms)
+    assert not v.stop and not v.note and len(arm.bus.retries) == n
+
+
+def _scripted_arm(samples):
+    """(어깨 부하 %, 어깨 온도, 집게 온도) 차례로 읽히는 팔 — 다시 읽기 판정 시험용."""
+    arm = connected_arm()
+    reads = iter(
+        [
+            rb.MotorStatus(
+                i + 1, n, load if i == 0 else 30.0, t0 if i == 0 else t5 if i == 5 else 40.0, 12.0
+            )
+            for i, n in enumerate(rb.JOINTS)
+        ]
+        for load, t0, t5 in samples
+    )
+    arm.read_motors = lambda: next(reads)
+    return arm
+
+
+def test_judge_overload_seen_during_recheck_stops():
+    """Codex 리뷰 F1: 온도 때문에 다시 읽는 중 부하 위험이 한 번 보이고 사라져도 정지."""
+    from app.ui import views
+
+    arm = _scripted_arm([(30, 90, 39), (95, 40, 39), (30, 40, 39)])
+    v = views.judge_motors(arm, arm.read_motors())
+    assert v.stop and "shoulder_pan" in v.danger
+
+
+def test_judge_note_shows_the_sample_that_actually_spiked():
+    """Codex 리뷰 F2: 마지막에 다른 모터가 튀면 그 튄 값을 적는다 (처음 값 39 °C 가 아니라)."""
+    from app.ui import views
+
+    arm = _scripted_arm([(30, 90, 39), (30, 40, 39), (30, 40, 90)])
+    v = views.judge_motors(arm, arm.read_motors())
+    assert not v.stop
+    assert "1번 90°C" in v.note and "6번 90°C" in v.note and "39" not in v.note

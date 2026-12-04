@@ -1,0 +1,75 @@
+"""backend.soma_segmentation: 가짜 모델 출력으로 후처리만 확인 (모델 파일 없음).
+
+출력 모양은 팀 YOLO26n-seg 와 같은 (1,43,8400) · (1,32,160,160).
+"""
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+pytest.importorskip("openvino")
+pytest.importorskip("PIL")
+
+from app.vision import backend  # noqa: E402
+
+
+def fake_outputs():
+    """레터박스(640) 좌표의 상자 다섯 개.
+
+    열 0~3 = 중심 x, y, 너비, 높이 / 4~10 = 7종 점수 / 11~ = 마스크 계수.
+    """
+    rows = np.zeros((43, 8400), np.float32)
+
+    def put(i, cx, cy, size, cls, score):
+        rows[0:4, i] = (cx, cy, size, size)
+        rows[4 + cls, i] = score
+        rows[11, i] = 1.0  # 마스크 = 원형 0번 (모두 양수) → 상자 안 전체
+
+    put(0, 200, 300, 100, 4, 0.9)  # a, 가장 높은 점수
+    put(1, 205, 300, 100, 4, 0.8)  # 같은 종류 · 크게 겹침 → 지움 (NMS)
+    put(2, 200, 300, 100, 0, 0.7)  # 같은 자리지만 v → 남김 (다른 종류)
+    put(3, 500, 300, 60, 6, 0.6)  # p, 떨어진 곳
+    put(4, 400, 300, 60, 1, 0.3)  # l, 점수 0.5 미만 → 버림
+    proto = np.zeros((1, 32, 160, 160), np.float32)
+    proto[0, 0] = 1.0
+    return rows[None], proto
+
+
+class FakeModel:
+    def __init__(self, outs):
+        self.outs = outs
+
+    def __call__(self, batch):
+        assert batch.shape == (1, 3, 640, 640)
+        return dict(enumerate(self.outs))
+
+
+def run(monkeypatch, outs, rgb):
+    monkeypatch.setattr(backend, "_get", lambda name, make: FakeModel(outs))
+    return backend.soma_segmentation(Path("fake.xml"), "CPU", rgb)
+
+
+def test_nms_class_order_and_mask_restore(monkeypatch):
+    rgb = np.zeros((320, 640, 3), np.uint8)  # 가로가 길다 → 위아래로 160px 씩 회색 띠
+    out = run(monkeypatch, fake_outputs(), rgb)
+    assert [d[0] for d in out] == ["soma_a_0", "soma_v_0", "soma_p_0"]  # 'vltzabp' 순서 · 점수 순
+    assert [round(d[1], 2) for d in out] == [0.9, 0.7, 0.6]
+    mask = out[0][2]
+    assert mask.shape == (320, 640) and mask.dtype == bool
+    # 레터박스 y 250~350 → 원본 y 90~190 (위 띠 160px 빼기). x 150~250 은 그대로.
+    assert mask[140, 200] and not mask[140, 100] and not mask[30, 200] and not mask[250, 200]
+    ys, xs = np.nonzero(mask)
+    assert abs(ys.min() - 90) <= 4 and abs(ys.max() - 190) <= 4
+    assert abs(xs.min() - 150) <= 4 and abs(xs.max() - 250) <= 4
+
+
+def test_rejects_unknown_output_shape(monkeypatch):
+    rows, proto = fake_outputs()
+    with pytest.raises(ValueError):
+        run(monkeypatch, (rows[:, :40], proto), np.zeros((64, 64, 3), np.uint8))
+
+
+def test_rejects_non_rgb_image(monkeypatch):
+    with pytest.raises(ValueError):
+        run(monkeypatch, fake_outputs(), np.zeros((64, 64), np.uint8))

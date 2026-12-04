@@ -43,7 +43,11 @@ SKILL_NAMES = [
 
 
 def plan_context() -> dict:
-    """언어 모델 · 안전 검사가 아는 것: 등록된 물건 · Skill · 칸 · 팔이 닿는 칸."""
+    """언어 모델 · 안전 검사가 아는 것: 등록된 물건 · Skill · 칸 · 팔이 닿는 칸 + World State.
+
+    world_state: 카메라가 본 지금 작업대 (interfaces.md 1장 dict). #14 Vision 이 ss["world_state"] 에
+    넣으면 프롬프트와 Gate 4 · 6 번이 그것을 쓴다 (#87). 없으면 None → 지금처럼 등록 목록만.
+    """
     ss = st.session_state
     from app.ui import pages_common as pc
 
@@ -57,6 +61,7 @@ def plan_context() -> dict:
         "skills": SKILL_NAMES,
         "slots": [s.id for s in slots],
         "reachable": {s.id for s in slots if sl.in_reach(s, reach, robots)},
+        "world_state": ss.get("world_state"),
     }
 
 
@@ -86,7 +91,15 @@ def run_pipeline(text: str, device: str, asr_ms: int | None = None) -> dict:
         }
         check = False  # 설명서에서 온 계획이라 '말에 물건 이름이 있는가' 검사는 건너뜀 (나머지 검사는 그대로)
     else:
-        r = ai.plan(text, ss.task, ctx["objects"], ctx["skills"], ctx["slots"], device)
+        r = ai.plan(
+            text,
+            ss.task,
+            ctx["objects"],
+            ctx["skills"],
+            ctx["slots"],
+            device,
+            world_state=ctx["world_state"],
+        )
         plan, raw, plan_ms = r["plan"], r["raw"], r["ms"]
     g0 = time.perf_counter()
     if sc:
@@ -107,6 +120,7 @@ def run_pipeline(text: str, device: str, asr_ms: int | None = None) -> dict:
             max_steps=w.cfg("gate")["max_steps"],
             check_mentions=check,
             world=world_name,
+            world_state=ctx["world_state"],
         )
     gate_ms = round((time.perf_counter() - g0) * 1000, 2)
     return {
@@ -178,6 +192,11 @@ def think() -> None:
         st.markdown(
             f"**② 아는 것** 물건 {len(ctx['objects'])}개 · Skill {len(ctx['skills'])}개 · 칸 {len(ctx['slots'])}개 (팔이 닿는 칸 {len(ctx['reachable'])}) · 비상정지 {'눌림' if ss.get('estop') else '아님'}"
         )
+        bad_arms = lg.uncalibrated_arms(ctx["world_state"])
+        if bad_arms:  # 공통 Gate 는 이 팔을 고르지 않는다 (#157). 다 미보정이면 거절
+            st.warning(
+                f"보정 안 된 팔: {', '.join(bad_arms)} — 이 팔은 쓰지 않습니다. 0-7 에서 보정하세요."
+            )
         st.markdown(f"**③ AI 계획 (Plan JSON)** · {r['lat']['plan']} ms")
         st.code(
             json.dumps(r["plan"], ensure_ascii=False, indent=1)
