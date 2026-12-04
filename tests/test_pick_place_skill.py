@@ -469,7 +469,7 @@ def _real_choose(cls, yaw, src, dst):
 
 
 def test_real_ik_slot_3_to_slot_2():
-    choice, why = _real_choose("soma_v", 90.0, (135.0, 285.0), (215.0, 365.0))
+    choice, why = _real_choose("soma_v", 90.0, (135.0, 295.0), (215.0, 365.0))
     assert choice is not None, why
     assert choice.arm_id == "follower_1" and len(choice.plan.steps) == 8
 
@@ -496,7 +496,7 @@ def test_grasp_wrist_does_not_depend_on_start_pose():
 
 
 def test_real_ik_refuses_lower_row_it_cannot_reach_vertically():
-    """칸 1 → 칸 4 (215, 285): 놓는 점 위 50mm 를 수직으로 못 풀어 출발 전에 막힌다 (12/04)."""
+    """칸 1 → 옛 칸 4 (215, 285): 놓는 점 위 50mm 를 수직으로 못 풀어 출발 전에 막힌다 (12/04)."""
     choice, why = _real_choose("soma_v", 0.0, (135.0, 365.0), (215.0, 285.0))
     assert choice is None and why["code"] == "OUT_OF_REACH"
 
