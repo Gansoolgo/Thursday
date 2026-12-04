@@ -11,6 +11,9 @@
         — config 가 none 일 때의 기본값 (#37 번호 규칙)
     바꾸려면: --src left=usb:2 --src top=hp60c:0  처럼
 
+화면 공유 (#150): 창이 떠 있는 동안 카메라마다 최신 화면을 logs/hanbang/cam_share/ 에
+    0.2초마다 덮어씀 → 한방 99 자율 모드의 '눈'이 그 화면으로 판단 (app/ui/frame_share.py).
+
 주의: 카메라 하나는 프로그램 하나만 열 수 있음 → 한방이 카메라를 잡고 있으면 여기서 안 열림
       (한방 버튼은 카메라를 먼저 놓고 이 창을 띄움).
 """
@@ -24,6 +27,7 @@ from app.hw import camera as cm
 from app.hw import usb_location as ul
 from app.ui import cam_window as cw
 from app.ui import devices as dv
+from app.ui import frame_share as fs
 from app.ui import photo_store as ps
 
 ORDER = ["left", "right", "top", "side"]  # 화면 칸 순서: 손목 2대 위 · HP60C 2대 아래
@@ -85,9 +89,15 @@ def main(argv=None) -> None:
     target = cw.Target(ps.ROOT / "logs" / "hanbang" / "photos", args.task, args.folder, drive)
     print(f"저장: {target.base}" + (f" → 드라이브 {drive}" if drive else ""))
     reg = SimpleNamespace(cams=cams, cam_workers=workers)
+    sharer = fs.Sharer(workers)  # 한방 '눈'이 이 창의 최신 화면으로 판단하게 (#150)
+    sharer.start()
+    print(f"화면 공유: {fs.SHARE_DIR} ({fs.WRITE_EVERY}초마다)")
     try:
         cw.CamWindow(reg, slots, target).run()  # 창은 이 프로그램의 맨 처음 스레드에서
     finally:
+        sharer.stop()
+        sharer.join(timeout=1.0)
+        fs.clear(ORDER)  # 창을 닫으면 한방이 바로 '카메라 화면 없음'을 알게
         for w in workers.values():
             w.stop()
         for w in workers.values():

@@ -1,0 +1,140 @@
+"""카메라 창(cam_view) → 한방: 최신 카메라 화면을 파일로 넘긴다 (#150).
+
+카메라 하나는 프로그램 하나만 열 수 있다. 그래서 카메라는 카메라 창이 잡고,
+한방은 카메라 창이 써 둔 최신 화면 파일을 읽어 판단(눈)에 쓴다.
+
+- 쓰기: 카메라 창이 카메라마다 약 0.2초마다 `<자리>.npz` 를 덮어쓴다.
+  쓰다 만 파일을 읽지 않도록 임시 파일에 다 쓴 뒤 이름을 바꾼다.
+- 읽기: 파일 안의 찍은 시각으로 나이를 잰다. 기준(기본 2초, 12/04 결정)보다 오래되면 쓰지 않는다.
+- 카메라 창이 꺼져 있으면 파일이 없거나 오래돼서 "카메라 화면 없음"이 된다.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+SHARE_DIR = ROOT / "logs" / "hanbang" / "cam_share"  # Git 제외 폴더 (interfaces.md 0장)
+WRITE_EVERY = 0.2  # 초. 눈은 1.5초마다 보니 이 정도면 충분
+MAX_AGE = 2.0  # 초. 이보다 오래된 화면은 판단에 쓰지 않음 (한방 설정에서 바꿈)
+REPLACE_TRIES, REPLACE_WAIT = 5, 0.005  # 이름 바꾸기가 막힐 때 다시 해 보는 횟수 · 간격(초)
+
+
+@dataclass
+class Shared:
+    """읽은 결과. ok 가 아니면 rgb · depth 는 None."""
+
+    state: str  # "ok" · "없음" · "오래됨" · "읽기 실패"
+    rgb: np.ndarray | None = None
+    depth: np.ndarray | None = None
+    age: float | None = None  # 초
+
+    @property
+    def ok(self) -> bool:
+        return self.state == "ok"
+
+
+def path_of(slot: str, folder: Path = SHARE_DIR) -> Path:
+    return Path(folder) / f"{slot}.npz"
+
+
+def write(
+    slot: str,
+    rgb: np.ndarray,
+    depth: np.ndarray | None = None,
+    t: float | None = None,
+    folder: Path = SHARE_DIR,
+) -> Path:
+    """최신 화면 한 장을 덮어쓴다 (임시 파일 → 이름 바꾸기라 읽는 쪽은 늘 온전한 파일을 봄)."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    dst = path_of(slot, folder)
+    tmp = dst.with_name(f"{slot}.{os.getpid()}.tmp.npz")
+    data = {"rgb": rgb, "t": np.float64(time.time() if t is None else t)}
+    if depth is not None:
+        data["depth"] = depth
+    with tmp.open("wb") as f:
+        np.savez(f, **data)
+    # Windows 는 읽는 쪽이 파일을 연 순간 이름 바꾸기를 막는다 → 아주 잠깐 기다렸다 다시
+    for i in range(REPLACE_TRIES):
+        try:
+            tmp.replace(dst)
+            return dst
+        except PermissionError:
+            if i == REPLACE_TRIES - 1:
+                raise
+            time.sleep(REPLACE_WAIT)
+    return dst
+
+
+def read(
+    slot: str, max_age: float = MAX_AGE, now: float | None = None, folder: Path = SHARE_DIR
+) -> Shared:
+    """최신 화면을 읽는다. 없거나, 기준보다 오래됐거나, 읽지 못하면 ok 가 아님."""
+    p = path_of(slot, folder)
+    if not p.exists():
+        return Shared("없음")
+    try:
+        with np.load(p) as z:
+            t = float(z["t"])
+            rgb = z["rgb"]
+            depth = z["depth"] if "depth" in z.files else None
+    except (OSError, ValueError, KeyError):  # 이름 바꾸는 순간과 겹치는 등
+        return Shared("읽기 실패")
+    age = (time.time() if now is None else now) - t
+    if age > max_age:
+        return Shared("오래됨", age=age)
+    return Shared("ok", rgb, depth, age)
+
+
+def note(r: Shared, max_age: float = MAX_AGE) -> str:
+    """판단하지 않을 때 화면에 보일 한 줄."""
+    if r.state == "오래됨":
+        return f"카메라 화면 없음 — 카메라 창 화면이 {r.age:.1f}초 지남 (기준 {max_age:g}초)"
+    if r.state == "읽기 실패":
+        return "카메라 화면 없음 — 화면 파일을 읽지 못함 (다음 차례에 다시 봄)"
+    return "카메라 화면 없음 — 카메라 창(📺 카메라 크게 보기)을 켜 주세요"
+
+
+def clear(slots, folder: Path = SHARE_DIR) -> None:
+    """카메라 창을 닫을 때 공유 파일을 지운다 (한방이 2초 기다리지 않고 바로 '없음'을 알게)."""
+    for slot in slots:
+        path_of(slot, folder).unlink(missing_ok=True)
+
+
+class Sharer(threading.Thread):
+    """카메라 창 안에서 돌며, 일꾼들이 들고 있는 최신 화면을 주기적으로 파일에 쓴다."""
+
+    def __init__(self, workers: dict, every: float = WRITE_EVERY, folder: Path = SHARE_DIR):
+        super().__init__(daemon=True, name="frame-share")
+        self.workers, self.every, self.folder = workers, every, Path(folder)
+        self._halt = threading.Event()  # Thread 안의 같은 이름과 겹치지 않게
+        self.errors = 0
+
+    def once(self) -> int:
+        """한 바퀴: 화면이 있는 카메라만 쓴다. 쓴 개수."""
+        n = 0
+        for slot, w in list(self.workers.items()):
+            rgb, depth = w.latest()
+            if rgb is None:
+                continue
+            try:
+                write(slot, rgb, depth, folder=self.folder)
+                n += 1
+            except OSError:  # 디스크 문제로 한 장 못 써도 창은 계속
+                self.errors += 1
+        return n
+
+    def run(self) -> None:
+        while not self._halt.is_set():
+            self.once()
+            self._halt.wait(self.every)
+
+    def stop(self) -> None:
+        self._halt.set()

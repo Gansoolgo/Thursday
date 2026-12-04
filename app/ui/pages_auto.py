@@ -7,6 +7,7 @@
 - 확인 모드면 묻고, '응' 이면 등록된 Skill(app/skills/<이름>.py 의 execute) 실행. Skill 이 아직 없으면 'UNAVAILABLE' 로 기록 (#10).
 - 눈: 위 카메라(보정 있으면)로 조립 줄 A1~A6 색을 지켜보다가 놓인 색이 기대와 다르면 묻기 (D-14),
        작업 구역에 손이 보이면 움직이던 팔을 세움 (안전 보조).
+       화면은 카메라 창(cam_view)이 넘겨준 최신 화면 (#150). 없거나 오래되면 판단하지 않음.
 켰다 끈 한 번 = 세션 → logs/sessions/<이름>.jsonl. 모든 시간은 실제로 잰 값. 가짜 사건 없음.
 """
 
@@ -22,6 +23,7 @@ import streamlit as st
 
 from app.ui import ai
 from app.ui import devices as dv
+from app.ui import frame_share as fs
 from app.ui import logic as lg
 from app.ui import pages_common as pc
 from app.ui import pages_think as pt
@@ -197,13 +199,13 @@ def _eyes() -> None:
     L = ss.get("live")
     if not L or L["task"] != ss.task:
         return
-    cam = "top" if dv.cam("top") else None
-    if cam is None:
-        st.caption("눈: 위 카메라가 연결되지 않아 지켜보지 않음 (0-7)")
+    cam = "top"
+    max_age = w.cfg("eyes")["max_age"]
+    shot = fs.read(cam, max_age)  # 카메라 창의 최신 화면 (한방 카메라 상태창보다 빠름, #150)
+    if not shot.ok:
+        st.caption("눈: " + fs.note(shot, max_age) + " → 판단하지 않음")
         return
-    rgb, depth = dv.frame(cam)
-    if rgb is None:
-        return
+    rgb, depth = shot.rgb, shot.depth
     calib = cb.load(cam, w.HANBANG_DIR)
     notes = []
     if ai.model_path("hand"):
@@ -274,6 +276,9 @@ def live() -> None:
             "켜진 뒤에는 말(마이크 · 키보드)과 카메라로 본 것을 로봇이 실제 모델로 판단합니다. 음성 원본 · 얼굴 사진은 저장하지 않습니다."
         )
         c = w.cfg_box("live", "기본은 확인 모드 · 자동 모드에서도 H 근처는 묻습니다 (3-2 설정)")
+        w.cfg_box(
+            "eyes", "눈은 카메라 창(📺)의 화면을 봅니다 · 이 초보다 오래된 화면은 쓰지 않습니다"
+        )
         name = st.text_input("세션 이름", placeholder="블록_자율_1차")
         if st.button("▶ 자율 모드 켜기", type="primary"):
             if not NAME_RE.match(name.strip()):
