@@ -13,7 +13,7 @@
     - 클릭 모드: 위 · 측면 화면을 누르면 그 자리 위 50mm 가 목표
     - 물체 모드: 고른 소마 블록(위 카메라로 인식) 위 50mm 를 따라감
 필요한 것: config/robot_calibration.yaml (robot_calib.py fit --save), 카메라 보정, 소마 모델
-(logs/detect/models/soma_seg_v1/yolo26n-seg/best_openvino_model).
+(config/devices.yaml models.soma_seg → models/soma_seg/…).
 """
 
 from __future__ import annotations
@@ -33,7 +33,21 @@ if str(ROOT) not in sys.path:
 from app.vision import robot_calib as rc  # noqa: E402
 from spikes import robot_calib as tool  # noqa: E402
 
-MODEL = ROOT / "logs/detect/models/soma_seg_v1/yolo26n-seg/best_openvino_model"
+OLD_MODEL = ROOT / "logs/detect/models/soma_seg_v1/yolo26n-seg/best_openvino_model"
+
+
+def model_path(devices_yaml: Path = ROOT / "config" / "devices.yaml") -> Path:
+    """소마 분할 모델 폴더: config/devices.yaml 의 models.soma_seg (D-17). 없으면 옛 로컬 경로."""
+    try:
+        import yaml  # noqa: PLC0415
+
+        rel = (yaml.safe_load(devices_yaml.read_text(encoding="utf-8")) or {})["models"]["soma_seg"]
+        return Path(rel) if Path(rel).is_absolute() else ROOT / rel
+    except (OSError, KeyError, TypeError):
+        return OLD_MODEL
+
+
+MODEL = model_path()
 CLASSES = ("soma_v", "soma_l", "soma_t", "soma_z", "soma_a", "soma_b", "soma_p")
 CLASS_LABELS = ("V 빨강", "L 주황", "T 노랑", "Z 진파랑", "A 갈색", "B 초록", "P 보라")
 GRID_W, GRID_H = 580.0, 420.0  # 매트 격자 (작업대 좌표, mm)

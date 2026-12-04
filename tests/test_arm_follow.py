@@ -76,3 +76,12 @@ def test_make_plan_skips_unreachable_lift_but_not_goal():
     assert af.make_plan(s, (300, 100, 60), (5, 200), 50, None) == "작업 영역 밖"
     # 목표 IK 실패
     assert af.make_plan(s, (300, 100, 60), (540, 200), 50, None) == "IK 실패"
+
+
+def test_model_path_from_devices_yaml(tmp_path):
+    """모델 경로는 config/devices.yaml models.soma_seg 에서 읽는다 (D-17)."""
+    y = tmp_path / "devices.yaml"
+    y.write_text("models:\n  soma_seg: models/soma_seg/yolo26n-seg/best_openvino_model\n", "utf-8")
+    assert af.model_path(y) == af.ROOT / "models/soma_seg/yolo26n-seg/best_openvino_model"
+    assert af.model_path(tmp_path / "none.yaml") == af.OLD_MODEL
+    assert af.MODEL.exists()  # 저장소 config 값이 실제 모델 폴더를 가리킴
