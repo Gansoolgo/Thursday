@@ -1,6 +1,7 @@
 """정리 Skill (`optimize_layout`, interfaces.md 5장 · 6장, #16).
 
-배치 최적화를 돌려 pick_place 목록으로 펼친다. **로봇을 움직이지 않는다.**
+전달 칸 · 칸 밖 조각을 가까운 빈 수납칸에 넣는 계획(팔 이동 거리 합 최소, app/core/layout.py)을
+pick_place 목록으로 펼친다. 이미 수납칸에 든 조각은 그대로 둔다. **로봇을 움직이지 않는다.**
 "배치 변경은 제안하고 확인받은 뒤 실행"(interfaces.md 6장)이라, 결과는 HOLD 와 제안
 (observations["proposal"])으로 돌려준다. 실행할 쪽(한방)이 제안을 안전 검사에 다시 넣고
 사람에게 물은 뒤 pick_place 를 하나씩 실행한다.
@@ -17,8 +18,7 @@ from app.core.types import LayoutRequest, ObjectInfo, SkillResult, Slot, WorldSt
 from app.skills.grasp import SHAPES
 
 name = "optimize_layout"
-METHOD = "fusion"
-OUTSIDE_MM = (0.0, 0.0, 0.0)  # 칸 상태를 모를 때 쓰는 자리 (칸 밖. 비용 '전' 값에만 쓰임)
+OUTSIDE_MM = (300.0, 130.0, 0.0)  # 칸 상태를 모를 때 쓰는 자리 (미리보기용, 사람 구역 가운데)
 
 
 def _objects(world) -> tuple[list[ObjectInfo], list[str], list[Slot], bool]:
@@ -55,10 +55,13 @@ def _confidence_min() -> float:
     return float(safety_gate.load_rules()["confidence_min"])
 
 
-def propose(world=None, usage: dict[str, float] | None = None) -> dict:
-    """정리 제안: {"steps": pick_place 목록, "moves", "cost_before", "cost_after", "assignment",
+def propose(world=None) -> dict:
+    """정리 제안: {"steps": pick_place 목록, "moves", "travel_mm": 옮기는 거리 합,
+    "cost_before" · "cost_after": 꺼내기 거리 합, "assignment",
     "known": 칸 상태를 아는가, "preview": 실행 제안이 아닌 미리보기인가, "skipped": 뺀 조각,
     "message": 사람에게 할 말}.
+
+    기준은 하나 — 팔이 움직이는 거리 합이 가장 짧게 (칸에 든 조각은 그대로, 나머지는 가까운 빈칸).
 
     칸 상태를 모르면 미리보기만 (옮길까요? 라고 묻지 않음, Codex 재검증 수정 필요 1번).
     """
@@ -78,13 +81,13 @@ def propose(world=None, usage: dict[str, float] | None = None) -> dict:
             else ""
         )
         return _no_move(known, skipped, "빈 수납칸이 모자라요: " + head + " · ".join(short) + ".")
-    request = LayoutRequest(objects, free, usage or {}, None, 1.0, 1.0)
+    request = LayoutRequest(objects, free, {}, None, 1.0, 1.0)
     try:
-        result = lo.assign(request, ctx, METHOD)
+        result = lo.assign(request, ctx)
     except ValueError as e:  # 옮길 수 있는 배치가 하나도 없음 → 실패 대신 알림
         return _no_move(known, skipped, f"지금은 정리할 수 없어요: {e}.")
     steps = lo.to_steps(request, result, ctx)
-    before, after = result.cost_before, result.cost_after
+    travel = lo.travel_mm(request, result, ctx)
     where = ", ".join(f"{s['object_id']} → {s['slot_id']}" for s in steps)
     note = (
         f" 칸 밖 · 팔이 쥔 · 잘 안 보이는 조각({', '.join(skipped)})은 이번엔 뺐어요"
@@ -98,17 +101,18 @@ def propose(world=None, usage: dict[str, float] | None = None) -> dict:
             f"이렇게 둬요 (미리보기): {where}"
         )
     elif not steps:
-        msg = "지금 배치가 가장 좋아요. 옮길 조각이 없어요." + note
+        msg = "조각이 모두 수납칸에 있어요. 옮길 조각이 없어요." + note
     else:
         msg = (
-            f"{len(steps)}번 옮기면 예상 비용이 {before:.0f} → {after:.0f} mm "
-            f"({before - after:.0f} 줄어요).{note} 옮길까요?"
+            f"가까운 빈칸으로 {len(steps)}번 옮길게요 "
+            f"(팔이 옮기는 거리 약 {travel:.0f} mm).{note} 옮길까요?"
         )
     return {
         "steps": steps,
         "moves": len(steps),
-        "cost_before": before,
-        "cost_after": after,
+        "travel_mm": travel,
+        "cost_before": result.cost_before,
+        "cost_after": result.cost_after,
         "assignment": dict(result.assignment),
         "known": known,
         "preview": not known,
@@ -120,7 +124,7 @@ def propose(world=None, usage: dict[str, float] | None = None) -> dict:
 def _short_by_arm(objects: list[ObjectInfo], free: list[Slot], ctx) -> list[str]:
     """팔마다 (그 팔 쪽 칸에 든 조각 수) > (그 팔이 닿는 쓸 수 있는 수납칸 수) 이면 안내 문장.
 
-    칸에 든 조각은 한 팔로만 옮길 수 있어 그 팔 쪽 안에서만 자리를 바꾼다. 그래서
+    수납칸 조각은 그대로 두고 전달 칸 조각은 그 팔 쪽 빈칸에만 넣으므로(한 팔로 옮김)
     - 다른 물건이 칸을 막았으면: 그 칸을 비워 달라고
     - 그 팔 쪽 수납칸 수 자체보다 많으면: 몇 개를 다른 팔 쪽으로 옮겨 달라고 (사람이)
     """
@@ -157,6 +161,7 @@ def _no_move(known: bool, skipped: list[str], message: str) -> dict:
     return {
         "steps": [],
         "moves": 0,
+        "travel_mm": 0.0,
         "cost_before": 0.0,
         "cost_after": 0.0,
         "assignment": {},

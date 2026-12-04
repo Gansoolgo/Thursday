@@ -1,20 +1,17 @@
-"""소마큐브 수납칸 정리 최적화 (Issue #16).
+"""소마큐브 수납칸 정리 (Issue #16).
 
 제안: docs/plan/proposals/2026-12-04_soma-slots-layout.md
 
-조각 7개를 칸 7개에 놓는 배치는 7! = 5040가지뿐이다. 전부 계산해서 비용이 가장 작은 배치를 고른다.
-어느 칸에 어느 조각을 넣을지는 미리 정하지 않는다. 비용만 정하고 배치는 계산이 고른다.
+기준은 하나 — **팔이 움직이는 거리의 합이 가장 짧게.**
+- 이미 수납칸에 든 조각은 그대로 둔다 (안 옮기면 거리 0).
+- 전달 칸 · 칸 밖에 있는 조각만 빈 수납칸에 넣는다. 전달 칸 조각은 그 전달 칸 팔이 닿는
+  칸에만. 조각이 여러 개면 (집는 곳 → 놓는 칸) 거리 합이 가장 짧은 짝을 고른다
+  (빈칸 7개까지 전부 따져 봄, 최대 5040가지).
+- 옮기는 순서는 plan_moves: 막힌 것 나중 · 가까운 것 먼저.
 
-비용 (모두 mm 로 맞춤, 제안서 2-3):
-- 꺼내기(access): 칸 가운데 → 그 칸 팔의 전달 칸 거리 × 조각 사용 점수.  가중치 alpha
-- 맞음(fit): 조각이 칸보다 크면 튀어나온 길이 × 이웃 칸 수 + 칸 · 조각별 집기 벌점.  가중치 beta
-- 번갈기(alternation): 조립 순서에서 연달아 쓰는 두 조각이 같은 팔 쪽인 횟수.
-  순서를 모르면 두 팔에 맡긴 조각 수 차이.  가중치 gamma (1회 = gamma mm)
-- 옮기기(moves): 지금 배치 → 새 배치 pick_place 횟수 (꽉 찬 고리는 임시 칸 1번 더).
-  가중치 delta
-
-공통 타입(LayoutRequest · LayoutResult)은 그대로 쓴다.
-소마큐브에만 필요한 값은 SomaLayoutContext 로 받는다.
+공통 타입(LayoutRequest · LayoutResult)은 그대로 쓴다. cost_before · cost_after 는
+interfaces.md 6장 뜻대로 "꺼내기 거리 합"(칸 → 그 팔 전달 칸)이고, 실제로 옮기는 거리는
+travel_mm 으로 따로 잰다. 소마큐브에만 필요한 값은 SomaLayoutContext 로 받는다.
 로봇을 움직이지 않는다. 결과는 pick_place 단계 목록까지만 만든다.
 """
 
@@ -22,78 +19,27 @@ from __future__ import annotations
 
 import itertools
 import math
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.core.types import LayoutRequest, LayoutResult, ObjectInfo, Slot
 
-METHODS = ("fixed_home", "usage_only", "space_only", "fusion")
-MAX_OBJECTS = 8  # 8! = 40320 까지는 1초 안팎. 그보다 많으면 다른 방법이 필요
+METHOD = "nearest"  # LayoutResult.method — 가까운 빈칸에 넣기 (팔 이동 거리 합 최소)
 
 
 @dataclass
 class SomaLayoutContext:
-    """LayoutRequest 에 없는 소마큐브 값 (제안서 2-3)."""
+    """LayoutRequest 에 없는 소마큐브 값."""
 
-    arm_of: dict[str, str]  # 칸 ID → 닿는 팔 ID ("follower_1" · "follower_2")
+    arm_of: dict[str, str]  # 수납칸 ID → 닿는 팔 ID ("follower_1" · "follower_2")
     handover_mm: dict[str, tuple[float, float]]  # 팔 ID → 그 팔 전달 칸 가운데 (x, y)
-    orders: list[list[str]] = field(default_factory=list)  # 조립 순서들 (ObjectInfo.cls 나열)
-    # (앞 조각, 바로 다음 조각) → 조립 한 번에 연달아 나올 기대 횟수 (soma.pair_weights()).
-    # 있으면 orders 보다 먼저 쓴다.
-    pair_weights: dict[tuple[str, str], float] = field(default_factory=dict)
-    # 조각 → 팔 나누기를 받아 "같은 팔이 연달아 건네는 평균 횟수"를 주는 함수
-    # (soma.policy_same_arm).
-    # 있으면 pair_weights · orders 보다 먼저 쓴다.
-    same_arm_fn: Callable[[dict[str, str]], float] | None = None
-    sizes_mm: dict[str, tuple[float, float]] = field(default_factory=dict)  # cls → 바닥 크기
-    # (cls 또는 "*", 칸) → 집기 벌점 mm
-    grasp_penalty_mm: dict[tuple[str, str], float] = field(default_factory=dict)
-    gamma: float = 150.0  # 번갈기 1회 벌점 (mm)
-    delta: float = 100.0  # 옮기기 1회 벌점 (mm)
     buffer_slot: str | None = None  # 꽉 찬 고리를 풀 때 잠깐 쓰는 칸 (전달 칸 ID)
-    # 팔 ID → 그 팔이 임시로 쓰는 칸. 있으면 buffer_slot 보다 먼저 (고리의 팔 쪽 칸을 씀)
+    # 팔 ID → 그 팔 전달 칸 ID. 전달 칸 조각의 팔 · 고리 임시 칸 · 팔 첫 위치에 씀
     buffer_by_arm: dict[str, str] = field(default_factory=dict)
-
-
-@dataclass
-class Terms:
-    """배치 하나의 비용 항목 (가중치 곱하기 전)."""
-
-    access: float
-    fit: float
-    alternation: float
-    moves: float  # 옮길 수 없는 배치(임시 칸 없이 꽉 찬 고리)는 inf
 
 
 def _dist(a: tuple[float, float], b: tuple[float, float]) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
-
-
-def _neighbors(slots: dict[str, Slot]) -> dict[str, int]:
-    """칸마다 바로 옆 칸 수. 가운데 사이가 칸 크기의 2배 안이면 이웃.
-
-    칸 50 · 간격 30 → 가운데 사이 80 mm.
-    """
-    out = {}
-    for sid, s in slots.items():
-        reach = 2.0 * max(s.size_mm)
-        out[sid] = sum(
-            1
-            for oid, o in slots.items()
-            if oid != sid and _dist(s.center_mm[:2], o.center_mm[:2]) <= reach
-        )
-    return out
-
-
-def _overhang(size: tuple[float, float] | None, slot: Slot) -> float:
-    """조각이 칸 밖으로 튀어나온 길이 (mm). 돌려 놓을 수 있으니 덜 튀어나오는 쪽."""
-    if not size:
-        return 0.0
-    sx, sy = slot.size_mm
-    return min(
-        max(0.0, w - sx) + max(0.0, h - sy) for w, h in ((size[0], size[1]), (size[1], size[0]))
-    )
 
 
 def plan_moves(
@@ -165,112 +111,87 @@ def plan_moves(
     return steps
 
 
-def terms(
-    assignment: dict[str, str],
-    objects: list[ObjectInfo],
-    slots: dict[str, Slot],
-    ctx: SomaLayoutContext,
-    usage: dict[str, float],
-) -> Terms:
-    """배치 하나(물건 ID → 칸 ID)의 비용 항목."""
-    nb = _neighbors(slots)
-    access = fit = 0.0
-    arm_count: dict[str, int] = {}
-    arm_of_cls: dict[str, str] = {}
+def _where_mm(o: ObjectInfo, slots: dict[str, Slot], ctx: SomaLayoutContext):
+    """물건이 지금 있는 곳 (x, y): 수납칸 가운데 · 전달 칸 가운데 · 놓인 자리."""
+    if o.slot_id in slots:
+        return slots[o.slot_id].center_mm[:2]
+    arm = _handover_arm(ctx).get(o.slot_id)
+    if arm in ctx.handover_mm:
+        return ctx.handover_mm[arm]
+    return o.pose_mm[:2]
+
+
+def _handover_arm(ctx: SomaLayoutContext) -> dict[str, str]:
+    """전달 칸 ID → 그 칸 팔."""
+    return {h: a for a, h in ctx.buffer_by_arm.items()}
+
+
+def pick_cost(assignment: dict[str, str | None], objects, slots: dict[str, Slot], ctx) -> float:
+    """꺼내기 거리 합 (interfaces.md 6장 cost): 놓인 곳 → 그 팔 전달 칸. 칸 밖은 가까운 전달 칸."""
+    total = 0.0
     for o in objects:
         sid = assignment.get(o.id)
-        u = usage.get(o.cls, 1.0)
-        # 칸 밖 (정리 전 배치에서만): 놓인 자리 → 가까운 전달 칸
-        if sid is None or sid not in slots:
-            access += u * min(_dist(o.pose_mm[:2], h) for h in ctx.handover_mm.values())
-            continue
-        arm = ctx.arm_of[sid]
-        access += u * _dist(slots[sid].center_mm[:2], ctx.handover_mm[arm])
-        fit += _overhang(ctx.sizes_mm.get(o.cls), slots[sid]) * nb[sid]
-        fit += ctx.grasp_penalty_mm.get((o.cls, sid), ctx.grasp_penalty_mm.get(("*", sid), 0.0))
-        arm_count[arm] = arm_count.get(arm, 0) + 1
-        arm_of_cls[o.cls] = arm
-    if ctx.same_arm_fn is not None:
-        alternation = ctx.same_arm_fn(arm_of_cls)
-    elif ctx.pair_weights:
-        alternation = sum(
-            w
-            for (a, b), w in ctx.pair_weights.items()
-            if a in arm_of_cls and b in arm_of_cls and arm_of_cls[a] == arm_of_cls[b]
-        )
-    elif ctx.orders:
-        same = 0
-        for order in ctx.orders:
-            arms = [arm_of_cls[c] for c in order if c in arm_of_cls]
-            same += sum(1 for a, b in itertools.pairwise(arms) if a == b)
-        alternation = same / len(ctx.orders)
-    else:  # 순서를 모르면 두 팔의 조각 수 차이로 대신
-        counts = [arm_count.get(a, 0) for a in set(ctx.arm_of.values())]
-        alternation = float(max(counts) - min(counts)) if counts else 0.0
-    current = {o.id: o.slot_id for o in objects}
-    try:
-        moves: float = len(_moves(current, assignment, ctx))
-    except ValueError:
-        moves = math.inf
-    return Terms(access, fit, alternation, moves)
+        if sid in slots:
+            total += _dist(slots[sid].center_mm[:2], ctx.handover_mm[ctx.arm_of[sid]])
+        else:
+            here = _where_mm(o, slots, ctx)
+            total += min(_dist(here, h) for h in ctx.handover_mm.values())
+    return total
 
 
-def weighted(t: Terms, method: str, alpha: float, beta: float, ctx: SomaLayoutContext) -> float:
-    """method 마다 쓰는 항목만 더한다 (제안서 2-4).
+def assign(request: LayoutRequest, ctx: SomaLayoutContext) -> LayoutResult:
+    """LayoutOptimizer.assign (interfaces.md 7장): 가까운 빈칸에 넣기.
 
-    fixed_home 은 fusion 과 같은 잣대로 잰다.
+    칸 후보는 request.free_slots (지금 조각이 든 칸 포함). 칸에 든 조각은 그대로,
+    나머지는 (집는 곳 → 놓는 칸) 거리 합이 가장 짧게 빈칸에 짝짓는다.
     """
-    if method == "usage_only":
-        return alpha * t.access
-    if method == "space_only":
-        return beta * t.fit
-    return alpha * t.access + beta * t.fit + ctx.gamma * t.alternation + ctx.delta * t.moves
-
-
-def assign(request: LayoutRequest, ctx: SomaLayoutContext, method: str = "fusion") -> LayoutResult:
-    """LayoutOptimizer.assign (interfaces.md 7장).
-
-    칸 후보는 request.free_slots 이다 (지금 조각이 든 칸 포함).
-    """
-    if method not in METHODS:
-        raise ValueError(f"모르는 method: {method} (가능: {', '.join(METHODS)})")
     objects, slots = request.objects, {s.id: s for s in request.free_slots}
-    if len(objects) > MAX_OBJECTS:
-        raise ValueError(f"물건 {len(objects)}개 — {MAX_OBJECTS}개까지만 전부 따져 볼 수 있음")
     if len(objects) > len(slots):
         raise ValueError(f"칸이 모자람: 물건 {len(objects)}개, 칸 {len(slots)}개")
-    no_arm = sorted(s for s in slots if s not in ctx.arm_of)
-    if no_arm:
+    if no_arm := sorted(s for s in slots if s not in ctx.arm_of):
         raise ValueError(f"닿는 팔이 정해지지 않은 칸: {no_arm}")
     if missing := sorted(set(ctx.arm_of[s] for s in slots) - set(ctx.handover_mm)):
         raise ValueError(f"전달 칸 위치가 없는 팔: {missing}")
-    usage, a, b = request.usage_stats, request.alpha, request.beta
-    current = {o.id: o.slot_id for o in objects}
+    hand_arm = _handover_arm(ctx)
+    stay = {o.id: o.slot_id for o in objects if o.slot_id in slots}
+    empty = sorted(sid for sid in slots if sid not in stay.values())
+    todo = [o for o in objects if o.id not in stay]
 
-    def score(asg: dict[str, str]) -> float:
-        return weighted(terms(asg, objects, slots, ctx, usage), method, a, b, ctx)
+    def ok(o: ObjectInfo, sid: str) -> bool:  # 전달 칸 조각은 그 팔 쪽 칸에만 (한 팔로 옮김)
+        arm = hand_arm.get(o.slot_id)
+        return arm is None or ctx.arm_of[sid] == arm
 
-    before = score(current)  # 칸 밖 조각은 놓인 자리에서 잰다
-    if method == "fixed_home":
-        if any(s not in slots for s in current.values()):
-            raise ValueError(
-                "fixed_home: 모든 물건이 후보 칸 안에 있어야 지금 배치를 유지할 수 있음"
-            )
-        return LayoutResult(dict(current), before, before, method)
-
-    ids = [o.id for o in objects]
-    best: tuple[float, float, tuple[str, ...]] | None = None
-    for perm in itertools.permutations(sorted(slots), len(ids)):
-        asg = dict(zip(ids, perm, strict=True))
-        t = terms(asg, objects, slots, ctx, usage)
-        if math.isinf(t.moves):  # 실제로 옮길 수 없는 배치는 어떤 method 에서도 고르지 않음
+    best: tuple[float, tuple[str, ...]] | None = None
+    for perm in itertools.permutations(empty, len(todo)):
+        if not all(ok(o, sid) for o, sid in zip(todo, perm, strict=True)):
             continue
-        key = (round(weighted(t, method, a, b, ctx), 6), t.moves, perm)  # 같으면 덜 옮기는 쪽
+        d = sum(
+            _dist(_where_mm(o, slots, ctx), slots[sid].center_mm[:2])
+            for o, sid in zip(todo, perm, strict=True)
+        )
+        key = (round(d, 6), perm)
         if best is None or key < best:
             best = key
-    if best is None:  # 모든 배치가 옮길 수 없음 (예: 한 팔 쪽 조각이 그 팔 칸보다 많음)
-        raise ValueError("옮길 수 있는 배치가 없음 — 팔마다 빈 수납칸이 모자람")
-    return LayoutResult(dict(zip(ids, best[2], strict=True)), before, best[0], method)
+    if best is None:
+        raise ValueError("넣을 수 있는 빈칸이 없음 — 팔마다 빈 수납칸이 모자람")
+    assignment = stay | {o.id: sid for o, sid in zip(todo, best[1], strict=True)}
+    current = {o.id: o.slot_id for o in objects}
+    return LayoutResult(
+        assignment,
+        pick_cost(current, objects, slots, ctx),
+        pick_cost(assignment, objects, slots, ctx),
+        METHOD,
+    )
+
+
+def travel_mm(request: LayoutRequest, result: LayoutResult, ctx: SomaLayoutContext) -> float:
+    """옮기는 거리 합 (집는 곳 → 놓는 칸, 직선). 이 값이 가장 짧은 배치를 고른다."""
+    slots = {s.id: s for s in request.free_slots}
+    return sum(
+        _dist(_where_mm(o, slots, ctx), slots[result.assignment[o.id]].center_mm[:2])
+        for o in request.objects
+        if result.assignment.get(o.id) != o.slot_id
+    )
 
 
 def to_steps(request: LayoutRequest, result: LayoutResult, ctx: SomaLayoutContext) -> list[dict]:
@@ -333,40 +254,13 @@ def load_soma_slots(path: Path = SLOTS_SOMA) -> tuple[list[Slot], dict[str, str]
     return slots, arm_of, cfg
 
 
-def footprint_mm(piece: str, cube_mm: float) -> tuple[float, float]:
-    """조각을 바닥에 놓은 기본 자세의 바닥 크기 (SHAPES 의 x · y 칸 수 × 한 칸 길이)."""
-    from app.skills.grasp import SHAPES
-
-    cells = SHAPES[piece]
-    nx = max(c[0] for c in cells) - min(c[0] for c in cells) + 1
-    ny = max(c[1] for c in cells) - min(c[1] for c in cells) + 1
-    return (nx * cube_mm, ny * cube_mm)
-
-
 def soma_context(path: Path = SLOTS_SOMA, **overrides) -> tuple[list[Slot], SomaLayoutContext]:
-    """설정 파일 + 소마큐브 해답 통계로 기본 설정 묶음을 만든다.
-
-    - 번갈기: D-14 처럼 다음 조각을 고를 때 같은 팔이 연달아 건네는 평균 횟수 (soma.policy_same_arm)
-    - 맞음: 조각 바닥 크기 (SHAPES × cube_mm), 칸별 집기 벌점 (설정 파일)
-    - 임시 칸: 팔마다 그 팔 쪽 전달 칸 (고리를 그 팔 쪽에서 품)
-    """
-    from app.core import soma
-    from app.skills.grasp import SHAPES
-
+    """설정 파일로 기본 설정 묶음을 만든다 (팔마다 그 팔 쪽 전달 칸)."""
     slots, arm_of, cfg = load_soma_slots(path)
     hand = {h["arm"]: tuple(map(float, h["center_mm"])) for h in cfg["handover"].values()}
     kw = {
         "arm_of": arm_of,
         "handover_mm": hand,
-        "same_arm_fn": soma.policy_same_arm,
-        "sizes_mm": {p: footprint_mm(p, float(cfg["cube_mm"])) for p in SHAPES},
-        "grasp_penalty_mm": {
-            ("*", str(sid)): float(s.get("grasp_penalty_mm", 0.0))
-            for sid, s in cfg["storage"].items()
-            if s.get("grasp_penalty_mm")
-        },
-        "gamma": float(cfg["weights"]["gamma"]),
-        "delta": float(cfg["weights"]["delta"]),
         "buffer_by_arm": {h["arm"]: str(hid) for hid, h in cfg["handover"].items()},
     }
     kw.update(overrides)

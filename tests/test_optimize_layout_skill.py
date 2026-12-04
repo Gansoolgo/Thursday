@@ -592,3 +592,11 @@ def test_both_reasons_when_slot_blocked_and_one_arm_overflows():
     assert p["steps"] == []
     assert "다른 물건이 든 칸(S7)을 비워 주세요" in p["message"]
     assert "조각 1개를 손으로 다른 팔 쪽 칸" in p["message"]
+
+
+def test_message_says_nearest_slot_and_distance():
+    """안내는 거리 하나로: 'L 을 가까운 빈칸에, 팔이 옮기는 거리 약 N mm'."""
+    p = ol.propose(_world(L_ON_H1))
+    assert p["steps"] == [{"skill": "pick_place", "object_id": "soma_l", "slot_id": "S2"}]
+    assert p["message"].startswith("가까운 빈칸으로 1번 옮길게요 (팔이 옮기는 거리 약 ")
+    assert p["travel_mm"] > 0 and "옮길까요" in p["message"]

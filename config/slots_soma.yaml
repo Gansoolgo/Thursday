@@ -3,9 +3,8 @@
 # 좌표: 매트 눈금 그대로 (D-16). 원점 = 사용자 자리에서 본 매트 왼쪽 아래, x 오른쪽, y 로봇 쪽, 단위 mm.
 # arm: 그 칸에 닿는 팔 (config/devices.yaml 의 id).
 slot_mm: [50, 50]     # 칸 테두리 바깥 크기
-cube_mm: 25           # 소마 조각 한 칸 길이 (L 조각 75 mm = 3칸)
 
-storage:              # 수납칸 7개 — 정리 최적화(app/core/layout.py)가 조각을 배정하는 칸
+storage:              # 수납칸 7개 — 정리(app/core/layout.py)가 전달 칸 · 칸 밖 조각을 넣는 칸
   S1: {center_mm: [135, 365], arm: follower_1}
   S2: {center_mm: [215, 365], arm: follower_1}
   S3: {center_mm: [135, 285], arm: follower_1}
@@ -14,10 +13,6 @@ storage:              # 수납칸 7개 — 정리 최적화(app/core/layout.py)�
   S6: {center_mm: [465, 365], arm: follower_2}
   S7: {center_mm: [385, 285], arm: follower_2}
 
-handover:             # 전달 칸 — 사람에게 건네는 칸. 정리할 때 첫 번째를 임시 칸으로 씀
+handover:             # 전달 칸 — 사람에게 건네는 칸. 정리할 때 그 팔의 출발점 · 임시 칸
   H1: {center_mm: [60, 130], arm: follower_1}    # 사람 구역 왼쪽
   H2: {center_mm: [520, 130], arm: follower_2}   # 사람 구역 오른쪽
-
-weights:              # 정리 최적화 가중치 (mm). 실측 전 시작값 — 제안서 3장
-  gamma: 150          # 연달아 쓰는 두 조각이 같은 팔 쪽이면 (기대 횟수 1당)
-  delta: 100          # 조각 하나 옮길 때마다

@@ -222,7 +222,6 @@ def _answer_no(L) -> None:
 NUDGE_IDLE_S = 20.0  # 마지막 말 · 동작 뒤 이만큼 조용해야 먼저 말을 건다
 NUDGE_STABLE = 3  # 새 카메라 판단(World State timestamp)이 몇 번 연속 같은 작업대여야
 NUDGE_GAP_S = 60.0  # 먼저 물은 뒤 다음에 먼저 묻기까지 최소 간격
-NUDGE_MIN_GAIN_MM = 50.0  # 정리 전후 벌점 합(mm 단위 점수)이 이만큼 줄지 않으면 묻지 않음
 
 
 def _table_print(ws: dict) -> tuple:
@@ -238,8 +237,9 @@ def nudge_proposal(L, ws: dict | None, world_name: str, busy: bool, estop: bool,
     묻지 않는 때: 소마 작업대가 아님 · 칸 상태 모름 · 이미 묻는 중 · 팔이 움직이는 중 · 비상 정지 ·
     사람 손이 작업 구역에 있음 · 최근에 말 · 동작이 있었음 · 최근에 먼저 물었음 ·
     작업대가 아직 바뀌는 중 · 이 세션에서 이 작업대로 이미 판단함(거절했으면 다시 조르지 않음,
-    A → B → A 로 돌아와도) · 나아지는 게 작음.
-    전달 칸(H1 · H2)에 조각이 남아 있으면 나아지는 양과 상관없이 묻는다 (건네기에 써야 하는 칸).
+    A → B → A 로 돌아와도).
+    묻는 것은 전달 칸(H1 · H2)에 조각이 남아 있을 때다 (건네기에 써야 하는 칸 → 가까운 빈칸에).
+    수납칸에 든 조각은 정리 기준(거리 합 최소)에서 옮기지 않으므로 그것 때문에 묻지 않는다.
     """
     from app.skills import optimize_layout as ol
 
@@ -282,13 +282,9 @@ def nudge_proposal(L, ws: dict | None, world_name: str, busy: bool, estop: bool,
         return None
     zone = {sid: s.get("zone") for sid, s in (ws.get("slots") or {}).items()}
     on_h = sorted(o["id"] for o in ws["objects"] if zone.get(o.get("slot_id")) == "handover")
-    gain = prop["cost_before"] - prop["cost_after"]
-    if on_h:
-        why = f"전달 칸에 조각({', '.join(on_h)})이 남아 있어요."
-    elif gain >= NUDGE_MIN_GAIN_MM:
-        why = "작업대를 보니 정리하면 꺼내기가 더 편해져요."
-    else:
+    if not on_h:
         return None
+    why = f"전달 칸에 조각({', '.join(on_h)})이 남아 있어요."
     L["nudge_t"] = now
     return dict(prop, message=f"{why} {prop['message']}")
 
