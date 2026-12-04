@@ -7,6 +7,8 @@
 - 확인 모드면 묻고, '응' 이면 등록된 Skill(app/skills/<이름>.py 의 execute) 실행. Skill 이 아직 없으면 'UNAVAILABLE' 로 기록 (#10).
 - 눈: 위 카메라(보정 있으면)로 조립 줄 A1~A6 색을 지켜보다가 놓인 색이 기대와 다르면 묻기 (D-14),
        작업 구역에 손이 보이면 움직이던 팔을 세움 (안전 보조).
+- 먼저 말 걸기(소마 작업대): 한동안 아무 일이 없고 작업대가 그대로이면, 정리하면 나아질 때
+       "정리할까요?" 하고 먼저 묻는다. 움직이기 전에는 늘 묻는다 (자동 모드여도).
 켰다 끈 한 번 = 세션 → logs/sessions/<이름>.jsonl. 모든 시간은 실제로 잰 값. 가짜 사건 없음.
 """
 
@@ -80,8 +82,345 @@ def _run_skill(step: dict) -> tuple[str, int | None]:
     return status, int((time.perf_counter() - t0) * 1000)
 
 
-def _handle_utterance(L, text: str, asr_ms: int | None, device: str) -> None:
+# ---------------- 정리 (optimize_layout, #16) ----------------
+# 정리는 팔을 움직이지 않는 계산 Skill 이다 (HOLD + 제안). 그래서 팔을 움직이는 Skill 실행 길
+# (_run_skill, #180 에서 app/skills/registry.py 로 바뀜)을 타지 않고 여기서 따로 부른다.
+# 제안을 '응' 하면 pick_place 계획이 되어 그때 Skill 실행 길로 간다.
+
+
+def is_layout_plan(plan: dict) -> bool:
+    """정리 하나만 있는 계획인가 ('정리해 줘')."""
+    return [s.get("skill") for s in plan.get("steps") or []] == ["optimize_layout"]
+
+
+def _layout_skill(world_name: str | None) -> tuple[str, int | None, dict]:
+    """정리 계산 → (상태, ms, observations). 소마 작업대가 아니면 UNAVAILABLE."""
+    if world_name != "soma":
+        return "UNAVAILABLE", None, {}
+    from app.skills import optimize_layout as ol
+
+    t0 = time.perf_counter()
+    try:
+        res = ol.execute(
+            {"skill": "optimize_layout", "args": {}}, st.session_state.get("world_state")
+        )
+        status, obs = res.status, res.observations or {}
+    except Exception as e:  # 계산 안의 오류는 실패로 기록
+        status, obs = f"FAILED ({type(e).__name__})", {}
+    return status, int((time.perf_counter() - t0) * 1000), obs
+
+
+def _run_layout(L, p: dict, asked: int, world_name: str) -> None:
+    """'정리해 줘': 계산만 하고(팔은 안 움직임) 제안을 안전 검사 → 묻기."""
+    if st.session_state.get("estop"):
+        _add(L, "act", "ESTOP", "비상 정지 — 실행 안 함")
+        _event(L, p["text"], "ESTOP", dict(p["lat"], motion=None), asked)
+        return
+    status, ms, obs = _layout_skill(world_name)
+    offer = obs.get("proposal") if status == "HOLD" else None
+    if offer is not None:
+        msg = f"배치 계산 (옮기기 {offer['moves']}번 제안, 팔은 안 움직임)"
+    else:
+        msg = "Skill 구현 전 · 이 작업대는 정리 못 함" if status == "UNAVAILABLE" else status
+    _add(L, "act", "HOLD", f"실행: optimize_layout → {msg}", ms)
+    res = status if status in ("HOLD", "UNAVAILABLE") else "FAILED"
+    _add(L, "say", "HOLD", f"결과: {status}")
+    _event(L, p["text"], res, dict(p["lat"], motion=None), asked)
+    if offer is not None:
+        _offer_layout(L, p["text"], offer)
+
+
+def _layout_ready(L, p: dict, asked: int) -> bool:
+    """정리 계획이면 여기서 처리한다. 아래 실행 길로 계속 가도 되면 True.
+
+    - '정리해 줘'(optimize_layout 하나): 계산 · 제안만 하고 False (팔은 안 움직임).
+    - 정리 제안에 '응': 지금 상태로 다시 계산 · 검사해 같으면 True (pick_place 실행 길로).
+    - 그 밖의 계획: 그대로 True.
+    """
+    if not (is_layout_plan(p["plan"]) or p.get("layout")):
+        return True
+    world_name = pt.plan_context()["world_name"]
+    if not p.get("layout"):
+        _run_layout(L, p, asked, world_name)
+        return False
+    return _recheck_layout(L, p, world_name)
+
+
+def layout_offer_plan(proposal: dict) -> dict:
+    """정리 제안 → 한방 계획 모양 (pick_place 단계들, 말할 문장)."""
+    steps = [
+        {"skill": s["skill"], "args": {"object_id": s["object_id"], "slot_id": s["slot_id"]}}
+        for s in proposal["steps"]
+    ]
+    return {"decision": "act", "steps": steps, "question": None, "reply": proposal["message"]}
+
+
+def _gate_layout(L, text: str, plan: dict) -> tuple[dict, float]:
+    """정리 제안(pick_place 목록)을 지금 상태로 안전 검사. 결과를 흐름에 남긴다."""
+    ctx = pt.plan_context()
+    g0 = time.perf_counter()
+    g = lg.gate_plan(
+        text,
+        plan,
+        skills=ctx["skills"],
+        objects=ctx["objects"],
+        slots=ctx["slots"],
+        reachable=ctx["reachable"],
+        estop=st.session_state.get("estop", False),
+        max_steps=w.cfg("gate")["max_steps"],
+        check_mentions=False,  # 칸 · 물건은 사람이 아니라 최적화가 정함 (이 내부 단계에서만)
+        world=ctx["world_name"],
+        world_state=ctx["world_state"],
+    )
+    gate_ms = round((time.perf_counter() - g0) * 1000, 2)
+    _add(
+        L,
+        "gate",
+        "VALIDATE",
+        f"안전 검사(정리 제안): {g['v']}"
+        + (f" — {g['at']}번 {g['code']} {g['msg']}" if g["v"] != "OK" else ""),
+        gate_ms,
+        bad=g["v"] == "REJECT",
+    )
+    return g, gate_ms
+
+
+def _offer_layout(L, text: str, proposal: dict, quiet: bool = False) -> None:
+    """정리 제안을 안전 검사에 다시 넣고, 통과하면 묻는다 (자동 모드여도 — interfaces.md 6장).
+
+    칸 상태를 모르는 미리보기 · 옮길 것 없음이면 말만 하고 묻지 않는다.
+    quiet: 로봇이 먼저 꺼낸 제안이면 검사를 못 지났을 때 사람에게 말하지 않는다 (기록만).
+    """
+    if proposal.get("preview") or not proposal["steps"]:
+        _add(L, "say", "IDLE", f'로봇 말: "{proposal["message"]}"')
+        return
+    plan = layout_offer_plan(proposal)
+    g, gate_ms = _gate_layout(L, text, plan)
+    if g["v"] != "OK":
+        if not quiet:
+            _add(L, "say", "IDLE", f'로봇 말: "정리 제안이 안전 검사를 못 지났어요: {g["msg"]}"')
+        return
+    moves = ", ".join(f"{a['args']['object_id']} → {a['args']['slot_id']}" for a in plan["steps"])
+    prompt = f'로봇: "{proposal["message"]}" ({moves})'
+    _add(L, "ask", "ASK", prompt)
+    L["pending"] = {
+        "text": f"{text} (정리 제안)",
+        "plan": plan,
+        # 실행 직전 다시 검사할 때도 물건 이름 검사는 끈다 (#180 regate 가 이 값을 씀)
+        "check": False,
+        "lat": {"asr": None, "plan": None, "gate": gate_ms},
+        "layout": {"text": text, "steps": proposal["steps"]},
+        "prompt": prompt,  # '응' 버튼 위에 이 제안을 그대로 보여 줌
+    }
+
+
+def _recheck_layout(L, p: dict, world_name: str) -> bool:
+    """'응' 직전: 지금 상태로 다시 계산 · 검사 (Codex 재검증 수정 필요 2번).
+
+    같은 목록이고 검사를 지나면 True. 목록이 바뀌면 새 제안으로 다시 묻고, 안 되면 실행 안 함.
+    """
+    text = p["layout"]["text"]
+    status, _ms, obs = _layout_skill(world_name)
+    prop = obs.get("proposal") if status == "HOLD" else None
+    if prop is None or prop.get("preview"):
+        _add(L, "say", "IDLE", '로봇 말: "지금 작업대를 다시 확인하지 못해서 옮기지 않을게요."')
+        _event(L, p["text"], "CANCEL", p["lat"], 1)
+        return False
+    if prop["steps"] != p["layout"]["steps"]:
+        _add(L, "say", "IDLE", '로봇 말: "작업대가 바뀌어서 정리 제안을 다시 만들었어요."')
+        _event(L, p["text"], "CANCEL", p["lat"], 1)
+        _offer_layout(L, text, prop)
+        return False
+    g, _gate_ms = _gate_layout(L, text, p["plan"])
+    if g["v"] != "OK":
+        _add(L, "say", "IDLE", f'로봇 말: "지금은 옮길 수 없어요: {g["msg"]}"')
+        _event(L, p["text"], "REJECT", p["lat"], 1)
+        return False
+    return True
+
+
+# 묻는 중에 말 · 글자로 한 짧은 대답 (말 전체가 이것일 때만 — "응 그리고 A 줘" 는 새 명령)
+# '어' · '음' 같은 머뭇거림은 넣지 않는다 (Codex 5차). 물음표가 붙으면("좋아?") 대답이 아님.
+YES = {"응", "네", "예", "그래", "좋아", "옮겨", "옮겨줘", "해줘", "그렇게해줘", "응해줘"}
+NO = {"아니", "아니야", "아니요", "아뇨", "싫어", "하지마", "됐어", "취소", "취소해줘"}
+
+
+def reply_kind(text: str) -> str | None:
+    """'응' 류면 "yes", '아니' 류면 "no", 그 밖은 None (새 명령)."""
+    if "?" in text or "？" in text:
+        return None
+    t = "".join(ch for ch in text if ch.isalnum())  # 띄어쓰기 · 문장부호 빼고 비교
+    return "yes" if t in YES else "no" if t in NO else None
+
+
+def _shown_before(p: dict) -> bool:
+    """이 질문이 지난번 화면에 이미 떠 있었나 (그래야 사람이 보고 한 대답).
+
+    화면을 그릴 때마다 live_run 이 1 늘고, 질문을 처음 그린 회차를 shown_run 에 적는다.
+    같은 회차에 처음 뜬 질문에 들어온 말은 질문을 보기 전에 한 말이다 (Codex 5차 수정 필요 1).
+    """
+    run = p.get("shown_run")
+    return run is not None and run < st.session_state.get("live_run", 0)
+
+
+def _wav_seconds(data: bytes) -> float | None:
+    """녹음(WAV) 길이 초. 읽지 못하면 None."""
+    import io  # 맨 위 import 줄은 #181 과 같은 자리라 겹치지 않게 여기서
+    import wave
+
+    try:
+        with wave.open(io.BytesIO(data)) as f:
+            rate = f.getframerate()
+            return f.getnframes() / rate if rate else None
+    except (wave.Error, EOFError, ValueError):
+        return None
+
+
+def _heard_after_shown(p: dict, mic_start: float | None) -> bool:
+    """마이크 대답: 녹음을 시작한 때가 질문이 화면에 뜬 뒤인가 (Codex 6차 수정 필요 1).
+
+    질문이 뜨기 전에 누르기 시작한 녹음이 뜬 뒤에 끝나 들어오면 회차 검사(_shown_before)로는
+    못 거른다. 녹음 길이로 시작 시각을 거꾸로 셈해 질문이 뜬 시각(shown_t)과 비교한다.
+    시작 시각이나 뜬 시각을 모르면 받지 않는다 (안전한 쪽).
+    """
+    shown = p.get("shown_t")
+    return mic_start is not None and shown is not None and mic_start >= shown
+
+
+def _answer_yes(L) -> None:
+    """'응': 버튼과 같은 길 (정리면 다시 계산 · 검사 뒤 실행)."""
+    _add(L, "hear", "OBSERVE", '사람: "응"')
+    _execute(L, asked=1)
+
+
+def _answer_no(L) -> None:
+    """'아니': 기다리던 제안 취소."""
+    L["t_active"] = time.time()
+    p = L.pop("pending")
+    _add(L, "say", "IDLE", '로봇 말: "알겠어요, 안 할게요."')
+    _event(L, p["text"], "CANCEL", p["lat"], 1)
+
+
+# ---------------- 먼저 말 걸기 (능동 정리 제안) ----------------
+NUDGE_IDLE_S = 20.0  # 마지막 말 · 동작 뒤 이만큼 조용해야 먼저 말을 건다
+NUDGE_STABLE = 3  # 새 카메라 판단(World State timestamp)이 몇 번 연속 같은 작업대여야
+NUDGE_GAP_S = 60.0  # 먼저 물은 뒤 다음에 먼저 묻기까지 최소 간격
+
+
+def _table_print(ws: dict) -> tuple:
+    """작업대 모양 (물건 → 칸, 칸 → 든 것). 같으면 같은 상태로 본다."""
+    objs = tuple(sorted((o["id"], o.get("slot_id")) for o in ws.get("objects") or []))
+    slots = tuple(sorted((k, v.get("occupied_by")) for k, v in (ws.get("slots") or {}).items()))
+    return objs, slots
+
+
+def nudge_proposal(L, ws: dict | None, world_name: str, busy: bool, estop: bool, now: float):
+    """먼저 '정리할까요?' 를 물을 때면 정리 제안(dict), 아니면 None.
+
+    묻지 않는 때: 소마 작업대가 아님 · 칸 상태 모름 · 이미 묻는 중 · 팔이 움직이는 중 · 비상 정지 ·
+    사람 손이 작업 구역에 있음 · 최근에 말 · 동작이 있었음 · 최근에 먼저 물었음 ·
+    작업대가 아직 바뀌는 중 · 이 세션에서 이 작업대로 이미 판단함(거절했으면 다시 조르지 않음,
+    A → B → A 로 돌아와도).
+    묻는 것은 전달 칸(H1 · H2)에 조각이 남아 있을 때다 (건네기에 써야 하는 칸 → 가까운 빈칸에).
+    수납칸에 든 조각은 정리 기준(거리 합 최소)에서 옮기지 않으므로 그것 때문에 묻지 않는다.
+    """
+    from app.skills import optimize_layout as ol
+
+    if world_name != "soma" or L.get("pending") or (L.get("prog") or {}).get("ask"):
+        return None
+    if not ws or not ws.get("valid", True):  # 못 봄 → 세던 것을 처음부터
+        L.pop("nudge_seen", None)
+        return None
+    safety = ws.get("safety") or {}
+    robot_estop = any(r.get("state") == "ESTOP" for r in (ws.get("robots") or {}).values())
+    if (
+        busy
+        or estop
+        or robot_estop
+        or safety.get("estop")
+        or safety.get("human_in_zone")
+        or ws.get("hands")
+    ):
+        L.pop("nudge_seen", None)  # 사람이 작업 중 — 조용해질 때부터 다시 센다
+        return None
+    if now - L.get("t_active", L["t0"]) < NUDGE_IDLE_S:
+        return None
+    if now - L.get("nudge_t", -1e9) < NUDGE_GAP_S:
+        return None
+    fp, ts = _table_print(ws), ws.get("timestamp")
+    seen = L.get("nudge_seen") or {"fp": None, "ts": None, "n": 0}
+    if seen["fp"] == fp and seen["ts"] == ts:
+        return None  # 같은 카메라 판단을 다시 읽은 것 — 새로 본 게 아님
+    seen = {"fp": fp, "ts": ts, "n": seen["n"] + 1 if seen["fp"] == fp else 1}
+    L["nudge_seen"] = seen
+    judged = L.setdefault("nudge_judged", [])
+    if seen["n"] < NUDGE_STABLE or fp in judged:
+        return None
+    judged.append(fp)  # 이 작업대는 이 세션에서 판단 끝 (묻든 안 묻든)
+    try:
+        prop = ol.propose(ws)
+    except ValueError:
+        return None
+    if prop["preview"] or not prop["steps"]:
+        return None
+    zone = {sid: s.get("zone") for sid, s in (ws.get("slots") or {}).items()}
+    on_h = sorted(o["id"] for o in ws["objects"] if zone.get(o.get("slot_id")) == "handover")
+    if not on_h:
+        return None
+    why = f"전달 칸에 조각({', '.join(on_h)})이 남아 있어요."
+    L["nudge_t"] = now
+    return dict(prop, message=f"{why} {prop['message']}")
+
+
+def _maybe_nudge(L) -> bool:
+    """눈이 돌 때마다: 먼저 물을 때면 정리 제안을 안전 검사 → 묻기. 물었으면 True."""
+    ss = st.session_state
+    if not ss.get("world_state"):  # 칸 상태를 아직 아무도 안 채움 (#14) — 1.5초마다 헛일 안 함
+        return False
+    ctx = pt.plan_context()
+    prop = nudge_proposal(
+        L, ss.get("world_state"), ctx["world_name"], dv.busy(), bool(ss.get("estop")), time.time()
+    )
+    if prop is None:
+        return False
+    _add(L, "see", "OBSERVE", "봄: 한동안 조용하고 작업대가 그대로 → 정리 제안을 먼저 꺼냄")
+    _offer_layout(L, "로봇이 먼저 (정리)", prop, quiet=True)
+    return "pending" in L
+
+
+def _handle_utterance(
+    L,
+    text: str,
+    asr_ms: int | None,
+    device: str,
+    mic: bool = False,
+    mic_start: float | None = None,
+) -> None:
+    """mic=True 면 마이크로 들은 말이고 mic_start 는 녹음을 시작한 시각(모르면 None)."""
+    L["t_active"] = time.time()
     _add(L, "hear", "OBSERVE", f'들음: "{text}"', asr_ms)
+    kind = reply_kind(text) if L.get("pending") else None
+    early = kind and (
+        not _shown_before(L["pending"]) or (mic and not _heard_after_shown(L["pending"], mic_start))
+    )
+    if early:  # 질문이 뜨기 전에 한 (또는 말하기 시작한) 대답 → 받지 않음
+        _add(
+            L,
+            "say",
+            "IDLE",
+            '로봇 말: "질문이 뜨기 전에 들은 말이라 대답으로 받지 않았어요. 질문을 보고 다시 대답해 주세요."',
+        )
+        return
+    if kind == "yes":  # 마이크 · 키보드로 한 대답도 버튼과 같게 (Codex 4차 수정 필요 A)
+        _answer_yes(L)
+        return
+    if kind == "no":
+        _answer_no(L)
+        return
+    if L.get("pending"):  # 새 말이 앞 제안을 대신한다 — 옛 계획이 '응' 으로 실행되지 않게
+        old = L.pop("pending")
+        _add(L, "say", "IDLE", f'로봇 말: "앞의 제안({old["text"]})은 취소했어요."')
+        _event(L, old["text"], "CANCEL", old["lat"], 0)  # 사람이 답한 게 아니라 새 말로 대신함
     r = pt.run_pipeline(text, device, asr_ms)
     _add(
         L,
@@ -117,8 +456,23 @@ def _handle_utterance(L, text: str, asr_ms: int | None, device: str) -> None:
     if r["plan"].get("system"):  # 정지 · 단계 진행은 묻지 않고 바로
         _execute(L, asked=0)
         return
+
+    skills = [x.get("skill") for x in r["plan"].get("steps") or []]
+    if "optimize_layout" in skills and len(skills) > 1:  # 정리 뒤 단계가 사라지지 않게 (#16)
+        L.pop("pending")
+        _add(
+            L,
+            "ask",
+            "ASK",
+            '로봇: "정리는 다른 동작과 같이 할 수 없어요. 다른 동작을 먼저 말하고, '
+            '정리해 줘는 따로 말해 주세요."',
+        )
+        _event(L, text, "ASK", lat, asked=1)
+        return
+    from app.core.planner import is_handover_id  # 맨 위 import 줄은 #181 과 겹쳐서 여기서
+
     near_h = any(
-        (s.get("args") or {}).get("slot_id") == "H" or s["skill"] == "hand_over"
+        is_handover_id((s.get("args") or {}).get("slot_id")) or s["skill"] == "hand_over"
         for s in r["plan"]["steps"]
     )
     conf = w.cfg("confirm")
@@ -126,12 +480,17 @@ def _handle_utterance(L, text: str, asr_ms: int | None, device: str) -> None:
         _add(L, "say", "EXECUTE", f'로봇 말: "{r["plan"].get("reply") or "할게요"}" (자동 모드)')
         _execute(L, asked=0)
     else:
-        _add(L, "ask", "ASK", f'로봇: "{r["plan"].get("reply") or "이렇게 할까요?"}" — 실행할까요?')
+        prompt = f'로봇: "{r["plan"].get("reply") or "이렇게 할까요?"}" — 실행할까요?'
+        _add(L, "ask", "ASK", prompt)
+        L["pending"]["prompt"] = prompt
 
 
 def _execute(L, asked: int) -> None:
+    L["t_active"] = time.time()
     p = L.pop("pending")
     t0 = time.perf_counter()
+    if not _layout_ready(L, p, asked):  # 정리 (#16) — 계산 · '응' 직전 다시 계산은 따로
+        return
     sysc = p["plan"].get("system")
     if sysc == "stop":
         dv.stop_all()
@@ -197,6 +556,8 @@ def _eyes() -> None:
     L = ss.get("live")
     if not L or L["task"] != ss.task:
         return
+    if _maybe_nudge(L):  # 먼저 말 걸기 — 묻는 버튼이 보이게 화면 전체를 다시 그림
+        st.rerun()
     cam = "top" if dv.cam("top") else None
     if cam is None:
         st.caption("눈: 위 카메라가 연결되지 않아 지켜보지 않음 (0-7)")
@@ -303,6 +664,7 @@ def live() -> None:
             st.rerun()
         return
 
+    ss.live_run = ss.get("live_run", 0) + 1  # 화면 전체를 그린 회차 (대답이 질문 뒤인지 보려고)
     st.markdown(f"### {L['name']} · 켜짐 · {w.OPT_KO[L['mode']]}")
     st.markdown(_fsm(L["fsm"]))
     stats = lg.session_stats(L["events"])
@@ -317,16 +679,15 @@ def live() -> None:
     _eyes()
     dev = ss.get("llm_dev", ai.default_device("llm"))
     if L.get("pending"):
-        st.warning(L["stream"][-1]["t"])
+        L["pending"].setdefault("shown_run", ss.live_run)  # 이 회차에 처음 사람 눈앞에 뜸
+        L["pending"].setdefault("shown_t", time.time())  # 처음 뜬 시각 (마이크 대답 비교용)
+        st.warning(L["pending"].get("prompt") or L["stream"][-1]["t"])  # 기다리는 그 제안
         c1, c2 = st.columns(2)
         if c1.button("응", type="primary"):
-            _add(L, "hear", "OBSERVE", '사람: "응"')
-            _execute(L, asked=1)
+            _answer_yes(L)
             st.rerun()
         if c2.button("아니"):
-            p = L.pop("pending")
-            _add(L, "say", "IDLE", '로봇 말: "알겠어요, 안 할게요."')
-            _event(L, p["text"], "CANCEL", p["lat"], 1)
+            _answer_no(L)
             st.rerun()
     prog = L.get("prog")
     if prog and prog.get("ask"):
@@ -343,12 +704,14 @@ def live() -> None:
         h = hashlib.sha1(audio.getvalue()).hexdigest()
         if ss.get("live_audio_last") != h:
             ss.live_audio_last = h
+            secs = _wav_seconds(audio.getvalue())
+            start = time.time() - secs if secs is not None else None  # 녹음을 시작한 때
             r = ai.transcribe(audio.getvalue(), ss.get("asr_dev", ai.default_device("asr")))
             if r["silent"]:
                 st.warning("소리가 너무 작아요")
             else:
                 with st.spinner("생각하는 중…"):
-                    _handle_utterance(L, r["text"], r["ms"], dev)
+                    _handle_utterance(L, r["text"], r["ms"], dev, mic=True, mic_start=start)
                 st.rerun()
     c1, c2 = st.columns([4, 1])
     text = c1.text_input("키보드로 말하기", key="live_text", placeholder="노랑 블록 줘")

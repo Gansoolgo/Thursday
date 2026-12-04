@@ -262,11 +262,17 @@ def usable_arms(world: WorldState) -> set[str]:
     }
 
 
-def _handover_slot(world: WorldState) -> str | None:
-    """사람에게 건네는 칸 (zone = handover). 비어 있는 것을 먼저 고른다."""
+def _handover_slot(world: WorldState, occ: dict | None = None, reachable=None) -> str | None:
+    """사람에게 건네는 칸 (zone = handover). 비어 있는 것을 먼저 고른다.
+
+    reachable(칸 → bool)를 주면 비어 있고 물건을 집을 팔이 닿는 칸을 먼저 고른다
+    (소마 작업대: 팔 1 쪽 물건은 H1, 팔 2 쪽 물건은 H2 — #16 Codex 3차 검증).
+    """
     slots = [sid for sid, s in world.slots.items() if s.zone == "handover"]
-    empty = [sid for sid in slots if world.slots[sid].occupied_by is None]
-    return (empty or slots or [None])[0]
+    occ = occ if occ is not None else {sid: world.slots[sid].occupied_by for sid in slots}
+    empty = [sid for sid in slots if occ.get(sid) is None]
+    usable = [sid for sid in empty if reachable is None or reachable(sid)]
+    return (usable or empty or slots or [None])[0]
 
 
 def validate(
@@ -376,6 +382,12 @@ def validate(
     occ = {sid: s.occupied_by for sid, s in world.slots.items()}
     where = dict(here)
     held_by = {r.holding: arm_id for arm_id, r in world.robots.items() if r.holding}
+    reach = {sid: set(arms) for sid, arms in (rules.get("reach") or {}).items()}
+
+    def _can_reach(dst: str, src: str | None, holder: str | None) -> bool:
+        arms = reach.get(dst, set()) & arms_ok
+        return bool(arms & (reach.get(src, set()) if src is not None else {holder} - {None}))
+
     moves: list[tuple[str, str | None, str | None]] = []  # (목표 칸, 지금 칸, 쥐고 있는 팔)
     for s in steps:
         skill, obj, slot = s["skill"], s["object_id"], s["slot_id"]
@@ -390,7 +402,12 @@ def validate(
                     "REJECT", "OBJECT_NOT_FOUND", _msg("ALREADY_GIVEN", **_obj_words(obj, world))
                 )
             if skill == "hand_over":
-                slot = _handover_slot(world)
+                src0, holder0 = where[obj], held_by.get(obj)
+                slot = _handover_slot(
+                    world,
+                    occ,
+                    (lambda h, s=src0, k=holder0: _can_reach(h, s, k)) if reach else None,
+                )
             if slot is None or slot not in occ or occ[slot] not in (None, obj):
                 return _fail("REJECT", "SLOT_OCCUPIED", _msg("SLOT_OCCUPIED", slot=slot or "전달"))
             src = where[obj]
@@ -410,7 +427,6 @@ def validate(
     #    - 칸에 있는 물건: 그 칸과 목표 칸에 모두 닿는 팔
     #    - 팔이 쥐고 있는 물건: 그 팔이 목표 칸에 닿아야 함
     #    - 칸 밖에 놓인 물건: 어느 팔이 닿는지 모르므로 거절 (모르면 안 움직임)
-    reach = {sid: set(arms) for sid, arms in (rules.get("reach") or {}).items()}
     for dst, src, holder in moves:
         arms = reach.get(dst, set()) & arms_ok
         if not arms:

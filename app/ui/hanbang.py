@@ -38,7 +38,7 @@ import altair as alt  # noqa: E402
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
-from app.ui import records  # noqa: E402
+from app.ui import records, settings  # noqa: E402
 from app.ui import slots as sl  # noqa: E402
 from app.ui import widgets as w  # noqa: E402
 
@@ -169,7 +169,10 @@ def init_state() -> None:
         return
     ss.sec, ss.task, ss.grp, ss.item = "home", "block_a", None, None
     ss.tasks = dict(TASKS)
-    ss.slots = sl.load(SLOTS_PATH) if SLOTS_PATH.exists() else sl.default_slots()
+    if settings.devices_config()["planner_world"] == "soma":  # 소마 작업대 칸은 설정 파일 (#16)
+        ss.slots = sl.soma_slots()
+    else:
+        ss.slots = sl.load(SLOTS_PATH) if SLOTS_PATH.exists() else sl.default_slots()
     ss.undo, ss.hist, ss.reach, ss.sel = [], [], REACH_MM, "S1"
     ss.robots = dict(sl.ROBOTS)
 
