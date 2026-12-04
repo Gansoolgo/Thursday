@@ -91,11 +91,9 @@ class View:
         self.gray = cv2.GaussianBlur(gray, (3, 3), 0).astype(float)[v.y0 : v.y1, v.x0 : v.x1]
         self.mcrop = v.crop
 
-    def score(self, frame, p, yaw, xy, w_r2, w_top):
+    def score(self, p, yaw, xy, w_r2, w_top):
         v = self.v
-        lab = render_faces(v.cam, frame, p.cells, yaw, xy, CUBE_MM, v.mask.shape)[
-            v.y0 : v.y1, v.x0 : v.x1
-        ]
+        lab = render_faces(v.cam, p.cells, yaw, xy, CUBE_MM, v.mask.shape)[v.y0 : v.y1, v.x0 : v.x1]
         sil = lab > 0
         u = (sil | self.mcrop).sum()
         iou = float((sil & self.mcrop).sum() / u) if u else 0.0
@@ -103,15 +101,15 @@ class View:
         return iou + w_r2 * r2 + w_top * top, iou
 
 
-def fit_views(views, piece, frame, w_r2=W_R2, w_top=W_TOP, step_deg=STEP_DEG):
+def fit_views(views, piece, w_r2=W_R2, w_top=W_TOP, step_deg=STEP_DEG):
     """views: [View]. [(점수, PieceFit)] 자세마다 하나, 좋은 순 (점수 = 카메라 평균)."""
     vs = [v for v in views if v.ok]
     if not vs:
         return []
 
     def evaluate(p, yaw):
-        xy = np.mean([v.v.align(frame, p, yaw, CUBE_MM) for v in vs], axis=0)
-        s = [v.score(frame, p, yaw, xy, w_r2, w_top) for v in vs]
+        xy = np.mean([v.v.align(p, yaw, CUBE_MM) for v in vs], axis=0)
+        s = [v.score(p, yaw, xy, w_r2, w_top) for v in vs]
         return float(np.mean([a for a, _ in s])), float(np.mean([b for _, b in s])), xy
 
     out = []
@@ -203,8 +201,8 @@ def table(rows):
         print("| " + " | ".join(str(r.get(k, "-")) for k in keys) + " |")
 
 
-def draw_fit(img, fit, cam, frame, color, text, dy):
-    lab = render_faces(cam, frame, fit.cells, fit.yaw_deg, fit.pose_mm[:2], CUBE_MM, img.shape[:2])
+def draw_fit(img, fit, cam, color, text, dy):
+    lab = render_faces(cam, fit.cells, fit.yaw_deg, fit.pose_mm[:2], CUBE_MM, img.shape[:2])
     e = np.zeros(lab.shape, bool)
     e[:, 1:] |= lab[:, 1:] != lab[:, :-1]
     e[1:, :] |= lab[1:, :] != lab[:-1, :]
@@ -234,7 +232,6 @@ def main(argv=None):
     if a.limit:
         images = dict(list(images.items())[: a.limit])
     cams = load_cams((640, 480))
-    frame = sp.CameraToMat((0.0, 0.0))
     out_dir = ROOT / "logs" / "soma_multiview"
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -256,8 +253,8 @@ def main(argv=None):
     for n, (k, v) in enumerate(views.items(), 1):
         if not v.ok:
             continue
-        f_old = sp.fit_piece_image(v.v.mask, k[3], v.v.cam, frame, CUBE_MM)
-        f_sh = fit_views([v], k[3], frame, a.w_r2, a.w_top)
+        f_old = sp.fit_piece_image(v.v.mask, k[3], v.v.cam, CUBE_MM)
+        f_sh = fit_views([v], k[3], a.w_r2, a.w_top)
         if not f_old or not f_sh:
             continue
         old[k], old_m[k] = f_old[0], (f_old[0].iou - f_old[1].iou if len(f_old) > 1 else 9.0)
@@ -270,7 +267,7 @@ def main(argv=None):
     moments = [k for k in views if k[2] == "top" and (k[0], k[1], "side", k[3]) in views]
     for k in moments:
         ks = (k[0], k[1], "side", k[3])
-        f = fit_views([views[k], views[ks]], k[3], frame, a.w_r2, a.w_top)
+        f = fit_views([views[k], views[ks]], k[3], a.w_r2, a.w_top)
         if f:
             joint[k], joint_m[k] = f[0][1], margin(f)
     print(f"  두 카메라 {len(moments)}개 ({time.time() - t0:.0f}초)", flush=True)
@@ -340,19 +337,15 @@ def main(argv=None):
                 img,
                 old[kk],
                 cam,
-                frame,
                 (255, 0, 0),
                 f"old P{old[kk].posture} m{old_m[kk]:.2f}",
                 30,
             )
-            draw_fit(
-                img, sh[kk], cam, frame, (0, 0, 255), f"shade P{sh[kk].posture} m{sh_m[kk]:.2f}", 18
-            )
+            draw_fit(img, sh[kk], cam, (0, 0, 255), f"shade P{sh[kk].posture} m{sh_m[kk]:.2f}", 18)
             draw_fit(
                 img,
                 joint[k],
                 cam,
-                frame,
                 (255, 0, 255),
                 f"joint P{joint[k].posture} m{joint_m[k]:.2f}",
                 6,
