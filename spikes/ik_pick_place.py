@@ -330,6 +330,80 @@ def run_probe(arm, args, a: Spot, area, danger, tip, log_path: Path) -> None:
             return
 
 
+VISION_MIN_IOU = 0.6  # 마스크와 맞춘 자세가 이만큼은 겹쳐야 집기 후보 (시험값)
+# 다른 조각 그림자와 이만큼은 떨어져야 집기 후보 — Skill 은 이웃 조각을 나르는 높이에만 쓰고
+# 벌린 집게가 이웃에 닿는지는 보지 않는다 (Codex R10, 시험값)
+NEIGHBOR_GAP_MM = 30.0
+
+
+def pick_seen(args):
+    """--vision: 위 카메라 (또는 --image) 로 조각을 찾고 사람이 하나 고른다.
+
+    → (고른 조각, 나머지 조각들, 기록할 정보). q 면 None. 로봇은 아직 연결하지 않는다.
+    """
+    from spikes import vision_pieces as vp
+
+    try:
+        pieces, info, out = vp.look(
+            args.image, args.confidence, not args.no_height_fix, camera=args.top_camera
+        )
+    except (FileNotFoundError, RuntimeError, ValueError) as e:
+        sys.exit(f"못 봄: {e}")
+    vp.print_pieces(pieces, info, out)
+
+    def why_not(p) -> str | None:
+        if p.fit.iou < VISION_MIN_IOU:
+            return f"겹침 {p.fit.iou:.2f} < {VISION_MIN_IOU}"
+        if p.rivals:  # 위에서 본 그림자가 같은 자세 → 잡는 칸을 모름 (Codex R10)
+            return f"위에서는 자세 · 방향을 못 가림 (자세 {list(p.rivals)}, 조각을 눕혀 놓으세요)"
+        near = [
+            q.idx for q in pieces if q.idx != p.idx and vp.footprint_gap(p, q) < NEIGHBOR_GAP_MM
+        ]
+        if near:
+            return f"조각 {near} 와 {NEIGHBOR_GAP_MM:.0f}mm 안 (벌린 집게가 닿을 수 있음)"
+        return None
+
+    ok = []
+    for p in pieces:
+        if args.piece and p.cls != args.piece:
+            continue
+        why = why_not(p)
+        if why:
+            print(f"  [{p.idx}] 못 집음: {why}")
+        else:
+            ok.append(p)
+    if not ok:
+        sys.exit("집을 후보가 없습니다" + (f" ({args.piece})" if args.piece else ""))
+    print("  위치 오차는 4~9mm 쯤입니다 (12/03 기록) — 계획을 보고 확인한 뒤에만 움직입니다")
+    by_idx = {p.idx: p for p in ok}
+    while True:
+        ans = input(f"집을 조각 번호 {sorted(by_idx)} (q = 끝): ").strip().lower()
+        if ans in ("q", "ㅂ"):
+            return None
+        if ans.isdigit() and int(ans) in by_idx:
+            break
+    seen = by_idx[int(ans)]
+    others = [p for p in pieces if p.idx != seen.idx]
+    f = seen.fit
+    log = {
+        "image": str(args.image) if args.image else "camera",
+        "shown": str(out) if out else None,
+        "marker_err_mm": [
+            info.get("err_mean_mm"),
+            info.get("err_max_mm"),
+            info.get("used"),
+        ],
+        "idx": seen.idx,
+        "score": round(seen.score, 3),
+        "posture": f.posture,
+        "cells": [list(c) for c in f.cells],
+        "iou": round(f.iou, 3),
+        "area_ratio": round(f.area_ratio, 3),
+        "others": [[p.cls, *(round(v, 1) for v in p.fit.pose_mm[:2])] for p in others],
+    }
+    return seen, others, log
+
+
 def run_to_slot(args) -> None:
     """--to-slot: 조각을 --from 에서 수직으로 집어 가르친 자세로 전달 칸에 놓는다.
 
@@ -341,6 +415,13 @@ def run_to_slot(args) -> None:
     from app.skills import pick_place as pk
     from spikes.try_handover import DEFAULT_STANDBY, SLOT_BOX, TRY_AREA
 
+    seen, others, vlog = None, [], None
+    if args.vision:  # 카메라가 본 조각 (종류 · 가운데 · 방향 · 자세 칸)
+        got = pick_seen(args)
+        if got is None:
+            return
+        seen, others, vlog = got
+        args.piece = seen.cls
     cells = grasp.SHAPES.get(args.piece)
     if cells is None:
         sys.exit(f"--piece 는 {', '.join(sorted(grasp.SHAPES))} 중 하나")
@@ -348,9 +429,14 @@ def run_to_slot(args) -> None:
     if box is None:
         sys.exit(f"--to-slot 은 {', '.join(SLOT_BOX)} 중 하나")
     area = CHECKED_AREA.get(args.arm) or TRY_AREA.get(args.arm)
-    x, y, yaw = args.a
+    if seen is not None:
+        x, y, _ = seen.fit.pose_mm
+        yaw = seen.fit.yaw_deg
+    else:
+        x, y, yaw = args.a
     if area is None or not inside(area, x, y):
-        sys.exit(f"--from ({x:.0f}, {y:.0f}) 가 {args.arm} 범위 {area} 밖입니다")
+        where = "본 조각" if seen is not None else "--from"
+        sys.exit(f"{where} ({x:.0f}, {y:.0f}) 가 {args.arm} 범위 {area} 밖입니다")
     setup = pk.ArmSetup(
         args.open,
         args.close,
@@ -366,14 +452,24 @@ def run_to_slot(args) -> None:
     slot = Slot(
         args.to_slot, "handover", ((x0 + x1) / 2, (y0 + y1) / 2, 0.0), (x1 - x0, y1 - y0), None
     )
-    obj = ObjectInfo("piece", args.piece, 1.0, (x, y, 12.5 * pk._layers(cells)), yaw, None)
+    if seen is not None:
+        obj = seen.to_object("piece")
+        rest = [p.to_object(f"v{p.idx}") for p in others]  # 나르는 높이용 (장애물)
+        seen_cells = {"piece": seen.fit.cells, **{f"v{p.idx}": p.fit.cells for p in others}}
+
+        def posture(o):  # 비전이 맞춘 자세의 칸
+            return seen_cells.get(o.id)
+    else:
+        obj = ObjectInfo("piece", args.piece, 1.0, (x, y, 12.5 * pk._layers(cells)), yaw, None)
+        rest = []
+        posture = pk.canonical_posture
     step = PlanStep("hand_over", "piece", None)
 
     def world() -> WorldState:
         return WorldState(
             "to_slot",
             time.time(),
-            [obj],
+            [obj, *rest],
             {slot.id: slot},
             {args.arm: RobotState("IDLE", True, None)},
             [],
@@ -387,7 +483,7 @@ def run_to_slot(args) -> None:
             {args.arm: setup},
             None,
             danger=lambda _a: danger,
-            posture=pk.canonical_posture,
+            posture=posture,
             allow_unverified=True,
             handover_poses=pk.load_handover_poses(),
         )
@@ -453,14 +549,19 @@ def run_to_slot(args) -> None:
     )
     sk = make(arm, danger)
     base = {"arm": args.arm, "piece": args.piece, "from": [x, y, yaw], "slot": args.to_slot}
+    if vlog is not None:
+        base["vision"] = vlog
+    put = (
+        "카메라로 본 뒤 조각을 건드리지 않았으면 Enter (q = 끝): "
+        if seen is not None
+        else f"조각 가운데를 ({x:.0f}, {y:.0f}) 에 방향 {yaw:.0f}° 로 놓고 Enter (q = 끝): "
+    )
     try:
         for rep in range(1, args.reps + 1):
             print(
                 f"\n=== {rep}/{args.reps}: {args.piece} ({x:.0f}, {y:.0f}, {yaw:.0f}°) → {args.to_slot}"
             )
-            if not confirm(
-                f"조각 가운데를 ({x:.0f}, {y:.0f}) 에 방향 {yaw:.0f}° 로 놓고 Enter (q = 끝): "
-            ):
+            if not confirm(put):
                 return
             # 이 도구는 카메라 없이 칸이 비었다고 보고 계획한다 → 매번 사람이 확인 (Codex R9)
             if not confirm(
@@ -547,12 +648,21 @@ def ask_float(text: str) -> float | None:
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description="IK 로 A → B 집어 옮기기 반복 시험 (#4)")
     ap.add_argument("--arm", default="follower_1")
-    ap.add_argument(
-        "--from", dest="a", type=float, nargs=3, required=True, metavar=("X", "Y", "YAW")
-    )
+    ap.add_argument("--from", dest="a", type=float, nargs=3, metavar=("X", "Y", "YAW"))
     ap.add_argument("--to", dest="b", type=float, nargs=3, metavar=("X", "Y", "YAW"))
     ap.add_argument("--to-slot", help="전달 칸 모드: H1 · H2 (가르친 자세로 놓음, --piece 필요)")
     ap.add_argument("--piece", help="전달 칸 모드의 조각 종류 (soma_l 등, 기본 자세로 놓음)")
+    ap.add_argument(
+        "--vision",
+        action="store_true",
+        help="전달 칸 모드: --from 대신 위 카메라로 조각 위치 · 방향 · 자세를 봄 (1회)",
+    )
+    ap.add_argument("--image", type=Path, help="--vision 에 카메라 대신 쓸 사진")
+    ap.add_argument(
+        "--top-camera", help="--vision 위 카메라 hp60c:<번호> (기본 config cameras.top)"
+    )
+    ap.add_argument("--confidence", type=float, default=0.5, help="--vision 분할 점수 기준")
+    ap.add_argument("--no-height-fix", action="store_true", help="--vision 높이 보정 빼기")
     ap.add_argument("--open", type=float, required=True, help="집게 연 값 (%%)")
     ap.add_argument("--close", type=float, required=True, help="조각 없이 닫은 값 (%%)")
     ap.add_argument(
@@ -630,11 +740,24 @@ def main(argv=None) -> None:
         sys.exit(
             "--plan-only 는 --probe · --probe-grasp 와 같이 쓸 수 없습니다 (재기는 팔이 움직임)"
         )
+    if (args.vision or args.image is not None) and not args.to_slot:
+        sys.exit("--vision · --image 는 --to-slot 에서만 씁니다")
+    if args.image is not None and not args.vision:
+        sys.exit("--image 는 --vision 과 같이 씁니다")
+    if args.image is not None and not args.plan_only:  # 옛 사진으로 움직이지 않게 (Codex R10)
+        sys.exit(
+            "--image (저장한 사진) 는 --plan-only 로만 씁니다 — 움직일 때는 지금 카메라로 봅니다"
+        )
     if args.to_slot:
         if args.b is not None or args.probe:
             sys.exit("--to-slot 은 --to · --probe 와 같이 쓸 수 없습니다")
-        if not args.piece:
-            sys.exit("--to-slot 에는 --piece 가 필요합니다")
+        if args.vision:
+            if args.a is not None:
+                sys.exit("--vision 은 --from 대신 카메라로 봅니다 (둘 다 줄 수 없음)")
+            if args.reps != 1:
+                sys.exit("--vision 은 한 번만 합니다 (놓은 뒤 다시 봐야 함)")
+        elif args.a is None or not args.piece:
+            sys.exit("--to-slot 에는 --from 과 --piece 가 필요합니다 (또는 --vision)")
         # 잡는 높이는 조각 모양, 놓는 자세는 가르친 자세, IK 는 Skill 기본값으로 정한다
         if args.no_down_bias or heights_given:
             sys.exit("--to-slot 은 --no-down-bias · --grasp-z · --place-z 를 쓰지 않습니다")
@@ -652,6 +775,8 @@ def main(argv=None) -> None:
         return
     if args.b is None and not args.probe:
         sys.exit("--to 가 필요합니다 (--probe 일 때만 생략 가능)")
+    if args.a is None:
+        sys.exit("--from 이 필요합니다")
     a = Spot(*args.a)
     b = Spot(*args.b) if args.b is not None else a
     # 조각 가운데끼리 거리 (계획은 보정한 손끝 목표로 하므로 거기서 따로 본다)
