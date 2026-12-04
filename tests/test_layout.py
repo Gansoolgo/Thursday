@@ -14,7 +14,9 @@ import pytest
 from app.core import layout as lo
 from app.core.types import LayoutRequest, ObjectInfo, Slot
 
-# config/slots_soma.yaml 칸 좌표 (가운데, 바깥 50 × 50), 칸 ID 는 S1~S7 (12/04 확정, 팔 1 = S1~S3)
+# config/slots_soma.yaml 칸 좌표 (가운데, 바깥 50 × 50)
+# 12/04 확정 자리 (docs/plan/slots-soma.md, #184). 칸 ID 는 S1~S7 (제안서 1장).
+# 팔 1 = S1~S3, 팔 2 = S4~S7.
 CENTERS = {
     "S1": (135, 365),
     "S2": (215, 365),
@@ -194,7 +196,7 @@ def test_next_pick_is_nearest_to_where_the_last_piece_was_put():
     """하나 놓은 뒤에는 그 놓은 칸에서 가장 가까운 것을 집는다 (왔다 갔다 줄이기)."""
     cur = {"a": None, "b": None, "c": None}
     pos = {**POS, "a": (130.0, 140.0), "b": (330.0, 250.0), "c": (140.0, 300.0)}
-    tgt = {"a": "S2", "b": "S4", "c": "S1"}
+    tgt = {"a": "S2", "b": "S3", "c": "S1"}
     steps = lo.plan_moves(cur, tgt, arm_of=ARM_H, pos=pos, start=HANDOVER)
     # a(H1 바로 옆) → S2 에 놓음 → S2(215,365) 에서 c(140,300) 99 mm, b(330,250) 163 mm
     assert [s[0] for s in steps] == ["a", "c", "b"]

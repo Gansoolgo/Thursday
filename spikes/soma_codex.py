@@ -63,7 +63,6 @@ DATA = Path(
     os.environ.get("SOMA_DATA", ROOT / "outputs/soma_seg_team_20261202/soma_seg_v1_data_20261202")
 )
 OUT = ROOT / "logs" / "soma_codex"
-FRAME = sp.CameraToMat((0.0, 0.0))
 
 W_R2 = 0.35
 W_TOP = 0.08
@@ -97,9 +96,9 @@ def tilted_camera(camera, cells, params) -> TiltedCamera:
     r, p = np.deg2rad([roll, pitch])
     cr, sr, cp, s_p = np.cos(r), np.sin(r), np.cos(p), np.sin(p)
     tilt = np.array([[cp, s_p * sr, s_p * cr], [0, cr, -sr], [-s_p, cp * sr, cp * cr]])
-    anchor = np.r_[FRAME.to_camera([[x, y]])[0], 0.0]
+    anchor = np.array([x, y, 0.0])
     boxes = sp._cube_corners(cells, yaw, (x, y), CUBE_MM).reshape(-1, 3)
-    corners = np.c_[FRAME.to_camera(boxes[:, :2]), boxes[:, 2]]
+    corners = boxes
     lift = np.array([0.0, 0.0, gap - ((corners - anchor) @ tilt.T)[:, 2].min()])
     return TiltedCamera(camera, anchor, tilt, lift)
 
@@ -132,7 +131,7 @@ def evaluate(views, cells, params, details=False):
     scores, ious = [], []
     for v in views:
         cam = tilted_camera(v.v.cam, cells, params)
-        lab = render_faces(cam, FRAME, cells, yaw, (x, y), CUBE_MM, v.v.mask.shape)
+        lab = render_faces(cam, cells, yaw, (x, y), CUBE_MM, v.v.mask.shape)
         labels = lab[v.v.y0 : v.v.y1, v.v.x0 : v.v.x1]
         sil = labels > 0
         iou = float((sil & v.mcrop).sum() / max(1, (sil | v.mcrop).sum()))
@@ -193,7 +192,7 @@ def vertices_world(fit: TiltFit, verts) -> np.ndarray:
     a = math.radians(fit.yaw_deg)
     rot = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
     xy = (verts[:, :2] * CUBE_MM - sp._cell_center(fit.cells, CUBE_MM)) @ rot.T + fit.xy
-    return np.c_[FRAME.to_camera(xy), verts[:, 2] * CUBE_MM]
+    return np.c_[xy, verts[:, 2] * CUBE_MM]
 
 
 def visible(cam, fit: TiltFit, vertex) -> bool:
@@ -203,8 +202,7 @@ def visible(cam, fit: TiltFit, vertex) -> bool:
     c = cam.center()
     start = (
         np.r_[
-            (np.asarray(FRAME.point(c[:2])) - np.asarray(fit.xy)) @ rot
-            + sp._cell_center(fit.cells, CUBE_MM),
+            (np.asarray(c[:2]) - np.asarray(fit.xy)) @ rot + sp._cell_center(fit.cells, CUBE_MM),
             c[2],
         ]
         / CUBE_MM
@@ -243,7 +241,7 @@ def top_layer_grasp(fit: TiltFit):
     a = math.radians(g.yaw_deg)
     off = np.array([math.cos(a), math.sin(a), 0]) * g.width_mm / 2
     contacts = np.array([g.center_mm - off, g.center_mm + off])
-    return g, np.c_[FRAME.to_camera(contacts[:, :2]), contacts[:, 2]]
+    return g, contacts
 
 
 def tilted_contacts(fit: TiltFit, g) -> np.ndarray:
@@ -367,7 +365,7 @@ def label_ious(scene, fit: TiltFit) -> dict:
     out = {}
     for name, (_, mask, view) in scene_views(scene).items():
         cam = tilted_camera(view.v.cam, fit.cells, fit.params)
-        lab = render_faces(cam, FRAME, fit.cells, fit.yaw_deg, fit.xy, CUBE_MM, mask.shape) > 0
+        lab = render_faces(cam, fit.cells, fit.yaw_deg, fit.xy, CUBE_MM, mask.shape) > 0
         ref = scene["_label"][name]
         out[name] = float((lab & ref).sum() / max((lab | ref).sum(), 1))  # 반올림은 저장할 때만
     return out
@@ -375,7 +373,7 @@ def label_ious(scene, fit: TiltFit) -> dict:
 
 def fit_scene(scene, shape) -> tuple[list, TiltFit]:
     views = [v for _, _, v in scene_views(scene).values()]
-    scored = fit_views(views, shape, FRAME)
+    scored = fit_views(views, shape)
     return scored, refine(views, scored)
 
 
@@ -386,7 +384,7 @@ def draw_scene(scene, fit: TiltFit, title, grasp=False, register=False):
     panels, info = [], {}
     for name, (image, mask, _view) in scene_views(scene).items():
         cam = tilted_camera(_view.v.cam, fit.cells, fit.params)
-        lab = render_faces(cam, FRAME, fit.cells, fit.yaw_deg, fit.xy, CUBE_MM, mask.shape)
+        lab = render_faces(cam, fit.cells, fit.yaw_deg, fit.xy, CUBE_MM, mask.shape)
         if register:
             lab, reg = register_2d(lab, mask, cv2.cvtColor(image, cv2.COLOR_BGR2GRAY))
             info[f"{name}_register"] = [round(float(v), 3) for v in reg]

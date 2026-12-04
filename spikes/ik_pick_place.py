@@ -349,6 +349,7 @@ def plan_pick_place(
     above: float = ABOVE_MM,
     area=None,
     place_z: float | None = None,
+    seeds: tuple[Sequence[float] | None, Sequence[float] | None] | None = None,
 ) -> Plan:
     """A 에서 집어 B 에 놓는 자세 목록. 못 풀면 ValueError (그 이유를 담아). 팔은 움직이지 않는다.
 
@@ -356,6 +357,9 @@ def plan_pick_place(
         None 이면 출발 길 검사를 건너뛴다 (--plan-only).
     area: ((x0, x1), (y0, y1)) 를 주면 지나는 길 전체가 그 안 (여유 AREA_MARGIN_MM) 이어야 한다.
     place_z: B 에 놓는 손끝 높이. None 이면 grasp_z.
+    seeds: (A 위, B 위) IK 시작값. 주면 start · 앞 자세 대신 이것으로 풀어, 출발 자세와 상관없이
+        쥐는 점을 계산할 때와 같은 손목 해를 고른다 (12/04 팔 2: 0° 자세에서 출발하니 90° 집기가
+        손목 180° 뒤집힌 해를 골라 고정 손가락이 반대쪽 → 블록을 넓게 잡음).
     """
     place_z = grasp_z if place_z is None else place_z
     bad = gripper_problem(open_pct, close_pct)
@@ -376,7 +380,12 @@ def plan_pick_place(
         ("b_down", b, place_z, True),
     ):
         # 내려가는 자세는 바로 위 자세를 시작값으로 → 손목 돌리기가 같은 쪽 해
-        sd = poses.get(key.replace("down", "above"), seed) if down else seed
+        if down:
+            sd = poses.get(key.replace("down", "above"), seed)
+        elif seeds is not None and seeds[0 if key == "a_above" else 1] is not None:
+            sd = list(seeds[0 if key == "a_above" else 1])
+        else:
+            sd = seed
         q = solve(s.x, s.y, z, s.yaw, None if sd is None else list(sd[:5]), down)
         if q is None:
             raise ValueError(
@@ -628,6 +637,9 @@ def _load_danger(ms) -> str:
 
 def _temp_danger(ms) -> str:
     for m in ms:
+        # app/hw/robot.py 는 범위 밖 온도를 None 으로 준다 (#159) → 이상값 한 번으로 세고 다시 읽는다
+        if m.temp_c is None:
+            return f"{m.id} {m.name} 온도 값 이상 (읽기 범위 밖)"
         if not TEMP_VALID[0] <= m.temp_c <= TEMP_VALID[1]:
             return f"{m.id} {m.name} 온도 값 이상 {m.temp_c:.0f}"
         if m.temp_c >= TEMP_STOP:
@@ -757,7 +769,7 @@ def run_probe(arm, args, a: Spot, area, danger, tip, log_path: Path) -> None:
         aim = None
         try:
             if grasp:
-                aim = aim_grasp(solve, axes, a, args.above, cur, args.grasp_shift, args.mat_bias)
+                aim = aim_grasp(solve, axes, a, args.above, None, args.grasp_shift, args.mat_bias)
                 print(describe_aim("A", a, aim))
                 steps, ups = grasp_probe_steps(
                     solve, aim.tip, aim.seed, args.open, args.close, args.grasp_z, args.above
@@ -1006,10 +1018,12 @@ def main(argv=None) -> None:
     area = None if args.allow_outside else areas.get(args.arm)
     axes = lambda q: grip_axes(args.arm, q)  # noqa: E731
 
-    def make_aims(seed) -> dict[str, GraspAim]:
+    def make_aims() -> dict[str, GraspAim]:
+        # A 는 시작값 없이 푼다: 지금 팔 자세에 따라 손목 해(고정 손가락 쪽)가 바뀌지 않게 (12/04).
+        # B 는 A 의 해에서 푼다: 옮기는 동안 조각이 180° 돌지 않게.
         print("  쥐는 점 계산 중…")
         try:
-            ga = aim_grasp(solve, axes, a, args.above, seed, args.grasp_shift, args.mat_bias)
+            ga = aim_grasp(solve, axes, a, args.above, None, args.grasp_shift, args.mat_bias)
             gb = aim_grasp(solve, axes, b, args.above, ga.seed, args.grasp_shift, args.mat_bias)
         except ValueError as e:
             sys.exit(f"출발 안 함: {e}")
@@ -1032,6 +1046,7 @@ def main(argv=None) -> None:
             args.above,
             area,
             place_z=args.place_z,
+            seeds=(ga.seed, gb.seed),
         )
         bad = jaw_problem(axes, plan.steps[1].joints, ga) or jaw_problem(
             axes, plan.steps[5].joints, gb
@@ -1042,7 +1057,7 @@ def main(argv=None) -> None:
 
     if args.plan_only:
         start = None  # 지금 팔 자세를 모르니 출발 길은 검사하지 않음 (실제 실행 때 검사)
-        aims = make_aims(None)
+        aims = make_aims()
         for k, (p, q) in enumerate(((a, b), (b, a))):
             t = time.time()
             try:
@@ -1080,7 +1095,7 @@ def main(argv=None) -> None:
         cur0 = arm.read_joints()
         if cur0 is None:
             sys.exit(f"관절 읽기 실패: {arm.error}")
-        aims = make_aims(cur0)
+        aims = make_aims()
         for rep in range(1, args.reps + 1):
             src, dst = (a, b) if rep % 2 else (b, a)
             keys = ("a", "b") if rep % 2 else ("b", "a")

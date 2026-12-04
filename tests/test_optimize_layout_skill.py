@@ -220,14 +220,19 @@ def test_tidy_without_world_only_previews(auto):
 
 
 def test_yes_rechecks_then_runs_moves(auto):
-    """'응' → 같은 상태면 다시 검사를 지나고 pick_place 로 (Skill 이 아직 없어 UNAVAILABLE)."""
+    """'응' → 같은 상태면 다시 검사를 지나고 pick_place 계획이 실행 길로 넘어간다.
+
+    실행 길 자체(지금 _run_skill, #181 뒤 registry)는 여기서 보지 않는다 — 두 PR 어느 순서로
+    병합돼도 이 테스트가 그대로 맞게.
+    """
     pa, L, ss = auto
     ss["world_state"] = _world(L_ON_H1)
     _tidy(pa, L)
-    pa._execute(L, asked=1)
+    p = L.pop("pending")
+    assert pa._layout_ready(L, p, asked=1) is True
     texts = _say(L)
     assert sum(t.startswith("안전 검사(정리 제안): OK") for t in texts) == 2  # 제안 때 · '응' 직전
-    assert any("pick_place" in t and "Skill 구현 전" in t for t in texts)
+    assert [s["skill"] for s in p["plan"]["steps"]] == ["pick_place"]
 
 
 def test_yes_after_table_changed_reoffers_instead_of_moving(auto):
@@ -282,8 +287,21 @@ def test_tidy_with_other_steps_asks_to_say_it_alone(auto, monkeypatch):
 
 def test_tidy_on_block_world_is_unavailable(auto):
     pa, _L, _ss = auto
-    status, _ms, obs = pa._run_skill(STEP, "color_blocks")
+    status, _ms, obs = pa._layout_skill("color_blocks")
     assert status == "UNAVAILABLE" and obs == {}
+
+
+def test_layout_does_not_go_through_motion_skill_path(auto, monkeypatch):
+    """정리 계산은 팔을 움직이는 Skill 실행 길(_run_skill, #180 registry)을 타지 않는다."""
+    pa, L, ss = auto
+    called = []
+    # 지금 main 의 실행 길(_run_skill)과 #181 의 실행 길(_start_skills) 둘 다 막아 둔다
+    monkeypatch.setattr(pa, "_run_skill", lambda *a: called.append(a), raising=False)
+    monkeypatch.setattr(pa, "_start_skills", lambda *a: called.append(a), raising=False)
+    ss["world_state"] = _world(L_ON_H1)
+    _tidy(pa, L)
+    assert called == []  # 계산 · 제안만
+    assert L["pending"]["check"] is False  # 실행 직전 다시 검사도 물건 이름 검사 없이 (#180)
 
 
 # ---------------- Codex 3차 검증 ----------------
@@ -293,13 +311,14 @@ def test_one_arm_side_full_is_explained_not_crashed():
     """팔 1 쪽(S1~S3) 이 꽉 찬데 V 를 H1 에 둠 → 팔 1 조각 4개 > 칸 3개 → 이유를 알림."""
     p = ol.propose(_world(dict(NOW, soma_v="H1")))
     assert p["steps"] == [] and "follower_1" in p["message"] and "모자라요" in p["message"]
+    assert "수납칸은 3개(S1, S2, S3)인데 그쪽 조각이 4개" in p["message"]
     # 그쪽 칸이 모두 조각 → 비워 달라가 아니라 다른 팔 쪽으로 옮기라고 (Codex 4차 B)
     assert "조각 1개를 손으로 다른 팔 쪽 칸(S4, S5, S6, S7)에" in p["message"]
     assert "비워" not in p["message"]
 
 
 def test_arm_side_blocked_by_other_object_names_that_slot():
-    """다른 물건(컵)이 S1 을 막고 Z 는 H1 → 팔 1 조각 3개에 쓸 칸 2개 → S1 을 비워 달라고."""
+    """다른 물건(컵)이 S1 을 막고 Z 는 H1 → 팔 1 조각 4개에 쓸 칸 3개 → S1 을 비워 달라고."""
     world = _world(dict(NOW, soma_z="H1", soma_a=None))
     world["slots"]["S1"]["occupied_by"] = "cup_0"
     p = ol.propose(world)
@@ -633,7 +652,7 @@ def test_unsure_piece_is_left_out_and_its_slot_kept(auto):
 def test_both_reasons_when_slot_blocked_and_one_arm_overflows():
     """컵이 S7 을 막고 팔 1 쪽 조각 4개(S1~S3 · H1) → 컵 치우기와 1개 손으로 옮기기를 함께."""
     ws = _world(dict(NOW, soma_v="H1", soma_a="S5"))
-    # 팔 1: Z L B + V(H1) = 4, 팔 2: P(S4) A(S5) T(S6) = 3, S7 은 컵
+    # 팔 1: Z L B + V(H1) = 4 > 칸 3개, 팔 2: P(S4) A(S5) T(S6), S7 은 컵
     ws["slots"]["S7"]["occupied_by"] = "cup_0"
     p = ol.propose(ws)
     assert p["steps"] == []
