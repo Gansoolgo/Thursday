@@ -114,7 +114,7 @@ def plan_moves(
        임시 칸은 그 물건 칸의 팔 쪽(buffer_by_arm), 없으면 buffer_slot. 없으면 ValueError.
     2. 가까운 것 먼저 — 옮길 수 있는 것 중 그 팔이 지금 있는 곳(처음은 start, 그 뒤는
        마지막에 놓은 칸)에서 집을 곳이 가장 가까운 것. pos(칸 · 물건 → (x, y) mm)가 있을 때만.
-    3. 애매한 것은 맨 뒤 — defer(겹쳤거나 잘 안 보이는 물건)는 다른 것을 다 옮긴 뒤.
+    3. 미룰 것은 맨 뒤 — defer 로 준 물건은 다른 것을 다 옮긴 뒤 (막힌 관계가 먼저).
 
     arm_of(칸 → 팔)를 주면 pick_place 한 번은 한 팔로만 한다고 보고, 출발 칸과 도착 칸의
     팔이 다르면 ValueError (팔 사이로 넘길 공유 칸이 아직 없음, Safety Gate 7번과 같은 조건).
@@ -132,9 +132,10 @@ def plan_moves(
     def arm(o: str) -> str | None:
         return arm_of.get(where.get(o)) or arm_of.get(target[o])
 
-    def key(o: str) -> tuple[bool, float]:
+    def key(o: str) -> tuple[bool, bool, float]:
         here, hand = pos.get(where.get(o)) or pos.get(o), at.get(arm(o))
-        return (o in defer, _dist(hand, here) if here and hand else 0.0)
+        known = bool(here and hand)  # 거리를 모르면 아는 것 뒤에 (0 으로 보고 먼저 고르지 않게)
+        return (o in defer, not known, _dist(hand, here) if known else 0.0)
 
     def move(o: str, to: str) -> None:
         steps.append((o, where.get(o), to))
@@ -272,21 +273,18 @@ def assign(request: LayoutRequest, ctx: SomaLayoutContext, method: str = "fusion
     return LayoutResult(dict(zip(ids, best[2], strict=True)), before, best[0], method)
 
 
-LOW_CONFIDENCE = 0.5  # 이보다 덜 확실히 본 물건(겹침 · 가림)은 맨 뒤에 옮긴다
-
-
 def to_steps(request: LayoutRequest, result: LayoutResult, ctx: SomaLayoutContext) -> list[dict]:
     """결과를 Plan 의 pick_place 단계 목록으로 (interfaces.md 3장 steps 형식).
 
-    순서: 막힌 것 나중 · 가까운 것 먼저 · 덜 확실한 것 맨 뒤 (plan_moves).
+    순서: 막힌 것 나중 · 가까운 것 먼저 (plan_moves). 잘 안 보이는 조각은 정리 Skill 이
+    처음부터 빼고 다른 것을 옮긴 뒤 다시 본다 (Gate 4번 기준과 같게, Codex 5차).
     """
     current = {o.id: o.slot_id for o in request.objects}
     pos = {s.id: (s.center_mm[0], s.center_mm[1]) for s in request.free_slots}
     pos |= {o.id: (o.pose_mm[0], o.pose_mm[1]) for o in request.objects if o.slot_id is None}
-    defer = {o.id for o in request.objects if o.confidence < LOW_CONFIDENCE}
     return [
         {"skill": "pick_place", "object_id": o, "slot_id": to}
-        for o, _src, to in _moves(current, result.assignment, ctx, pos, defer)
+        for o, _src, to in _moves(current, result.assignment, ctx, pos)
     ]
 
 

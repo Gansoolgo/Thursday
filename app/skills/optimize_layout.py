@@ -26,7 +26,9 @@ def _objects(world) -> tuple[list[ObjectInfo], list[str], list[Slot], bool]:
 
     - World State 가 없으면: 7조각이 모두 칸 밖이라고 가정 (미리보기용, 실행 제안 아님).
     - 있으면: 소마 칸(수납 · 전달)에 든 조각만 옮긴다. 칸 밖 · 팔이 쥔 조각은 Gate 7번이
-      집는 곳을 몰라 거절하므로 빼고 사람에게 알린다. 다른 물건이 든 수납칸은 후보에서 뺀다.
+      집는 곳을 몰라 거절하고, 잘 안 보이는(겹침 · 가림, 신뢰도 < Gate 기준) 조각은 Gate 4번이
+      "안 보임"으로 보므로 빼고 사람에게 알린다 (그 자리는 찬 칸으로 둠). 다른 물건이 든
+      수납칸은 후보에서 뺀다.
     """
     slots, _ctx = lo.soma_context()
     if world is None:
@@ -37,12 +39,20 @@ def _objects(world) -> tuple[list[ObjectInfo], list[str], list[Slot], bool]:
     known = {s.id for s in slots} | set(_ctx.buffer_by_arm.values())
     held = {r.holding for r in world.robots.values() if getattr(r, "holding", None)}
     soma = [o for o in world.objects if o.cls in SHAPES]
-    movable = [o for o in soma if o.slot_id in known and o.id not in held]
+    sure = _confidence_min()  # Gate 4번과 같은 기준 — 이보다 덜 확실하면 Gate 가 "안 보임"
+    movable = [o for o in soma if o.slot_id in known and o.id not in held and o.confidence >= sure]
     ids = {o.id for o in movable}
     skipped = [o.id for o in soma if o.id not in ids]
     occupied = {sid for sid, s in world.slots.items() if s.occupied_by and s.occupied_by not in ids}
     free = [s for s in slots if s.id not in occupied]
     return movable, skipped, free, True
+
+
+def _confidence_min() -> float:
+    """Safety Gate 의 '보인다' 기준 (config/safety.yaml confidence_min, 사람이 정한 값)."""
+    from app.core import safety_gate
+
+    return float(safety_gate.load_rules()["confidence_min"])
 
 
 def propose(world=None, usage: dict[str, float] | None = None) -> dict:
@@ -56,17 +66,18 @@ def propose(world=None, usage: dict[str, float] | None = None) -> dict:
     objects, skipped, free, known = _objects(world)
     if not objects:
         raise ValueError("옮길 수 있는 소마 조각이 칸에 없음")
-    if len(objects) > len(free):  # 다른 물건이 수납칸을 차지함 → 계산하지 않고 알림
-        taken = sorted({s.id for s in _slots} - {s.id for s in free})
-        return _no_move(
-            known,
-            skipped,
-            f"빈 수납칸이 모자라요: 조각 {len(objects)}개, 쓸 수 있는 칸 {len(free)}개 "
-            f"(다른 물건이 든 칸: {', '.join(taken)}). 그 칸을 비워 주세요.",
-        )
+    # 칸이 모자라면 계산하지 않고 이유를 모두 알림 (다른 물건이 막은 칸 + 팔마다 넘친 조각)
     short = _short_by_arm(objects, free, ctx)  # 칸에 든 조각은 자기 팔 쪽에만 갈 수 있음
-    if short:
-        return _no_move(known, skipped, "빈 수납칸이 모자라요: " + " · ".join(short) + ".")
+    if len(objects) > len(free) or short:
+        taken = sorted({s.id for s in _slots} - {s.id for s in free})
+        if taken and not any("다른 물건이 든 칸" in x for x in short):
+            short.insert(0, f"다른 물건이 든 칸({', '.join(taken)})을 비워 주세요")
+        head = (
+            f"조각 {len(objects)}개, 쓸 수 있는 칸 {len(free)}개 — "
+            if len(objects) > len(free)
+            else ""
+        )
+        return _no_move(known, skipped, "빈 수납칸이 모자라요: " + head + " · ".join(short) + ".")
     request = LayoutRequest(objects, free, usage or {}, None, 1.0, 1.0)
     try:
         result = lo.assign(request, ctx, METHOD)
@@ -76,7 +87,10 @@ def propose(world=None, usage: dict[str, float] | None = None) -> dict:
     before, after = result.cost_before, result.cost_after
     where = ", ".join(f"{s['object_id']} → {s['slot_id']}" for s in steps)
     note = (
-        f" 칸 밖이거나 팔이 쥔 조각({', '.join(skipped)})은 위치를 몰라 뺐어요." if skipped else ""
+        f" 칸 밖 · 팔이 쥔 · 잘 안 보이는 조각({', '.join(skipped)})은 이번엔 뺐어요"
+        " (다른 걸 옮긴 뒤 다시 볼게요)."
+        if skipped
+        else ""
     )
     if not known:
         msg = (
@@ -139,7 +153,7 @@ def _short_by_arm(objects: list[ObjectInfo], free: list[Slot], ctx) -> list[str]
 def _no_move(known: bool, skipped: list[str], message: str) -> dict:
     """옮기지 않고 알리기만 하는 제안."""
     if skipped:
-        message += f" (위치를 몰라 뺀 조각: {', '.join(skipped)})"
+        message += f" (이번에 뺀 조각 — 칸 밖 · 쥠 · 잘 안 보임: {', '.join(skipped)})"
     return {
         "steps": [],
         "moves": 0,

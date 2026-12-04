@@ -181,14 +181,27 @@ def _recheck_layout(L, p: dict, world_name: str) -> bool:
 
 
 # 묻는 중에 말 · 글자로 한 짧은 대답 (말 전체가 이것일 때만 — "응 그리고 A 줘" 는 새 명령)
-YES = {"응", "어", "네", "예", "그래", "좋아", "옮겨", "옮겨줘", "해줘", "그렇게해줘", "응해줘"}
+# '어' · '음' 같은 머뭇거림은 넣지 않는다 (Codex 5차). 물음표가 붙으면("좋아?") 대답이 아님.
+YES = {"응", "네", "예", "그래", "좋아", "옮겨", "옮겨줘", "해줘", "그렇게해줘", "응해줘"}
 NO = {"아니", "아니야", "아니요", "아뇨", "싫어", "하지마", "됐어", "취소", "취소해줘"}
 
 
 def reply_kind(text: str) -> str | None:
     """'응' 류면 "yes", '아니' 류면 "no", 그 밖은 None (새 명령)."""
+    if "?" in text or "？" in text:
+        return None
     t = "".join(ch for ch in text if ch.isalnum())  # 띄어쓰기 · 문장부호 빼고 비교
     return "yes" if t in YES else "no" if t in NO else None
+
+
+def _shown_before(p: dict) -> bool:
+    """이 질문이 지난번 화면에 이미 떠 있었나 (그래야 사람이 보고 한 대답).
+
+    화면을 그릴 때마다 live_run 이 1 늘고, 질문을 처음 그린 회차를 shown_run 에 적는다.
+    같은 회차에 처음 뜬 질문에 들어온 말은 질문을 보기 전에 한 말이다 (Codex 5차 수정 필요 1).
+    """
+    run = p.get("shown_run")
+    return run is not None and run < st.session_state.get("live_run", 0)
 
 
 def _answer_yes(L) -> None:
@@ -207,40 +220,60 @@ def _answer_no(L) -> None:
 
 # ---------------- 먼저 말 걸기 (능동 정리 제안) ----------------
 NUDGE_IDLE_S = 20.0  # 마지막 말 · 동작 뒤 이만큼 조용해야 먼저 말을 건다
-NUDGE_STABLE = 3  # 작업대가 눈으로 몇 번 연속 그대로여야 (사람이 아직 만지는 중이 아니게, 약 4.5초)
-NUDGE_MIN_GAIN_MM = 50.0  # 정리해서 줄어드는 예상 비용이 이보다 작으면 굳이 묻지 않음
+NUDGE_STABLE = 3  # 새 카메라 판단(World State timestamp)이 몇 번 연속 같은 작업대여야
+NUDGE_GAP_S = 60.0  # 먼저 물은 뒤 다음에 먼저 묻기까지 최소 간격
+NUDGE_MIN_GAIN_MM = 50.0  # 정리 전후 벌점 합(mm 단위 점수)이 이만큼 줄지 않으면 묻지 않음
 
 
 def _table_print(ws: dict) -> tuple:
-    """작업대 모양 (물건 → 칸). 같으면 같은 상태로 본다."""
-    return tuple(sorted((o["id"], o.get("slot_id")) for o in ws.get("objects") or []))
+    """작업대 모양 (물건 → 칸, 칸 → 든 것). 같으면 같은 상태로 본다."""
+    objs = tuple(sorted((o["id"], o.get("slot_id")) for o in ws.get("objects") or []))
+    slots = tuple(sorted((k, v.get("occupied_by")) for k, v in (ws.get("slots") or {}).items()))
+    return objs, slots
 
 
 def nudge_proposal(L, ws: dict | None, world_name: str, busy: bool, estop: bool, now: float):
     """먼저 '정리할까요?' 를 물을 때면 정리 제안(dict), 아니면 None.
 
     묻지 않는 때: 소마 작업대가 아님 · 칸 상태 모름 · 이미 묻는 중 · 팔이 움직이는 중 · 비상 정지 ·
-    사람 손이 작업 구역에 있음 · 최근에 말 · 동작이 있었음 · 작업대가 아직 바뀌는 중 ·
-    이 상태로 이미 한 번 판단함(거절했으면 같은 상태로 다시 조르지 않음) · 나아지는 게 작음.
+    사람 손이 작업 구역에 있음 · 최근에 말 · 동작이 있었음 · 최근에 먼저 물었음 ·
+    작업대가 아직 바뀌는 중 · 이 세션에서 이 작업대로 이미 판단함(거절했으면 다시 조르지 않음,
+    A → B → A 로 돌아와도) · 나아지는 게 작음.
     전달 칸(H1 · H2)에 조각이 남아 있으면 나아지는 양과 상관없이 묻는다 (건네기에 써야 하는 칸).
     """
     from app.skills import optimize_layout as ol
 
-    if world_name != "soma" or not ws or L.get("pending") or (L.get("prog") or {}).get("ask"):
+    if world_name != "soma" or L.get("pending") or (L.get("prog") or {}).get("ask"):
+        return None
+    if not ws or not ws.get("valid", True):  # 못 봄 → 세던 것을 처음부터
+        L.pop("nudge_seen", None)
         return None
     safety = ws.get("safety") or {}
-    if busy or estop or safety.get("estop") or safety.get("human_in_zone") or ws.get("hands"):
+    robot_estop = any(r.get("state") == "ESTOP" for r in (ws.get("robots") or {}).values())
+    if (
+        busy
+        or estop
+        or robot_estop
+        or safety.get("estop")
+        or safety.get("human_in_zone")
+        or ws.get("hands")
+    ):
         L.pop("nudge_seen", None)  # 사람이 작업 중 — 조용해질 때부터 다시 센다
         return None
-    if not ws.get("valid", True) or now - L.get("t_active", L["t0"]) < NUDGE_IDLE_S:
+    if now - L.get("t_active", L["t0"]) < NUDGE_IDLE_S:
         return None
-    fp = _table_print(ws)
-    seen = L.get("nudge_seen") or {"fp": None, "n": 0}
-    seen = {"fp": fp, "n": seen["n"] + 1 if seen["fp"] == fp else 1}
+    if now - L.get("nudge_t", -1e9) < NUDGE_GAP_S:
+        return None
+    fp, ts = _table_print(ws), ws.get("timestamp")
+    seen = L.get("nudge_seen") or {"fp": None, "ts": None, "n": 0}
+    if seen["fp"] == fp and seen["ts"] == ts:
+        return None  # 같은 카메라 판단을 다시 읽은 것 — 새로 본 게 아님
+    seen = {"fp": fp, "ts": ts, "n": seen["n"] + 1 if seen["fp"] == fp else 1}
     L["nudge_seen"] = seen
-    if seen["n"] < NUDGE_STABLE or L.get("nudge_done") == fp:
+    judged = L.setdefault("nudge_judged", [])
+    if seen["n"] < NUDGE_STABLE or fp in judged:
         return None
-    L["nudge_done"] = fp  # 이 상태는 판단 끝 (묻든 안 묻든)
+    judged.append(fp)  # 이 작업대는 이 세션에서 판단 끝 (묻든 안 묻든)
     try:
         prop = ol.propose(ws)
     except ValueError:
@@ -256,6 +289,7 @@ def nudge_proposal(L, ws: dict | None, world_name: str, busy: bool, estop: bool,
         why = "작업대를 보니 정리하면 꺼내기가 더 편해져요."
     else:
         return None
+    L["nudge_t"] = now
     return dict(prop, message=f"{why} {prop['message']}")
 
 
@@ -279,6 +313,14 @@ def _handle_utterance(L, text: str, asr_ms: int | None, device: str) -> None:
     L["t_active"] = time.time()
     _add(L, "hear", "OBSERVE", f'들음: "{text}"', asr_ms)
     kind = reply_kind(text) if L.get("pending") else None
+    if kind and not _shown_before(L["pending"]):  # 질문이 뜨기 전에 한 대답 → 받지 않음
+        _add(
+            L,
+            "say",
+            "IDLE",
+            '로봇 말: "질문이 뜨기 전에 들은 말이라 대답으로 받지 않았어요. 질문을 보고 다시 대답해 주세요."',
+        )
+        return
     if kind == "yes":  # 마이크 · 키보드로 한 대답도 버튼과 같게 (Codex 4차 수정 필요 A)
         _answer_yes(L)
         return
@@ -545,6 +587,7 @@ def live() -> None:
             st.rerun()
         return
 
+    ss.live_run = ss.get("live_run", 0) + 1  # 화면 전체를 그린 회차 (대답이 질문 뒤인지 보려고)
     st.markdown(f"### {L['name']} · 켜짐 · {w.OPT_KO[L['mode']]}")
     st.markdown(_fsm(L["fsm"]))
     stats = lg.session_stats(L["events"])
@@ -559,6 +602,7 @@ def live() -> None:
     _eyes()
     dev = ss.get("llm_dev", ai.default_device("llm"))
     if L.get("pending"):
+        L["pending"].setdefault("shown_run", ss.live_run)  # 이 회차에 처음 사람 눈앞에 뜸
         st.warning(L["pending"].get("prompt") or L["stream"][-1]["t"])  # 기다리는 그 제안
         c1, c2 = st.columns(2)
         if c1.button("응", type="primary"):

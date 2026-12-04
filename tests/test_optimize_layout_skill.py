@@ -380,6 +380,12 @@ def test_new_utterance_cancels_waiting_offer(auto, monkeypatch):
 # ---------------- Codex 4차 검증: 말 · 글자로 한 대답 ----------------
 
 
+def _shown(L, ss):
+    """질문이 지난번 화면(1회차)에 떴고 지금은 2회차 — 사람이 보고 한 대답."""
+    L["pending"]["shown_run"] = 1
+    ss["live_run"] = 2
+
+
 def _no_pipeline(*a, **k):
     raise AssertionError("대답을 새 명령으로 계획기에 넘김")
 
@@ -390,6 +396,7 @@ def test_spoken_yes_runs_the_waiting_offer(auto, monkeypatch, said):
     pa, L, ss = auto
     ss["world_state"] = _world(L_ON_H1)
     _tidy(pa, L)
+    _shown(L, ss)
     monkeypatch.setattr(pa.pt, "run_pipeline", _no_pipeline)
     pa._handle_utterance(L, said, None, "CPU")
     assert "pending" not in L
@@ -403,6 +410,7 @@ def test_spoken_no_cancels_without_new_command(auto, monkeypatch, said):
     pa, L, ss = auto
     ss["world_state"] = _world(L_ON_H1)
     _tidy(pa, L)
+    _shown(L, ss)
     monkeypatch.setattr(pa.pt, "run_pipeline", _no_pipeline)
     pa._handle_utterance(L, said, None, "CPU")
     assert "pending" not in L
@@ -410,12 +418,31 @@ def test_spoken_no_cancels_without_new_command(auto, monkeypatch, said):
     assert "안 할게요" in _say(L)[-1]
 
 
-@pytest.mark.parametrize("said", ["응 그리고 Z 줘", "아니 L 줘"])
+@pytest.mark.parametrize("said", ["응 그리고 Z 줘", "아니 L 줘", "어", "어…", "좋아?", "응?"])
 def test_reply_with_more_words_is_a_new_command(said):
     from app.ui import pages_auto as pa
 
+    """다른 말이 붙음 · 머뭇거림('어') · 질문형('좋아?')은 대답이 아니다 (Codex 5차)."""
     assert pa.reply_kind(said) is None
     assert pa.reply_kind("응") == "yes" and pa.reply_kind("아니야!") == "no"
+    assert pa.reply_kind("좋아") == "yes"
+
+
+@pytest.mark.parametrize("said", ["응", "아니"])
+def test_reply_before_the_question_was_shown_is_not_taken(auto, monkeypatch, said):
+    """질문이 화면에 뜨기 전에 한 '응'(먼저 묻기와 겹침)은 승낙 · 취소로 받지 않는다."""
+    pa, L, ss = auto
+    ss["world_state"] = _world(L_ON_H1)
+    _tidy(pa, L)
+    ss["live_run"] = 5
+    L["pending"]["shown_run"] = 5  # 이번 회차에 처음 뜸 → 사람이 보기 전
+    monkeypatch.setattr(pa.pt, "run_pipeline", _no_pipeline)
+    pa._handle_utterance(L, said, None, "CPU")
+    assert "pending" in L  # 제안은 그대로, 실행도 취소도 안 함
+    assert "질문을 보고 다시 대답해 주세요" in _say(L)[-1]
+    del L["pending"]["shown_run"]  # 아직 한 번도 안 그려짐 → 마찬가지
+    pa._handle_utterance(L, said, None, "CPU")
+    assert "pending" in L
 
 
 # ---------------- 먼저 말 걸기 (능동 정리 제안) ----------------
@@ -431,7 +458,8 @@ def _nudge_n(pa, L, ws, n=3, **kw):
     args = {"world_name": "soma", "busy": False, "estop": False, "now": 100.0} | kw
     out = None
     for _ in range(n):
-        out = pa.nudge_proposal(L, ws, **args)
+        L["_ts"] = L.get("_ts", 0) + 1  # 새 카메라 판단
+        out = pa.nudge_proposal(L, ws and dict(ws, timestamp=float(L["_ts"])), **args)
     return out
 
 
@@ -445,11 +473,13 @@ def test_robot_offers_tidy_first_when_piece_left_on_handover(auto, monkeypatch):
     assert prop["steps"] == [{"skill": "pick_place", "object_id": "soma_l", "slot_id": "S2"}]
     assert prop["message"].startswith("전달 칸에 조각(soma_l)이 남아 있어요.")
     # 화면 연결: 안전 검사 → 묻기 (자동 모드여도)
-    ss["world_state"] = ws
-    L.pop("nudge_seen"), L.pop("nudge_done")
+    L.pop("nudge_seen"), L.pop("nudge_judged"), L.pop("nudge_t")
     monkeypatch.setattr(pa.dv, "busy", lambda: False)
-    for _ in range(2):
+    for t in (1.0, 2.0):
+        ss["world_state"] = dict(ws, timestamp=t)
         assert pa._maybe_nudge(L) is False
+    assert pa._maybe_nudge(L) is False  # 같은 카메라 판단을 또 읽음 → 세지 않음
+    ss["world_state"] = dict(ws, timestamp=3.0)
     assert pa._maybe_nudge(L) is True
     assert L["pending"]["layout"]["steps"] and "옮길까요" in L["pending"]["prompt"]
 
@@ -494,9 +524,11 @@ def test_after_no_the_robot_does_not_nag_for_the_same_table(auto):
     pa, L, _ss = auto
     _quiet(L)
     assert _nudge_n(pa, L, _world(L_ON_H1)) is not None
-    assert _nudge_n(pa, L, _world(L_ON_H1), n=10) is None  # 같은 상태
+    assert _nudge_n(pa, L, _world(L_ON_H1), n=10, now=500.0) is None  # 같은 상태
     other = dict(NOW, soma_z="H1")
-    assert _nudge_n(pa, L, _world(other)) is not None  # 바뀐 상태 → 다시 판단
+    assert _nudge_n(pa, L, _world(other), now=500.0) is not None  # 바뀐 상태 → 다시 판단
+    # A → B → A: 거절했던 A 로 돌아와도 다시 조르지 않음 (세션 동안 기억)
+    assert _nudge_n(pa, L, _world(L_ON_H1), n=5, now=900.0) is None
 
 
 def test_people_moving_pieces_resets_the_wait(auto):
@@ -509,3 +541,54 @@ def test_people_moving_pieces_resets_the_wait(auto):
     assert _nudge_n(pa, L, hand, n=1) is None
     assert _nudge_n(pa, L, ws, n=2) is None  # 손 사라진 뒤 다시 3번 세야
     assert _nudge_n(pa, L, ws, n=1) is not None
+
+
+def test_nudges_are_spaced_apart(auto):
+    """먼저 물은 뒤 60초 안에는 작업대가 바뀌어도 또 묻지 않는다."""
+    pa, L, _ss = auto
+    _quiet(L)
+    assert _nudge_n(pa, L, _world(L_ON_H1)) is not None
+    other = _world(dict(NOW, soma_z="H1"))
+    assert _nudge_n(pa, L, other, now=130.0) is None
+    assert _nudge_n(pa, L, other, now=170.0) is not None
+
+
+@pytest.mark.parametrize("why", ["robot_estop", "invalid"])
+def test_robot_estop_or_bad_view_stops_and_resets_the_count(auto, why):
+    pa, L, _ss = auto
+    _quiet(L)
+    ws = _world(L_ON_H1)
+    assert _nudge_n(pa, L, ws, n=2) is None
+    bad = _world(L_ON_H1)
+    if why == "robot_estop":
+        bad["robots"]["follower_2"]["state"] = "ESTOP"
+    else:
+        bad["valid"] = False
+    assert _nudge_n(pa, L, bad, n=3) is None
+    assert _nudge_n(pa, L, ws, n=2) is None  # 처음부터 다시 3번
+    assert _nudge_n(pa, L, ws, n=1) is not None
+
+
+def test_unsure_piece_is_left_out_and_its_slot_kept(auto):
+    """Gate 기준(0.6)보다 덜 확실한 조각은 이번 정리에서 빼고 그 칸은 찬 칸으로 둔다."""
+    ws = _world(L_ON_H1)
+    next(o for o in ws["objects"] if o["id"] == "soma_l")["confidence"] = 0.55
+    p = ol.propose(ws)
+    assert "soma_l" in p["skipped"] and p["steps"] == []
+    ws = _world(dict(L_ON_H1, soma_v="H2"))
+    next(o for o in ws["objects"] if o["id"] == "soma_v")["confidence"] = 0.4
+    p = ol.propose(ws)
+    assert "soma_v" in p["skipped"]
+    assert [s["object_id"] for s in p["steps"]] == ["soma_l"]
+    assert "H2" not in p["assignment"].values()
+
+
+def test_both_reasons_when_slot_blocked_and_one_arm_overflows():
+    """컵이 S7 을 막고 팔 1 쪽 조각 5개(S1~S4 · H1) → 컵 치우기와 1개 손으로 옮기기를 함께."""
+    ws = _world(dict(NOW, soma_v="H1", soma_a="S5"))
+    # 팔 1: Z L B P + V(H1) = 5, 팔 2: A(S5) T(S6) = 2, S7 은 컵
+    ws["slots"]["S7"]["occupied_by"] = "cup_0"
+    p = ol.propose(ws)
+    assert p["steps"] == []
+    assert "다른 물건이 든 칸(S7)을 비워 주세요" in p["message"]
+    assert "조각 1개를 손으로 다른 팔 쪽 칸" in p["message"]

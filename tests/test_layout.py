@@ -294,14 +294,10 @@ def test_unsure_pieces_go_last():
     assert [s[0] for s in steps] == ["ok", "unsure"]
 
 
-def test_to_steps_defers_low_confidence_objects():
-    """to_steps: 인식 신뢰도가 낮은(겹침 · 가림) 조각은 맨 뒤 단계."""
-    slots, ctx = lo.soma_context()
-    objs = [
-        ObjectInfo("soma_v", "soma_v", 0.3, (60.0, 130.0, 0.0), None, "H1"),
-        ObjectInfo("soma_l", "soma_l", 0.9, (140.0, 140.0, 0.0), None, None),
-    ]
-    req = LayoutRequest(objs, slots, {}, None, 1.0, 1.0)
-    res = lo.assign(req, ctx, "fusion")
-    order = [s["object_id"] for s in lo.to_steps(req, res, ctx)]
-    assert order[-1] == "soma_v" and "soma_l" in order
+def test_unknown_position_goes_after_known():
+    """위치를 모르는 조각은 거리 0 으로 보고 먼저 고르지 않는다 — 아는 것 뒤에."""
+    cur = {"unknown": None, "far": "S2"}
+    steps = lo.plan_moves(
+        cur, {"unknown": "S3", "far": "S1"}, arm_of=ARM_H, pos=POS, start=HANDOVER
+    )
+    assert [s[0] for s in steps] == ["far", "unknown"]
