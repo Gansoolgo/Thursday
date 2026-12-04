@@ -33,7 +33,7 @@ MIRROR = {"soma_a": "soma_b", "soma_b": "soma_a"}
 
 
 def iou_of(view, cam, cells, yaw, xy) -> float:
-    lab = render_faces(cam, cx.FRAME, cells, yaw, xy, CUBE_MM, view.v.mask.shape)
+    lab = render_faces(cam, cells, yaw, xy, CUBE_MM, view.v.mask.shape)
     sil = lab[view.v.y0 : view.v.y1, view.v.x0 : view.v.x1] > 0
     return float((sil & view.mcrop).sum() / max(1, (sil | view.mcrop).sum()))
 
@@ -86,7 +86,7 @@ def main(argv=None):
         top, side = views[k], views[(k[0], k[1], "side", k[3])]
         for shape in [k[3]] + ([MIRROR[k[3]]] if k[3] in MIRROR else []):
             tag = "자기 모양" if shape == k[3] else "거울상"
-            sc = fit_views([top, side], shape, cx.FRAME, cx.W_R2, cx.W_TOP)
+            sc = fit_views([top, side], shape, cx.W_R2, cx.W_TOP)
             f = sc[0][1]
             res[(k[3], tag, "Claude", "두 카메라")].append(
                 (iou_claude(top, f) + iou_claude(side, f)) / 2
@@ -96,7 +96,7 @@ def main(argv=None):
                 (iou_codex(top, t) + iou_codex(side, t)) / 2
             )
             for fv, tv, name in ((top, side, "위→측면"), (side, top, "측면→위")):
-                sc1 = fit_views([fv], shape, cx.FRAME, cx.W_R2, cx.W_TOP)
+                sc1 = fit_views([fv], shape, cx.W_R2, cx.W_TOP)
                 res[(k[3], tag, "Claude", name)].append(iou_claude(tv, sc1[0][1]))
                 res[(k[3], tag, "Codex", name)].append(iou_codex(tv, cx.refine([fv], sc1)))
         print(f"  {i}/{len(moments)} ({time.time() - t0:.0f}초)", flush=True)
