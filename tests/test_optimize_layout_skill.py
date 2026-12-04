@@ -600,3 +600,48 @@ def test_message_says_nearest_slot_and_distance():
     assert p["steps"] == [{"skill": "pick_place", "object_id": "soma_l", "slot_id": "S2"}]
     assert p["message"].startswith("가까운 빈칸으로 1번 옮길게요 (팔이 옮기는 거리 약 ")
     assert p["travel_mm"] > 0 and "옮길까요" in p["message"]
+
+
+# ---------------- PR #175 리뷰: 팔이 닿는지 확인 안 한 전달 칸 ----------------
+
+
+def test_unchecked_handover_slots_are_not_given_to_the_gate():
+    """설정의 checked: false 인 H1 · H2 는 Gate 의 '닿는 칸'에서 빠진다."""
+    from app.ui import slots as sl
+
+    reach = sl.soma_reach()
+    assert "H1" not in reach and "H2" not in reach
+    assert reach["S1"] == ["follower_1"] and reach["S5"] == ["follower_2"]
+
+
+@pytest.mark.parametrize("obj", ["soma_l", "soma_v"])
+def test_hand_over_is_rejected_until_handover_reach_is_checked(obj):
+    """전달 칸에 팔이 닿는지 확인 전에는 건네기를 Gate 가 거절 (실제 팔이 못 갈 수 있음)."""
+    from app.ui import logic as lg
+    from app.ui import slots as sl
+
+    plan = {
+        "decision": "act",
+        "steps": [{"skill": "hand_over", "args": {"object_id": obj, "slot_id": None}}],
+        "question": None,
+    }
+    g = lg.core_gate("줘", plan, _world(NOW), ["hand_over"], sl.soma_reach())
+    assert g["v"] == "REJECT" and g["code"] == "OUT_OF_REACH"
+
+
+def test_robot_does_not_offer_or_talk_when_handover_is_unchecked(auto, monkeypatch):
+    """먼저 묻기: 전달 칸 조각 정리가 Gate 에서 막히면 묻지도, 말하지도 않는다 (기록만)."""
+    from app.ui import slots as sl
+
+    pa, L, ss = auto
+    ctx_fn = pa.pt.plan_context  # 부를 때마다 지금 World State 를 읽게
+    monkeypatch.setattr(pa.pt, "plan_context", lambda: dict(ctx_fn(), reachable=sl.soma_reach()))
+    monkeypatch.setattr(pa.dv, "busy", lambda: False)
+    _quiet(L)
+    ws = _world(L_ON_H1)
+    for t in (1.0, 2.0, 3.0):
+        ss["world_state"] = dict(ws, timestamp=t)
+        assert pa._maybe_nudge(L) is False
+    assert "pending" not in L
+    assert not any(t.startswith("로봇 말:") for t in _say(L))
+    assert any(t.startswith("안전 검사(정리 제안): REJECT") for t in _say(L))

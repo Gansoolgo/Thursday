@@ -123,8 +123,10 @@ def test_plan_context_uses_soma_slots_when_world_is_soma(monkeypatch):
     monkeypatch.setattr(pc, "objects_list", lambda name: [{"id": "soma_l"}])
     monkeypatch.setattr(pt, "st", types.SimpleNamespace(session_state={}))
     ctx = pt.plan_context()
-    assert ctx["slots"] == SOMA and set(ctx["reachable"]) == set(SOMA)
-    assert ctx["reachable"]["S1"] == ["follower_1"] and ctx["reachable"]["H2"] == ["follower_2"]
+    assert ctx["slots"] == SOMA
+    assert ctx["reachable"]["S1"] == ["follower_1"] and ctx["reachable"]["S7"] == ["follower_2"]
+    # 팔이 닿는지 확인 안 한 전달 칸은 Gate 에 넘기지 않음 (PR #175 리뷰)
+    assert set(ctx["reachable"]) == set(SOMA) - {"H1", "H2"}
 
 
 def test_plan_context_keeps_old_layout_for_blocks(monkeypatch):

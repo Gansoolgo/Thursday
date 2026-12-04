@@ -130,10 +130,11 @@ def _gate_layout(L, text: str, plan: dict) -> tuple[dict, float]:
     return g, gate_ms
 
 
-def _offer_layout(L, text: str, proposal: dict) -> None:
+def _offer_layout(L, text: str, proposal: dict, quiet: bool = False) -> None:
     """정리 제안을 안전 검사에 다시 넣고, 통과하면 묻는다 (자동 모드여도 — interfaces.md 6장).
 
     칸 상태를 모르는 미리보기 · 옮길 것 없음이면 말만 하고 묻지 않는다.
+    quiet: 로봇이 먼저 꺼낸 제안이면 검사를 못 지났을 때 사람에게 말하지 않는다 (기록만).
     """
     if proposal.get("preview") or not proposal["steps"]:
         _add(L, "say", "IDLE", f'로봇 말: "{proposal["message"]}"')
@@ -141,7 +142,8 @@ def _offer_layout(L, text: str, proposal: dict) -> None:
     plan = layout_offer_plan(proposal)
     g, gate_ms = _gate_layout(L, text, plan)
     if g["v"] != "OK":
-        _add(L, "say", "IDLE", f'로봇 말: "정리 제안이 안전 검사를 못 지났어요: {g["msg"]}"')
+        if not quiet:
+            _add(L, "say", "IDLE", f'로봇 말: "정리 제안이 안전 검사를 못 지났어요: {g["msg"]}"')
         return
     moves = ", ".join(f"{a['args']['object_id']} → {a['args']['slot_id']}" for a in plan["steps"])
     prompt = f'로봇: "{proposal["message"]}" ({moves})'
@@ -301,7 +303,7 @@ def _maybe_nudge(L) -> bool:
     if prop is None:
         return False
     _add(L, "see", "OBSERVE", "봄: 한동안 조용하고 작업대가 그대로 → 정리 제안을 먼저 꺼냄")
-    _offer_layout(L, "로봇이 먼저 (정리)", prop)
+    _offer_layout(L, "로봇이 먼저 (정리)", prop, quiet=True)
     return "pending" in L
 
 
