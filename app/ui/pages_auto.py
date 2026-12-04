@@ -4,7 +4,9 @@
 켜기 → 0-5 시작 전 점검(실제) → 전부 켜짐. 그 뒤:
 - 귀: 마이크로 말하면 Whisper → 글자 (또는 키보드)
 - 생각: 소형 언어 모델 → Plan JSON → 안전 검사(logic.gate_plan)
-- 확인 모드면 묻고, '응' 이면 등록된 Skill(app/skills/<이름>.py 의 execute) 실행. Skill 이 아직 없으면 'UNAVAILABLE' 로 기록 (#10).
+- 확인 모드면 묻고, '응' 이면 등록된 Skill 실행 (app/skills/registry.py, World State · 연결된 팔로워를 넘김).
+  Skill 이 아직 없으면 'UNAVAILABLE', World State 가 없으면 팔을 움직이지 않고 'HOLD' 로 기록 (#10 · #14 · #180).
+  실행 직전 지금 World State 로 다시 검사하고, 손 감지가 안 돌면 실행하지 않는다 (#180).
 - 눈: 위 카메라(보정 있으면)로 조립 줄 A1~A6 색을 지켜보다가 놓인 색이 기대와 다르면 묻기 (D-14),
        작업 구역에 손이 보이면 움직이던 팔을 세움 (안전 보조).
 - 먼저 말 걸기(소마 작업대): 한동안 아무 일이 없고 작업대가 그대로이면, 정리하면 나아질 때
@@ -15,13 +17,13 @@
 from __future__ import annotations
 
 import hashlib
-import importlib
 import json
 import re
 import time
 
 import streamlit as st
 
+from app.skills import registry as sk
 from app.ui import ai
 from app.ui import devices as dv
 from app.ui import logic as lg
@@ -32,6 +34,7 @@ from app.ui import widgets as w
 from app.vision import calib as cb
 
 NAME_RE = re.compile(r"^[0-9A-Za-z가-힣_\-]{1,40}$")
+HAND_FRESH_S = 4.0  # 손 감지(_eyes, 1.5초마다)가 이만큼 안 돌았으면 팔을 움직이지 않는다 (#180)
 
 
 def _stream_df(stream):
@@ -66,20 +69,169 @@ def _event(L, label, res, lat, asked=0):
     w.add_trial(f"자율: {label}", "SUCCESS" if res == "OK" else res, (total or 0) / 1000, "auto")
 
 
-def _run_skill(step: dict) -> tuple[str, int | None]:
-    """등록된 Skill 실행 (interfaces.md 5장: app/skills/<이름>.py 의 execute(step, world)). 없으면 UNAVAILABLE."""
-    name = step["skill"]
-    try:
-        mod = importlib.import_module(f"app.skills.{name}")
-    except ModuleNotFoundError:
-        return "UNAVAILABLE", None
-    t0 = time.perf_counter()
-    try:
-        res = mod.execute(step, None)
-        status = getattr(res, "status", res if isinstance(res, str) else "SUCCESS")
-    except Exception as e:  # Skill 안의 오류는 실패로 기록
-        status = f"FAILED ({type(e).__name__})"
-    return status, int((time.perf_counter() - t0) * 1000)
+def _skill_why(r) -> str:
+    obs = r.observations or {}
+    return " · ".join(str(x) for x in (r.failure_code, obs.get("reason"), obs.get("error")) if x)
+
+
+def _hand_watching(L) -> bool:
+    """손 감지가 최근에 실제로 돌았는가 (위 카메라 · 프레임 · 손 모델이 다 있어야 _eyes 가 표시)."""
+    return time.time() - L.get("hand_at", 0.0) <= HAND_FRESH_S
+
+
+def _hold(L, p: dict, asked: int, why: str) -> None:
+    _add(L, "act", "HOLD", f"실행 안 함: {why}")
+    _event(L, p["text"], "FAILED", dict(p["lat"], motion=None), asked)
+
+
+def _start_skills(L, p: dict, asked: int) -> None:
+    """Plan 단계를 별도 스레드에서 실행한다 (#180, app/skills/registry.py).
+
+    화면이 기다리지 않으므로 도는 동안에도 ■ 정지(왼쪽) · 손 감지 정지(_eyes)가 처리된다.
+    World State (ss["world_state"], #14) 와 연결된 팔로워는 여기서 읽어 넘긴다 (스레드는 화면 상태를 안 읽음).
+    결과는 _job_watch 가 받아 기록한다.
+    """
+    prev = L.get("job")
+    if prev is not None:
+        if not prev["m"]["done"]:
+            _add(L, "act", "HOLD", "실행 안 함: 앞 실행이 아직 도는 중")
+            _event(L, p["text"], "FAILED", dict(p["lat"], motion=None), asked)
+            return
+        _finish_skills(L)  # 끝났지만 아직 기록 안 한 앞 실행을 먼저 기록 (덮어쓰지 않게)
+    if st.session_state.get("estop"):
+        _add(L, "act", "ESTOP", "비상 정지 — 실행 안 함")
+        _event(L, p["text"], "ESTOP", dict(p["lat"], motion=None), asked)
+        return
+    if not _hand_watching(L):
+        # 손 감지 없이 팔을 움직이지 않는다 (사용자 결정, #180)
+        _hold(L, p, asked, "손 감지가 안 돌아요 (위 카메라 · 손 모델 확인, 0-7)")
+        return
+    # 확인을 기다리는 사이 작업대가 바뀌었을 수 있다 → 지금 World State 로 다시 검사하고 그 결과로 실행
+    world = st.session_state.get("world_state")
+    g = pt.regate(p["text"], p["plan"], p.get("check", True), world)
+    if g["v"] != "OK":
+        _hold(L, p, asked, f"지금 작업대로 다시 검사 → {g['v']} {g.get('code') or ''} {g['msg']}")
+        return
+    checked = g.get("checked")
+    if checked is None and world is not None:
+        # 공통 Gate 가 검사한 계획(물건 종류 → 물건 하나)이 없으면 실행하지 않음
+        _hold(L, p, asked, "지금 작업대(World State)로 검사하지 않은 계획 — 다시 말해 주세요")
+        return
+    # 실행은 공통 Gate 가 검사한 계획으로 (물건 종류 → 물건 하나). World State 가 없으면 어차피 HOLD.
+    steps = list((checked or p["plan"])["steps"])
+    # 팔 고르기는 자리 잡기와 같은 잠금 안에서 (그 사이 다른 탭이 원격조작을 켜지 않게)
+    started, m = dv.start_job(
+        f"자율: {p['text']}",
+        lambda cancelled, arms: sk.run_steps(steps, world, arms, cancelled),
+        pick=dv.skill_arms,
+    )
+    if started != "STARTED":
+        _add(L, "act", "HOLD", "실행 안 함: 다른 동작이 도는 중")
+        _event(L, p["text"], "FAILED", dict(p["lat"], motion=None), asked)
+        return
+    L["job"] = {"m": m, "p": p, "asked": asked, "steps": steps}
+    _add(L, "act", "EXECUTE", f"실행 시작: 단계 {len(steps)}개 (■ 정지로 언제든 멈춤)")
+
+
+def _finish_skills(L) -> None:
+    """끝난 실행의 단계별 결과를 기록한다."""
+    job = L.pop("job")
+    m, p, asked = job["m"], job["p"], job["asked"]
+    statuses = []
+    for step, r in zip(job["steps"], m["out"] or [], strict=False):
+        args = step.get("args") or {k: step.get(k) for k in ("object_id", "slot_id") if step.get(k)}
+        status = "ESTOP" if r.failure_code == "ESTOP" else r.status
+        statuses.append(status)
+        why = _skill_why(r)
+        msg = (
+            "Skill 구현 전 (app/skills, #10)"
+            if status == "UNAVAILABLE"
+            else f"{status} ({why})"
+            if why
+            else status
+        )
+        _add(
+            L,
+            "act",
+            "EXECUTE" if status == "SUCCESS" else "HOLD",
+            f"실행: {step['skill']}({json.dumps(args, ensure_ascii=False)}) → {msg}",
+            None if status == "UNAVAILABLE" else int((r.finished_at - r.started_at) * 1000),
+        )
+    if m["error"]:
+        _add(L, "act", "HOLD", f"실행 오류: {m['error']}")
+        statuses.append("FAILED")
+    if m.get("lost"):  # 화면 소식이 끊겨 감시 스레드가 팔을 세움 (탭 닫힘 · 연결 끊김)
+        st.session_state.estop = True
+        _add(L, "act", "ESTOP", "화면 연결이 끊겨 팔 정지 (사람이 확인 후 '정지 풀기')")
+    lat = dict(p["lat"], motion=m["ms"] if statuses and statuses[0] == "SUCCESS" else None)
+    res = (
+        "OK"
+        if statuses and all(s == "SUCCESS" for s in statuses)
+        else statuses[-1]
+        if statuses
+        else "FAILED"
+    )
+    _add(L, "say", "DONE" if res == "OK" else "HOLD", f"결과: {res}")
+    _event(L, p["text"], res if res in ("OK", "ESTOP", "UNAVAILABLE") else "FAILED", lat, asked)
+
+
+def _on_live_page(ss, L) -> bool:
+    """지금 화면이 이 자율 모드 화면(99-1 켜기)인가."""
+    return (
+        ss.get("sec") == "task"
+        and ss.get("grp") == 99
+        and ss.get("item") != "sessions"
+        and ss.get("task") == L["task"]
+    )
+
+
+def guard_away() -> None:
+    """자율 실행이 도는데 자율 모드 화면이 아니면 팔을 세운다 (#180, 한방이 매번 부름).
+
+    손 감지 정지(_eyes)와 결과 기록(_job_watch)은 그 화면에서만 돈다. 화면을 떠난 채로 팔이
+    계속 움직이지 않게 ■ 정지와 같은 일을 한다. 결과는 그 화면으로 돌아오면 기록된다.
+    """
+    ss = st.session_state
+    L = ss.get("live")
+    job = L.get("job") if L else None
+    if not job or job["m"]["done"] or job.get("stopped_away") or _on_live_page(ss, L):
+        return
+    dv.stop_all()
+    ss.estop = True
+    job["stopped_away"] = True
+    _add(
+        L,
+        "act",
+        "ESTOP",
+        "자율 화면을 떠나 손 감지가 꺼지므로 팔 정지 (사람이 확인 후 '정지 풀기')",
+    )
+
+
+def _hand_guard(L, job) -> None:
+    """실행 중 손 감지가 멈추면 (카메라 끊김 · 프레임 없음) 팔을 한 번 세운다 (#180)."""
+    if job["m"]["done"] or job.get("stopped_nohand") or _hand_watching(L):
+        return
+    dv.stop_all()
+    st.session_state.estop = True
+    job["stopped_nohand"] = True
+    _add(L, "act", "ESTOP", "손 감지가 멈춰 팔 정지 (카메라 확인 후 '정지 풀기')")
+
+
+@st.fragment(run_every=0.5)
+def _job_watch() -> None:
+    """도는 실행을 지켜보다 끝나면 기록하고 화면 전체를 다시 그린다."""
+    L = st.session_state.get("live")
+    job = L.get("job") if L else None
+    if not job:
+        return
+    m = job["m"]
+    _hand_guard(L, job)
+    dv.job_beat(m)  # 이 화면이 살아 있음 → 끊기면 감시 스레드가 팔을 세운다
+    if not m["done"]:
+        st.info(f"실행 중 {time.time() - m['t0']:.0f}초 — 멈추려면 왼쪽 ■ 정지")
+        return
+    _finish_skills(L)
+    st.rerun()
 
 
 # ---------------- 정리 (optimize_layout, #16) ----------------
@@ -452,7 +604,7 @@ def _handle_utterance(
         _add(L, "ask", "ASK", f'로봇: "{r["msg"]}" (다시 말해 주세요)')
         _event(L, text, "ASK", lat, asked=1)
         return
-    L["pending"] = {"text": text, "plan": r["plan"], "lat": lat}
+    L["pending"] = {"text": text, "plan": r["plan"], "check": r.get("check", True), "lat": lat}
     if r["plan"].get("system"):  # 정지 · 단계 진행은 묻지 않고 바로
         _execute(L, asked=0)
         return
@@ -514,39 +666,7 @@ def _execute(L, asked: int) -> None:
         _add(L, "say", "IDLE", "단계 진행으로 표시 (팔 움직임 없음)")
         _event(L, p["text"], "OK", p["lat"], asked)
         return
-    statuses = []
-    for step in p["plan"]["steps"]:
-        if st.session_state.get("estop"):
-            _add(L, "act", "ESTOP", "비상 정지 — 실행 안 함")
-            statuses.append("ESTOP")
-            break
-        status, ms = _run_skill(step)
-        statuses.append(status)
-        msg = "Skill 구현 전 (app/skills, #10)" if status == "UNAVAILABLE" else status
-        _add(
-            L,
-            "act",
-            "EXECUTE" if status == "SUCCESS" else "HOLD",
-            f"실행: {step['skill']}({json.dumps(step.get('args') or {}, ensure_ascii=False)}) → {msg}",
-            ms,
-        )
-        if status != "SUCCESS":
-            break
-    lat = dict(
-        p["lat"],
-        motion=int((time.perf_counter() - t0) * 1000)
-        if statuses and statuses[0] == "SUCCESS"
-        else None,
-    )
-    res = (
-        "OK"
-        if statuses and all(s == "SUCCESS" for s in statuses)
-        else statuses[-1]
-        if statuses
-        else "FAILED"
-    )
-    _add(L, "say", "DONE" if res == "OK" else "HOLD", f"결과: {res}")
-    _event(L, p["text"], res if res in ("OK", "ESTOP", "UNAVAILABLE") else "FAILED", lat, asked)
+    _start_skills(L, p, asked)
 
 
 @st.fragment(run_every=1.5)
@@ -569,6 +689,7 @@ def _eyes() -> None:
     notes = []
     if ai.model_path("hand"):
         hands = ai.detect_hands(rgb, depth)
+        L["hand_at"] = time.time()  # 손 감지가 실제로 돌았음 (_hand_watching)
         if hands and dv.busy():
             dv.stop_all()
             ss.estop = True
@@ -677,6 +798,7 @@ def live() -> None:
         "말 끝 → 움직임 (중앙값)", f"{stats['median'] / 1000:.1f}초" if stats["median"] else "-"
     )
     _eyes()
+    _job_watch()
     dev = ss.get("llm_dev", ai.default_device("llm"))
     if L.get("pending"):
         L["pending"].setdefault("shown_run", ss.live_run)  # 이 회차에 처음 사람 눈앞에 뜸
@@ -721,6 +843,14 @@ def live() -> None:
         st.rerun()
     st.dataframe(_stream_df(L["stream"][-30:]), hide_index=True, width="stretch")
     if st.button("■ 끄고 저장", type="primary"):
+        if L.get("job"):
+            # 실행 중에 끄면 손 감지 · 결과 기록이 사라진다 → 먼저 팔을 세우고, 끝난 뒤 다시 끄게 (#180)
+            dv.stop_all()
+            ss.estop = True
+            _add(
+                L, "act", "ESTOP", "실행 중에 끄려고 해서 팔 정지 — 실행이 끝나면 다시 '끄고 저장'"
+            )
+            st.rerun()
         s = {
             "name": L["name"],
             "t": time.strftime("%H:%M", time.localtime(L["t0"])),
