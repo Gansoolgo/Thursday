@@ -75,8 +75,8 @@ def world(objs=None, slots=None, robots=None, estop=False, valid=True, hands=Non
     objs = objs or [piece()]
     slots = slots or {
         "2": Slot("2", "storage", (215.0, 365.0, 0.0), (50.0, 50.0), None),
-        "H1": Slot("H1", "handover", (45.0, 145.0, 0.0), (50.0, 50.0), None),
-        "H2": Slot("H2", "handover", (535.0, 145.0, 0.0), (50.0, 50.0), None),
+        "H1": Slot("H1", "handover", (60.0, 130.0, 0.0), (50.0, 50.0), None),
+        "H2": Slot("H2", "handover", (520.0, 130.0, 0.0), (50.0, 50.0), None),
     }
     robots = robots or {a: RobotState("IDLE", True, None) for a in ("follower_1", "follower_2")}
     return WorldState("t", 0.0, objs, slots, robots, hands or [], SafetyState(estop, False), valid)
@@ -354,7 +354,7 @@ def test_hand_over_tries_next_handover_slot():
     w = world(
         slots={
             "H1": Slot("H1", "handover", (60.0, 60.0, 0.0), (50.0, 50.0), None),  # y 60 범위 밖
-            "H2": Slot("H2", "handover", (535.0, 145.0, 0.0), (50.0, 50.0), None),
+            "H2": Slot("H2", "handover", (520.0, 130.0, 0.0), (50.0, 50.0), None),
         }
     )
     sk = skill(
@@ -1086,11 +1086,11 @@ def test_teach_partial_torque_enable_is_rolled_back(monkeypatch, tmp_path, capsy
 
 
 @pytest.mark.parametrize("cls", ["soma_t", "soma_z", "soma_l", "soma_v"])
-@pytest.mark.parametrize("x", [21.0, 69.0])
+@pytest.mark.parametrize("x", [36.0, 84.0])  # H1 칸 x 35~85 의 양 끝
 def test_taught_release_keeps_held_piece_center_inside_slot(cls, x):
     """손끝이 칸 가장자리여도, 쥔 조각 가운데가 칸 밖이 되는 잡는 법은 고르지 않는다 (Codex R8)."""
     sk = taught_skill(
-        place=motion.TaughtPlace((x, 160.0, 70.0, 0.0, 0.0), (x, 150.0, 30.0, 0.0, 0.0))
+        place=motion.TaughtPlace((x, 140.0, 70.0, 0.0, 0.0), (x, 130.0, 30.0, 0.0, 0.0))
     )
     o = piece(cls=cls, x=175.0, y=320.0)
     c, why = sk.choose(GIVE, world(objs=[o]), o)

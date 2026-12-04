@@ -31,7 +31,7 @@ DEFAULT_SLOT = {"follower_1": "H1", "follower_2": "H2"}
 # 집게를 세운 IK 가 풀리는 높이 (12/04 계산: 팔 1 (175, 320) 은 60mm 까지, 팔 2 (435, 320) 는 80mm 까지)
 DEFAULT_STANDBY = {"follower_1": (175.0, 320.0, 60.0), "follower_2": (435.0, 320.0, 70.0)}
 # 전달 칸 (12/04 확정, config/handover_poses.yaml 머리말과 같음) ((x0, x1), (y0, y1))
-SLOT_BOX = {"H1": ((20.0, 70.0), (120.0, 170.0)), "H2": ((510.0, 560.0), (120.0, 170.0))}
+SLOT_BOX = {"H1": ((35.0, 85.0), (105.0, 155.0)), "H2": ((495.0, 545.0), (105.0, 155.0))}
 STANDBY_MIN_Z_MM = motion.TAUGHT_ABOVE_MIN_Z_MM  # 대기 자세 손끝은 이보다 높게 (40mm)
 # 확인 범위 (motion.CHECKED_AREA) 가 아직 없는 팔의 이 도구용 범위 — 팔 1 범위를 좌우로 뒤집은 것.
 # 팔 2 로 집어 옮기기 범위를 확인하면 CHECKED_AREA 로 옮긴다.
