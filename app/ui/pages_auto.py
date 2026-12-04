@@ -178,12 +178,43 @@ def _recheck_layout(L, p: dict, world_name: str) -> bool:
     return True
 
 
+# 묻는 중에 말 · 글자로 한 짧은 대답 (말 전체가 이것일 때만 — "응 그리고 A 줘" 는 새 명령)
+YES = {"응", "어", "네", "예", "그래", "좋아", "옮겨", "옮겨줘", "해줘", "그렇게해줘", "응해줘"}
+NO = {"아니", "아니야", "아니요", "아뇨", "싫어", "하지마", "됐어", "취소", "취소해줘"}
+
+
+def reply_kind(text: str) -> str | None:
+    """'응' 류면 "yes", '아니' 류면 "no", 그 밖은 None (새 명령)."""
+    t = "".join(ch for ch in text if ch.isalnum())  # 띄어쓰기 · 문장부호 빼고 비교
+    return "yes" if t in YES else "no" if t in NO else None
+
+
+def _answer_yes(L) -> None:
+    """'응': 버튼과 같은 길 (정리면 다시 계산 · 검사 뒤 실행)."""
+    _add(L, "hear", "OBSERVE", '사람: "응"')
+    _execute(L, asked=1)
+
+
+def _answer_no(L) -> None:
+    """'아니': 기다리던 제안 취소."""
+    p = L.pop("pending")
+    _add(L, "say", "IDLE", '로봇 말: "알겠어요, 안 할게요."')
+    _event(L, p["text"], "CANCEL", p["lat"], 1)
+
+
 def _handle_utterance(L, text: str, asr_ms: int | None, device: str) -> None:
     _add(L, "hear", "OBSERVE", f'들음: "{text}"', asr_ms)
+    kind = reply_kind(text) if L.get("pending") else None
+    if kind == "yes":  # 마이크 · 키보드로 한 대답도 버튼과 같게 (Codex 4차 수정 필요 A)
+        _answer_yes(L)
+        return
+    if kind == "no":
+        _answer_no(L)
+        return
     if L.get("pending"):  # 새 말이 앞 제안을 대신한다 — 옛 계획이 '응' 으로 실행되지 않게
         old = L.pop("pending")
         _add(L, "say", "IDLE", f'로봇 말: "앞의 제안({old["text"]})은 취소했어요."')
-        _event(L, old["text"], "CANCEL", old["lat"], 1)
+        _event(L, old["text"], "CANCEL", old["lat"], 0)  # 사람이 답한 게 아니라 새 말로 대신함
     r = pt.run_pipeline(text, device, asr_ms)
     _add(
         L,
@@ -454,13 +485,10 @@ def live() -> None:
         st.warning(L["pending"].get("prompt") or L["stream"][-1]["t"])  # 기다리는 그 제안
         c1, c2 = st.columns(2)
         if c1.button("응", type="primary"):
-            _add(L, "hear", "OBSERVE", '사람: "응"')
-            _execute(L, asked=1)
+            _answer_yes(L)
             st.rerun()
         if c2.button("아니"):
-            p = L.pop("pending")
-            _add(L, "say", "IDLE", '로봇 말: "알겠어요, 안 할게요."')
-            _event(L, p["text"], "CANCEL", p["lat"], 1)
+            _answer_no(L)
             st.rerun()
     prog = L.get("prog")
     if prog and prog.get("ask"):

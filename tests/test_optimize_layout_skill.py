@@ -293,6 +293,18 @@ def test_one_arm_side_full_is_explained_not_crashed():
     """팔 1 쪽(S1~S4) 이 꽉 찬데 V 를 H1 에 둠 → 팔 1 조각 5개 > 칸 4개 → 이유를 알림."""
     p = ol.propose(_world(dict(NOW, soma_v="H1")))
     assert p["steps"] == [] and "follower_1" in p["message"] and "모자라요" in p["message"]
+    # 그쪽 칸이 모두 조각 → 비워 달라가 아니라 다른 팔 쪽으로 옮기라고 (Codex 4차 B)
+    assert "조각 1개를 손으로 다른 팔 쪽 칸(S5, S6, S7)에" in p["message"]
+    assert "비워" not in p["message"]
+
+
+def test_arm_side_blocked_by_other_object_names_that_slot():
+    """다른 물건(컵)이 S1 을 막고 Z 는 H1 → 팔 1 조각 4개에 쓸 칸 3개 → S1 을 비워 달라고."""
+    world = _world(dict(NOW, soma_z="H1", soma_a=None))
+    world["slots"]["S1"]["occupied_by"] = "cup_0"
+    p = ol.propose(world)
+    assert p["steps"] == []
+    assert "다른 물건이 든 칸(S1)을 비워 주세요" in p["message"]
 
 
 @pytest.mark.parametrize(("obj", "slot"), [("soma_v", "H2"), ("soma_l", "H1")])
@@ -320,7 +332,8 @@ def test_gate_hands_over_on_the_arms_own_side(obj, slot):
     assert safety_gate._handover_slot(world, None, ok) == slot
 
 
-def test_model_added_verify_on_h1_h2_after_hand_over_asks():
+@pytest.mark.parametrize("h", ["H1", "H2"])
+def test_model_added_verify_on_h1_h2_after_hand_over_asks(h):
     """건네기 뒤 모델이 덧붙인 H2 확인 → 어느 전달 칸인지 Gate 가 고르므로 되묻기."""
     from app.core import planner
 
@@ -333,7 +346,7 @@ def test_model_added_verify_on_h1_h2_after_hand_over_asks():
         "task_id": None,
         "steps": [
             {"skill": "hand_over", "object_id": "soma_l", "slot_id": None},
-            {"skill": "verify_result", "object_id": "soma_l", "slot_id": "H2"},
+            {"skill": "verify_result", "object_id": "soma_l", "slot_id": h},
         ],
         "question": None,
         "reason": None,
@@ -361,4 +374,45 @@ def test_new_utterance_cancels_waiting_offer(auto, monkeypatch):
     pa._handle_utterance(L, "던져 줘", None, "CPU")
     assert "pending" not in L
     assert any("취소했어요" in t for t in _say(L))
-    assert L["events"][-2]["res"] == "CANCEL"
+    assert L["events"][-2]["res"] == "CANCEL" and L["events"][-2]["asked"] == 0
+
+
+# ---------------- Codex 4차 검증: 말 · 글자로 한 대답 ----------------
+
+
+def _no_pipeline(*a, **k):
+    raise AssertionError("대답을 새 명령으로 계획기에 넘김")
+
+
+@pytest.mark.parametrize("said", ["응", "응.", "네", " 그래 ", "옮겨 줘"])
+def test_spoken_yes_runs_the_waiting_offer(auto, monkeypatch, said):
+    """제안을 기다리는 중 마이크 · 키보드로 '응' → 버튼과 같은 길 (재계산 · 검사 뒤 실행)."""
+    pa, L, ss = auto
+    ss["world_state"] = _world(L_ON_H1)
+    _tidy(pa, L)
+    monkeypatch.setattr(pa.pt, "run_pipeline", _no_pipeline)
+    pa._handle_utterance(L, said, None, "CPU")
+    assert "pending" not in L
+    assert '사람: "응"' in _say(L)
+    assert not any("취소했어요" in t for t in _say(L))
+    assert any(t.startswith("안전 검사(정리 제안): OK") for t in _say(L)[-6:])  # 재검사함
+
+
+@pytest.mark.parametrize("said", ["아니", "아니요.", "하지 마", "취소"])
+def test_spoken_no_cancels_without_new_command(auto, monkeypatch, said):
+    pa, L, ss = auto
+    ss["world_state"] = _world(L_ON_H1)
+    _tidy(pa, L)
+    monkeypatch.setattr(pa.pt, "run_pipeline", _no_pipeline)
+    pa._handle_utterance(L, said, None, "CPU")
+    assert "pending" not in L
+    assert L["events"][-1]["res"] == "CANCEL" and L["events"][-1]["asked"] == 1
+    assert "안 할게요" in _say(L)[-1]
+
+
+@pytest.mark.parametrize("said", ["응 그리고 Z 줘", "아니 L 줘"])
+def test_reply_with_more_words_is_a_new_command(said):
+    from app.ui import pages_auto as pa
+
+    assert pa.reply_kind(said) is None
+    assert pa.reply_kind("응") == "yes" and pa.reply_kind("아니야!") == "no"

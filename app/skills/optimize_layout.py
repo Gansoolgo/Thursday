@@ -104,16 +104,34 @@ def propose(world=None, usage: dict[str, float] | None = None) -> dict:
 
 
 def _short_by_arm(objects: list[ObjectInfo], free: list[Slot], ctx) -> list[str]:
-    """팔마다 (그 팔 쪽 칸에 든 조각 수) > (그 팔이 닿는 빈 수납칸 수) 이면 안내 문장."""
+    """팔마다 (그 팔 쪽 칸에 든 조각 수) > (그 팔이 닿는 쓸 수 있는 수납칸 수) 이면 안내 문장.
+
+    칸에 든 조각은 한 팔로만 옮길 수 있어 그 팔 쪽 안에서만 자리를 바꾼다. 그래서
+    - 다른 물건이 칸을 막았으면: 그 칸을 비워 달라고
+    - 그 팔 쪽 수납칸 수 자체보다 많으면: 몇 개를 다른 팔 쪽으로 옮겨 달라고 (사람이)
+    """
     arm_of = {**ctx.arm_of, **{h: a for a, h in ctx.buffer_by_arm.items()}}
+    free_ids = {s.id for s in free}
+    arms = sorted(set(ctx.arm_of.values()))
     out = []
-    for arm in sorted(set(ctx.arm_of.values())):
+    for arm in arms:
         n = sum(1 for o in objects if arm_of.get(o.slot_id) == arm)
-        cap = [s.id for s in free if ctx.arm_of.get(s.id) == arm]
-        if n > len(cap):
+        mine = sorted(sid for sid, a in ctx.arm_of.items() if a == arm)
+        usable = [sid for sid in mine if sid in free_ids]
+        if n <= len(usable):
+            continue
+        blocked = [sid for sid in mine if sid not in free_ids]
+        if n > len(mine):
+            others = [a for a in arms if a != arm]
+            where = ", ".join(sorted(sid for sid, a in ctx.arm_of.items() if a in others))
             out.append(
-                f"{arm} 쪽 조각 {n}개인데 그 팔이 닿는 빈 수납칸은 {len(cap)}개"
-                f"({', '.join(cap) or '없음'}) — 그쪽 칸을 비워 주세요"
+                f"{arm} 쪽 수납칸은 {len(mine)}개({', '.join(mine)})인데 그쪽 조각이 {n}개예요 "
+                f"— 조각 {n - len(mine)}개를 손으로 다른 팔 쪽 칸({where})에 옮겨 주세요"
+            )
+        else:
+            out.append(
+                f"{arm} 쪽 조각 {n}개에 쓸 수 있는 칸이 {len(usable)}개예요 "
+                f"— 다른 물건이 든 칸({', '.join(blocked)})을 비워 주세요"
             )
     return out
 
