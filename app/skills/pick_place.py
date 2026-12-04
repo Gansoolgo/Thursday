@@ -37,6 +37,9 @@ CUBE_MM = 25.0  # 소마큐브 한 칸
 # 전달 칸은 빨간 선 사람 쪽이라 interfaces 5장 "사람 구역 손은 무시" 를 여기에는 쓰지 않는다.
 # 100mm 는 임시 값.
 HAND_CLEAR_MM = 100.0
+# 가르친 놓는 자세에 더해 볼 손목 돌리기 (도, 앞에서부터). 가르친 자세는 집게가 43~48° 기울어
+# 잡은 칸 옆으로 뻗은 조각은 끝이 매트 아래로 계산된다 → 돌려서 뻗은 쪽을 들어 올린다 (12/04 계산).
+RELEASE_ROLLS = (0.0, 90.0, -90.0, 45.0, -45.0)
 
 
 @dataclass(frozen=True)
@@ -415,7 +418,9 @@ class _MoveSkill:
         start = self.arms[arm_id].read_joints()
         if start is None:
             raise ValueError("관절 읽기 실패")
-        ga = motion.aim_grasp(solve, axes, a, s.above_mm, start, s.grasp_shift, s.mat_bias)
+        # A 는 시작값 없이 푼다: 지금 팔 자세에 따라 손목 해(고정 손가락 쪽)가 바뀌지 않게.
+        # B 는 A 의 해에서 푼다: 옮기는 동안 조각이 180° 돌지 않게 (12/04 팔 2).
+        ga = motion.aim_grasp(solve, axes, a, s.above_mm, None, s.grasp_shift, s.mat_bias)
         gb = motion.aim_grasp(solve, axes, b, s.above_mm, ga.seed, s.grasp_shift, s.mat_bias)
         plan = motion.plan_pick_place(
             solve,
@@ -429,6 +434,7 @@ class _MoveSkill:
             s.above_mm,
             s.area,
             place_z=gz + motion.PLACE_LIFT_MM,
+            seeds=(ga.seed, gb.seed),
         )
         bad = motion.jaw_problem(axes, plan.steps[1].joints, ga) or motion.jaw_problem(
             axes, plan.steps[5].joints, gb
@@ -458,7 +464,7 @@ class _MoveSkill:
         start = self.arms[arm_id].read_joints()
         if start is None:
             raise ValueError("관절 읽기 실패")
-        ga = motion.aim_grasp(solve, axes, a, s.above_mm, start, s.grasp_shift, s.mat_bias)
+        ga = motion.aim_grasp(solve, axes, a, s.above_mm, None, s.grasp_shift, s.mat_bias)
         cells = self._cells(obj)
         assert cells is not None and obj.yaw_deg is not None  # choose 가 먼저 확인
         corners = grasp.piece_corners(cells, obj.pose_mm[:2], obj.yaw_deg, CUBE_MM)
@@ -488,6 +494,8 @@ class _MoveSkill:
             held_at,
             top,
             center_at,
+            RELEASE_ROLLS,
+            a_seed=ga.seed,
         )
         bad = motion.jaw_problem(axes, plan.steps[1].joints, ga)
         if bad:

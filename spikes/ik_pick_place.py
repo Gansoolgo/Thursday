@@ -23,6 +23,10 @@
     --probe-grasp: 조각 쥐어 보기. --from 에 조각을 놓으면 벌린 채 내려가 쥐고 멈춘다 → 조각 가운데 입력.
     --probe: 잡는 점 재기. 조각 없이 --from 으로 내려가 멈추면 손끝 눈금을 입력 (보정 있음 · 없음, --no-down-bias 면 없음만).
     --no-down-bias: 내려갈 때 팔꿈치 명령 보정(-2.3°)을 빼고 계산.
+    --to-slot H1 --piece soma_l: 전달 칸 모드 (#10). 이때 --from 은 조각 전체의 가운데 x y 와
+        조각 방향 (비전이 주는 값과 같음, grasp.SHAPES 기본 자세로 놓음). 잡을 칸 · 손목 돌리기는
+        HandOverSkill 이 고르고, 가르친 자세(config/handover_poses.yaml)로 칸에 놓는다.
+        실행도 Skill 그대로 (HandOverSkill.execute). --to 는 쓰지 않는다.
 기록: logs/ik_pick_place/<날짜>_<팔>.jsonl — 회마다 kind=result (움직인 결과, 바로 기록) 와
     kind=note (성공 여부 · 놓은 위치 오차 · 메모, 사람이 입력) 두 줄
 """
@@ -326,6 +330,188 @@ def run_probe(arm, args, a: Spot, area, danger, tip, log_path: Path) -> None:
             return
 
 
+def run_to_slot(args) -> None:
+    """--to-slot: 조각을 --from 에서 수직으로 집어 가르친 자세로 전달 칸에 놓는다.
+
+    계획 · 실행은 HandOverSkill 그대로 (choose 로 보여 주고, 확인하면 execute).
+    """
+    from app.core.types import ObjectInfo, PlanStep, RobotState, SafetyState, Slot, WorldState
+    from app.hw.mock_robot import MockJointArm
+    from app.skills import grasp
+    from app.skills import pick_place as pk
+    from spikes.try_handover import DEFAULT_STANDBY, SLOT_BOX, TRY_AREA
+
+    cells = grasp.SHAPES.get(args.piece)
+    if cells is None:
+        sys.exit(f"--piece 는 {', '.join(sorted(grasp.SHAPES))} 중 하나")
+    box = SLOT_BOX.get(args.to_slot)
+    if box is None:
+        sys.exit(f"--to-slot 은 {', '.join(SLOT_BOX)} 중 하나")
+    area = CHECKED_AREA.get(args.arm) or TRY_AREA.get(args.arm)
+    x, y, yaw = args.a
+    if area is None or not inside(area, x, y):
+        sys.exit(f"--from ({x:.0f}, {y:.0f}) 가 {args.arm} 범위 {area} 밖입니다")
+    setup = pk.ArmSetup(
+        args.open,
+        args.close,
+        area,
+        speed_pct=args.speed,
+        squeeze_pct=args.squeeze,
+        above_mm=args.above,
+        grasp_shift=tuple(args.grasp_shift),
+        mat_bias=tuple(args.mat_bias),
+        min_grasp_z=None if args.allow_outside else LOW_Z_UNCHECKED_MM.get(args.arm),
+    )
+    (x0, x1), (y0, y1) = box
+    slot = Slot(
+        args.to_slot, "handover", ((x0 + x1) / 2, (y0 + y1) / 2, 0.0), (x1 - x0, y1 - y0), None
+    )
+    obj = ObjectInfo("piece", args.piece, 1.0, (x, y, 12.5 * pk._layers(cells)), yaw, None)
+    step = PlanStep("hand_over", "piece", None)
+
+    def world() -> WorldState:
+        return WorldState(
+            "to_slot",
+            time.time(),
+            [obj],
+            {slot.id: slot},
+            {args.arm: RobotState("IDLE", True, None)},
+            [],
+            SafetyState(False, False),
+            True,
+        )
+
+    def make(arm, danger) -> pk.HandOverSkill:
+        return pk.HandOverSkill(
+            {args.arm: arm},
+            {args.arm: setup},
+            None,
+            danger=lambda _a: danger,
+            posture=pk.canonical_posture,
+            allow_unverified=True,
+            handover_poses=pk.load_handover_poses(),
+        )
+
+    def key(c) -> tuple:  # 사람이 확인한 계획과 같은지 비교할 값
+        steps = tuple((st.name, tuple(round(v, 1) for v in st.joints)) for st in c.plan.steps)
+        return (tuple(c.grasp.cells), round(c.grasp.yaw_deg, 1), c.dest.id, steps)
+
+    def show(sk) -> tuple | None:
+        print("  계산 중…")
+        c, why = sk.choose(step, world(), obj)
+        if c is None:
+            print(f"  못 놓음 ({why['code']}):")
+            for r in why["reasons"][:12]:
+                print(f"    - {r}")
+            return None
+        print(f"  잡는 칸 {list(c.grasp.cells)} · 집게 방향 {c.grasp.yaw_deg:.0f}° → {c.dest.id}")
+        for st in c.plan.steps:
+            t = tip_mat(args.arm, st.joints[:5])
+            print(
+                f"    {st.name:24s} {[round(v, 1) for v in st.joints]}"
+                f" · 손끝 ({t[0]:.0f}, {t[1]:.0f}, {t[2]:.0f})"
+            )
+        print("  " + " · ".join(c.plan.notes))
+        return key(c)
+
+    def run_confirmed(sk, shown):
+        """execute 는 다시 choose 한다 → 사람이 확인한 계획과 다르면 움직이지 않고 끝 (R9)."""
+        real = sk.choose
+
+        def same_as_shown(*a, **k):
+            c, why = real(*a, **k)
+            if c is not None and key(c) != shown:
+                return None, {
+                    "code": "STATE_INVALID",
+                    "reasons": ["확인한 계획과 달라졌습니다 — 움직이지 않음, 다시 실행하세요"],
+                }
+            return c, why
+
+        sk.choose = same_as_shown
+        try:
+            return sk.execute(step, world())
+        finally:
+            del sk.choose
+
+    if args.plan_only:  # 대기 자세에 있는 것으로 보고 계산만
+        q = mat_solver(args.arm)(*DEFAULT_STANDBY[args.arm], 0.0, None, False)
+        if q is None:
+            sys.exit("대기 자세를 풀 수 없습니다")
+        fake = MockJointArm([*(float(v) for v in q[:5]), args.open])
+        if show(make(fake, lambda: "")) is None:
+            sys.exit(1)
+        return
+
+    arm = connect(args.arm)
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    log_path = LOG_DIR / f"{datetime.now():%Y%m%d_%H%M%S}_{args.arm}_to_slot.jsonl"
+    danger = danger_check(
+        arm,
+        on_ignore=lambda msg: log_row(
+            log_path, {"kind": "ignored", "arm": args.arm, "reading": msg}
+        ),
+    )
+    sk = make(arm, danger)
+    base = {"arm": args.arm, "piece": args.piece, "from": [x, y, yaw], "slot": args.to_slot}
+    try:
+        for rep in range(1, args.reps + 1):
+            print(
+                f"\n=== {rep}/{args.reps}: {args.piece} ({x:.0f}, {y:.0f}, {yaw:.0f}°) → {args.to_slot}"
+            )
+            if not confirm(
+                f"조각 가운데를 ({x:.0f}, {y:.0f}) 에 방향 {yaw:.0f}° 로 놓고 Enter (q = 끝): "
+            ):
+                return
+            # 이 도구는 카메라 없이 칸이 비었다고 보고 계획한다 → 매번 사람이 확인 (Codex R9)
+            if not confirm(
+                f"전달 칸 {args.to_slot} 이 비었고 칸 · 팔 둘레에 손이 없으면 Enter (q = 끝): "
+            ):
+                return
+            while True:
+                shown = show(sk)
+                if shown is None:
+                    return
+                if not confirm("이대로 출발하려면 Enter (q = 끝): "):
+                    return
+                c_now, _ = sk.choose(step, world(), obj)  # 기다리는 동안 팔이 움직였을 수 있음
+                if c_now is not None and key(c_now) == shown:
+                    break
+                print("  확인한 뒤 계획이 바뀌었습니다 (팔이 움직였나요?) — 다시 보여 줍니다")
+            arm.release_stop()
+            r = run_confirmed(sk, shown)  # 지금 자세에서 다시 계산하고 같은 검사로 실행
+            obs = r.observations
+            print(
+                f"결과: {r.status} {r.failure_code or ''} · {obs.get('run_at', obs.get('stage', ''))}"
+                f" · {obs.get('run_message', '')}"
+            )
+            log_row(
+                log_path,
+                {
+                    **base,
+                    "rep": rep,
+                    "kind": "result",
+                    "result": r.status,
+                    "code": r.failure_code,
+                    "obs": obs,
+                },
+            )
+            if r.status != "SUCCESS":
+                print(STOPPED_NOTE)
+            ok = input("칸 안에 잘 놓였나? (y/n): ").strip().lower() in ("y", "ㅛ")
+            note = input("메모 (조각이 굴렀는지 · 매트에 닿았는지 등, Enter 건너뛰기): ").strip()
+            log_row(log_path, {**base, "rep": rep, "kind": "note", "success": ok, "note": note})
+            if r.status != "SUCCESS":
+                break
+    except (KeyboardInterrupt, EOFError):
+        arm.stop()
+        print("\n중단 — 멈춤 명령을 보냈습니다.")
+        print(STOPPED_NOTE)
+    finally:
+        arm.close()
+        if log_path.exists():
+            print(f"기록: {log_path}")
+
+
 def place_error(dx: float | None, dy: float | None) -> float | None:
     """x · y 어긋남 → 거리 (mm). 하나라도 모르면 None (모르는 축을 0 으로 치면 오차가 작게 남는다)."""
     if dx is None or dy is None:
@@ -365,6 +551,8 @@ def main(argv=None) -> None:
         "--from", dest="a", type=float, nargs=3, required=True, metavar=("X", "Y", "YAW")
     )
     ap.add_argument("--to", dest="b", type=float, nargs=3, metavar=("X", "Y", "YAW"))
+    ap.add_argument("--to-slot", help="전달 칸 모드: H1 · H2 (가르친 자세로 놓음, --piece 필요)")
+    ap.add_argument("--piece", help="전달 칸 모드의 조각 종류 (soma_l 등, 기본 자세로 놓음)")
     ap.add_argument("--open", type=float, required=True, help="집게 연 값 (%%)")
     ap.add_argument("--close", type=float, required=True, help="조각 없이 닫은 값 (%%)")
     ap.add_argument(
@@ -373,7 +561,9 @@ def main(argv=None) -> None:
         default=SQUEEZE_PCT,
         help="쥔 뒤 쥔 위치에서 더 닫으라고 명령할 양 (%%). 크면 세게 쥐고 모터가 뜨거워짐",
     )
-    ap.add_argument("--grasp-z", type=float, default=GRASP_Z_MM)
+    ap.add_argument(
+        "--grasp-z", type=float, default=None, help=f"잡는 손끝 높이 (기본 {GRASP_Z_MM})"
+    )
     ap.add_argument(
         "--place-z",
         type=float,
@@ -417,6 +607,10 @@ def main(argv=None) -> None:
         help="잡는 점 재기: 조각 없이 A 로 내려가 멈춤 → 손끝 눈금 입력 (보정 있음 · 없음 둘 다)",
     )
     args = ap.parse_args(argv)
+    # 준 옵션인지는 None 으로 본다 (축약형 --grasp 도 같음, --to-slot 거부용)
+    heights_given = args.grasp_z is not None or args.place_z is not None
+    if args.grasp_z is None:
+        args.grasp_z = GRASP_Z_MM
     if args.place_z is None:
         args.place_z = args.grasp_z + PLACE_LIFT_MM
     if not 1 <= args.speed <= SPEED_MAX:
@@ -436,6 +630,26 @@ def main(argv=None) -> None:
         sys.exit(
             "--plan-only 는 --probe · --probe-grasp 와 같이 쓸 수 없습니다 (재기는 팔이 움직임)"
         )
+    if args.to_slot:
+        if args.b is not None or args.probe:
+            sys.exit("--to-slot 은 --to · --probe 와 같이 쓸 수 없습니다")
+        if not args.piece:
+            sys.exit("--to-slot 에는 --piece 가 필요합니다")
+        # 잡는 높이는 조각 모양, 놓는 자세는 가르친 자세, IK 는 Skill 기본값으로 정한다
+        if args.no_down_bias or heights_given:
+            sys.exit("--to-slot 은 --no-down-bias · --grasp-z · --place-z 를 쓰지 않습니다")
+        if args.arm not in CHECKED_AREA and not (args.allow_outside or args.plan_only):
+            sys.exit(
+                f"{args.arm} 는 확인 범위가 없습니다 — 시험 범위 (try_handover.TRY_AREA) 로 "
+                "움직이려면 --allow-outside 를 붙이세요"
+            )
+        min_z = LOW_Z_UNCHECKED_MM.get(args.arm)
+        if min_z is not None and not args.allow_outside:
+            print(
+                f"참고: {args.arm} 는 {min_z:.0f}mm 아래 잡기를 Skill 에서 막습니다 (--allow-outside)"
+            )
+        run_to_slot(args)
+        return
     if args.b is None and not args.probe:
         sys.exit("--to 가 필요합니다 (--probe 일 때만 생략 가능)")
     a = Spot(*args.a)

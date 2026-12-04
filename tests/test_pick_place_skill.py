@@ -1,5 +1,7 @@
 """#10 pick_place · hand_over Skill — 팔 고르기 · 놓는 자리 · 실패 코드 · 결과 확인 (가짜 팔)."""
 
+import math
+
 import numpy as np
 import pytest
 
@@ -472,6 +474,27 @@ def test_real_ik_slot_3_to_slot_2():
     assert choice.arm_id == "follower_1" and len(choice.plan.steps) == 8
 
 
+def test_grasp_wrist_does_not_depend_on_start_pose():
+    """A 는 지금 자세와 상관없이 푼다 (12/04 팔 2: 출발 자세 따라 손목 180° 뒤집힌 해)."""
+    w = world(
+        objs=[ObjectInfo("P", "soma_v", 0.9, (135.0, 285.0, 12.5), 90.0, None)],
+        slots={"D": Slot("D", "storage", (215.0, 365.0, 0.0), (50.0, 50.0), None)},
+    )
+    firsts = []
+    for roll in (0.0, 60.0, -60.0):
+        q = ik.mat_to_joints("follower_1", 175.0, 325.0, motion.ABOVE_MM, roll)
+        assert q is not None
+        sk = pk.PickPlaceSkill(
+            {"follower_1": MockJointArm([*q.q_deg, OPEN])},
+            {"follower_1": pk.DEFAULT_SETUPS["follower_1"]},
+            posture=pk.canonical_posture,
+        )
+        choice, why = sk.choose(PlanStep("pick_place", "P", "D"), w, w.objects[0])
+        assert choice is not None, why
+        firsts.append(tuple(round(v, 3) for v in choice.plan.steps[0].joints[:5]))
+    assert len(set(firsts)) == 1, firsts
+
+
 def test_real_ik_refuses_lower_row_it_cannot_reach_vertically():
     """칸 1 → 칸 4 (215, 285): 놓는 점 위 50mm 를 수직으로 못 풀어 출발 전에 막힌다 (12/04)."""
     choice, why = _real_choose("soma_v", 0.0, (135.0, 365.0), (215.0, 285.0))
@@ -528,6 +551,10 @@ def test_taught_plan_guards_carry_height_and_slot():
     w = world(objs=[piece(cls="soma_t", x=175.0, y=320.0)])
     choice, _ = sk.choose(GIVE, w, w.objects[0])
     st = choice.plan.steps
+    # A 위에서 쥔 채 더 들어 올림 (수직 길 검사: spot_xy) — 손끝 50 → 100mm
+    assert st[4].name == "쥔 채 더 들어 올리기" and st[4].spot_xy is not None
+    assert st[4].joints[2] == pytest.approx(st[3].joints[2] + motion.LIFT_MM, abs=1.0)
+    st = st[:4] + st[5:]  # 아래는 들어 올린 뒤 걸음들
     h1 = pk.slot_box(w.slots["H1"])
     wide = motion.cover_area(CHECKED, h1)
     # 쥐고 옮기기 · 쥔 채 내리기는 쥔 조각까지 넣은 가장 낮은 점으로 본다
@@ -539,6 +566,10 @@ def test_taught_plan_guards_carry_height_and_slot():
     assert (st[8].guard_area, st[8].guard_floor_mm) == (wide, motion.MIN_PATH_Z_MM)
     low = st[5].guard_tip(st[5].joints)  # 가짜 IK 손끝 (45, 150, 30), 집게 수직 → 바닥 17.5
     assert tuple(round(float(v), 3) for v in low) == (45.0, 150.0, 17.5)
+
+
+def _step(plan, name):
+    return next(s for s in plan.steps if s.name == name)
 
 
 def _tilt_kin(_arm_id):
@@ -584,7 +615,8 @@ def test_tilted_taught_release_checks_held_piece_corner_not_just_tip():
         with pytest.raises(ValueError, match="쥔 조각의 가장 낮은 곳"):
             plan((45, 150, 30, 0, tilt))
     p = plan((45, 150, 30, 0, 0))
-    assert round(float(p.steps[5].guard_tip(p.steps[5].joints)[2]), 3) == 17.5
+    rel = _step(p, "놓는 자세 (가르친 자세)")
+    assert round(float(rel.guard_tip(rel.joints)[2]), 3) == 17.5
 
 
 def test_held_low_pivots_on_computed_tip_at_grasp():
@@ -1065,7 +1097,8 @@ def test_taught_release_keeps_held_piece_center_inside_slot(cls, x):
     if c is None:
         assert any("조각 가운데" in r for r in why["reasons"]), why
         return
-    dn, rel = c.plan.steps[1].joints, c.plan.steps[5].joints
+    dn = _step(c.plan, "A 로 내려감").joints
+    rel = _step(c.plan, "놓는 자세 (가르친 자세)").joints
     center = (o.pose_mm[0] + rel[0] - dn[0], o.pose_mm[1] + rel[1] - dn[1])
     assert motion.inside(pk.slot_box(c.dest), *center), (cls, x, center)
 
@@ -1236,3 +1269,282 @@ def test_teach_interrupt_during_torque_restore_is_not_reported_as_released(
     text = capsys.readouterr().out
     assert "토크 상태를 모릅니다" in text and "토크가 풀린 채" not in text
     assert arm.calls[-2:] == [("torque", False), "close"] and not out.exists()
+
+
+# ---------- 놓을 때 손목 돌리기 (12/04) ----------
+def _roll_kin(_arm_id):
+    """관절 = (x, y, z, 기울기, 손목 돌리기): 집게를 매트 y 축으로 기울인 뒤 자기 축으로 돌린다."""
+
+    def frame(q):
+        a, r = np.radians(q[3]), np.radians(q[4])
+        ry = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+        rz = np.array([[np.cos(r), -np.sin(r), 0], [np.sin(r), np.cos(r), 0], [0, 0, 1]])
+        return ry @ rz
+
+    def solve(x, y, z, yaw, seed, down):
+        return (x, y, z, 0.0, 0.0)
+
+    return pk.Kinematics(
+        solve,
+        lambda q: (np.array([1.0, 0.0]), np.array([0.0, 1.0])),
+        lambda q: np.array([q[0], q[1], q[2]], float),
+        None,
+        frame,
+    )
+
+
+def test_tilted_release_turns_wrist_so_long_piece_stays_above_mat():
+    """45° 기운 놓는 자세: x 로 뻗은 3칸 막대 끝이 매트 아래 → 손목 90° 돌리면 들린다."""
+    from app.skills import grasp
+
+    kin = _roll_kin("follower_1")
+    corners = grasp.piece_corners([(0, 0, 0), (1, 0, 0), (2, 0, 0)], (200.0, 320.0), 0.0, 25.0)
+
+    def plan(rolls):
+        return motion.plan_pick_taught(
+            kin.solve,
+            kin.tip,
+            None,
+            motion.Spot(175.0, 320.0, 0.0),  # 끝 칸을 쥠 → 50mm 가 x 로 뻗음
+            motion.TaughtPlace((45, 160, 120, 45, 0), (45, 150, 35, 45, 0)),
+            ((20.0, 70.0), (120.0, 170.0)),
+            OPEN,
+            CLOSE,
+            area=CHECKED,
+            limits=None,
+            held_at=lambda q: motion.held_low(kin.tip, kin.frame, q, corners),
+            rolls=rolls,
+        )
+
+    with pytest.raises(ValueError, match="쥔 조각의 가장 낮은 곳"):
+        plan((0.0,))
+    p = plan((0.0, 90.0))
+    rel, top = _step(p, "놓는 자세 (가르친 자세)"), _step(p, "전달 칸 위 (가르친 자세)")
+    assert rel.joints[4] == 90.0 and top.joints[4] == 90.0  # 칸 위부터 돌림
+    assert float(rel.guard_tip(rel.joints)[2]) >= 0.0
+    assert any("손목 +90°" in n for n in p.notes)
+
+
+def test_wrist_roll_skips_angles_outside_joint_limit():
+    kin = _roll_kin("follower_1")
+    lim = ((-1e3, -1e3, -1e3, -1e3, -70.0), (1e3, 1e3, 1e3, 1e3, 163.0))
+    corners = [(175.0 + dx, 320.0, z) for dx in (-12.5, 62.5) for z in (0.0, 25.0)]
+    with pytest.raises(ValueError, match="관절 5 범위"):
+        motion.plan_pick_taught(
+            kin.solve,
+            kin.tip,
+            None,
+            motion.Spot(175.0, 320.0, 0.0),
+            motion.TaughtPlace((45, 160, 120, 45, 0), (45, 150, 35, 45, 0)),
+            ((20.0, 70.0), (120.0, 170.0)),
+            OPEN,
+            CLOSE,
+            area=CHECKED,
+            limits=lim,
+            held_at=lambda q: motion.held_low(kin.tip, kin.frame, q, corners),
+            rolls=(0.0, -90.0),
+        )
+
+
+def test_skill_tries_release_rolls():
+    assert pk.RELEASE_ROLLS[0] == 0.0 and {90.0, -90.0} <= set(pk.RELEASE_ROLLS)
+
+
+def test_ik_pick_place_to_slot_plan_only(capsys):
+    """전달 칸 모드: 팔 없이 HandOverSkill 계획을 보여 준다 (실제 IK · 가르친 자세 파일)."""
+    from spikes import ik_pick_place as ipp
+
+    ipp.main(
+        [
+            "--arm",
+            "follower_1",
+            "--from",
+            "175",
+            "320",
+            "0",
+            "--to-slot",
+            "H1",
+            "--piece",
+            "soma_l",
+            "--open",
+            "40",
+            "--close",
+            "5",
+            "--plan-only",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert "→ H1" in out and "놓는 자세 (가르친 자세)" in out
+
+
+def test_ik_pick_place_to_slot_needs_piece_and_no_to():
+    from spikes import ik_pick_place as ipp
+
+    base = ["--arm", "follower_1", "--from", "175", "320", "0", "--open", "40", "--close", "5"]
+    with pytest.raises(SystemExit, match="--piece"):
+        ipp.main([*base, "--to-slot", "H1", "--plan-only"])
+    with pytest.raises(SystemExit, match="같이 쓸 수 없습니다"):
+        ipp.main([*base, "--to-slot", "H1", "--piece", "soma_l", "--to", "220", "360", "0"])
+
+
+def _to_slot_args(*extra):
+    return [
+        "--arm", "follower_1", "--from", "175", "320", "0", "--open", "40", "--close", "5",
+        "--to-slot", "H1", "--piece", "soma_t", *extra,
+    ]  # fmt: skip
+
+
+def test_ik_pick_place_to_slot_rejects_options_it_would_ignore(monkeypatch):
+    """--to-slot 은 잡는 높이 · 놓는 자세 · IK 를 Skill 로 정하니 바꾸는 옵션은 거부 (Codex R9)."""
+    from spikes import ik_pick_place as ipp
+
+    monkeypatch.setattr(ipp, "connect", lambda *_a: pytest.fail("연결 전에 거부해야 함"))
+    gz, pz = str(ipp.GRASP_Z_MM), str(ipp.GRASP_Z_MM + ipp.PLACE_LIFT_MM)
+    for extra in (
+        ["--no-down-bias"],
+        ["--grasp-z", "12"],
+        ["--place-z", "20"],
+        ["--grasp-z", gz],
+        ["--place=" + pz],  # 축약형 (R9-3)
+        ["--place-z", pz],
+    ):  # 기본값을 적어도 거부 (R9-2)
+        with pytest.raises(SystemExit, match="쓰지 않습니다"):
+            ipp.main(_to_slot_args(*extra))
+
+
+def test_ik_pick_place_to_slot_unchecked_arm_needs_opt_in(monkeypatch):
+    """확인 범위가 없는 팔 (팔 2) 은 --allow-outside 없이는 연결하지 않는다 (Codex R9)."""
+    from spikes import ik_pick_place as ipp
+
+    monkeypatch.setattr(ipp, "connect", lambda *_a: pytest.fail("연결 전에 거부해야 함"))
+    args = ["--arm", "follower_2", "--from", "430", "330", "0", "--open", "90", "--close", "5"]
+    with pytest.raises(SystemExit, match="--allow-outside"):
+        ipp.main([*args, "--to-slot", "H2", "--piece", "soma_t"])
+
+
+def _live_to_slot(monkeypatch, answers, choose_wrap=None):
+    """실제 IK · 가짜 팔로 --to-slot 실행 흐름만 본다 (팔은 MockJointArm)."""
+    from spikes import ik_pick_place as ipp
+    from spikes.try_handover import DEFAULT_STANDBY
+
+    q = ipp.mat_solver("follower_1")(*DEFAULT_STANDBY["follower_1"], 0.0, None, False)
+    arm = MockJointArm([*map(float, q[:5]), 40.0])
+    arm.close = lambda: None
+    monkeypatch.setattr(ipp, "connect", lambda *_a: arm)
+    prompts = []
+
+    def confirm(text):
+        prompts.append(text)
+        return answers.pop(0)
+
+    monkeypatch.setattr(ipp, "confirm", confirm)
+    monkeypatch.setattr("builtins.input", lambda _t="": "")
+    if choose_wrap is not None:
+        monkeypatch.setattr(pk.HandOverSkill, "choose", choose_wrap(pk.HandOverSkill.choose))
+    ipp.main(_to_slot_args())
+    return arm, prompts
+
+
+def test_ik_pick_place_to_slot_asks_slot_is_clear_before_moving(monkeypatch, tmp_path):
+    from spikes import ik_pick_place as ipp
+
+    monkeypatch.setattr(ipp, "LOG_DIR", tmp_path)
+    arm, prompts = _live_to_slot(monkeypatch, [True, False])
+    assert "전달 칸 H1 이 비었고" in prompts[1]
+    assert arm.sent == []  # 칸 확인에서 q → 움직이지 않음
+
+
+def test_ik_pick_place_to_slot_reconfirms_when_plan_changes(monkeypatch, tmp_path, capsys):
+    """확인한 뒤 다시 계산한 계획이 다르면 다시 보여 주고 다시 묻는다 (Codex R9)."""
+    from spikes import ik_pick_place as ipp
+
+    monkeypatch.setattr(ipp, "LOG_DIR", tmp_path)
+    calls = []
+
+    def wrap(real):
+        def choose(self, *a, **k):
+            calls.append(1)
+            if len(calls) == 2:  # 출발 확인 바로 뒤: 계획이 달라졌다고 보게
+                return None, {"code": "X", "reasons": []}
+            return real(self, *a, **k)
+
+        return choose
+
+    arm, prompts = _live_to_slot(monkeypatch, [True, True, True, False], wrap)
+    out = capsys.readouterr().out
+    assert "계획이 바뀌었습니다" in out
+    assert sum("출발" in t for t in prompts) == 2 and arm.sent == []  # 두 번째 확인에서 q
+
+
+def test_ik_pick_place_to_slot_does_not_run_a_plan_other_than_confirmed(
+    monkeypatch, tmp_path, capsys
+):
+    """확인 뒤 execute 안에서 다시 고른 계획이 다르면 움직이지 않는다 (Codex R9-2)."""
+    import dataclasses
+
+    from spikes import ik_pick_place as ipp
+
+    monkeypatch.setattr(ipp, "LOG_DIR", tmp_path)
+    calls = []
+
+    def wrap(real):
+        def choose(self, *a, **k):
+            calls.append(1)
+            c, why = real(self, *a, **k)
+            if len(calls) == 3 and c is not None:  # execute 안: 다른 계획이 골라졌다고 보게
+                steps = list(reversed(c.plan.steps))
+                return dataclasses.replace(c, plan=dataclasses.replace(c.plan, steps=steps)), why
+            return c, why
+
+        return choose
+
+    arm, _ = _live_to_slot(monkeypatch, [True, True, True], wrap)
+    assert len(calls) == 3 and arm.sent == []
+    assert "STATE_INVALID" in capsys.readouterr().out
+
+
+def test_rel_floor_keeps_mat_floor_when_start_is_above():
+    """출발점이 기준 위면 상대 바닥을 안 쓴다 — 두 끝이 매트 위여도 중간이 내려가면 막음 (R9)."""
+    tip = lambda q: np.array([q[0], q[1], q[2] - 4.5 * math.sin(math.pi * q[3])])  # noqa: E731
+    guard = motion.step_guard(tip, None)
+    start, target = [0.0, 0.0, 3.0, 0.0, 0.0, CLOSE], [0.0, 0.0, 4.0, 1.0, 0.0, CLOSE]
+    assert guard(start, target, None, None, 0.0, None, floor_rel=True) != ""  # 중간 −1mm
+    # 바닥 바로 위 (0.5mm) 에서 출발해도 기준 그대로 (Codex R9-2: 중간 −0.25mm)
+    tip2 = lambda q: np.array([q[0], q[1], q[2] - 0.75 * math.sin(math.pi * q[3])])  # noqa: E731
+    g2 = motion.step_guard(tip2, None)
+    s2, t2 = [0.0, 0.0, 0.5, 0.0, 0.0, CLOSE], [0.0, 0.0, 0.5, 1.0, 0.0, CLOSE]
+    assert g2(s2, t2, None, None, 0.0, None, floor_rel=True) != ""
+    # 이미 처져 기준 아래에서 출발하면 그보다 더 내려가지만 않으면 된다
+    low, up = [0.0, 0.0, -2.0, 0.0, 0.0, CLOSE], [0.0, 0.0, 8.0, 0.0, 0.0, CLOSE]
+    assert guard(low, up, None, None, 0.0, None, floor_rel=True) == ""
+    deeper = [0.0, 0.0, -6.0, 0.0, 0.0, CLOSE]
+    assert guard(low, deeper, None, None, 0.0, None, floor_rel=True) != ""
+
+
+def test_sagged_arm_can_still_open_gripper_at_slot():
+    """놓는 자세에서 팔이 처져 계산상 조각이 매트 아래여도, 더 내려가지 않는 걸음은 막지 않는다.
+
+    12/04 팔 2: 놓는 자세 계산 31mm → 읽은 16mm. 칸 쪽 걸음만 상대 기준, 옮기는 길은 그대로.
+    """
+    sk = taught_skill()
+    w = world(objs=[piece(cls="soma_t", x=175.0, y=320.0)])
+    c, _ = sk.choose(GIVE, w, w.objects[0])
+    guard = motion.step_guard(fake_kin("follower_1").tip, CHECKED)
+    opened = _step(c.plan, "집게 열기")
+    sag = [45.0, 150.0, 10.0, 0.0, 0.0, CLOSE]  # 손끝 10mm (계획 30) → 쥔 조각 바닥 −2.5
+    assert opened.guard_floor_rel
+    assert (
+        guard(
+            sag,
+            opened.joints,
+            opened.spot_xy,
+            opened.guard_area,
+            opened.guard_floor_mm,
+            opened.guard_tip,
+            floor_rel=True,
+        )
+        == ""
+    )
+    # 상대 기준이 없으면 막힌다 (전과 같음) · 옮기는 걸음은 상대 기준을 쓰지 않는다
+    assert guard(sag, opened.joints, None, opened.guard_area, 0.0, opened.guard_tip) != ""
+    assert not _step(c.plan, "전달 칸 위 (가르친 자세)").guard_floor_rel
