@@ -1,8 +1,8 @@
 # ruff: noqa: E501  — 안내 문장(한글)과 프롬프트가 길어서 이 파일만 줄 길이 검사를 풉니다
 """Thursday 한방 — 실제 AI 모델 연결 (Issue #70, 리뷰: 김효신 · 박휘성).
 
-- 음성 → 글자: Whisper (OpenVINO GenAI, whisper-small-int8). 조용하면 인식하지 않음 (Whisper 는 무음에서 말을 지어냄).
-- 말 → 계획(Plan JSON): 소형 언어 모델 (OpenVINO GenAI, Qwen2.5-1.5B-Instruct-int4, 내장 GPU). 모델 선정은 #6 결과를 따름.
+- 음성 → 글자: Whisper (OpenVINO GenAI, whisper-large-v3-turbo-int8, 내장 GPU). 모델 선정은 #29 결과를 따름. 조용하면 인식하지 않음 (Whisper 는 무음에서 말을 지어냄).
+- 말 → 계획(Plan JSON): 소형 언어 모델 (OpenVINO GenAI, Phi-4-mini-instruct-int4, 내장 GPU). 모델 선정은 #6 결과를 따름.
 - 블록 색 인식 · 손수건 상태: app/vision/detect.py, 모델 실행: app/vision/backend.py (D-17 규칙 1).
 - 손 찾기: MediaPipe Hand Landmarker (손 위 전달 · 손 보이면 정지).
 - 손수건 상태: 천 윤곽의 꼭짓점 수로 펴짐 / 모서리 1 · 2개 접힘 / 구김 판단 (D-07, 규칙).

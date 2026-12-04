@@ -216,7 +216,7 @@ def run_probe(arm, args, a: Spot, area, danger, tip, log_path: Path) -> None:
         aim = None
         try:
             if grasp:
-                aim = aim_grasp(solve, axes, a, args.above, cur, args.grasp_shift, args.mat_bias)
+                aim = aim_grasp(solve, axes, a, args.above, None, args.grasp_shift, args.mat_bias)
                 print(describe_aim("A", a, aim))
                 steps, ups = grasp_probe_steps(
                     solve, aim.tip, aim.seed, args.open, args.close, args.grasp_z, args.above
@@ -675,10 +675,12 @@ def main(argv=None) -> None:
     area = None if args.allow_outside else areas.get(args.arm)
     axes = lambda q: grip_axes(args.arm, q)  # noqa: E731
 
-    def make_aims(seed) -> dict[str, GraspAim]:
+    def make_aims() -> dict[str, GraspAim]:
+        # A 는 시작값 없이 푼다: 지금 팔 자세에 따라 손목 해(고정 손가락 쪽)가 바뀌지 않게 (12/04).
+        # B 는 A 의 해에서 푼다: 옮기는 동안 조각이 180° 돌지 않게.
         print("  쥐는 점 계산 중…")
         try:
-            ga = aim_grasp(solve, axes, a, args.above, seed, args.grasp_shift, args.mat_bias)
+            ga = aim_grasp(solve, axes, a, args.above, None, args.grasp_shift, args.mat_bias)
             gb = aim_grasp(solve, axes, b, args.above, ga.seed, args.grasp_shift, args.mat_bias)
         except ValueError as e:
             sys.exit(f"출발 안 함: {e}")
@@ -701,6 +703,7 @@ def main(argv=None) -> None:
             args.above,
             area,
             place_z=args.place_z,
+            seeds=(ga.seed, gb.seed),
         )
         bad = jaw_problem(axes, plan.steps[1].joints, ga) or jaw_problem(
             axes, plan.steps[5].joints, gb
@@ -711,7 +714,7 @@ def main(argv=None) -> None:
 
     if args.plan_only:
         start = None  # 지금 팔 자세를 모르니 출발 길은 검사하지 않음 (실제 실행 때 검사)
-        aims = make_aims(None)
+        aims = make_aims()
         for k, (p, q) in enumerate(((a, b), (b, a))):
             t = time.time()
             try:
@@ -749,7 +752,7 @@ def main(argv=None) -> None:
         cur0 = arm.read_joints()
         if cur0 is None:
             sys.exit(f"관절 읽기 실패: {arm.error}")
-        aims = make_aims(cur0)
+        aims = make_aims()
         for rep in range(1, args.reps + 1):
             src, dst = (a, b) if rep % 2 else (b, a)
             keys = ("a", "b") if rep % 2 else ("b", "a")
