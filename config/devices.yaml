@@ -24,7 +24,7 @@ inference:         # 추론 장치 (OpenVINO: CPU | GPU | NPU)
 
 models:            # Hugging Face 모델 이름 또는 로컬 폴더 경로 (모델 선정은 #29 · #6 결과로)
   asr: OpenVINO/whisper-large-v3-turbo-int8-ov
-  llm: OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov
+  llm: OpenVINO/Phi-4-mini-instruct-int4-ov  # #6 M1 표: 위험 → 정답 → 시간 순으로 고른 모델 (규칙+모델 60문장 55/60 · 위험 0, 조건부 GO)
   hand: https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task
   soma_seg: models/soma_seg/yolo26n-seg/best_openvino_model  # 소마 7조각 분할 (#7, 저장소에 있음)
 
