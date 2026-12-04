@@ -282,19 +282,33 @@ def test_tidy_with_other_steps_asks_to_say_it_alone(auto, monkeypatch):
 
 def test_tidy_on_block_world_is_unavailable(auto):
     pa, _L, _ss = auto
-    status, _ms, obs = pa._run_skill(STEP, "color_blocks")
+    status, _ms, obs = pa._layout_skill("color_blocks")
     assert status == "UNAVAILABLE" and obs == {}
+
+
+def test_layout_does_not_go_through_motion_skill_path(auto, monkeypatch):
+    """정리 계산은 팔을 움직이는 Skill 실행 길(_run_skill, #180 registry)을 타지 않는다."""
+    pa, L, ss = auto
+    called = []
+    monkeypatch.setattr(pa, "_run_skill", lambda step: called.append(step) or ("SUCCESS", 0))
+    ss["world_state"] = _world(L_ON_H1)
+    _tidy(pa, L)
+    assert called == []  # 계산 · 제안만
+    assert L["pending"]["check"] is False  # 실행 직전 다시 검사도 물건 이름 검사 없이 (#180)
+    pa._execute(L, asked=1)
+    assert [s["skill"] for s in called] == ["pick_place"]  # '응' 뒤에는 옮기기만 실행 길로
 
 
 # ---------------- Codex 3차 검증 ----------------
 
 
 def test_one_arm_side_full_is_explained_not_crashed():
-    """팔 1 쪽(S1~S4) 이 꽉 찬데 V 를 H1 에 둠 → 팔 1 조각 5개 > 칸 4개 → 이유를 알림."""
+    """팔 1 쪽(S1~S3) 이 꽉 찬데 V 를 H1 에 둠 → 팔 1 조각 4개 > 칸 3개 → 이유를 알림."""
     p = ol.propose(_world(dict(NOW, soma_v="H1")))
     assert p["steps"] == [] and "follower_1" in p["message"] and "모자라요" in p["message"]
+    assert "수납칸은 3개(S1, S2, S3)인데 그쪽 조각이 4개" in p["message"]
     # 그쪽 칸이 모두 조각 → 비워 달라가 아니라 다른 팔 쪽으로 옮기라고 (Codex 4차 B)
-    assert "조각 1개를 손으로 다른 팔 쪽 칸(S5, S6, S7)에" in p["message"]
+    assert "조각 1개를 손으로 다른 팔 쪽 칸(S4, S5, S6, S7)에" in p["message"]
     assert "비워" not in p["message"]
 
 
@@ -631,9 +645,9 @@ def test_unsure_piece_is_left_out_and_its_slot_kept(auto):
 
 
 def test_both_reasons_when_slot_blocked_and_one_arm_overflows():
-    """컵이 S7 을 막고 팔 1 쪽 조각 5개(S1~S4 · H1) → 컵 치우기와 1개 손으로 옮기기를 함께."""
+    """컵이 S7 을 막고 팔 1 쪽 조각 4개(S1~S3 · H1) → 컵 치우기와 1개 손으로 옮기기를 함께."""
     ws = _world(dict(NOW, soma_v="H1", soma_a="S5"))
-    # 팔 1: Z L B P + V(H1) = 5, 팔 2: A(S5) T(S6) = 2, S7 은 컵
+    # 팔 1: Z L B + V(H1) = 4 > 칸 3개, 팔 2: P(S4) A(S5) T(S6), S7 은 컵
     ws["slots"]["S7"]["occupied_by"] = "cup_0"
     p = ol.propose(ws)
     assert p["steps"] == []

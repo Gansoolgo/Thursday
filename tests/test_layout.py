@@ -14,7 +14,9 @@ import pytest
 from app.core import layout as lo
 from app.core.types import LayoutRequest, ObjectInfo, Slot
 
-# config/slots_soma.yaml 칸 좌표 (가운데, 바깥 50 × 50), 칸 ID 는 S1~S7 (제안서 1장)
+# config/slots_soma.yaml 칸 좌표 (가운데, 바깥 50 × 50)
+# 12/04 확정 자리 (docs/plan/slots-soma.md, #184). 칸 ID 는 S1~S7 (제안서 1장).
+# 팔 1 = S1~S3, 팔 2 = S4~S7.
 CENTERS = {
     "S1": (135, 365),
     "S2": (215, 365),
@@ -24,7 +26,7 @@ CENTERS = {
     "S6": (465, 365),
     "S7": (385, 285),
 }
-ARM = {s: "follower_1" if int(s[1:]) <= 4 else "follower_2" for s in CENTERS}
+ARM = {s: "follower_1" if int(s[1:]) <= 3 else "follower_2" for s in CENTERS}
 HANDOVER = {"follower_1": (60.0, 130.0), "follower_2": (520.0, 130.0)}
 H_OF = {"follower_1": "H1", "follower_2": "H2"}
 PIECES = ["soma_v", "soma_l", "soma_t", "soma_z", "soma_a", "soma_b", "soma_p"]
@@ -70,7 +72,7 @@ def test_handover_piece_goes_to_nearest_empty_slot_on_its_arm():
     """H1 의 L → 팔 1 쪽 빈칸 중 H1(60,130)에서 가장 가까운 칸. 팔 2 쪽 칸은 안 됨."""
     layout = {k: v for k, v in dict(START, soma_l="H1").items() if k != "soma_t"}  # S2 · S3 빔
     r = lo.assign(_request(layout), _ctx())
-    # S3(135,285) 거리 172, S2(215,365) 거리 281 → S3
+    # S3(135,295) 거리 181, S2(215,365) 거리 281 → S3
     assert r.assignment["soma_l_0"] == "S3"
     layout2 = dict(START, soma_v="H2")  # V 원래 S1 → 비고, V 는 H2(팔 2)
     del layout2["soma_t"]  # S3 비움 — 팔 2 쪽 빈칸 없음
@@ -194,7 +196,7 @@ def test_next_pick_is_nearest_to_where_the_last_piece_was_put():
     """하나 놓은 뒤에는 그 놓은 칸에서 가장 가까운 것을 집는다 (왔다 갔다 줄이기)."""
     cur = {"a": None, "b": None, "c": None}
     pos = {**POS, "a": (130.0, 140.0), "b": (330.0, 250.0), "c": (140.0, 300.0)}
-    tgt = {"a": "S2", "b": "S4", "c": "S1"}
+    tgt = {"a": "S2", "b": "S3", "c": "S1"}
     steps = lo.plan_moves(cur, tgt, arm_of=ARM_H, pos=pos, start=HANDOVER)
     # a(H1 바로 옆) → S2 에 놓음 → S2(215,365) 에서 c(140,300) 99 mm, b(330,250) 163 mm
     assert [s[0] for s in steps] == ["a", "c", "b"]
@@ -203,8 +205,8 @@ def test_next_pick_is_nearest_to_where_the_last_piece_was_put():
 def test_blocked_waits_until_its_slot_is_cleared():
     """가려는 칸에 다른 조각이 있으면 그 조각을 먼저 치운 뒤 옮긴다 (가까워도 기다림)."""
     cur = {"x": "H1", "y": "S1"}  # x 는 팔 1 바로 앞이지만 가려는 S1 에 y 가 있음
-    steps = lo.plan_moves(cur, {"x": "S1", "y": "S4"}, arm_of=ARM_H, pos=POS, start=HANDOVER)
-    assert steps == [("y", "S1", "S4"), ("x", "H1", "S1")]
+    steps = lo.plan_moves(cur, {"x": "S1", "y": "S3"}, arm_of=ARM_H, pos=POS, start=HANDOVER)
+    assert steps == [("y", "S1", "S3"), ("x", "H1", "S1")]
 
 
 def test_unsure_pieces_go_last():

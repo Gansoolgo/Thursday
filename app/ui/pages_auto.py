@@ -69,28 +69,68 @@ def _event(L, label, res, lat, asked=0):
     w.add_trial(f"자율: {label}", "SUCCESS" if res == "OK" else res, (total or 0) / 1000, "auto")
 
 
-def _run_skill(step: dict, world_name: str | None = None) -> tuple[str, int | None, dict]:
-    """등록된 Skill 실행 (interfaces.md 5장: app/skills/<이름>.py 의 execute(step, world)).
-
-    → (상태, ms, observations). 없으면 UNAVAILABLE. world 는 #14 비전이 넣은 World State (없으면 None).
-    정리(optimize_layout)는 지금 소마 작업대만 계산할 수 있다 (#16).
-    """
+def _run_skill(step: dict) -> tuple[str, int | None]:
+    """등록된 Skill 실행 (interfaces.md 5장: app/skills/<이름>.py 의 execute(step, world)). 없으면 UNAVAILABLE."""
     name = step["skill"]
-    if name == "optimize_layout" and world_name != "soma":
-        return "UNAVAILABLE", None, {}
     try:
         mod = importlib.import_module(f"app.skills.{name}")
     except ModuleNotFoundError:
-        return "UNAVAILABLE", None, {}
+        return "UNAVAILABLE", None
     t0 = time.perf_counter()
-    obs: dict = {}
     try:
-        res = mod.execute(step, st.session_state.get("world_state"))
+        res = mod.execute(step, None)
         status = getattr(res, "status", res if isinstance(res, str) else "SUCCESS")
-        obs = getattr(res, "observations", None) or {}
     except Exception as e:  # Skill 안의 오류는 실패로 기록
         status = f"FAILED ({type(e).__name__})"
+    return status, int((time.perf_counter() - t0) * 1000)
+
+
+# ---------------- 정리 (optimize_layout, #16) ----------------
+# 정리는 팔을 움직이지 않는 계산 Skill 이다 (HOLD + 제안). 그래서 팔을 움직이는 Skill 실행 길
+# (_run_skill, #180 에서 app/skills/registry.py 로 바뀜)을 타지 않고 여기서 따로 부른다.
+# 제안을 '응' 하면 pick_place 계획이 되어 그때 Skill 실행 길로 간다.
+
+
+def is_layout_plan(plan: dict) -> bool:
+    """정리 하나만 있는 계획인가 ('정리해 줘')."""
+    return [s.get("skill") for s in plan.get("steps") or []] == ["optimize_layout"]
+
+
+def _layout_skill(world_name: str | None) -> tuple[str, int | None, dict]:
+    """정리 계산 → (상태, ms, observations). 소마 작업대가 아니면 UNAVAILABLE."""
+    if world_name != "soma":
+        return "UNAVAILABLE", None, {}
+    from app.skills import optimize_layout as ol
+
+    t0 = time.perf_counter()
+    try:
+        res = ol.execute(
+            {"skill": "optimize_layout", "args": {}}, st.session_state.get("world_state")
+        )
+        status, obs = res.status, res.observations or {}
+    except Exception as e:  # 계산 안의 오류는 실패로 기록
+        status, obs = f"FAILED ({type(e).__name__})", {}
     return status, int((time.perf_counter() - t0) * 1000), obs
+
+
+def _run_layout(L, p: dict, asked: int, world_name: str) -> None:
+    """'정리해 줘': 계산만 하고(팔은 안 움직임) 제안을 안전 검사 → 묻기."""
+    if st.session_state.get("estop"):
+        _add(L, "act", "ESTOP", "비상 정지 — 실행 안 함")
+        _event(L, p["text"], "ESTOP", dict(p["lat"], motion=None), asked)
+        return
+    status, ms, obs = _layout_skill(world_name)
+    offer = obs.get("proposal") if status == "HOLD" else None
+    if offer is not None:
+        msg = f"배치 계산 (옮기기 {offer['moves']}번 제안, 팔은 안 움직임)"
+    else:
+        msg = "Skill 구현 전 · 이 작업대는 정리 못 함" if status == "UNAVAILABLE" else status
+    _add(L, "act", "HOLD", f"실행: optimize_layout → {msg}", ms)
+    res = status if status in ("HOLD", "UNAVAILABLE") else "FAILED"
+    _add(L, "say", "HOLD", f"결과: {status}")
+    _event(L, p["text"], res, dict(p["lat"], motion=None), asked)
+    if offer is not None:
+        _offer_layout(L, p["text"], offer)
 
 
 def layout_offer_plan(proposal: dict) -> dict:
@@ -153,6 +193,8 @@ def _offer_layout(L, text: str, proposal: dict, quiet: bool = False) -> None:
     L["pending"] = {
         "text": f"{text} (정리 제안)",
         "plan": plan,
+        # 실행 직전 다시 검사할 때도 물건 이름 검사는 끈다 (#180 regate 가 이 값을 씀)
+        "check": False,
         "lat": {"asr": None, "plan": None, "gate": gate_ms},
         "layout": {"text": text, "steps": proposal["steps"]},
         "prompt": prompt,  # '응' 버튼 위에 이 제안을 그대로 보여 줌
@@ -165,7 +207,7 @@ def _recheck_layout(L, p: dict, world_name: str) -> bool:
     같은 목록이고 검사를 지나면 True. 목록이 바뀌면 새 제안으로 다시 묻고, 안 되면 실행 안 함.
     """
     text = p["layout"]["text"]
-    status, _ms, obs = _run_skill({"skill": "optimize_layout", "args": {}}, world_name)
+    status, _ms, obs = _layout_skill(world_name)
     prop = obs.get("proposal") if status == "HOLD" else None
     if prop is None or prop.get("preview"):
         _add(L, "say", "IDLE", '로봇 말: "지금 작업대를 다시 확인하지 못해서 옮기지 않을게요."')
@@ -394,10 +436,14 @@ def _handle_utterance(
         _add(L, "ask", "ASK", f'로봇: "{r["msg"]}" (다시 말해 주세요)')
         _event(L, text, "ASK", lat, asked=1)
         return
+    L["pending"] = {"text": text, "plan": r["plan"], "lat": lat}
+    if r["plan"].get("system"):  # 정지 · 단계 진행은 묻지 않고 바로
+        _execute(L, asked=0)
+        return
+
     skills = [x.get("skill") for x in r["plan"].get("steps") or []]
-    if (
-        "optimize_layout" in skills and len(skills) > 1
-    ):  # 정리 뒤 단계가 사라지지 않게 (수정 필요 5번)
+    if "optimize_layout" in skills and len(skills) > 1:  # 정리 뒤 단계가 사라지지 않게 (#16)
+        L.pop("pending")
         _add(
             L,
             "ask",
@@ -406,10 +452,6 @@ def _handle_utterance(
             '정리해 줘는 따로 말해 주세요."',
         )
         _event(L, text, "ASK", lat, asked=1)
-        return
-    L["pending"] = {"text": text, "plan": r["plan"], "lat": lat}
-    if r["plan"].get("system"):  # 정지 · 단계 진행은 묻지 않고 바로
-        _execute(L, asked=0)
         return
     near_h = any(
         planner.is_handover_id((s.get("args") or {}).get("slot_id")) or s["skill"] == "hand_over"
@@ -452,27 +494,22 @@ def _execute(L, asked: int) -> None:
         _add(L, "say", "IDLE", "단계 진행으로 표시 (팔 움직임 없음)")
         _event(L, p["text"], "OK", p["lat"], asked)
         return
-    statuses, offer = [], None
-    world_name = pt.plan_context()["world_name"]
-    if p.get("layout") and not _recheck_layout(L, p, world_name):
-        return
+    if is_layout_plan(p["plan"]) or p.get("layout"):  # 정리 (#16) — 계산 · 다시 계산은 따로
+        world_name = pt.plan_context()["world_name"]
+        if not p.get("layout"):
+            _run_layout(L, p, asked, world_name)
+            return
+        if not _recheck_layout(L, p, world_name):
+            return
+
+    statuses = []
     for step in p["plan"]["steps"]:
         if st.session_state.get("estop"):
             _add(L, "act", "ESTOP", "비상 정지 — 실행 안 함")
             statuses.append("ESTOP")
             break
-        status, ms, obs = _run_skill(step, world_name)
+        status, ms = _run_skill(step)
         statuses.append(status)
-        if status == "HOLD" and obs.get("proposal") is not None:  # 정리: 계산만 하고 제안
-            offer = obs["proposal"]
-            _add(
-                L,
-                "act",
-                "HOLD",
-                f"실행: {step['skill']} → 배치 계산 (옮기기 {offer['moves']}번 제안, 팔은 안 움직임)",
-                ms,
-            )
-            break
         msg = "Skill 구현 전 (app/skills, #10)" if status == "UNAVAILABLE" else status
         _add(
             L,
@@ -497,11 +534,7 @@ def _execute(L, asked: int) -> None:
         else "FAILED"
     )
     _add(L, "say", "DONE" if res == "OK" else "HOLD", f"결과: {res}")
-    _event(
-        L, p["text"], res if res in ("OK", "ESTOP", "UNAVAILABLE", "HOLD") else "FAILED", lat, asked
-    )
-    if offer is not None:
-        _offer_layout(L, p["text"], offer)
+    _event(L, p["text"], res if res in ("OK", "ESTOP", "UNAVAILABLE") else "FAILED", lat, asked)
 
 
 @st.fragment(run_every=1.5)
