@@ -7,6 +7,8 @@
   쓰다 만 파일을 읽지 않도록 임시 파일에 다 쓴 뒤 이름을 바꾼다.
 - 읽기: 파일 안의 찍은 시각으로 나이를 잰다. 기준(기본 2초, 12/04 결정)보다 오래되면 쓰지 않는다.
 - 카메라 창이 꺼져 있으면 파일이 없거나 오래돼서 "카메라 화면 없음"이 된다.
+- 시각은 쓴 시각이 아니라 카메라에서 화면을 받은 시각이다. 카메라가 끊겨 일꾼이
+  마지막 화면만 들고 있으면, 그 화면은 다시 써도 나이가 늘어 "오래됨"이 된다.
 """
 
 from __future__ import annotations
@@ -102,6 +104,14 @@ def note(r: Shared, max_age: float = MAX_AGE) -> str:
     return "카메라 화면 없음 — 카메라 창(📺 카메라 크게 보기)을 켜 주세요"
 
 
+def must_stop(r: Shared, arm_busy: bool) -> bool:
+    """화면이 없어 손을 볼 수 없는데 팔이 움직이는 중이면 True (팔을 세워야 함).
+
+    "읽기 실패"는 이름 바꾸는 순간과 겹친 한 번이라 세우지 않고 다음 차례에 다시 본다.
+    """
+    return arm_busy and not r.ok and r.state != "읽기 실패"
+
+
 def clear(slots, folder: Path = SHARE_DIR) -> None:
     """카메라 창을 닫을 때 공유 파일을 지운다 (한방이 2초 기다리지 않고 바로 '없음'을 알게)."""
     for slot in slots:
@@ -116,6 +126,19 @@ class Sharer(threading.Thread):
         self.workers, self.every, self.folder = workers, every, Path(folder)
         self._halt = threading.Event()  # Thread 안의 같은 이름과 겹치지 않게
         self.errors = 0
+        self._seen: dict = {}  # 자리 → (화면 id, 처음 본 시각). 받은 시각을 모르는 일꾼용
+
+    def _got_at(self, slot: str, w, rgb) -> float:
+        """화면을 카메라에서 받은 시각. 쓰는 시각을 찍으면 멈춘 화면이 늘 최신으로 보인다."""
+        t = getattr(w, "t", None)  # dv.CamWorker 는 받을 때마다 t 를 적는다
+        if t:
+            return float(t)
+        old = self._seen.get(slot)
+        if old and old[0] == id(rgb):  # 같은 화면 → 처음 본 시각 그대로
+            return old[1]
+        now = time.time()
+        self._seen[slot] = (id(rgb), now)
+        return now
 
     def once(self) -> int:
         """한 바퀴: 화면이 있는 카메라만 쓴다. 쓴 개수."""
@@ -125,7 +148,7 @@ class Sharer(threading.Thread):
             if rgb is None:
                 continue
             try:
-                write(slot, rgb, depth, folder=self.folder)
+                write(slot, rgb, depth, t=self._got_at(slot, w, rgb), folder=self.folder)
                 n += 1
             except OSError:  # 디스크 문제로 한 장 못 써도 창은 계속
                 self.errors += 1

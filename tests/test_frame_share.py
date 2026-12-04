@@ -135,3 +135,146 @@ def test_write_retries_when_reader_holds_file(tmp_path, monkeypatch):
     fs.write("top", _img(4), folder=tmp_path)
     assert calls["n"] == 3
     assert fs.read("top", folder=tmp_path).ok
+
+
+# ⑤-3 카메라가 끊겨 일꾼이 마지막 화면만 들고 있으면, 다시 써도 오래됨 (손 정지를 놓치지 않게)
+class CamWorkerLike(FakeWorker):
+    """dv.CamWorker 처럼 화면을 받은 시각 t 를 들고 있는 일꾼."""
+
+    def __init__(self, rgb, t):
+        super().__init__(rgb)
+        self.t = t
+
+
+def test_frozen_camera_frame_becomes_stale(tmp_path):
+    import time
+
+    worker = CamWorkerLike(_img(1), t=time.time() - 3.0)  # 3초 전에 마지막으로 받음
+    sharer = fs.Sharer({"top": worker}, folder=tmp_path)
+    assert sharer.once() == 1  # 지금 다시 써도
+    shot = fs.read("top", max_age=2.0, folder=tmp_path)
+    assert shot.state == "오래됨" and shot.rgb is None
+
+
+def test_fresh_camera_frame_is_used(tmp_path):
+    import time
+
+    sharer = fs.Sharer({"top": CamWorkerLike(_img(1), t=time.time())}, folder=tmp_path)
+    sharer.once()
+    assert fs.read("top", max_age=2.0, folder=tmp_path).ok
+
+
+def test_same_frame_keeps_first_seen_time_without_t(tmp_path, monkeypatch):
+    """받은 시각을 모르는 일꾼: 같은 화면이면 처음 본 시각을 그대로 쓴다."""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(fs.time, "time", lambda: clock["now"])
+    worker = FakeWorker(_img(1))
+    sharer = fs.Sharer({"top": worker}, folder=tmp_path)
+    sharer.once()
+    clock["now"] = 1003.0  # 화면이 그대로인 채 3초 지남
+    sharer.once()
+    assert fs.read("top", max_age=2.0, folder=tmp_path).state == "오래됨"
+    worker.rgb = _img(2)  # 새 화면이 오면 다시 최신
+    sharer.once()
+    assert fs.read("top", max_age=2.0, folder=tmp_path).ok
+
+
+@pytest.mark.parametrize(
+    ("state", "busy", "stop"),
+    [
+        ("ok", True, False),
+        ("없음", True, True),
+        ("오래됨", True, True),
+        ("읽기 실패", True, False),
+        ("없음", False, False),
+        ("오래됨", False, False),
+    ],
+)
+def test_must_stop_when_no_frame_and_arm_moving(state, busy, stop):
+    assert fs.must_stop(fs.Shared(state), busy) is stop
+
+
+# ---- 실제 판단 경로: 한방 '눈'(pages_auto._eyes) 을 가짜 화면·가짜 팔로 돌린다 ----
+
+
+class _SS(dict):
+    """st.session_state 흉내 (속성으로도 읽고 씀)."""
+
+    __getattr__ = dict.get
+
+    def __setattr__(self, k, v):
+        self[k] = v
+
+
+@pytest.fixture
+def eyes(tmp_path, monkeypatch):
+    import types
+
+    from app.ui import pages_auto as pa
+
+    L = {"task": "t", "stream": [], "t0": 0.0}
+    ss = _SS(task="t", live=L)
+    calls = {"hands": [], "stop": 0, "caption": [], "busy": False}
+    st = types.SimpleNamespace(session_state=ss, caption=calls["caption"].append)
+    w = types.SimpleNamespace(
+        cfg=lambda k: {"max_age": 2.0} if k == "eyes" else {"frames": 3},
+        td=lambda: {"manual": {"order": []}},
+        HANBANG_DIR=tmp_path,
+    )
+
+    def detect_hands(rgb, depth):
+        calls["hands"].append((rgb, depth))
+        return [{"hand": 1}]
+
+    ai = types.SimpleNamespace(model_path=lambda k: "hand.onnx", detect_hands=detect_hands)
+    dv = types.SimpleNamespace(
+        busy=lambda: calls["busy"],
+        stop_all=lambda: calls.__setitem__("stop", calls["stop"] + 1),
+    )
+    cb = types.SimpleNamespace(load=lambda cam, d: None)
+    for name, obj in {"st": st, "w": w, "ai": ai, "dv": dv, "cb": cb}.items():
+        monkeypatch.setattr(pa, name, obj)
+    monkeypatch.setattr(fs, "SHARE_DIR", tmp_path)
+    # _eyes 는 st.fragment 로 감싸여 있어 감싸기 전 함수를 부른다
+    return types.SimpleNamespace(run=pa._eyes.__wrapped__, calls=calls, ss=ss, L=L, folder=tmp_path)
+
+
+def test_eyes_judges_on_cam_view_frame(eyes):
+    """⑤-1 카메라 창이 쓴 화면이 그대로 손 판단에 들어가고, 팔이 움직이면 세운다."""
+    rgb, depth = _img(7), np.full((4, 6), 812, dtype=np.uint16)
+    fs.Sharer({"top": FakeWorker(rgb, depth)}, folder=eyes.folder).once()
+    eyes.calls["busy"] = True
+    eyes.run()
+    ((seen_rgb, seen_depth),) = eyes.calls["hands"]
+    assert np.array_equal(seen_rgb, rgb) and np.array_equal(seen_depth, depth)
+    assert eyes.calls["stop"] == 1 and eyes.ss.estop is True
+
+
+def test_eyes_does_not_judge_after_cam_view_closed(eyes):
+    """⑤-2 카메라 창을 닫으면 판단 함수를 부르지 않고 "카메라 화면 없음"을 보인다."""
+    fs.Sharer({"top": FakeWorker(_img(7))}, folder=eyes.folder).once()
+    fs.clear(["top"], folder=eyes.folder)  # 카메라 창 종료
+    eyes.run()
+    assert eyes.calls["hands"] == []
+    assert "카메라 화면 없음" in eyes.calls["caption"][-1]
+    assert eyes.calls["stop"] == 0  # 팔이 쉬고 있으면 세울 것도 없음
+
+
+def test_eyes_stops_moving_arm_when_frame_missing(eyes):
+    """화면이 없어 손을 볼 수 없는데 팔이 움직이는 중이면 세운다 (손 정지를 놓치지 않게)."""
+    eyes.calls["busy"] = True
+    eyes.run()
+    assert eyes.calls["hands"] == []
+    assert eyes.calls["stop"] == 1 and eyes.ss.estop is True
+    assert eyes.L["stream"][-1]["f"] == "HOLD"
+
+
+def test_eyes_stops_moving_arm_when_camera_frozen(eyes):
+    """⑤-3 카메라가 끊겨 멈춘 화면만 다시 쓰이면 판단하지 않고, 움직이던 팔을 세운다."""
+    import time
+
+    fs.Sharer({"top": CamWorkerLike(_img(1), t=time.time() - 3.0)}, folder=eyes.folder).once()
+    eyes.calls["busy"] = True
+    eyes.run()
+    assert eyes.calls["hands"] == []
+    assert eyes.calls["stop"] == 1

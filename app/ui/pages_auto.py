@@ -201,8 +201,20 @@ def _eyes() -> None:
         return
     cam = "top"
     max_age = w.cfg("eyes")["max_age"]
-    shot = fs.read(cam, max_age)  # 카메라 창의 최신 화면 (한방 카메라 상태창보다 빠름, #150)
+    # 카메라 창의 최신 화면 (한방 카메라 상태창보다 빠름, #150)
+    shot = fs.read(cam, max_age, folder=fs.SHARE_DIR)
     if not shot.ok:
+        # 손을 볼 수 없는데 팔이 움직이는 중이면 안전을 위해 세운다.
+        # "읽기 실패"는 파일을 바꾸는 순간과 겹친 한 번이라 다음 차례(1.5초 뒤)에 다시 본다.
+        if fs.must_stop(shot, dv.busy()):
+            dv.stop_all()
+            ss.estop = True
+            _add(
+                L,
+                "see",
+                "HOLD",
+                "봄: 카메라 화면 없음(손을 볼 수 없음) → 움직이던 팔 정지 (카메라 창을 켜고 '정지 풀기')",
+            )
         st.caption("눈: " + fs.note(shot, max_age) + " → 판단하지 않음")
         return
     rgb, depth = shot.rgb, shot.depth
