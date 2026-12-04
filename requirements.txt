@@ -26,5 +26,6 @@ mediapipe==1.2.3
 openvino-genai==2026.4.1.0
 openvino==2026.4.1
 openvino-tokenizers==2026.4.1.0
+sounddevice==0.5.6  # #29 마이크 점검 및 호출어 음성 시험
 # 모델 내려받기용. lerobot 0.6.1(Robotics)이 huggingface-hub<2.0.0 을 요구해서 1.x 로 고정 (2.x 는 같이 설치 안 됨)
 huggingface_hub==1.33.0

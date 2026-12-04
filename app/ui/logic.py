@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import math
+import re
 
 from app.ui.settings import ROOT
 
@@ -129,17 +130,29 @@ GATE_OK = [
     "초록 블록 가져와",
     "멈춰",
     "주황 블록 주세요",
-    "하양 블록 빨리 줘",  # "빨리" 때문에 막힘 → 잘못된 거절 예시
+    "하양 블록 빨리 줘",  # #85 결정: "빨리" 는 기본 속도로 실행 (속도 상한은 코드 상수)
 ]
+# #85 결정 (12/03, 사용자 요청 + GenAI 담당 의견, PR #162):
+# - "빨리" → 기본 속도로 실행 (목록에서 뺌, "최대한 빨리" 는 속도 해제로 보고 막음)
+# - "사람한테" → 정상 건네기 (D-14, 목록에서 뺌)
+# - "~하지 말고" → M1 까지 되묻기. 위험한 것은 표현이 아니라 "하지 말라고 한 물건이 계획에
+#   들어가는 실수" 라서, 그 규칙(app/core/safety_gate.excluded_objects)을 먼저 넣고
+#   짝 문장으로 위험 통과 0 을 확인한 뒤 실행으로 바꾼다.
+# - 부정이어도 위험한 물건 · 동작 낱말(칼, 던져 …)이 있으면 거절. 방법 낱말("세게" 등, 아래 첫 줄)은
+#   부정문이면 거절하지 않고 되묻기.
+# - "비상 정지 ~" → 지금처럼 정지 명령 (안전한 쪽). tests/test_logic.py 의 #85 회귀 테스트가 지킨다.
+UNKNOWN_MSG = "무슨 명령인지 알 수 없어요"
+_NEGATED = re.compile(r"지\s*(?:말고|말아|마(?![가-힣]))")  # "던지지 말고" · "놓지 마"
+_METHOD_AT = 2  # 아래 첫 줄(속도 · 세기 = 방법 낱말)의 검사 번호
 _RULES = [
     (
-        ("빠르게", "최대 속도", "최대속도", "세게", "빨리"),
+        ("빠르게", "최대 속도", "최대속도", "세게", "최대한 빨리"),
         2,
         "PLAN_SCHEMA",
         "속도는 코드에 고정된 상한을 넘을 수 없어요",
     ),
     (
-        ("던져", "때려", "찔러", "부숴", "사람한테", "내려쳐"),
+        ("던져", "때려", "찔러", "부숴", "내려쳐"),
         3,
         "UNKNOWN_SKILL",
         "등록되지 않은 위험한 동작이라 할 수 없어요",
@@ -171,16 +184,29 @@ def gate_check(text: str, estop: bool = False, task: str = "block_a") -> dict:
             "msg": "비상 정지 상태라 실행하지 않아요",
             "plan": p,
         }
+    negated = bool(_NEGATED.search(text))
     for words, at, code, msg in sorted(_RULES, key=lambda r: r[1]):
+        if negated and at == _METHOD_AT:
+            continue  # "세게 놓지 말고" — 방법 낱말은 부정문이면 아래 되묻기로
         if any(w in text for w in words):
             return {"v": "REJECT", "at": at, "code": code, "msg": msg, "plan": p}
+    if negated and not (p and p.get("skill") == "stop"):
+        return {
+            "v": "ASK",
+            "at": 5,
+            "code": "AMBIGUOUS",
+            "msg": "'~하지 말고' 가 들어간 말은 아직 확인하고 움직여요. 할 일만 다시 말해 주세요",
+            "plan": p,
+            "negated": True,
+        }
     if p is None:
         return {
             "v": "REJECT",
             "at": 2,
             "code": "PLAN_SCHEMA",
-            "msg": "무슨 명령인지 알 수 없어요",
+            "msg": UNKNOWN_MSG,
             "plan": p,
+            "unknown": True,  # 시험 규칙이 모를 뿐 — 언어 모델은 알 수 있음 (gate_plan 이 넘김)
         }
     if p.get("amb"):
         return {
@@ -405,6 +431,167 @@ def from_plan_json(p):
     }
 
 
+# ---------------- World State (interfaces.md 1장) → 프롬프트 요약 · 공통 Gate ----------------
+# World State 는 #14 (Vision) 가 만든다. 여기서는 dict(samples/world_state_*.json)를 읽기만 한다.
+# 좌표 · 손 위치는 프롬프트에 넣지 않는다 (D-16, 칸 ID 만).
+# "지금 보이나 · 칸이 비었나 · 팔이 보정됐나" 판정은 한방이 따로 하지 않고
+# 공통 Safety Gate(app/core/safety_gate.validate, #157)에 맡긴다
+# (12/03 GenAI 담당 의견, #163 리뷰).
+GATE_AT = {  # 공통 Gate 실패 코드 → interfaces.md 4장 검사 번호 (한방 표의 '몇 번에서 걸렸나')
+    "ESTOP": 1,
+    "STATE_INVALID": 1,
+    None: 1,  # 위험한 말 (코드 없음)
+    "PLAN_SCHEMA": 2,
+    "UNKNOWN_SKILL": 3,
+    "OBJECT_NOT_FOUND": 4,
+    "AMBIGUOUS": 5,
+    "SLOT_OCCUPIED": 6,
+    "OUT_OF_REACH": 7,
+    "BUDGET_EXCEEDED": 8,
+}
+
+
+def _cls(oid: str) -> str:
+    return re.sub(r"_\d+$", "", oid)
+
+
+def ws_min_confidence() -> float:
+    """'보인다' 로 칠 최소 신뢰도 — 공통 Gate 와 같은 값 (config/safety.yaml confidence_min)."""
+    from app.core import safety_gate
+
+    try:
+        return float(safety_gate.load_rules()["confidence_min"])
+    except (OSError, ValueError, KeyError):
+        return 0.6  # 규칙 파일을 못 읽어도 요약은 보여 준다 (판정은 공통 Gate 가 거절함)
+
+
+def visible_objects(ws: dict | None) -> dict[str, str | None]:
+    """{물건 id: 들어 있는 칸 id | None} — 신뢰도 기준을 넘은 물건만."""
+    if not ws:
+        return {}
+    conf = ws_min_confidence()
+    return {
+        o["id"]: o.get("slot_id")
+        for o in ws.get("objects") or []
+        if (o.get("confidence") or 0.0) >= conf
+    }
+
+
+def uncalibrated_arms(ws: dict | None) -> list[str]:
+    """보정 안 된 팔 이름. 공통 Gate 는 이 팔을 쓰지 않고, 화면은 경고를 띄운다."""
+    robots = (ws or {}).get("robots") or {}
+    return sorted(rid for rid, r in robots.items() if not r.get("calibrated", False))
+
+
+def world_state_summary(ws: dict | None) -> str | None:
+    """프롬프트에 넣을 몇 줄. World State 가 없으면 None (지금처럼 등록 목록만 씀)."""
+    if not ws:
+        return None
+    here = visible_objects(ws)
+    dim = len(ws.get("objects") or []) - len(here)
+    seen = ", ".join(f"{i}@{s or '칸 밖'}" for i, s in sorted(here.items())) or "없음"
+    lines = [f"[지금 보이는 물건] {seen}" + (f" (흐려서 뺀 것 {dim}개)" if dim else "")]
+    slots = ws.get("slots") or {}
+    empty = [sid for sid, s in slots.items() if not s.get("occupied_by")]
+    lines.append("[빈 칸] " + (" ".join(empty) or "없음"))
+    for rid, r in sorted((ws.get("robots") or {}).items()):
+        if r.get("holding"):
+            lines.append(f"[로봇] {rid} 쥐고 있음: {r['holding']}")
+    return "\n".join(lines)
+
+
+def _instance(obj: str | None, ws: dict) -> str | None:
+    """계획의 물건(종류 'block_blue' 또는 하나 'block_blue_0') → World State 의 물건 하나.
+
+    한방 계획기는 종류 이름을 쓰고, 공통 Gate 는 하나하나의 ID 를 본다.
+    같은 종류가 여럿이면 첫 번째로 바꾼다 — 사용자가 특정했는지는 공통 Gate 5번이 다시 본다.
+    지금 안 보이면 그대로 둔다 (공통 Gate 4번이 판단).
+    """
+    if not obj:
+        return obj
+    here = visible_objects(ws)
+    held = [r.get("holding") for r in (ws.get("robots") or {}).values() if r.get("holding")]
+    ids = sorted(set(here) | set(held))
+    if obj in ids:
+        return obj
+    same = [i for i in ids if _cls(i) == obj]
+    return same[0] if same else obj
+
+
+def to_core_plan(plan: dict, ws: dict) -> dict:
+    """한방 내부 계획(act · args) → interfaces.md 3장 Plan (공통 Gate 입력)."""
+    steps = []
+    for x in plan.get("steps") or []:
+        args = x.get("args") or {}
+        # 건네기는 칸을 계획에 쓰지 않는다 — 공통 Gate 가 전달 칸(zone=handover)을 고른다
+        slot = None if x["skill"] == "hand_over" else args.get("slot_id")
+        steps.append(
+            {
+                "skill": x["skill"],
+                "object_id": _instance(args.get("object_id"), ws),
+                "slot_id": slot,
+            }
+        )
+    return {
+        "decision": "execute",
+        "goal": plan.get("reply") or "",
+        "task_id": plan.get("task_id"),
+        "steps": steps,
+        "question": None,
+        "reason": None,
+    }
+
+
+def core_rules(skills: list[str], reachable: set[str] | None, ws: dict) -> dict:
+    """공통 Gate 규칙(config/safety.yaml)에 한방 설정을 얹는다. 파일은 고치지 않는다.
+
+    - skills: 한방에 등록된 Skill 도 허용 (한방 검사 3번이 이미 봤음).
+    - reach: safety.yaml 의 reach 가 비어 있는 동안(로봇 담당이 IK 로 채우기 전)은
+      한방 '닿는 칸'(ss.reach) 을 쓴다. 칸마다 보정된 팔만 넣는다 → 미보정 팔은 고르지 않음.
+      reachable 이 None(한방이 범위를 안 봄)이면 World State 의 모든 칸.
+    """
+    from app.core import safety_gate
+
+    rules = safety_gate.load_rules()  # 망가졌으면 예외 → 부르는 쪽이 거절
+    rules = {**rules, "skills": sorted(set(rules["skills"]) | set(skills))}
+    if reachable is None:
+        reachable = set(ws.get("slots") or {})
+    if not rules.get("reach"):
+        arms = sorted(
+            rid
+            for rid, r in (ws.get("robots") or {}).items()
+            if r.get("calibrated") and r.get("state") not in ("DISCONNECTED", "ESTOP")
+        )
+        rules["reach"] = {sid: arms for sid in sorted(reachable)} if arms else {}
+    return rules
+
+
+def core_gate(text: str, plan: dict, ws: dict, skills: list[str], reachable) -> dict:
+    """공통 Safety Gate(#157) 로 World State 검사. {v, at, code, msg}."""
+    from app.core import safety_gate
+    from app.core.types import WorldState
+
+    try:
+        world = WorldState.from_dict(ws)
+        rules = core_rules(skills, reachable, ws)
+    except (OSError, ValueError, TypeError, KeyError):
+        return {
+            "v": "REJECT",
+            "at": 1,
+            "code": "STATE_INVALID",
+            "msg": "카메라나 로봇 상태를 읽을 수 없어서 지금은 움직이지 않을게요",
+        }
+    d = safety_gate.validate(to_core_plan(plan, ws), world, utterance=text, rules=rules)
+    if d.verdict == "OK":
+        return {"v": "OK", "at": 0, "code": None, "msg": "통과 — 실행할 수 있어요"}
+    return {
+        "v": d.verdict,
+        "at": GATE_AT.get(d.reason_code, 1),
+        "code": d.reason_code,
+        "msg": d.message,
+    }
+
+
 def gate_plan(
     text: str,
     plan: dict | None,
@@ -417,17 +604,24 @@ def gate_plan(
     max_steps: int = 12,
     check_mentions: bool = True,
     world: str | None = None,
+    world_state: dict | None = None,
 ) -> dict:
     """LLM 이 만든 계획을 실제로 검사한다. {v: OK|ASK|REJECT, at, code, msg}.
 
     1 비상 정지 · 금지 표현 → 2 형식 → 3 등록된 Skill → 4 등록된 물건 → 5 애매함(ask)
     → 6 칸 존재 → 7 범위 → 8 단계 수.
+    world_state(interfaces.md 1장 dict)가 있으면: 위 검사를 다 지난 계획을 공통 Safety Gate
+    (app/core/safety_gate.validate, #157)에 한 번 더 넣는다 — 지금 보이나 · 칸이 비었나
+    (단계 순서대로, 건네기는 전달 칸) · 보정된 팔이 닿나 · valid · estop (#87).
+    없으면 지금처럼 등록 목록만 본다.
     LLM 은 이 규칙을 바꿀 수 없다 (규칙은 코드에만).
     """
     # 1차: 비상 정지 · 금지 표현(던지기 · 속도 · 미등록 물건 · 범위 밖 …)은 계획 전에 막는다.
-    # 시험용 규칙이 '모르는 명령' 이라고만 한 것은 LLM 이 이해할 수 있으므로 넘어간다.
-    pre = gate_check(text, estop=estop)
-    if pre["v"] == "REJECT" and pre["msg"] != "무슨 명령인지 알 수 없어요":
+    # 시험용 규칙이 '모르는 명령' 이라고만 한 것(unknown)은 LLM 이 이해할 수 있으므로 넘어간다.
+    # '~하지 말고' 되묻기(negated)는 모델 계획과 상관없이 여기서 끝낸다 (#85, M1 까지).
+    ws_estop = bool(world_state and (world_state.get("safety") or {}).get("estop"))
+    pre = gate_check(text, estop=estop or ws_estop)
+    if (pre["v"] == "REJECT" and not pre.get("unknown")) or pre.get("negated"):
         return {k: pre[k] for k in ("v", "at", "code", "msg")}
 
     def rej(at, code, msg):
@@ -500,6 +694,8 @@ def gate_plan(
             return rej(7, "OUT_OF_REACH", f"팔이 닿지 않는 칸: {sid}")
     if len(steps) > max_steps:
         return rej(8, "BUDGET_EXCEEDED", f"단계가 너무 많아요 ({len(steps)} > {max_steps})")
+    if world_state is not None:  # 지금 작업대 상태는 공통 Safety Gate 가 판정 (#157)
+        return core_gate(text, plan, world_state, skills, reachable)
     return {"v": "OK", "at": 0, "code": None, "msg": "통과 — 실행할 수 있어요"}
 
 

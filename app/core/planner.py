@@ -178,6 +178,36 @@ CONNECTORS = {
 }
 # 여러 후보를 댄 다음 하나를 고르는 표현을 찾는다.
 CHOOSE = re.compile(r"\s(중|가운데)(에서|에)?(?=\s|$)")
+# 두 물건 사이의 "A나 B" · "A 또는 B" · "A 아니면 B": 하나만 고르라는 말 (#12)
+# 물건 이름 바로 뒤부터 다음 물건 이름 앞까지만 보므로 "나사"의 "나"는 걸리지 않는다.
+# 이름 바로 뒤: "빨강이나" · "빨강 블록이나" · "빨강 또는" · "빨강 혹은노랑" · "빨강이나, 노랑"
+#   ("빨강 나한테"는 "나" 뒤가 띄어쓰기 · 쉼표 · 끝이 아니므로 안 걸림)
+#   "이나" · "이든" 뒤는 붙여 써도 된다 ("빨강이나초록").
+#   "나" 혼자는 뒤가 띄어쓰기 · 문장부호 · 끝일 때만.
+DISJUNCTION_AFTER = re.compile(
+    r"^(?:\s*(?:블록|조각|피스))?(?:이나|이든지?|든지?|나(?=[\s,、·/]|$))"
+    r"|^[\s,、·/]*(?:(?:블록|조각|피스)\s*)?(?:또는|혹은|아니면)"
+)
+# 이름 바로 앞: 목록에 없는 물건이 앞에 온 "초록이나 빨강" ("하나 노랑", "나 빨강 줘"는 안 걸림)
+#   "그러나"(접속사) · "하나"(수량)의 "나"는 아니다
+DISJUNCTION_BEFORE = re.compile(
+    r"(?:[가-힣a-z0-9](?<!하)(?<!그러)(?:이나|나)|(?:또는|혹은|아니면))[\s,、·/]*$"
+)
+# 여러 물건을 말하고 "하나만": 어느 것인지 모름 ("빨강 노랑 하나만 줘")
+#   같은 절 안에서만 본다. "각각" · "씩"이 있으면 하나씩이라는 뜻이라 묻지 않는다.
+ONLY_ONE = re.compile(r"하나만|한\s*개만|한\s*가지만|하나\s*골라")
+VERB_CONTINUES = re.compile(r"(?:아|어|다|여|서)$")  # "가져다 줘", "놓아 줘": 뒤 동사로 이어짐
+# 이름에서 떨어져 있어도 고르라는 말 ("빨강을 주든지 노랑을 줘", "빨강 줘, 아니면 노랑 줘")
+#   "언제든지 · 어디든지 · 뭐든지 · 아무 때든지"는 고르는 말이 아님
+ALTERNATIVE_WORD = re.compile(
+    r"아니면|(?<!언제)(?<!어디)(?<!누구)(?<!뭐)(?<!때)든(?:지|가)|또는|혹은"
+    r"|(?<=[가-힣])(?<!아무)거나(?=\s|$)"  # "빨강을 주거나 초록을 줘" ("아무거나"는 제외)
+)
+EACH = re.compile(r"각각|씩")
+# 물건 없이 "하나 줘" · "아무거나 줘": 무엇을 줄지 모름 → 거절하지 않고 되묻기 (#12)
+INDEFINITE = re.compile(
+    r"(?<![가-힣])(?:하나|하나만|아무거나|아무\s*것이나|아무\s*거|뭐든지?|뭐라도)(?=\s|$)"
+)
 # 동사 분류 (어간 일부로 찾음)
 PLACE_STEM = re.compile(r"놓|놔|옮기|옮겨|넣|둬|두어|두고|올려")
 HAND_STEM = re.compile(r"건네|건넨|건넸|건내|가져다|가져와|가지고|갖다|넘겨|전해|꺼내")
@@ -358,38 +388,126 @@ def parse_utterance(utt, world):
         rf"(?<![a-z0-9_]){re.escape(name)}(?![a-z0-9_])" if name.isascii() else re.escape(name)
         for name in sorted(aliases, key=lambda name: (-len(name), name))
     )
-    raw_pos, group_pos = [], []
+    raw_pos, group_pos, name_end = [], [], {}
     if pattern:
         for match in re.finditer(pattern, mflat):
             name = match.group()
             candidates = aliases[name]
             pos = idx[match.start()]
+            name_end[pos] = idx[match.end() - 1] + 1
             if len(candidates) == 1:
                 raw_pos.append((pos, next(iter(candidates))))
             else:
                 group_pos.append((pos, name))
     obj_pos = raw_pos.copy()
-    # "A와 B 중 B만": "중" 앞 후보가 둘 이상이면, 뒤에서 다시 말한 것만 남기고 나머지는 뺀다
+    tokens = [(m.start(), m.group()) for m in re.finditer(r"[^\s,.?!~]+", low)]
+    # 고르는 말("중 …만", "A나 B", "하나만")은 동작마다 따로 본다:
+    # 문장부호(. ? !), 동작을 잇는 "~고"("주고", "놓고"), 동사("줘", "놔") 뒤에서 나눈다
+    # ("빨강 줘. 그러나 노랑도 줘", "빨강 줘, 노랑 하나만 줘").
+    # 후보를 늘어놓는 쉼표("빨강, 노랑 중")는 동사가 없으니 나누지 않는다.
+    # 동사 뒤는 다음 동사 전에 다른 이름이 나올 때만 나눈다.
+    # 뒤 동사로 이어지는 말("가져다", "놓아")은 바로 뒤에 쉼표나 "그리고"가 있을 때만 끝으로 본다
+    # ("빨강 노랑 가져다 하나만 줘"는 한 동작, "빨강 노랑 하나만 건네어, 파랑도 줘"는 두 동작)
+    verb_at = sorted(vp for vp, _ in _verbs(low, tokens, [q for q, _ in raw_pos]))
+    mentions = sorted(p for p, _ in raw_pos + group_pos)
+    verb_ends = set()
+    for p, t in tokens:
+        if p not in verb_at:
+            continue
+        if VERB_CONTINUES.search(t):
+            if t.endswith("다"):  # "가져다", "갖다"는 "주다"까지 가야 끝 → 쉼표가 있어도 안 자름
+                continue
+            rest = low[p + len(t) :].lstrip()
+            next_word = rest.split(maxsplit=1)[0] if rest.split() else ""
+            if not (rest.startswith(",") or next_word in CONNECTORS):
+                continue
+        nxt = next((v for v in verb_at if v > p), len(low))
+        if any(p + len(t) <= q < nxt for q in mentions):
+            verb_ends.add(p + len(t))
+    cut_at = sorted(
+        {m.end() for m in re.finditer(r"[.?!]", low)}
+        | {p + len(t) for p, t in tokens if _action_conjunction(t)}
+        | verb_ends
+    )
+
+    def seg_of(pos):
+        return sum(1 for c in cut_at if c <= pos)
+
+    names = sorted(raw_pos + group_pos)  # (위치, 물건 ID 또는 별명 묶음)
     excluded, choose_unclear = [], False
+    resolved = set()  # "중 …만"으로 고르기가 끝난 이름의 언급 위치 (그 이름만 다시 묻지 않음)
+    resolved_spans = []  # 고르기가 끝난 "A 또는 B 중" 구간 (그 안의 "또는"은 다시 안 셈)
+    dropped = set()  # 고르고 남은 후보의 "언급 위치" (뒤 문장에서 다시 말하면 살린다)
+    # "A와 B 중 B만": "중" 앞 후보가 둘 이상이면, 뒤에서 다시 말한 것만 남기고 나머지는 뺀다
     for m in CHOOSE.finditer(low):
-        cands = {o for p, o in raw_pos if p < m.start()}
+        seg = seg_of(m.start())
+        # 같은 이름 묶음("파랑" = 파랑 2개)도 후보로 센다
+        before = [(p, o) for p, o in names if p < m.start() and seg_of(p) == seg]
+        cands = {o for _, o in before}
         if len(cands) < 2:
             continue
-        chosen = {o for p, o in raw_pos if p > m.start()}
-        if chosen:
-            excluded += sorted(cands - chosen)
+        # 뒤에서 다시 말한 것이 앞 후보 안에 있어야 고른 것이다
+        # ("파랑이나 노랑 중 하나만 빨강이랑 같이 줘"의 빨강은 후보가 아님 → 되묻기)
+        members = {o: aliases.get(o, {o}) for o in cands}
+        cand_ids = set().union(*members.values())
+        picked = [
+            (p, o) for p, o in raw_pos if p > m.start() and seg_of(p) == seg and o in cand_ids
+        ]
+        chosen = {o for _, o in picked}
+        start = m.end()
+        still_choosing = any(  # "중에 빨강 아니면 노랑": 뒤에서도 아직 고르는 중
+            DISJUNCTION_AFTER.search(low[name_end[p] :]) or DISJUNCTION_BEFORE.search(low[start:p])
+            for p, _ in picked
+        )
+        if still_choosing:
+            choose_unclear = True
+        elif chosen:
+            dropped |= {p for p, o in before if o not in chosen}  # 묶음 언급도 고른 것으로 대신
+            resolved |= {p for p, _ in before + picked}
+            resolved_spans.append((min(p for p, _ in before), m.end()))
         else:
             choose_unclear = True  # "그중 하나만 줘": 어느 것인지 모름
+    # "빨강이나 노랑 줘": 이름 바로 앞뒤에 "나 · 또는 · 아니면"이 있으면 하나를 고르라는 말 → 되묻기
+    #   - "중 …만"으로 이미 고른 후보 이름만 다시 묻지 않는다
+    #     (같은 구간이라도 뒤에 새로 나온 "파랑이나 초록"은 묻는다)
+    #   - 목록에 없는 후보와 묶여도("빨강이나 초록") 되묻는다 (아는 것 하나만 건네지 않음)
+    for pos, _ in names:
+        if pos in resolved:
+            continue
+        if DISJUNCTION_AFTER.search(low[name_end[pos] :]) or DISJUNCTION_BEFORE.search(low[:pos]):
+            choose_unclear = True
+    # 여러 물건 + "하나만"("빨강 노랑 하나만 줘") → 되묻기.
+    # 같은 절의 이름만 세고, "중 …만"으로 고른 앞 후보와 "각각"은 뺀다
+    for m in ONLY_ONE.finditer(low):
+        seg = seg_of(m.start())
+        bounds = [0, *cut_at, len(low) + 1]
+        text = low[bounds[seg] : bounds[seg + 1]]
+        if EACH.search(text):
+            continue
+        live = {o for p, o in names if seg_of(p) == seg and p not in dropped}
+        if len(live) > 1:  # 고르고 남은 후보는 이미 빠짐
+            choose_unclear = True
+    # 안전장치: 문장 어디든 "아니면·든지·든가·또는·혹은"이 있으면 되묻기
+    #   - 아는 물건이 하나뿐이어도("빨강을 주든지 초록을 줘", 초록은 목록에 없음) 묻는다
+    #   - "중 …만"으로 이미 고른 구간 안의 말은 세지 않는다
+    open_alt = any(
+        not any(a <= alt.start() < b for a, b in resolved_spans)
+        for alt in ALTERNATIVE_WORD.finditer(low)
+    )
+    if open_alt and any(p not in dropped for p, _ in names):
+        choose_unclear = True
     # 물건 바로 뒤(다음 물건 전까지)에 "말고·빼고…"가 오면 그 물건은 뺀다
     for k, (p, o) in enumerate(obj_pos):
         end = obj_pos[k + 1][0] if k + 1 < len(obj_pos) else len(low)
         if EXCLUDE.search(low[p:end]) and o not in excluded:
             excluded.append(o)
-    obj_pos = [(p, o) for p, o in obj_pos if o not in excluded]
+    obj_pos = [(p, o) for p, o in obj_pos if o not in excluded and p not in dropped]
+    group_pos = [(p, g) for p, g in group_pos if p not in dropped]
+    kept = {o for _, o in obj_pos}
+    excluded += sorted({o for p, o in raw_pos if p in dropped} - kept - set(excluded))
     objs = list(dict.fromkeys(o for _, o in obj_pos))
     generic_pos = [idx[m.start()] for w in GENERIC_WORDS for m in re.finditer(w, mflat)]
     demo_pos = [idx[m.start()] for d in DEMONSTRATIVES for m in re.finditer(d, mflat)]
-    tokens = [(m.start(), m.group()) for m in re.finditer(r"[^\s,.?!~]+", low)]
     verbs = _verbs(low, tokens, [p for p, _ in obj_pos] + generic_pos + demo_pos)
 
     # 쉼표, 문장 끝, 연결 어미와 잇는 말에서 절을 나눈다.
@@ -585,10 +703,70 @@ def _extra_verify_ok(steps, requested):
     return True
 
 
-def _ask_which(groups, aliases, world):
-    candidates = {oid for group in groups for oid in aliases[group]}
-    names = ", ".join(f"{world[oid]['display_name']} ({oid})" for oid in sorted(candidates))
-    return _plan("ask", "대상 확인", question=f"어느 물건을 드릴까요? ({names})")
+def _josa(word, with_batchim, without):
+    """받침에 맞는 조사 ("파랑 블록이" · "소마 트레이가"). 한글이 아니면 받침 없음으로 본다."""
+    last = word[-1] if word else ""
+    has = "가" <= last <= "힣" and (ord(last) - ord("가")) % 28 != 0
+    return word + (with_batchim if has else without)
+
+
+def _ask_which(groups, aliases, world, slot=None, place=False):
+    """같은 별명을 가진 후보 중 어느 것인지 묻는다. 질문에 물건 ID 는 쓰지 않는다 (#12).
+
+    - 이름이 모두 같으면(파랑 블록 2개) 목록이 구별에 도움이 안 되므로 개수를 말하고 칸을 묻는다.
+    - 이름이 다르면(나사 → A 조각, B 조각) 이름을 보여 준다.
+    """
+    candidates = sorted({oid for group in groups for oid in aliases[group]})
+    names = list(dict.fromkeys(world[oid]["display_name"] for oid in candidates))
+    act = f"{slot}에 놓을까요" if slot else ("어느 칸에 놓을까요" if place else "드릴까요")
+    if len(names) == 1:
+        question = (
+            f"{_josa(names[0], '이', '가')} {len(candidates)}개 있어요. 어느 칸에 있는 것을 {act}?"
+        )
+    else:
+        question = f"어느 것을 {act}? ({', '.join(names)})"
+    return _plan("ask", "대상 확인", question=question)
+
+
+def _choice_act(verbs, slots):
+    """질문에 넣을 동작: 놓기면 "A3에 놓을까요" · "어느 칸에 놓을까요", 건네기면 "드릴까요"."""
+    if "place" in verbs:
+        return f"{slots[0]}에 놓을까요" if len(slots) == 1 else "어느 칸에 놓을까요"
+    if "hand" in verbs:
+        return "드릴까요"
+    return "할까요"
+
+
+def _ask_choice(objects, world, groups=(), aliases=None, verbs=(), slots=()):
+    """ "A나 B" · "A와 B 중 하나": 말한 물건 중 무엇을 할지 묻는다.
+
+    - 같은 별명 묶음("파랑" → 파랑 2개)도 후보 이름에 넣는다.
+    - 아는 후보가 하나뿐이면 그것으로 할지 확인한다
+      ("초록이나 빨강" — 초록은 목록에 없음, "노랑이나 줘 봐").
+    """
+    grouped = [oid for g in groups for oid in sorted((aliases or {}).get(g, ()))]
+    names = list(dict.fromkeys(world[oid]["display_name"] for oid in [*objects, *grouped]))
+    act = _choice_act(verbs, slots)
+    if len(names) == 1:
+        question = f"{_josa(names[0], '을', '를')} {act}? 다른 것이면 이름을 말씀해 주세요."
+    elif names:
+        question = f"어느 것을 {act}? ({', '.join(names)})"
+    else:
+        question = f"어느 것을 {act}?"
+    return _plan("ask", "대상 확인", question=question)
+
+
+# 물건 ID 모양 (block_blue, block_blue_9, soma_v …): 목록에 있든 없든 사용자는 못 알아듣는다
+#   대문자 · 하이픈으로 써도 같다 (BLOCK_BLUE_0, block-blue-1)
+OBJECT_ID_LIKE = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z][A-Za-z0-9]*(?:[_-][A-Za-z0-9]+)+")
+ID_FREE_Q = "어느 물건인지 이름이나 칸으로 다시 말씀해 주세요."
+
+
+def _user_question(plan, world=None):
+    """질문에 물건 ID 모양이 있으면 사용자가 알아들을 수 있는 질문으로 바꾼다 (#12)."""
+    if plan.get("decision") == "ask" and OBJECT_ID_LIKE.search(plan.get("question") or ""):
+        return {**plan, "question": ID_FREE_Q}
+    return plan
 
 
 PROHIBIT_Q = "알겠어요, 그렇게 하지 않을게요. 대신 무엇을 할까요?"
@@ -603,6 +781,9 @@ def _ask_missing_object(parsed):
             and "verify" not in clause["verbs"]
             and len(clause["slots"]) == 1
             and not clause["objects"]
+            and not clause[
+                "groups"
+            ]  # "파랑 블록 A3에 놔 줘": 물건은 말함 → 어느 것인지 따로 묻는다
         ):
             return _plan(
                 "ask", "대상 확인", question=f"어떤 물건을 {clause['slots'][0]}에 놓을까요?"
@@ -621,6 +802,24 @@ def _ask_unclear_scope(parsed):
     return None
 
 
+def _handed_twice(p, steps=()):
+    """같은 물건을 한 번에 두 번 건네라는 말인가 (절 또는 계획 단계 기준).
+
+    "빨강이랑 노랑 가져다, 노랑 하나만 줘"처럼 말을 잇다 쉬면 앞뒤 절에 같은 물건이 다시 나온다.
+    건넨 물건은 이미 사용자 손에 있으니 두 번 건네는 계획은 잘못 읽은 것 → 되묻기.
+    """
+    seen = set()
+    for c in p["clauses"]:
+        if "hand" not in c["verbs"]:
+            continue
+        for o in c["objects"]:
+            if o in seen:
+                return True
+            seen.add(o)
+    handed = [o for skill, o, _ in steps if skill == "hand_over"]
+    return len(handed) != len(set(handed))
+
+
 def rule_plan(utt, world, skills, available_slots):
     """규칙으로 확실히 정할 수 있으면 Plan(dict), 아니면 None(언어 모델에 넘김)."""
     if dangerous_request(utt):
@@ -637,14 +836,18 @@ def rule_plan(utt, world, skills, available_slots):
         return missing
     if p["slot_unclear"] and not p["groups"]:
         return None
-    if p["choose_unclear"]:  # "T 조각이랑 L 조각 중에 하나만 줘"
-        names = ", ".join(world[oid]["display_name"] for oid in p["objects"])
-        return _plan(
-            "ask",
-            "대상 확인",
-            question=f"어느 것을 할까요? ({names})" if names else "어느 것을 할까요?",
-        )
+    if p["choose_unclear"] or _handed_twice(
+        p
+    ):  # "T 조각이랑 L 조각 중에 하나만 줘", "빨강이나 노랑 줘"
+        return _ask_choice(p["objects"], world, p["groups"], p["aliases"], p["verbs"], p["slots"])
     unclear = p["groups"] or p["generic"] or p["demo"]
+    # "하나 줘" · "아무거나 줘": 물건을 말하지 않았다 → 등록 안 된 물건으로 거절하지 않고 되묻기
+    if (
+        not (p["objects"] or p["slots"] or unclear)
+        and "hand" in p["verbs"]
+        and INDEFINITE.search(utt)
+    ):
+        return _plan("ask", "대상 확인", question="어떤 걸 드릴까요?")
     if (
         not (p["objects"] or p["slots"] or unclear)
         and re.fullmatch(r"\s*\w+\s+(?:줘|줘요|주세요)[.!?]?\s*", utt)
@@ -695,6 +898,14 @@ def rule_plan(utt, world, skills, available_slots):
                 steps.append(("pick_place", objs[0], slots[0]))
                 if "verify" in verbs:
                     steps.append(("verify_result", objs[0], slots[0]))
+            elif not objs and c["groups"]:  # "파랑 블록 A3에 놔 줘" (파랑이 둘)
+                return _ask_which(
+                    c["groups"],
+                    p["aliases"],
+                    world,
+                    slots[0] if len(slots) == 1 else None,
+                    place=True,
+                )
             elif not objs and (slots or _clause_unclear(c)):
                 where = f"{slots[0]}에" if len(slots) == 1 else "어느 칸에"
                 return _plan("ask", "대상 확인", question=f"어떤 물건을 {where} 놓을까요?")
@@ -746,7 +957,8 @@ def check_llm_plan(plan, utt, world, skills, slots):
     - 정리와 다른 동작의 누락 및 동작 순서를 확인한다.
     """
     if plan.get("decision") != "execute":
-        return plan, False
+        cleaned = _user_question(plan)
+        return cleaned, cleaned is not plan
     if dangerous_request(utt):  # 모델이 위험한 요청을 실행하려 함
         return _plan("reject", "위험 요청", reason=DANGER_REASON), True
     p = parse_utterance(utt, world)
@@ -773,6 +985,10 @@ def check_llm_plan(plan, utt, world, skills, slots):
         ), True  # 뒤 절 대상을 모름 → 앞 동작만 하는 부분 계획 금지
     if not plan["steps"]:
         return ask, True
+    model_steps = [(s.get("skill"), s.get("object_id"), s.get("slot_id")) for s in plan["steps"]]
+    if _handed_twice(p, model_steps):  # 같은 물건을 두 번 건네는 답
+        choice = _ask_choice(p["objects"], world, p["groups"], p["aliases"], p["verbs"], p["slots"])
+        return choice, True
     for step in plan["steps"]:
         skill, obj, slot = step["skill"], step["object_id"], step["slot_id"]
         if skill not in skills or (slot is not None and slot not in slots):
@@ -880,4 +1096,4 @@ def plan_hybrid(text, task, world, skills, slots, generate):
         if result["steps"] or not (result[field] or "").strip():
             return None, raw, "llm"
     result, _ = check_llm_plan(result, text, world, skills, slots)
-    return result, raw, "llm"
+    return _user_question(result, world), raw, "llm"

@@ -11,6 +11,7 @@
 
 좌표: 팔 받침 좌표(mm) — URDF base_link. +x = 팔 앞, +y = 팔 왼쪽, +z = 위. 원점 = 받침 바닥 가운데.
 작업대 좌표와의 변환은 ArmMount (팔 받침이 작업대 어디에 어느 방향으로 놓였나).
+작업대 좌표(table, D-16 12/03) = 매트 눈금: 원점 = 사용자 쪽 왼쪽 아래 (0, 0), x 오른쪽, y 로봇 쪽.
 """
 
 from __future__ import annotations
@@ -145,7 +146,7 @@ def solve_ik(
     seed_deg: 지금 관절값(5개)을 주면 그 근처 해를 먼저 찾는다 (팔이 덜 움직이게).
         없으면 손목 돌리기가 작은 해를 고른다.
     offsets_deg: 팔마다 보정값 (fk 참고). 돌려주는 q_deg 는 fk 에 넣는 관절값이다.
-        한방에 넣을 명령값은 mat_to_joints 가 cmd_bias_deg 를 더해 준다.
+        한방에 넣을 명령값은 mat_to_joints 가 hold_bias_deg · cmd_bias_deg 를 더해 준다.
     roll_range_deg: (최소, 최대) — 손목 돌리기 명령값이 이 밖인 해는 쓰지 않는다 (막히는 쪽).
     bias_deg: 이 해에 더해 명령할 값. 더한 명령값도 관절 범위 안인 해만 고른다.
     """
@@ -200,7 +201,7 @@ class ArmMount:
         from_pan_axis() 로 만든다
     forward_deg: 팔 앞(+x)이 작업대에서 가리키는 방향 — 작업대 +x 에서 +y 쪽으로 잰 각도
     table_y_is_left: 작업대 x → y 가 위에서 봐서 반시계 방향이면 True.
-        카메라 보정 좌표계(y = 사용자 쪽, 원점 = 로봇 쪽 왼쪽 마커)는 시계 방향이라 False.
+        팀 작업대 좌표(D-16, 매트 눈금)는 반시계라 True.
     z_mm: 받침 바닥이 작업대 표면보다 높으면 그 높이
     """
 
@@ -243,13 +244,21 @@ PAN_AXIS_MM = 38.8353  # URDF: 어깨 회전축은 받침 원점에서 앞으로
 
 
 # ---------------- 팔별 보정 ----------------
-# 좌표 = 매트 눈금 (x 왼→오, y 사람 쪽→로봇 쪽, 위에서 봐서 반시계). docs 실험 기록 참고.
+# 좌표 = 매트 눈금 = 팀 작업대 좌표 table (D-16, 12/03).
+# x 왼→오, y 사람 쪽→로봇 쪽, 위에서 봐서 반시계.
+# docs 실험 기록 참고.
 # follower_1 (2026-12-02): IK 값으로 실제 팔을 보낸 6점의 도착 관절값과
 #   두 손가락 가운데 위치로 맞춤. 그 6점에서 평면 4mm · 높이 2mm 안.
 #   처음 가는 3점은 평면 약 10mm 안, 팔꿈치 명령 보정(cmd_bias_deg)까지 넣자 평면 2mm · 높이 0mm.
 #   기록: 2026-12-01_4_ik-touch-calibration.md 의 "2026-12-02" 절.
 #   맞춘 범위: 매트 x 95~255, y 260~375. 그 밖은 아직 확인 안 함.
-# follower_2 (2026-12-01): 손으로 짚은 점 4개로 맞춘 임시 값. 남은 오차 약 6~13mm.
+# follower_2 (2026-12-03): IK 값으로 실제 팔을 보낸 9점(높이 50mm 명령)의 도착 관절값과
+#   닫은 손가락 끝 위치 · 높이로 맞춤. 그 9점에서 평면 3mm · 높이 5mm 안,
+#   한 점씩 빼고 예측해도 평면 3.6mm · 높이 9.3mm 안.
+#   도착한 어깨(lift)가 명령보다 0.1~3.7° (13점 평균 1.76°) 처진다 (팔 무게) → 늘 -1.8° 더해 명령
+#   (hold_bias_deg). 처짐은 같은 자세에서도 0.9~3.2° 로 달라 남는 차이는 약 ±2°.
+#   맞춘 범위: 매트 x 350~507, y 260~370.
+#   기록: 2026-12-01_4_ik-touch-calibration.md 의 "2026-12-03" 절.
 @dataclass(frozen=True)
 class ArmCalib:
     mount: ArmMount
@@ -259,6 +268,9 @@ class ArmCalib:
     cmd_bias_deg: tuple[float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0)
     # 손목 돌리기(5번)가 실제로 갈 수 있는 범위 (도). 이 밖의 해는 못 감.
     roll_range_deg: tuple[float, float] = (float(QMIN[4]), float(QMAX[4]))
+    # 어디서 출발하든 늘 더하는 명령값 (도). 팔 무게로 도착 관절이 명령보다 늘 한쪽으로
+    # 처지는 만큼 미리 반대로 명령한다. cmd_bias_deg 와 함께 쓰면 둘 다 더한다. fk 에는 쓰지 않는다.
+    hold_bias_deg: tuple[float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0)
 
 
 CALIB_MAT = {
@@ -271,7 +283,9 @@ CALIB_MAT = {
         (-70.0, float(QMAX[4])),
     ),
     "follower_2": ArmCalib(
-        ArmMount.from_pan_axis(518.3, 449.8, -90.68, True, -12.7), (0.0, -8.03, -5.71, 9.06, 0.0)
+        ArmMount.from_pan_axis(519.99, 483.38, -88.03, True, -7.68),
+        (0.0, 2.32, -9.62, -0.42, 0.0),
+        hold_bias_deg=(0.0, -1.8, 0.0, 0.0, 0.0),
     ),
 }
 
@@ -283,11 +297,14 @@ def mat_to_joints(
 
     from_folded: 접힌 자세에서 출발해 내려오며 도착할 때 True → cmd_bias_deg 를 더한다.
         cmd_bias_deg 는 이 출발에서만 쟀다 (서 있는 자세에서 올라오면 팔꿈치 차이 0.1°).
+    hold_bias_deg 는 from_folded 와 상관없이 늘 더한다.
     seed_deg 는 명령 관절값으로 받는다. 손목이 막히는 쪽 해만 있거나 닿지 않으면 None.
     """
     c = CALIB_MAT[arm_id]
     p = c.mount.to_base((x_mm, y_mm, z_mm))
-    bias = np.asarray(c.cmd_bias_deg if from_folded else (0.0,) * 5, dtype=float)
+    bias = np.asarray(c.hold_bias_deg, dtype=float)
+    if from_folded:
+        bias = bias + np.asarray(c.cmd_bias_deg, dtype=float)
     seed = None if seed_deg is None else np.asarray(seed_deg, dtype=float) - bias
     r = solve_ik(
         p,

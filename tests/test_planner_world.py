@@ -90,7 +90,9 @@ def test_instance_ids_and_ambiguous_alias():
     world = planner.load_world("color_blocks", ["block_blue_0", "block_blue_1"])
     result = planner.rule_plan("파랑 블록 줘", world, SKILLS, SLOTS)
     assert result["decision"] == "ask"
-    assert "block_blue_0" in result["question"] and "block_blue_1" in result["question"]
+    # 질문에 물건 ID 를 쓰지 않는다 (#12). 이름이 같은 후보는 개수를 말하고 칸을 묻는다
+    assert "block_blue" not in result["question"]
+    assert "파랑 블록이 2개" in result["question"] and "칸" in result["question"]
 
 
 @pytest.mark.parametrize(
