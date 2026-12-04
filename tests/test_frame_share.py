@@ -93,7 +93,7 @@ def test_default_max_age_is_two_seconds():
 def test_broken_file_is_not_used(tmp_path):
     fs.path_of("top", tmp_path).write_bytes(b"not a frame")
     shot = fs.read("top", folder=tmp_path)
-    assert shot.state == "읽기 실패" and not shot.ok
+    assert shot.state == "깨짐" and not shot.ok
 
 
 def test_sharer_thread_writes_and_stops(tmp_path):
@@ -278,3 +278,114 @@ def test_eyes_stops_moving_arm_when_camera_frozen(eyes):
     eyes.run()
     assert eyes.calls["hands"] == []
     assert eyes.calls["stop"] == 1
+
+
+# ---- Codex 확인 필요 항목: 깨진 파일 · 모양 · 다른 창 · 남는 파일 ----
+
+
+def _zip_with_bad_crc(tmp_path):
+    """zip 안 내용 한 바이트를 바꿔 CRC 가 틀린 파일을 만든다."""
+    p = fs.write("top", _img(5), folder=tmp_path)
+    raw = bytearray(p.read_bytes())
+    i = raw.find(b"")  # 화면 값 5 가 이어진 곳
+    raw[i] = 6
+    p.write_bytes(bytes(raw))
+
+
+def test_bad_crc_zip_is_broken(tmp_path):
+    _zip_with_bad_crc(tmp_path)
+    shot = fs.read("top", folder=tmp_path)
+    assert shot.state == "깨짐" and shot.rgb is None
+
+
+@pytest.mark.parametrize(
+    ("rgb", "depth", "t"),
+    [
+        (np.zeros((4, 6), np.uint8), None, None),  # 색이 아님 (2차원)
+        (np.zeros((4, 6, 4), np.uint8), None, None),  # 4채널
+        (np.zeros((4, 6, 3), np.float32), None, None),  # 자료형
+        (np.zeros((0, 6, 3), np.uint8), None, None),  # 빈 화면
+        (_img(1), np.zeros((5, 6), np.uint16), None),  # 깊이 크기가 다름
+        (_img(1), None, float("nan")),  # 시각이 숫자가 아님
+        (_img(1), None, float("inf")),
+    ],
+)
+def test_wrong_shape_or_time_is_broken(tmp_path, rgb, depth, t):
+    fs.write("top", rgb, depth, t=t, folder=tmp_path)
+    assert fs.read("top", folder=tmp_path).state == "깨짐"
+
+
+def test_missing_item_is_broken(tmp_path):
+    with fs.path_of("top", tmp_path).open("wb") as f:
+        np.savez(f, rgb=_img(1))  # 시각 t 가 없음
+    assert fs.read("top", folder=tmp_path).state == "깨짐"
+
+
+def test_broken_file_stops_moving_arm():
+    """깨진 파일은 계속 깨져 있을 수 있어 '읽기 실패'와 달리 팔을 세운다."""
+    assert fs.must_stop(fs.Shared("깨짐"), True) is True
+    assert "카메라 화면 없음" in fs.note(fs.Shared("깨짐"))
+
+
+def test_eyes_stops_arm_on_broken_file(eyes):
+    eyes.folder.mkdir(exist_ok=True)
+    fs.path_of("top", eyes.folder).write_bytes(b"not a frame")
+    eyes.calls["busy"] = True
+    eyes.run()
+    assert eyes.calls["hands"] == [] and eyes.calls["stop"] == 1
+
+
+def test_frame_records_writer_pid(tmp_path):
+    import os
+
+    fs.write("top", _img(1), folder=tmp_path)
+    assert fs.read("top", folder=tmp_path).pid == os.getpid()
+
+
+def test_others_finds_slot_written_by_another_window(tmp_path, monkeypatch):
+    fs.write("top", _img(1), folder=tmp_path)  # 다른 창(다른 프로그램)이 썼다고 치자
+    real_pid = fs.os.getpid()
+    monkeypatch.setattr(fs.os, "getpid", lambda: real_pid + 1)
+    assert fs.others(["top", "side"], folder=tmp_path) == ["top"]
+
+
+def test_others_ignores_own_or_stale_files(tmp_path):
+    fs.write("top", _img(1), folder=tmp_path)  # 내가 쓴 것
+    fs.write("side", _img(1), t=0.0, folder=tmp_path)  # 아주 오래된 것
+    assert fs.others(["top", "side", "left"], folder=tmp_path) == []
+
+
+def test_clear_removes_leftover_temp_files(tmp_path):
+    fs.write("top", _img(1), folder=tmp_path)
+    (tmp_path / "top.999.tmp.npz").write_bytes(b"half")  # 강제 종료로 남은 임시 파일
+    (tmp_path / "side.999.tmp.npz").write_bytes(b"half")
+    assert fs.clear(["top"], folder=tmp_path) == []
+    assert sorted(f.name for f in tmp_path.iterdir()) == ["side.999.tmp.npz"]
+
+
+def test_clear_retries_and_reports_locked_file(tmp_path, monkeypatch):
+    """Windows: 한방이 읽는 순간이면 지우기가 막힘 → 다시 하고, 끝내 못 지우면 알려 줌."""
+    fs.write("top", _img(1), folder=tmp_path)
+    fs.write("side", _img(1), folder=tmp_path)
+    real = type(tmp_path).unlink
+    calls = {"top": 0}
+
+    def flaky(self, missing_ok=False):
+        if self.name == "top.npz":
+            calls["top"] += 1
+            raise PermissionError("읽는 중")
+        return real(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(type(tmp_path), "unlink", flaky)
+    monkeypatch.setattr(fs, "REPLACE_WAIT", 0)
+    left = fs.clear(["top", "side"], folder=tmp_path)
+    assert [f.name for f in left] == ["top.npz"] and calls["top"] == fs.REPLACE_TRIES
+    assert not fs.path_of("side", tmp_path).exists()  # 하나가 막혀도 나머지는 지움
+
+
+def test_sharer_does_not_write_after_stop(tmp_path):
+    """닫을 때 멈춘 뒤 지운 파일이 다시 생기지 않는다."""
+    sharer = fs.Sharer({"top": FakeWorker(_img(1)), "side": FakeWorker(_img(2))}, folder=tmp_path)
+    sharer.stop()
+    assert sharer.once() == 0
+    assert list(tmp_path.iterdir()) == []

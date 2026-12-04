@@ -89,15 +89,24 @@ def main(argv=None) -> None:
     target = cw.Target(ps.ROOT / "logs" / "hanbang" / "photos", args.task, args.folder, drive)
     print(f"저장: {target.base}" + (f" → 드라이브 {drive}" if drive else ""))
     reg = SimpleNamespace(cams=cams, cam_workers=workers)
-    sharer = fs.Sharer(workers)  # 한방 '눈'이 이 창의 최신 화면으로 판단하게 (#150)
+    # 한방 '눈'이 이 창의 최신 화면으로 판단하게 (#150).
+    # 다른 카메라 창이 이미 쓰는 자리는 쓰지 않는다 (두 창 화면이 섞이지 않게).
+    taken = fs.others(workers)
+    for slot in taken:
+        print(f"화면 공유 안 함: {slots[slot]} — 다른 카메라 창이 이미 쓰는 중")
+    mine = {k: v for k, v in workers.items() if k not in taken}
+    fs.clear([s for s in ORDER if s not in taken])  # 지난번 강제 종료로 남은 파일 정리
+    sharer = fs.Sharer(mine)
     sharer.start()
     print(f"화면 공유: {fs.SHARE_DIR} ({fs.WRITE_EVERY}초마다)")
     try:
         cw.CamWindow(reg, slots, target).run()  # 창은 이 프로그램의 맨 처음 스레드에서
     finally:
         sharer.stop()
-        sharer.join(timeout=1.0)
-        fs.clear(ORDER)  # 창을 닫으면 한방이 바로 '카메라 화면 없음'을 알게
+        sharer.join(timeout=2.0)  # 쓰던 한 장이 끝나길 기다린 뒤 지움
+        # 창을 닫으면 한방이 바로 '카메라 화면 없음'을 알게 (남이 쓰는 자리는 두기)
+        for f in fs.clear(mine):
+            print(f"화면 공유 파일을 지우지 못함: {f} (2초 뒤 '오래됨'으로 쓰이지 않음)")
         for w in workers.values():
             w.stop()
         for w in workers.values():

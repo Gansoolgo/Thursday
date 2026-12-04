@@ -13,9 +13,11 @@
 
 from __future__ import annotations
 
+import math
 import os
 import threading
 import time
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,10 +34,11 @@ REPLACE_TRIES, REPLACE_WAIT = 5, 0.005  # 이름 바꾸기가 막힐 때 다시 
 class Shared:
     """읽은 결과. ok 가 아니면 rgb · depth 는 None."""
 
-    state: str  # "ok" · "없음" · "오래됨" · "읽기 실패"
+    state: str  # "ok" · "없음" · "오래됨" · "읽기 실패" · "깨짐"
     rgb: np.ndarray | None = None
     depth: np.ndarray | None = None
     age: float | None = None  # 초
+    pid: int | None = None  # 쓴 프로그램 번호 (다른 카메라 창이 같은 자리를 쓰는지 볼 때)
 
     @property
     def ok(self) -> bool:
@@ -58,7 +61,11 @@ def write(
     folder.mkdir(parents=True, exist_ok=True)
     dst = path_of(slot, folder)
     tmp = dst.with_name(f"{slot}.{os.getpid()}.tmp.npz")
-    data = {"rgb": rgb, "t": np.float64(time.time() if t is None else t)}
+    data = {
+        "rgb": rgb,
+        "t": np.float64(time.time() if t is None else t),
+        "pid": np.int64(os.getpid()),
+    }
     if depth is not None:
         data["depth"] = depth
     with tmp.open("wb") as f:
@@ -75,10 +82,25 @@ def write(
     return dst
 
 
+def _bad(rgb, depth, t: float) -> str | None:
+    """판단에 넣을 수 없는 화면이면 이유. 괜찮으면 None."""
+    if not math.isfinite(t):
+        return "시각이 숫자가 아님"
+    if rgb.dtype != np.uint8 or rgb.ndim != 3 or rgb.shape[2] != 3 or rgb.size == 0:
+        return f"색 화면 모양 {rgb.shape} {rgb.dtype}"
+    if depth is not None and depth.shape != rgb.shape[:2]:
+        return f"깊이 모양 {depth.shape} ≠ 색 {rgb.shape[:2]}"
+    return None
+
+
 def read(
     slot: str, max_age: float = MAX_AGE, now: float | None = None, folder: Path = SHARE_DIR
 ) -> Shared:
-    """최신 화면을 읽는다. 없거나, 기준보다 오래됐거나, 읽지 못하면 ok 가 아님."""
+    """최신 화면을 읽는다. 없거나, 기준보다 오래됐거나, 읽지 못하거나, 깨졌으면 ok 가 아님.
+
+    - "읽기 실패": 파일을 열지 못함 (이름 바꾸는 순간과 겹친 한 번 등) → 다음 차례에 다시 봄.
+    - "깨짐": 열었지만 내용이 틀림 (zip 손상, 빠진 항목, 모양·자료형·시각 이상) → 계속 틀릴 수 있음.
+    """
     p = path_of(slot, folder)
     if not p.exists():
         return Shared("없음")
@@ -87,12 +109,17 @@ def read(
             t = float(z["t"])
             rgb = z["rgb"]
             depth = z["depth"] if "depth" in z.files else None
-    except (OSError, ValueError, KeyError):  # 이름 바꾸는 순간과 겹치는 등
+            pid = int(z["pid"]) if "pid" in z.files else None
+    except OSError:
         return Shared("읽기 실패")
+    except (zipfile.BadZipFile, ValueError, KeyError, EOFError, TypeError):
+        return Shared("깨짐")
+    if _bad(rgb, depth, t):
+        return Shared("깨짐", pid=pid)
     age = (time.time() if now is None else now) - t
     if age > max_age:
-        return Shared("오래됨", age=age)
-    return Shared("ok", rgb, depth, age)
+        return Shared("오래됨", age=age, pid=pid)
+    return Shared("ok", rgb, depth, age, pid)
 
 
 def note(r: Shared, max_age: float = MAX_AGE) -> str:
@@ -101,6 +128,8 @@ def note(r: Shared, max_age: float = MAX_AGE) -> str:
         return f"카메라 화면 없음 — 카메라 창 화면이 {r.age:.1f}초 지남 (기준 {max_age:g}초)"
     if r.state == "읽기 실패":
         return "카메라 화면 없음 — 화면 파일을 읽지 못함 (다음 차례에 다시 봄)"
+    if r.state == "깨짐":
+        return "카메라 화면 없음 — 화면 파일 내용이 틀림 (카메라 창을 다시 켜 주세요)"
     return "카메라 화면 없음 — 카메라 창(📺 카메라 크게 보기)을 켜 주세요"
 
 
@@ -112,10 +141,40 @@ def must_stop(r: Shared, arm_busy: bool) -> bool:
     return arm_busy and not r.ok and r.state != "읽기 실패"
 
 
-def clear(slots, folder: Path = SHARE_DIR) -> None:
-    """카메라 창을 닫을 때 공유 파일을 지운다 (한방이 2초 기다리지 않고 바로 '없음'을 알게)."""
+def others(
+    slots, max_age: float = MAX_AGE, now: float | None = None, folder: Path = SHARE_DIR
+) -> list[str]:
+    """다른 카메라 창(다른 프로그램)이 지금 쓰고 있는 자리들 (둘이 같은 자리를 쓰면 섞임)."""
+    me = os.getpid()
+    out = []
     for slot in slots:
-        path_of(slot, folder).unlink(missing_ok=True)
+        r = read(slot, max_age, now, folder)
+        if r.ok and r.pid is not None and r.pid != me:
+            out.append(slot)
+    return out
+
+
+def clear(slots, folder: Path = SHARE_DIR) -> list[Path]:
+    """공유 파일과 남은 임시 파일을 지운다. 지우지 못한 파일 목록을 돌려준다.
+
+    카메라 창을 닫을 때 (한방이 2초 기다리지 않고 바로 '없음'을 알게),
+    그리고 켤 때 (지난번 강제 종료로 남은 파일 정리) 부른다.
+    """
+    folder = Path(folder)
+    left = []
+    for slot in slots:
+        targets = [path_of(slot, folder), *folder.glob(f"{slot}.*.tmp.npz")]
+        for f in targets:
+            for i in range(REPLACE_TRIES):  # Windows: 한방이 읽는 순간이면 지우기가 막힘
+                try:
+                    f.unlink(missing_ok=True)
+                    break
+                except PermissionError:
+                    if i == REPLACE_TRIES - 1:
+                        left.append(f)
+                    else:
+                        time.sleep(REPLACE_WAIT)
+    return left
 
 
 class Sharer(threading.Thread):
@@ -144,6 +203,8 @@ class Sharer(threading.Thread):
         """한 바퀴: 화면이 있는 카메라만 쓴다. 쓴 개수."""
         n = 0
         for slot, w in list(self.workers.items()):
+            if self._halt.is_set():  # 멈춘 뒤에는 쓰지 않음 (닫을 때 지운 파일이 다시 생기지 않게)
+                break
             rgb, depth = w.latest()
             if rgb is None:
                 continue

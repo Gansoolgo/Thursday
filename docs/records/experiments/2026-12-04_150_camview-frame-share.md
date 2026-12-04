@@ -97,3 +97,83 @@ Codex 검증 1회의 "수정 필요" 4건을 고쳤고, 다시 검증은 하지 
 1234 passed, 1 skipped in 117.55s (0:01:57)
 All checks passed!
 ```
+
+## 2026-12-04 Codex 확인 필요 항목 처리
+
+Codex가 "확인 필요"로 남긴 항목 중 코드로 막을 수 있는 4가지를 고쳤다. 고친 뒤 같은 부하 측정에서 "깨짐"은 0번이었다.
+
+- 깨진 파일: zip 손상(CRC 틀림), 빠진 항목, 색 화면 모양·자료형, 깊이 크기, 시각(NaN·무한대)을 검사한다. 걸리면 새 상태 "깨짐"이다. "읽기 실패"(파일을 못 엶, 한 번)와 달리 계속 틀릴 수 있어서, 팔이 움직이는 중이면 세운다.
+- 다른 카메라 창: 화면 파일에 쓴 프로그램 번호(pid)를 넣는다. 카메라 창을 켤 때 다른 창이 2초 안에 쓴 자리는 쓰지 않고 알린다.
+- 남는 파일: 지울 때 남은 임시 파일도 지운다. 막히면 5번 다시 하고, 끝내 못 지운 파일은 알린다. 켤 때도 지난번 강제 종료로 남은 파일을 지운다. 멈춘 뒤에는 새로 쓰지 않는다.
+- 측정 스크립트: 아래 부록에 그대로 남겼다.
+- Pi 확인은 여전히 하지 않았다 (확인 필요).
+
+| 조건 (15초) | 쓰기 성공 | 쓰기 실패 | 읽기 결과 |
+|---|---|---|---|
+| 0.2초 쓰기 · 0.01초 읽기 | 70번 | 0번 | ok 1166 · 읽기 실패 1 · 없음 1 |
+| 0.2초 쓰기 · 1.5초 읽기 | 72번 | 0번 | ok 9 · 없음 1 |
+
+- "없음" 1번은 첫 쓰기 전에 읽은 것이다.
+- 테스트: `tests/test_frame_share.py` 46 passed, 전체 `1252 passed`, `ruff check .` 통과.
+
+### 측정 스크립트
+
+저장소 밖 임시 폴더에서 `PYTHONPATH=.` 로 실행했다.
+
+```python
+"""#150 화면 공유 부하 측정: 한 스레드가 쓰고, 다른 쪽이 읽는다 (가짜 640×480 화면)."""
+
+import collections
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import numpy as np
+
+from app.ui import frame_share as fs
+
+
+def run(write_every: float, read_every: float, seconds: float) -> None:
+    folder = Path(tempfile.mkdtemp())
+    rng = np.random.default_rng(0)
+    rgb = rng.integers(0, 255, (480, 640, 3), dtype=np.uint8)
+    depth = rng.integers(0, 4000, (480, 640), dtype=np.uint16)
+    stop, w = threading.Event(), {"ok": 0, "fail": 0}
+
+    def writer():
+        while not stop.is_set():
+            try:
+                fs.write("top", rgb, depth, folder=folder)
+                w["ok"] += 1
+            except OSError:
+                w["fail"] += 1
+            stop.wait(write_every)
+
+    th = threading.Thread(target=writer)
+    th.start()
+    r, t_end = collections.Counter(), time.time() + seconds
+    while time.time() < t_end:
+        r[fs.read("top", folder=folder).state] += 1
+        time.sleep(read_every)
+    stop.set()
+    th.join()
+    size = fs.path_of("top", folder).stat().st_size / 1e6
+    print(f"쓰기 {write_every}s · 읽기 {read_every}s · {seconds}s: "
+          f"쓰기 성공 {w['ok']} 실패 {w['fail']} / 읽기 {dict(r)} / 파일 {size:.2f}MB")
+
+
+if __name__ == "__main__":
+    secs = float(sys.argv[1]) if len(sys.argv) > 1 else 15
+    run(0.2, 0.01, secs)  # 한방보다 150배 자주 읽기
+    run(0.2, 1.5, secs)  # 한방처럼 읽기
+```
+
+```text
+쓰기 0.2s · 읽기 0.01s · 15.0s: 쓰기 성공 70 실패 0 / 읽기 {'없음': 1, 'ok': 1166, '읽기 실패': 1} / 파일 1.54MB
+쓰기 0.2s · 읽기 1.5s · 15.0s: 쓰기 성공 72 실패 0 / 읽기 {'없음': 1, 'ok': 9} / 파일 1.54MB
+46 passed in 1.45s
+1252 passed in 120.02s (0:02:00)
+All checks passed!
+```
