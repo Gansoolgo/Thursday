@@ -583,7 +583,15 @@ def core_gate(text: str, plan: dict, ws: dict, skills: list[str], reachable) -> 
         }
     d = safety_gate.validate(to_core_plan(plan, ws), world, utterance=text, rules=rules)
     if d.verdict == "OK":
-        return {"v": "OK", "at": 0, "code": None, "msg": "통과 — 실행할 수 있어요"}
+        # checked: 공통 Gate 가 검사한 계획 (물건 종류 → 물건 하나). 실행은 이것으로 (#180)
+        checked = d.checked_plan.to_dict() if d.checked_plan is not None else None
+        return {
+            "v": "OK",
+            "at": 0,
+            "code": None,
+            "msg": "통과 — 실행할 수 있어요",
+            "checked": checked,
+        }
     return {
         "v": d.verdict,
         "at": GATE_AT.get(d.reason_code, 1),

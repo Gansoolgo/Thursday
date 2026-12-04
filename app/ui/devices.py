@@ -8,6 +8,7 @@ Streamlit 이 다시 그려도 끊기지 않게 한 곳에 모아 둔다 (st.cac
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from dataclasses import dataclass, field
@@ -223,9 +224,11 @@ class TeleopWorker(threading.Thread):
     hz 60 = LeRobot lerobot-teleoperate 기본값. 모터 가속도가 최대라 목표를 촘촘히 보내야 부드럽다.
     """
 
-    def __init__(self, leader_joints, follower, is_on, hz: float = 60.0):
+    def __init__(self, leader_joints, follower, is_on, hz: float = 60.0, gate=None):
         super().__init__(daemon=True)
         self.leader_joints, self.follower, self.is_on = leader_joints, follower, is_on
+        # gate: 켜짐 다시 확인과 보내기를 묶는 잠금 (reg.lock). 끈 뒤에 명령이 하나 더 가지 않게 (#180)
+        self.gate = gate if gate is not None else contextlib.nullcontext()
         self.period = 1.0 / hz
         self.msg = "대기"
         self._run = True
@@ -245,9 +248,14 @@ class TeleopWorker(threading.Thread):
                 self.msg = "정지 상태"
             else:
                 j = self.leader_joints()
+                with self.gate:  # 그 사이 꺼졌으면 보내지 않음 (Skill 이 팔을 잡았을 수 있음)
+                    on = self.is_on()
+                    sent = on and j is not None and self.follower.send_joints(j)
                 if j is None:
                     self.msg = "리더 읽기 실패"
-                elif self.follower.send_joints(j):
+                elif not on:
+                    self.msg = "꺼짐"
+                elif sent:
                     now = time.perf_counter()
                     if last_send is not None:
                         max_gap = max(max_gap, now - last_send)
@@ -342,6 +350,25 @@ def arm(slot: str) -> rb.SO101Arm | None:
     return a if a is not None and a.ok else None
 
 
+def skill_arms(arms: dict | None = None, teleop: dict | None = None) -> dict[str, rb.SO101Arm]:
+    """Skill 에 넘길 팔로워 {보정 id: 팔} (#180). 연결이 정상이고 원격조작이 꺼진 팔로워만.
+
+    원격조작 중인 팔은 리더가 같이 움직이므로 Skill 에 주지 않는다.
+    """
+    reg = registry() if arms is None or teleop is None else None
+    arms = reg.arms if arms is None else arms
+    teleop = reg.teleop if teleop is None else teleop
+    out = {}
+    for slot, a in arms.items():
+        kind = ARM_SLOTS.get(slot, ("", ""))[1]
+        if kind != "follower" or a is None or not a.ok:
+            continue
+        if teleop.get(slot.rsplit("_", 1)[-1]):
+            continue
+        out[a.arm_id] = a
+    return out
+
+
 def joints(slot: str) -> list[float] | None:
     """마지막으로 읽은 관절값 (일꾼이 들고 있음 — 화면은 기다리지 않음)."""
     if arm(slot) is None:
@@ -364,11 +391,17 @@ def stop_all() -> None:
     reg = registry()
     reg.teleop.clear()  # 원격조작 먼저 끔
     reg.teleop_epoch += 1
-    for a in reg.arms.values():
-        if a.role == "follower":
-            a.stop()
-        else:
-            a.torque(False)
+    if reg.motion is not None:
+        reg.motion["cancel"] = True  # 도는 Skill 은 다음 단계로 넘어가지 않음 (start_job)
+    # 목록을 복사해서 돈다: 감시 스레드가 부를 때 다른 탭이 팔을 연결 · 해제해도 멈추지 않게 (#180)
+    for a in list(reg.arms.values()):
+        try:
+            if a.role == "follower":
+                a.stop()
+            else:
+                a.torque(False)
+        except Exception:  # 팔 하나가 실패해도 나머지는 세운다
+            continue
 
 
 def set_torque(slot: str, on: bool) -> bool:
@@ -382,19 +415,45 @@ def set_torque(slot: str, on: bool) -> bool:
     return a.torque(on)
 
 
-def release_all() -> None:
-    for a in registry().arms.values():
+def release_all() -> bool:
+    """정지 풀기. 동작(재생 · Skill)이 아직 끝나지 않았으면 풀지 않는다 (#180).
+
+    정지된 단계가 계획을 마치고 다시 움직이지 않게, 동작 스레드가 끝난 뒤에만 푼다.
+    """
+    reg = registry()
+    with reg.lock:  # 확인과 풀기를 start_job 의 자리 잡기와 같은 잠금 안에서
+        if busy():
+            return False
+        for a in list(reg.arms.values()):
+            a.release_stop()
+    return True
+
+
+def release_if_idle(a) -> bool:
+    """팔 하나 정지 풀기. 동작(재생 · Skill)이 돌면 풀지 않는다 (#180, 손 정지 시험).
+
+    확인과 풀기 사이에 다른 탭이 동작을 시작하지 못하게 start_job 과 같은 잠금 안에서 한다.
+    """
+    with registry().lock:
+        if busy():
+            return False
         a.release_stop()
+    return True
 
 
 def teleop_set(pair: str, on: bool) -> str:
     """원격조작 켜기 · 끄기 (pair = "a" | "b"). 켜면 일꾼이 화면과 따로 60번/초 리더 → 팔로워 (#96 · #110)."""
     reg = registry()
     lead, fol = arm(f"leader_{pair}"), arm(f"follower_{pair}")
-    if on and (lead is None or fol is None):
-        reg.teleop[pair] = False
-        return "리더 · 팔로워가 둘 다 연결돼야 합니다"
-    reg.teleop[pair] = on
+    # 확인과 켜기를 start_job 과 같은 잠금 안에서 — 두 탭이 동시에 팔을 잡지 않게 (#180)
+    with reg.lock:
+        if on and reg.motion and not reg.motion["done"]:  # 재생 · Skill 이 팔로워를 쓰는 중
+            reg.teleop[pair] = False
+            return "동작이 도는 중이라 원격조작을 켤 수 없습니다"
+        if on and (lead is None or fol is None):
+            reg.teleop[pair] = False
+            return "리더 · 팔로워가 둘 다 연결돼야 합니다"
+        reg.teleop[pair] = on
     w = reg.teleop_workers.get(pair)
     if on and (w is None or not w.is_alive() or w.follower is not fol):
         if w is not None:
@@ -404,7 +463,9 @@ def teleop_set(pair: str, on: bool) -> str:
             a = arm(slot)  # 매 박자 리더를 직접 읽음 (캐시 아님, #110)
             return None if a is None else a.read_joints()
 
-        w = TeleopWorker(leader_joints, fol, lambda: bool(registry().teleop.get(pair)))
+        w = TeleopWorker(
+            leader_joints, fol, lambda: bool(registry().teleop.get(pair)), gate=reg.lock
+        )
         w.start()
         reg.teleop_workers[pair] = w
     return teleop_msg(pair)
@@ -440,6 +501,82 @@ def busy() -> bool:
     return bool(m and not m["done"])
 
 
+JOB_HEARTBEAT_S = (
+    3.0  # 화면(_job_watch, 0.5초마다)이 이만큼 소식이 없으면 팔을 세운다 (탭 닫힘 · 연결 끊김)
+)
+
+
+def job_beat(m: dict) -> None:
+    """화면이 살아 있다는 표시 (자율 모드 화면의 _job_watch 가 부름)."""
+    m["beat"] = time.time()
+
+
+def start_job(
+    label: str,
+    work,
+    registry_=None,
+    pick=None,
+    heartbeat_s: float | None = JOB_HEARTBEAT_S,
+    on_lost=None,
+) -> tuple[str, dict | None]:
+    """Skill 실행을 별도 스레드에서 (#180). 화면은 그동안 ■ 정지 · 손 감지 정지를 계속 처리한다.
+
+    - pick(): 쓸 팔을 고르는 함수. 자리를 잡는 것과 같은 잠금 안에서 불러, 그 사이에 원격조작이
+      켜지지 않게 한다 (teleop_set 도 같은 잠금). 결과는 work(cancelled, picked) 의 picked.
+    - work 의 결과는 돌려받은 dict 의 "out" 에, 예외는 "error" 에 담기고 "done" 이 True 가 된다.
+      cancelled() 는 ■ 정지(stop_all) 뒤 True. 도는 동안 busy() 가 True 라 다른 동작은 시작하지 않는다.
+    - heartbeat_s: 화면이 job_beat 를 이만큼 안 부르면 (탭 닫힘 · 연결 끊김 → 손 감지도 멈춤)
+      on_lost() (기본 stop_all) 로 팔을 세우고 "lost" 를 True 로. None 이면 감시 안 함.
+    """
+    reg = registry_ or registry()
+    with reg.lock:
+        if reg.motion and not reg.motion["done"]:
+            return "BUSY", None
+        picked = pick() if pick is not None else None
+        now = time.time()
+        m = {
+            "slot": "skill",
+            "label": label,
+            "t0": now,
+            "beat": now,
+            "done": False,
+            "res": None,
+            "step": 0,
+            "n": 0,
+            "cancel": False,
+            "lost": False,
+            "out": None,
+            "error": None,
+        }
+        reg.motion = m
+
+    def run() -> None:
+        try:
+            m["out"] = work(lambda: bool(m["cancel"]), picked)
+        except Exception as e:  # 스레드 밖으로 못 나가므로 담아 둔다
+            m["error"] = f"{type(e).__name__}: {e}"
+        finally:
+            # 재생 화면(4-x)이 같은 기록의 res 를 보여 준다 → 마지막 단계 상태로 채움
+            out = m["out"]
+            last = out[-1] if isinstance(out, list) and out else None
+            m["res"] = "FAILED" if m["error"] else getattr(last, "status", "SUCCESS")
+            m["ms"] = int((time.time() - m["t0"]) * 1000)
+            m["done"] = True
+
+    def watch() -> None:
+        while not m["done"]:
+            if time.time() - m["beat"] > heartbeat_s:
+                m["cancel"] = m["lost"] = True
+                (on_lost or stop_all)()
+                return
+            time.sleep(0.2)
+
+    threading.Thread(target=run, daemon=True, name="skill-job").start()
+    if heartbeat_s is not None:
+        threading.Thread(target=watch, daemon=True, name="skill-job-watch").start()
+    return "STARTED", m
+
+
 def start_motion(
     slot: str,
     targets: list[list[float]],
@@ -455,20 +592,21 @@ def start_motion(
     reg, a = registry(), arm(slot)
     if a is None:
         return "UNAVAILABLE"
-    if busy():
-        return "BUSY"
-    if a.stopped:
-        return "ESTOP"
-    m = {
-        "slot": slot,
-        "label": label,
-        "t0": time.time(),
-        "done": False,
-        "res": None,
-        "step": 0,
-        "n": len(targets),
-    }
-    reg.motion = m
+    with reg.lock:  # 확인과 자리 잡기를 한 번에 (start_job 과 같은 자리, #180)
+        if reg.motion and not reg.motion["done"]:
+            return "BUSY"
+        if a.stopped:
+            return "ESTOP"
+        m = {
+            "slot": slot,
+            "label": label,
+            "t0": time.time(),
+            "done": False,
+            "res": None,
+            "step": 0,
+            "n": len(targets),
+        }
+        reg.motion = m
 
     def run() -> None:
         res = "SUCCESS"

@@ -216,9 +216,15 @@ def sidebar() -> None:
         st.caption(f"장치: 팔 {n_arm} · 카메라 {n_cam} 연결 (0-7)")
         stop = ss.get("estop", False)
         if st.button("정지 풀기" if stop else "■ 정지", type="primary", width="stretch"):
-            ss.estop = not stop
-            (dv.stop_all if ss.estop else dv.release_all)()
-            st.rerun()
+            if not stop:
+                ss.estop = True
+                dv.stop_all()
+                st.rerun()
+            elif dv.release_all():
+                ss.estop = False
+                st.rerun()
+            else:  # 정지된 동작이 아직 안 끝남 → 풀면 그 단계가 다시 움직일 수 있다 (#180)
+                st.warning("동작이 아직 끝나지 않았어요. 끝난 뒤 다시 '정지 풀기'를 누르세요")
         if stop:
             st.error("정지 상태 — 자율 모드 · 재생이 멈춰 있습니다")
         st.markdown("**작업**")
@@ -672,6 +678,9 @@ def main() -> None:
     init_state()
     sidebar()
     crumbs()
+    auto = page_module("pages_auto")
+    if auto is not None:
+        auto.guard_away()  # 자율 실행 중 다른 화면이면 팔을 세움 (손 감지가 거기서만 돎, #180)
     sec = st.session_state.sec
     if sec != "task" or st.session_state.item != "genai_lab":
         mic = st.session_state.pop("dialog_mic", None)
