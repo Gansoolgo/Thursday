@@ -125,8 +125,8 @@ def test_plan_context_uses_soma_slots_when_world_is_soma(monkeypatch):
     ctx = pt.plan_context()
     assert ctx["slots"] == SOMA
     assert ctx["reachable"]["S1"] == ["follower_1"] and ctx["reachable"]["S7"] == ["follower_2"]
-    # 팔이 닿는지 확인 안 한 전달 칸은 Gate 에 넘기지 않음 (PR #175 리뷰)
-    assert set(ctx["reachable"]) == set(SOMA) - {"H1", "H2"}
+    # 전달 칸도 12/04 실물 확인 뒤 Gate 에 넘김 (확인 전 칸을 빼는 것은 test_optimize_layout_skill)
+    assert set(ctx["reachable"]) == set(SOMA)
 
 
 def test_plan_context_keeps_old_layout_for_blocks(monkeypatch):

@@ -4,16 +4,16 @@
 
 - 작성: 김효신 (Claude 초안), 2026-12-04
 - 관련: [slots-soma.md](../slots-soma.md) (#167), [D-02](../decisions.md), [D-14 상세](../decisions.md), [interfaces.md](../../interfaces.md) 1장 · 6장
-- 상태: 팀 확인 전. 확인되면 decisions.md · interfaces.md 본문에 옮기고 이 파일은 지운다.
+- 상태: 1장 칸 ID · 자리 · 닿는 팔은 12/04 확정 (사용자가 작업대에 붙인 자리, [slots-soma.md](../slots-soma.md) · PR #184). 2장 정리 방식은 팀 확인 전. 확인되면 decisions.md · interfaces.md 본문에 옮기고 이 파일은 지운다.
 
 ## 1. 칸 ID
 
 지금 코드는 옛 블록 작업대 ID(`S1`~`S9`, `A1`~`A6`, `T`, `Z`, `H`, `R`)를 쓴다. interfaces.md 1장에는 칸 ID 형식이 미정으로 남아 있다.
 
-| 칸 | 제안 ID | zone | 닿는 팔 |
+| 칸 | ID | zone | 닿는 팔 |
 |---|---|---|---|
-| 칸 1~4 | `S1` `S2` `S3` `S4` | `storage` | `follower_1` |
-| 칸 5~7 | `S5` `S6` `S7` | `storage` | `follower_2` |
+| 칸 1~3 | `S1` `S2` `S3` | `storage` | `follower_1` |
+| 칸 4~7 | `S4` `S5` `S6` `S7` | `storage` | `follower_2` |
 | 전달 왼쪽 | `H1` | `handover` | `follower_1` |
 | 전달 오른쪽 | `H2` | `handover` | `follower_2` |
 
@@ -59,7 +59,7 @@
 
 ### 2-5. 한 팔로만 옮긴다
 
-- 수납칸 S1~S4 는 팔 1, S5~S7 은 팔 2 만 닿는다. 두 팔이 같이 닿는 칸이 없다.
+- 수납칸 S1~S3 은 팔 1, S4~S7 은 팔 2 만 닿는다. 두 팔이 같이 닿는 칸이 없다.
 - 그래서 전달 칸 조각은 그 팔 쪽 빈칸에만 넣는다. 그쪽에 빈칸이 없으면 옮기지 않고 사람에게 알린다 (다른 물건이 막았으면 비워 달라고, 칸 수보다 조각이 많으면 손으로 다른 팔 쪽에 옮겨 달라고).
 - 칸 안에서 자리를 바꾸는 일은 없지만, 꽉 찬 고리가 생기면 그 팔 쪽 전달 칸(H1 또는 H2)을 임시로 거친다.
 

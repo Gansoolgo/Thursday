@@ -290,16 +290,16 @@ def test_tidy_on_block_world_is_unavailable(auto):
 
 
 def test_one_arm_side_full_is_explained_not_crashed():
-    """팔 1 쪽(S1~S4) 이 꽉 찬데 V 를 H1 에 둠 → 팔 1 조각 5개 > 칸 4개 → 이유를 알림."""
+    """팔 1 쪽(S1~S3) 이 꽉 찬데 V 를 H1 에 둠 → 팔 1 조각 4개 > 칸 3개 → 이유를 알림."""
     p = ol.propose(_world(dict(NOW, soma_v="H1")))
     assert p["steps"] == [] and "follower_1" in p["message"] and "모자라요" in p["message"]
     # 그쪽 칸이 모두 조각 → 비워 달라가 아니라 다른 팔 쪽으로 옮기라고 (Codex 4차 B)
-    assert "조각 1개를 손으로 다른 팔 쪽 칸(S5, S6, S7)에" in p["message"]
+    assert "조각 1개를 손으로 다른 팔 쪽 칸(S4, S5, S6, S7)에" in p["message"]
     assert "비워" not in p["message"]
 
 
 def test_arm_side_blocked_by_other_object_names_that_slot():
-    """다른 물건(컵)이 S1 을 막고 Z 는 H1 → 팔 1 조각 4개에 쓸 칸 3개 → S1 을 비워 달라고."""
+    """다른 물건(컵)이 S1 을 막고 Z 는 H1 → 팔 1 조각 3개에 쓸 칸 2개 → S1 을 비워 달라고."""
     world = _world(dict(NOW, soma_z="H1", soma_a=None))
     world["slots"]["S1"]["occupied_by"] = "cup_0"
     p = ol.propose(world)
@@ -631,9 +631,9 @@ def test_unsure_piece_is_left_out_and_its_slot_kept(auto):
 
 
 def test_both_reasons_when_slot_blocked_and_one_arm_overflows():
-    """컵이 S7 을 막고 팔 1 쪽 조각 5개(S1~S4 · H1) → 컵 치우기와 1개 손으로 옮기기를 함께."""
+    """컵이 S7 을 막고 팔 1 쪽 조각 4개(S1~S3 · H1) → 컵 치우기와 1개 손으로 옮기기를 함께."""
     ws = _world(dict(NOW, soma_v="H1", soma_a="S5"))
-    # 팔 1: Z L B P + V(H1) = 5, 팔 2: A(S5) T(S6) = 2, S7 은 컵
+    # 팔 1: Z L B + V(H1) = 4, 팔 2: P(S4) A(S5) T(S6) = 3, S7 은 컵
     ws["slots"]["S7"]["occupied_by"] = "cup_0"
     p = ol.propose(ws)
     assert p["steps"] == []
@@ -652,7 +652,31 @@ def test_message_says_nearest_slot_and_distance():
 # ---------------- PR #175 리뷰: 팔이 닿는지 확인 안 한 전달 칸 ----------------
 
 
-def test_unchecked_handover_slots_are_not_given_to_the_gate():
+def test_checked_handover_slots_are_given_to_the_gate():
+    """12/04 실물 확인 뒤: 팀 설정의 H1 · H2 는 Gate 의 '닿는 칸'에 들어간다."""
+    from app.ui import slots as sl
+
+    reach = sl.soma_reach()
+    assert reach["H1"] == ["follower_1"] and reach["H2"] == ["follower_2"]
+
+
+@pytest.fixture
+def unchecked_handover(monkeypatch):
+    """전달 칸에 checked: false 가 붙은 설정 (확인 전 상태를 흉내)."""
+    from app.core import layout as lo
+
+    load = lo.load_soma_slots
+
+    def unchecked(*args, **kwargs):
+        slots, arm_of, cfg = load(*args, **kwargs)
+        for h in cfg["handover"].values():
+            h["checked"] = False
+        return slots, arm_of, cfg
+
+    monkeypatch.setattr(lo, "load_soma_slots", unchecked)
+
+
+def test_unchecked_handover_slots_are_not_given_to_the_gate(unchecked_handover):
     """설정의 checked: false 인 H1 · H2 는 Gate 의 '닿는 칸'에서 빠진다."""
     from app.ui import slots as sl
 
@@ -662,7 +686,7 @@ def test_unchecked_handover_slots_are_not_given_to_the_gate():
 
 
 @pytest.mark.parametrize("obj", ["soma_l", "soma_v"])
-def test_hand_over_is_rejected_until_handover_reach_is_checked(obj):
+def test_hand_over_is_rejected_until_handover_reach_is_checked(obj, unchecked_handover):
     """전달 칸에 팔이 닿는지 확인 전에는 건네기를 Gate 가 거절 (실제 팔이 못 갈 수 있음)."""
     from app.ui import logic as lg
     from app.ui import slots as sl
@@ -676,7 +700,9 @@ def test_hand_over_is_rejected_until_handover_reach_is_checked(obj):
     assert g["v"] == "REJECT" and g["code"] == "OUT_OF_REACH"
 
 
-def test_robot_does_not_offer_or_talk_when_handover_is_unchecked(auto, monkeypatch):
+def test_robot_does_not_offer_or_talk_when_handover_is_unchecked(
+    auto, monkeypatch, unchecked_handover
+):
     """먼저 묻기: 전달 칸 조각 정리가 Gate 에서 막히면 묻지도, 말하지도 않는다 (기록만)."""
     from app.ui import slots as sl
 
