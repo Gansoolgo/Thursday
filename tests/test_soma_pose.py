@@ -89,7 +89,7 @@ def test_standing_l_reports_height():
 
 # ---- ②-2 사진 안에서 3D 조각 실루엣 맞추기 (옆면 · 높이까지) ----
 def fake_camera():
-    """매트 위 600mm 쯤에서 비스듬히 내려다보는 카메라 (카메라 보정 좌표: x, y=사용자 쪽, z=위)."""
+    """매트 위 600mm 쯤에서 비스듬히 내려다보는 카메라 (매트 눈금 좌표: y=로봇 쪽, z=위)."""
     f, cx, cy = 500.0, 320.0, 240.0
     K = np.array([[f, 0, cx], [0, f, cy], [0, 0, 1.0]])
     C = np.array([250.0, -150.0, 550.0])  # 카메라 위치
@@ -122,14 +122,14 @@ def test_camera_from_homography_recovers_camera():
     ],
 )
 def test_fit_in_image(name, layers, yaw, xy):
-    cam, frame = fake_camera(), sp.CameraToMat((0.0, 400.0))
+    cam = fake_camera()
     post = next(p for p in sp.resting_postures(SHAPES[name]) if p.layers == layers)
-    mask = sp.render_mask(cam, frame, post.cells, yaw, xy, CUBE, (480, 640))
-    fit = sp.fit_piece_image(mask, name, cam, frame, CUBE)[0]
+    mask = sp.render_mask(cam, post.cells, yaw, xy, CUBE, (480, 640))
+    fit = sp.fit_piece_image(mask, name, cam, CUBE)[0]
     assert fit.iou > 0.9
     assert fit.layers == layers
     assert math.dist(fit.pose_mm[:2], xy) < 4.0
-    again = sp.render_mask(cam, frame, fit.cells, fit.yaw_deg, fit.pose_mm[:2], CUBE, (480, 640))
+    again = sp.render_mask(cam, fit.cells, fit.yaw_deg, fit.pose_mm[:2], CUBE, (480, 640))
     assert (again & mask).sum() / (again | mask).sum() > 0.9
 
 
@@ -153,14 +153,13 @@ def test_two_cameras_fix_side_confusion(posture, yaw):
 
     top = look_camera([250, -100, 700], [250, 200, 0])
     side = look_camera([-350, 220, 480], [250, 200, 0])
-    frame = sp.CameraToMat((0.0, 0.0))
     p = sp.resting_postures(SHAPES["soma_z"])[posture]
-    xy = (250.0, -200.0)
-    mt = sp.render_mask(top, frame, p.cells, yaw, xy, CUBE, (480, 640))
-    ms = sp.render_mask(side, frame, p.cells, yaw, xy, CUBE, (480, 640))
+    xy = (250.0, 200.0)  # 두 카메라가 보는 곳 (예전엔 y 를 뒤집어 -200 이었음)
+    mt = sp.render_mask(top, p.cells, yaw, xy, CUBE, (480, 640))
+    ms = sp.render_mask(side, p.cells, yaw, xy, CUBE, (480, 640))
     ms = cv2.dilate(ms.astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
-    alone = sp.fit_piece_image(ms, "soma_z", side, frame, CUBE)[0]
-    both = sp.fit_piece_views([(mt, top), (ms, side)], "soma_z", frame, CUBE)[0]
+    alone = sp.fit_piece_image(ms, "soma_z", side, CUBE)[0]
+    both = sp.fit_piece_views([(mt, top), (ms, side)], "soma_z", CUBE)[0]
     assert alone.posture != posture  # 측면만: 틀림 (이 테스트가 보여 주려는 문제)
     assert both.posture == posture
     assert len(both.view_ious) == 2
@@ -194,16 +193,13 @@ def test_choose_by_height_breaks_tie():
     assert sp.choose_by_height(fits, None).layers == 1
 
 
-# ---- ④ 좌표계: 카메라 보정 좌표 → 매트 눈금 좌표 ----
-def test_camera_to_mat_flips_y():
-    f = sp.CameraToMat(origin_mat_mm=(30.0, 420.0))
-    assert f.point((100.0, 50.0)) == pytest.approx((130.0, 370.0))
-    pts = f.points(np.array([[0.0, 0.0], [10.0, 10.0]]))
-    assert pts.tolist() == [[30.0, 420.0], [40.0, 410.0]]
-
-
-def test_pixels_to_mat_uses_homography():
+# ---- ④ 좌표계: 카메라 보정 좌표 = 매트 눈금 좌표 (#141 · #168) ----
+def test_pixels_to_mat_uses_homography_without_flip():
+    """#141 카메라 보정은 처음부터 매트 눈금(y 로봇 쪽)이라 y 를 뒤집지 않는다."""
     H = np.diag([2.0, 2.0, 1.0])  # 픽셀 1 = 2mm
-    f = sp.CameraToMat(origin_mat_mm=(0.0, 0.0))
-    out = sp.pixels_to_mat(np.array([[10.0, 5.0]]), H, f)
-    assert out.tolist() == [[20.0, -10.0]]
+    out = sp.pixels_to_mat(np.array([[10.0, 5.0], [0.0, 0.0]]), H)
+    assert out.tolist() == [[20.0, 10.0], [0.0, 0.0]]
+
+
+def test_no_camera_to_mat_left():
+    assert not hasattr(sp, "CameraToMat")

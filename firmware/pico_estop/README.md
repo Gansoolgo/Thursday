@@ -1,0 +1,155 @@
+# Pico 비상 정지 브리지 (#13 · US-08)
+
+노트북과 로봇팔 서보 기판 사이에 Pico 2 W를 넣는다. 평소에는 서보 명령을 그대로 넘기고, 위험 신호가 오면 **노트북과 상관없이** Pico가 직접 두 팔을 그 자리에 세운다.
+
+```
+노트북 (LeRobot · 한방) ──USB(가상 COM 3개)──▶ Pico 2 W ──UART 1Mbps──▶ 서보 기판 (점퍼 A) ──▶ 모터 6개
+                                                  ▲   ▲
+                     비상 정지 버튼(NC) · 위험 신호 ┘   └ 풀기 버튼 (사람만)
+```
+
+## 동작
+
+| 상황 | Pico가 하는 일 |
+|---|---|
+| 평소 (RUN) | 노트북 ↔ 서보 패킷을 그대로 넘김. 기판 LED 켜짐 |
+| 정지 원인 발생 | ① 그 순간부터 노트북의 **쓰기 명령을 막음** (읽기는 넘김 — 화면은 계속 관절값을 봄) ② Pico가 모터 6개 현재 위치를 읽어 **목표로 다시 씀** → 그 자리에 서고 힘 유지, 집게도 쥔 채 ③ LED 깜빡임 |
+| 풀기 | 사람이 **풀기 버튼**을 누를 때만. 비상 정지 버튼이 돌아와 있고(0.2초 이상), 위험 신호 · heartbeat 끊김이 없어야 함. 노트북은 풀 수 없음 |
+
+정지 원인: 비상 정지 버튼(`BUTTON`) · 위험 신호(`DANGER`) · 노트북 STOP 명령(`HOST`) · heartbeat 끊김(`HEARTBEAT`) · Pico가 멈춰 워치독으로 다시 켜짐(`WATCHDOG`).
+
+정지 중 노트북의 쓰기 명령은 응답 없이 버려진다 → LeRobot은 "쓰기 실패"로 안다 (성공한 척하지 않음).
+
+## 배선
+
+| Pico 2 W 핀 | 물리 핀 | 연결 | 메모 |
+|---|---|---|---|
+| GP0 (UART0 TX) | 1 | 팔로워 1 기판 UART **TXD** | 기판 헤더 이름이 MCU 기준이라 **TX-TX, RX-RX** (회로도 확인) |
+| GP1 (UART0 RX) | 2 | 팔로워 1 기판 UART **RXD** | |
+| GND | 3 | 팔로워 1 기판 UART **GND** | |
+| GP4 (UART1 TX) / GP5 (UART1 RX) | 6 / 7 | 팔로워 2 기판 UART TXD / RXD | GND 는 핀 8 |
+| GP14 | 19 | 비상 정지 버튼 **NC (11 · 12번 단자)** → GND | 내부 풀업. 닫힘 = 평소(0), 열림(눌림 · 선 빠짐) = 정지(1). 23 · 24번은 NO (안 씀) |
+| GP15 | 20 | 풀기 택트 스위치 → GND | 내부 풀업. **누르는 순간(1→0)** 에만 풀기 시도 — 눌린 채 붙어 버려도 저절로 안 풀림 |
+| GP16 | 21 | 위험 신호: 지금은 점퍼선으로 GND 에 대면 위험 | 나중에 라이다 판단 출력 (#13 1부, 라이다는 GP2/3 PIO UART 예정) |
+| GND | 18 | 버튼 GND (브레드보드 − 레일) | **기판 12V 는 Pico 에 잇지 않는다** |
+
+- 서보 기판(Waveshare Bus Servo Adapter (A)) 점퍼를 **A (UART–SERVO)** 로 옮긴다. B 로 두면 기판 USB(CH343)가 버스를 쓰고 Pico 신호는 모터에 안 간다. 점퍼 A 인 동안 노트북은 기판 USB 로 팔을 못 쓴다 → Pico 포트로.
+- **기판 UART 는 3.3V 논리 (12/03 회로도로 확인)**: 신호 칩 SN74LVC1G125 · SN74LVC1G126 이 AMS1117-3.3 의 3V3 으로 동작하고, TX · RX · 서보 DATA 풀업도 모두 3V3 → Pico 에 바로 연결해도 된다. 보내는 동안 받는 쪽 칩이 꺼져 자기 신호가 거의 되돌아오지 않는다.
+- 연결 순서: 기판 12V 를 끈 채 점퍼 · 선을 연결하고 **마지막에 12V** 를 켠다. Pico USB 는 꽂아 둬도 된다.
+- 기판 전원: 12V 2A 어댑터 (가운데 +), 기판 DC 잭에.
+- Pico 2 W 의 GP23 · 24 · 25 · 29 는 무선 칩이 쓴다 (안 씀). 기판 LED 도 무선 칩에 붙어 있다.
+
+### 브레드보드 예 (12/03 박휘성 배치: USB 가 아래, Pico 핀이 c · h 열 11~30행)
+
+USB 를 아래로 꽂으면 핀 번호가 거꾸로 — 오른쪽 아래(30행)가 핀 1(GP0), 오른쪽 위(11행)가 핀 20(GP15).
+
+| 구멍 | 연결 |
+|---|---|
+| i30 · i29 · i28 | GP0 · GP1 · GND → 팔로워 1 기판 TXD · RXD · GND |
+| j13 (핀 18 GND) | → 오른쪽 − 레일 |
+| i12 (핀 19 GP14) | ← 단자대 → 비상 정지 11번 |
+| − 레일 | ← 단자대 → 비상 정지 12번 |
+| i11 (핀 20 GP15) | 택트 스위치 → − 레일 (없으면 점퍼선을 레일에 잠깐 댐) |
+
+### 서보에 쓰면 안 되는 값
+
+Pico 펌웨어는 목표 위치(42번지)만 쓰고 토크는 쓰지 않는다. 다른 도구를 만들 때도 지킨다.
+- `Torque_Enable = 0`: 힘이 빠져 팔이 떨어진다.
+- `Torque_Enable = 128`: STS 계열에서 **현재 위치를 중앙값으로 다시 보정** → 캘리브레이션이 망가진다.
+- `Goal_Speed = 0`: "정지"가 아니라 최대 속도일 수 있다.
+
+## USB 포트 3개
+
+| 포트 | 이름 | 쓰는 곳 |
+|---|---|---|
+| 0 | `Thursday follower_1 bus` | 팔로워 1 (LeRobot 이 이 COM 을 연다) |
+| 1 | `Thursday follower_2 bus` | 팔로워 2 |
+| 2 | `Thursday estop control` | 상태 · 명령 (아래) |
+
+제어 포트 명령 (한 줄씩, 줄바꿈으로 끝):
+
+| 보냄 | 뜻 |
+|---|---|
+| `HB` | heartbeat (살아 있음) |
+| `HBTIMEOUT 500` | heartbeat 가 500ms 넘게 없으면 정지 (0 = 끔, 처음 `HB` 를 받은 뒤부터 검사) |
+| `STOP 이유` | 노트북이 정지를 건다 (풀기는 못 함) |
+| `STATUS` | 상태 · 팔별 숫자 · 루프 한 바퀴 최대 시간 (`LOOP max_us`) |
+| `PINS` | 배선 확인: 핀 상태 (0 = GND 에 닿음, 1 = 열림) |
+| `BOOTSEL` | 펌웨어 다시 올리기용 BOOTSEL 모드로 (정지 상태에서만). 뒤이어 `picotool load -x pico_estop.uf2` |
+
+Pico가 보내는 줄: `STATE RUN` · `STATE STOP reasons=BUTTON since_ms=…` · `HOLD arm=follower_1 ok=6/6 us=1234` (원인 → 정지 명령 전송 끝까지 µs) · `RELEASE_BLOCKED BUTTON`.
+
+## 실제 기기 시험
+
+| 날짜 | 확인한 것 | 기록 |
+|---|---|---|
+| 12/02 | USB 3포트, 루프 최대 37.6ms, 정지 중 읽기 통과 · 쓰기 차단, `RELEASE` 거부, `STOP` · heartbeat 끊김 정지 | 아래 "알아 둘 것" |
+| 12/03 | 비상 정지 버튼: 누르면 즉시 정지 · 눌린 동안 풀기 거부 · 돌려 올린 뒤 풀기 버튼으로만 풀림 | `docs/records/experiments/2026-12-03_13_pico-estop.md` |
+| 12/03 | 서보 기판 연결 (실제 팔 = devices.yaml 팔로워 2, Pico UART0 자리): 위치 읽기 6/6 · 왕복 16ms (직접 연결도 16ms), 움직이는 팔에 버튼 → **1.5ms** 안에 정지 명령, 최대 밀림 1.0° / 2.3° / 5.2° (속도 약 200 / 500 / 800), 정지 중 계속 보낸 쓰기 **2,556개 모두 막음**, 비교: Pico 없이 노트북 소프트웨어 정지 약 105ms · 2.9° / 7.9° / 12.1° | 같은 기록 (그래프 3장) |
+
+## 노트북 도구 (`tools/`)
+
+pyserial 이 있는 Python 으로 저장소 맨 위에서 실행한다. **팔을 움직이는 버튼은 사람이 누른다.**
+
+| 파일 | 하는 일 |
+|---|---|
+| `estop_panel.py` | 비상 정지 패널 (tkinter): 상태 · 원인 · 입력 핀 · heartbeat · 노트북 정지 · 팔 자리별 넘긴 패킷 / 막은 쓰기 / 정지 시간 · 기록. 아래 "움직임 시험" 카드 포함 |
+| `motion_test.py` | 움직임 시험 작업 스레드 (패널이 씀) |
+| `pico_link.py` | Pico 포트를 USB 인터페이스 번호로 찾기, 제어 줄 해석, heartbeat, 정지 시각 |
+| `read_positions.py` | Pico 를 거쳐 모터 1~6 위치만 읽기 (쓰기 없음): `python firmware/pico_estop/tools/read_positions.py COM11` |
+| `plot_brake.py` | 위치 기록 CSV 로 Pico 정지 vs 노트북 정지 비교 그래프 (명령은 시험 기록에) |
+| `helmet.ico` | 패널 · exe 아이콘 |
+
+```powershell
+python firmware/pico_estop/tools/estop_panel.py   # Pico 제어 포트는 알아서 찾음
+```
+
+**움직임 시험** (패널 아래 카드, 시험 기록의 숫자를 잰 방법)
+1. 토크 끈 채로 팔을 손으로 옮겨 **자세 1 · 자세 2 저장** (`~/Thursday_logs/estop_poses.json` 에 남음)
+2. 팔을 받치고 **토크 켜기** (목표 = 지금 위치로 먼저 써서 튀지 않음) → 속도(50~800, 기본 200) → **왕복 시작**
+3. 움직이는 중 비상 정지 버튼 → 기록 창에 `제동: 최대 … 밀림 (…ms) → … 자리에서 섬`, 위치 기록은 `~/Thursday_logs/estop_trace/*.csv`
+4. 풀어도 저절로 다시 움직이지 않음 (왕복 시작을 다시 눌러야 함). 끝낼 때 멈춤 → 팔 받치고 토크 끄기
+
+| 옵션 | 무엇 |
+|---|---|
+| 정지 중에도 계속 보내기 | 원격조작처럼 20ms 마다 쓰기를 계속 보냄 → Pico 가 막은 쓰기 수 · 정지 중 움직인 폭. 목표는 두 자세 사이 값만, 풀리면 지금 위치에 세우고 끝냄 |
+| 서보 경로: 직접 | 비교 시험: Pico 를 빼고 기판 점퍼 B · USB-C 로 바로 연결, [노트북에서 정지] 를 누르면 이 프로그램이 위치를 읽어 세움. 기판은 `config/devices.yaml` 팔로워 시리얼로 찾음. **막아 줄 Pico 가 없으니 12V 가까이에서**, 계속 보내기는 꺼짐 |
+
+쓰는 서보 값은 목표 위치 · 속도와 토크 0/1 뿐이다 (속도 0 · 토크 128 은 쓸 수 없게 막음).
+
+**exe 로 만들기** (Python 없는 PC 용, git 에는 안 올림): PyInstaller 로 한 파일. Git Bash 에서는 경로 변환을 꺼야 한다.
+
+```sh
+T='C:\...\Thursday\firmware\pico_estop\tools'
+MSYS2_ARG_CONV_EXCL='*' python -m PyInstaller --noconfirm --onefile --windowed --name "비상정지패널" \
+  --icon "$T\helmet.ico" --add-data "$T\helmet.ico;." --paths "$T" \
+  --hidden-import pico_link --hidden-import motion_test --hidden-import serial.tools.list_ports "$T\estop_panel.py"
+```
+
+## 알아 둘 것 (12/02 실제 Pico 2 W 에서 확인)
+
+- **기판 LED(무선 칩)는 처음 켤 때 약 0.5초 걸린다.** 워치독(0.2초)을 켠 뒤 처음 켜면 워치독이 Pico 를 계속 다시 켜서 USB 가 붙었다 끊긴다 → 워치독 전에 한 번 켜 둔다 (`main.c`).
+- 비상 정지 버튼을 안 꽂으면 GP14 가 열린 것으로 보고 **켜자마자 정지 상태**다 (설계대로).
+- 서보 기판 없이 켜면 정지 때 모터를 못 세움: `HOLD … ok=0/6` (팔 하나 약 18ms 시도).
+- 이 노트북에서 COM 번호: 팔로워 1 = USB 인터페이스 `x.0`, 팔로워 2 = `x.2`, 제어 = `x.4` (COM 번호는 PC 마다 다름 → 인터페이스 번호로 찾는다).
+
+## 빌드 · 올리기
+
+1. VS Code 에서 이 폴더(`firmware/pico_estop`)를 열고, 왼쪽 Raspberry Pi Pico 아이콘 → **Import Project** (SDK 2.2.0 · 보드 pico2_w). 처음이면 SDK · 컴파일러를 받는다.
+2. **Compile Project** → `build/pico_estop.uf2`
+3. Pico 의 BOOTSEL 버튼을 누른 채 USB 를 꽂으면 드라이브가 뜬다 → `.uf2` 를 끌어다 놓기 (또는 **Run Project**).
+
+## 테스트 (PC, 하드웨어 없이)
+
+패킷 해석 · 정지 상태 판단만 따로 빌드한다 (C 컴파일러 필요: gcc · clang).
+
+```sh
+cd firmware/pico_estop/test
+cc -std=c11 -Wall -Wextra -I../src test_logic.c ../src/feetech.c ../src/estop_logic.c -o test_logic && ./test_logic
+```
+
+## 안전
+
+- 실제 팔 시험은 사람이 한다 (AGENTS.md 4번). 처음엔 팔로워 1 하나, 원격조작 없이 관절 읽기부터.
+- Pico 가 멈추면 워치독(0.2초)으로 다시 켜지고 **정지 상태로** 시작한다.
+- 정지 명령도 실패하면 (`HOLD … ok=0/6`) 기판 전원을 끈다.

@@ -43,7 +43,7 @@ RGB = np.zeros((SIZE[1], SIZE[0], 3), np.uint8)
 
 def piece_mask(name, yaw, xy, layers=1):
     post = next(p for p in sp.resting_postures(SHAPES[name]) if p.layers == layers)
-    return sp.render_mask(CAM, vw.TABLE, post.cells, yaw, xy, CUBE, (SIZE[1], SIZE[0]))
+    return sp.render_mask(CAM, post.cells, yaw, xy, CUBE, (SIZE[1], SIZE[0]))
 
 
 def fake_segment(dets):
@@ -99,9 +99,7 @@ def test_yaw_and_posture_redraw_the_same_piece(name, yaw, xy, layers):
     cells = r.posture(obj)
     assert cells is not None
     assert obj["pose_mm"][2] == pytest.approx(layers * CUBE / 2)
-    again = sp.render_mask(
-        CAM, vw.TABLE, cells, obj["yaw_deg"], obj["pose_mm"][:2], CUBE, (SIZE[1], SIZE[0])
-    )
+    again = sp.render_mask(CAM, cells, obj["yaw_deg"], obj["pose_mm"][:2], CUBE, (SIZE[1], SIZE[0]))
     assert iou(again, mask) > 0.9
     assert math.dist(obj["pose_mm"][:2], xy) < 4.0
 

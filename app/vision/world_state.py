@@ -15,7 +15,7 @@
 
 좌표 (D-16, 12/03)
 - 위 카메라 H 가 픽셀 → 작업대 좌표(매트 왼쪽 아래 0,0, x 오른쪽, y 로봇 쪽, mm)를 바로 낸다고
-  본다. 그래서 soma_pose.CameraToMat (옛 좌표 → 매트) 는 쓰지 않고 TABLE (그대로) 을 쓴다.
+  본다. soma_pose 도 같은 약속이라 (PR #192) 좌표를 따로 바꾸지 않는다.
 - 보정 파일의 마커 자리가 12/03 좌표(2번 = (25, 25), 0번 = (555, 395))가 아니면 옛 좌표의 H 로
   보고 valid=False 로 둔다 (팀 보정은 PR #141 에서 12/03 좌표로 바뀜).
 - '이 PC' 보정 값은 어느 좌표로 맞췄는지 기록이 없어 받지 않는다 (팀 값만 씀).
@@ -56,22 +56,6 @@ Segmenter = Callable[[np.ndarray], list[Detection]]
 
 
 # ---------------- 좌표 ----------------
-class _TableFrame:
-    """H 가 이미 작업대 좌표를 내므로 바꾸지 않는 좌표 변환 (soma_pose.CameraToMat 자리)."""
-
-    def point(self, p) -> tuple[float, float]:
-        return (float(p[0]), float(p[1]))
-
-    def points(self, pts) -> np.ndarray:
-        return np.asarray(pts, float).reshape(-1, 2)
-
-    def to_camera(self, pts) -> np.ndarray:
-        return np.asarray(pts, float).reshape(-1, 2)
-
-
-TABLE = _TableFrame()
-
-
 def calibration_problem(cfg: Mapping | None, cam_key: str = TOP_CAM_KEY) -> str | None:
     """보정값을 World State 에 써도 되는지. 문제가 있으면 이유 한 줄, 없으면 None.
 
@@ -358,7 +342,7 @@ def build_world_state(
                 notes.append(f"{raw_id}: 모양을 모르는 종류 → 뺌")
                 unsure.append((raw_id, mask))
                 continue
-            got = sp.fit_piece_image(mask, cls, cam, TABLE, cube_mm, shapes, step_deg)
+            got = sp.fit_piece_image(mask, cls, cam, cube_mm, shapes, step_deg)
             if not got:
                 notes.append(f"{raw_id}: 마스크가 너무 작아 위치를 못 구함 → 뺌")
                 unsure.append((raw_id, mask))
