@@ -19,11 +19,11 @@ cameras:           # 기본 연결: none | usb:<번호> | usb@<허브 안 구멍
   top: none
 
 inference:         # 추론 장치 (OpenVINO: CPU | GPU | NPU)
-  asr: CPU         # 음성 인식 (Whisper)
+  asr: GPU         # 음성 인식 (Whisper) — #29 측정: turbo GPU 가 가장 정확 (CER 9.6%, 최대 0.677초)
   llm: GPU         # AI 계획 (소형 언어 모델)
 
 models:            # Hugging Face 모델 이름 또는 로컬 폴더 경로 (모델 선정은 #29 · #6 결과로)
-  asr: OpenVINO/whisper-small-int8-ov
+  asr: OpenVINO/whisper-large-v3-turbo-int8-ov
   llm: OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov
   hand: https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task
   soma_seg: models/soma_seg/yolo26n-seg/best_openvino_model  # 소마 7조각 분할 (#7, 저장소에 있음)
