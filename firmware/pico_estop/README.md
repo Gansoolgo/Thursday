@@ -85,7 +85,46 @@ Pico가 보내는 줄: `STATE RUN` · `STATE STOP reasons=BUTTON since_ms=…` �
 |---|---|---|
 | 12/02 | USB 3포트, 루프 최대 37.6ms, 정지 중 읽기 통과 · 쓰기 차단, `RELEASE` 거부, `STOP` · heartbeat 끊김 정지 | 아래 "알아 둘 것" |
 | 12/03 | 비상 정지 버튼: 누르면 즉시 정지 · 눌린 동안 풀기 거부 · 돌려 올린 뒤 풀기 버튼으로만 풀림 | `docs/records/experiments/2026-12-03_13_pico-estop.md` |
-| (다음) | 서보 기판 연결: 읽기 전달 · 실제로 그 자리에 서는지 · 정지 시간 | `tools/read_positions.py COM11` (읽기만) |
+| 12/03 | 서보 기판 연결 (실제 팔 = devices.yaml 팔로워 2, Pico UART0 자리): 위치 읽기 6/6 · 왕복 16ms (직접 연결도 16ms), 움직이는 팔에 버튼 → **1.5ms** 안에 정지 명령, 최대 밀림 1.0° / 2.3° / 5.2° (속도 약 200 / 500 / 800), 정지 중 계속 보낸 쓰기 **2,556개 모두 막음**, 비교: Pico 없이 노트북 소프트웨어 정지 약 105ms · 2.9° / 7.9° / 12.1° | 같은 기록 (그래프 3장) |
+
+## 노트북 도구 (`tools/`)
+
+pyserial 이 있는 Python 으로 저장소 맨 위에서 실행한다. **팔을 움직이는 버튼은 사람이 누른다.**
+
+| 파일 | 하는 일 |
+|---|---|
+| `estop_panel.py` | 비상 정지 패널 (tkinter): 상태 · 원인 · 입력 핀 · heartbeat · 노트북 정지 · 팔 자리별 넘긴 패킷 / 막은 쓰기 / 정지 시간 · 기록. 아래 "움직임 시험" 카드 포함 |
+| `motion_test.py` | 움직임 시험 작업 스레드 (패널이 씀) |
+| `pico_link.py` | Pico 포트를 USB 인터페이스 번호로 찾기, 제어 줄 해석, heartbeat, 정지 시각 |
+| `read_positions.py` | Pico 를 거쳐 모터 1~6 위치만 읽기 (쓰기 없음): `python firmware/pico_estop/tools/read_positions.py COM11` |
+| `plot_brake.py` | 위치 기록 CSV 로 Pico 정지 vs 노트북 정지 비교 그래프 (명령은 시험 기록에) |
+| `helmet.ico` | 패널 · exe 아이콘 |
+
+```powershell
+python firmware/pico_estop/tools/estop_panel.py   # Pico 제어 포트는 알아서 찾음
+```
+
+**움직임 시험** (패널 아래 카드, 시험 기록의 숫자를 잰 방법)
+1. 토크 끈 채로 팔을 손으로 옮겨 **자세 1 · 자세 2 저장** (`~/Thursday_logs/estop_poses.json` 에 남음)
+2. 팔을 받치고 **토크 켜기** (목표 = 지금 위치로 먼저 써서 튀지 않음) → 속도(50~800, 기본 200) → **왕복 시작**
+3. 움직이는 중 비상 정지 버튼 → 기록 창에 `제동: 최대 … 밀림 (…ms) → … 자리에서 섬`, 위치 기록은 `~/Thursday_logs/estop_trace/*.csv`
+4. 풀어도 저절로 다시 움직이지 않음 (왕복 시작을 다시 눌러야 함). 끝낼 때 멈춤 → 팔 받치고 토크 끄기
+
+| 옵션 | 무엇 |
+|---|---|
+| 정지 중에도 계속 보내기 | 원격조작처럼 20ms 마다 쓰기를 계속 보냄 → Pico 가 막은 쓰기 수 · 정지 중 움직인 폭. 목표는 두 자세 사이 값만, 풀리면 지금 위치에 세우고 끝냄 |
+| 서보 경로: 직접 | 비교 시험: Pico 를 빼고 기판 점퍼 B · USB-C 로 바로 연결, [노트북에서 정지] 를 누르면 이 프로그램이 위치를 읽어 세움. 기판은 `config/devices.yaml` 팔로워 시리얼로 찾음. **막아 줄 Pico 가 없으니 12V 가까이에서**, 계속 보내기는 꺼짐 |
+
+쓰는 서보 값은 목표 위치 · 속도와 토크 0/1 뿐이다 (속도 0 · 토크 128 은 쓸 수 없게 막음).
+
+**exe 로 만들기** (Python 없는 PC 용, git 에는 안 올림): PyInstaller 로 한 파일. Git Bash 에서는 경로 변환을 꺼야 한다.
+
+```sh
+T='C:\...\Thursday\firmware\pico_estop\tools'
+MSYS2_ARG_CONV_EXCL='*' python -m PyInstaller --noconfirm --onefile --windowed --name "비상정지패널" \
+  --icon "$T\helmet.ico" --add-data "$T\helmet.ico;." --paths "$T" \
+  --hidden-import pico_link --hidden-import motion_test --hidden-import serial.tools.list_ports "$T\estop_panel.py"
+```
 
 ## 알아 둘 것 (12/02 실제 Pico 2 W 에서 확인)
 
