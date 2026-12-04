@@ -178,6 +178,144 @@ def measure_offset(
     return WristOffset(status, round(dx, 2), round(dy, 2), round(dyaw, 2), round(s, 4), area)
 
 
+# ---------------- 정답 사진과 비교 (mm 맞추기 값 없이) ----------------
+# 사람이 한 번 "잘 잡히는 자리" 바로 위(보는 자세)에서 찍은 사진 = 정답. 그 자리에서 팔을 조금씩
+# 옮겨(손 또는 원격조작) 멈춘 사진 몇 장과 그때 팔이 옮긴 양(관절 → fk)으로
+# "집게가 1mm 가면 사진에서 몇 픽셀 가나"(J) 를 구한다.
+# 실제 집을 때는 지금 사진을 정답 사진에 겹쳐 보고 어긋난 픽셀을 J 로 mm 로 바꾼다.
+# 조각 전체 모양(아래층 포함)끼리 비교하므로 층 수와 상관없다.
+REF_SCALE = 0.5  # 비교할 때 사진을 이만큼 줄임 (속도)
+
+
+@dataclass(frozen=True)
+class WristRef:
+    mask: np.ndarray  # 정답 사진의 집을 조각 마스크 (bool)
+    J: (
+        np.ndarray
+    )  # 2×2: 집게가 정답 자리에서 (dx, dy) mm 옮겨 있으면 조각이 사진에서 -J @ (dx, dy) px
+    k_yaw: float = -1.0  # 집게가 a° 돌아 있으면 조각이 사진에서 k_yaw · a° 돈다 (반시계 +)
+
+
+def _centroid(mask: np.ndarray) -> np.ndarray:
+    ys, xs = np.nonzero(mask)
+    return np.array([xs.mean(), ys.mean()])
+
+
+def fit_ref(
+    ref_mask: np.ndarray,
+    samples: Sequence[tuple[np.ndarray, Sequence[float]]],
+    yaw_samples: Sequence[tuple[np.ndarray, float]] = (),
+) -> WristRef:
+    """정답 마스크 + (집게를 (dx, dy) mm 옮겨 찍은 마스크, (dx, dy)) 2개 이상 → WristRef.
+
+    yaw_samples: (집게를 a° 돌려 찍은 마스크, a) — 있으면 사진 속 도는 방향 · 비율(k_yaw)도 잰다.
+    """
+    c0 = _centroid(ref_mask)
+    D = np.array([d for _, d in samples], float).reshape(-1, 2)
+    U = np.array([_centroid(m) - c0 for m, _ in samples], float).reshape(-1, 2)
+    if len(D) < 2 or np.linalg.matrix_rank(D) < 2:
+        raise ValueError("서로 다른 방향으로 옮긴 사진이 2장 이상 필요합니다")
+    # U = -D @ J.T  → 최소제곱
+    Jt, *_ = np.linalg.lstsq(D, -U, rcond=None)
+    J = Jt.T
+    # 위에서 내려다보는 보통 사진(사진 y 아래 = 거울상, det<0) 이면 집게가 반시계로 돌 때 조각은
+    # 화면에서 시계로 돈다 → k = -1. 거울상이 아닌 사진(det>0)은 반대.
+    k = float(np.sign(np.linalg.det(J))) or -1.0
+    if yaw_samples:
+        ang = [(_align(ref_mask, m)[2], a) for m, a in yaw_samples if a]
+        if ang:
+            th, a = np.array(ang).T
+            k = float(th @ a / (a @ a))
+    return WristRef(ref_mask.astype(bool), J, k)
+
+
+def _small(mask):
+    import cv2
+
+    h, w = mask.shape
+    return cv2.resize(
+        mask.astype(np.uint8),
+        (int(w * REF_SCALE), int(h * REF_SCALE)),
+        interpolation=cv2.INTER_AREA,
+    ).astype(bool)
+
+
+def _warp(mask_small: np.ndarray, du, dv, th, center) -> np.ndarray:
+    """마스크를 center 둘레로 th° (사진에서 반시계) 돌리고 (du, dv) 옮김."""
+    import cv2
+
+    M = cv2.getRotationMatrix2D((float(center[0]), float(center[1])), float(th), 1.0)
+    M[:, 2] += (du, dv)
+    h, w = mask_small.shape
+    return cv2.warpAffine(mask_small.astype(np.uint8), M, (w, h), flags=cv2.INTER_NEAREST) > 0
+
+
+def _align(ref_mask: np.ndarray, mask: np.ndarray, th_range: float = 30.0):
+    """정답 마스크를 얼마나 옮기고 돌리면 지금 마스크와 가장 잘 겹치나 → (du, dv, th, IoU).
+
+    du · dv 는 원래 사진 픽셀.
+    """
+    a, b = _small(ref_mask), _small(mask)
+    if not a.any() or not b.any():
+        return 0.0, 0.0, 0.0, 0.0
+    ca, cb = _centroid(a), _centroid(b)
+
+    def score(du, dv, th):
+        return _iou(_warp(a, du, dv, th, ca), b)
+
+    best = (-1.0, 0.0, 0.0, 0.0)
+    for th in np.arange(-th_range, th_range + 1e-9, 3.0):
+        w = _warp(a, 0, 0, th, ca)
+        if not w.any():
+            continue
+        du, dv = cb - _centroid(w)
+        s = score(du, dv, th)
+        if s > best[0]:
+            best = (s, float(du), float(dv), float(th))
+    s, du, dv, th = best
+    for step in (2.0, 1.0, 0.5):
+        improved = True
+        while improved:
+            improved = False
+            for d in (
+                (step, 0, 0),
+                (-step, 0, 0),
+                (0, step, 0),
+                (0, -step, 0),
+                (0, 0, step),
+                (0, 0, -step),
+            ):
+                t = score(du + d[0], dv + d[1], th + d[2])
+                if t > s + 1e-9:
+                    s, du, dv, th, improved = t, du + d[0], dv + d[1], th + d[2], True
+    return du / REF_SCALE, dv / REF_SCALE, th, s
+
+
+def compare_ref(
+    ref: WristRef, mask: np.ndarray | None, max_correction_mm: float = 15.0
+) -> WristOffset:
+    """지금 마스크를 정답과 비교 → 집게를 (dx, dy) mm 옮기고 dyaw° 돌리면 정답 자리.
+
+    좌표 · 부호는 fit_ref 에 넣은 (dx, dy) · 각도와 같다 (보통 집게 x · y, 반시계 +).
+    한 번에 정확하지 않을 수 있으니 옮긴 뒤 다시 찍어 확인한다 (보는 자세 높이가 같아야 함).
+    """
+    if mask is None or not mask.any():
+        return WristOffset("NOT_FOUND")
+    du, dv, th, iou = _align(ref.mask, mask)
+    # 정답 자리에서 d 만큼 어긋나 있으면 사진에서 -J d 만큼 밀려 보임 → d = -J⁻¹ u, 고칠 양 = -d
+    corr = np.linalg.solve(ref.J, np.array([du, dv]))
+    dyaw = th / ref.k_yaw if ref.k_yaw else 0.0
+    status = "TOO_FAR" if math.hypot(*corr) > max_correction_mm else "OK"
+    return WristOffset(
+        status,
+        round(float(corr[0]), 2),
+        round(float(corr[1]), 2),
+        round(-dyaw, 2),
+        round(iou, 4),
+        int(mask.sum()),
+    )
+
+
 def is_held(mask: np.ndarray | None, calib: WristCalib) -> bool:
     """들어 올린 뒤 사진: 집게 사이 네모 안에 조각 화소가 충분하면 True."""
     if mask is None or calib.held_box_px is None:
