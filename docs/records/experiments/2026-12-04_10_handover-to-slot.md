@@ -81,3 +81,19 @@ cd "C:\Users\lenovo\Desktop\인텔교육\11_최종 프로젝트\Thursday-skill"
 ```text
 HOLD ESTOP · 전달 칸 위 (가르친 자세) · 지나는 길에서 손가락 끝이 11.4mm 까지 내려갑니다 (기준 28mm 이상) — 팔을 높은 자세로 옮긴 뒤 다시 하세요 · 쥔 집게 12.7 → 옮기는 동안 7.7
 ```
+
+---
+
+## 2026-12-04 15:18 확정 칸 H1 (60, 130) 에 맞춰 옮긴 자세로 다시 놓기
+
+결론: 손끝만 x +15 · y −15 옮긴 계산 자세 (실기 전) 로 팔 1 이 soma_t 를 새 H1 칸 (x 35~85 · y 105~155) 에 놓아 1번 성공했다.
+
+| 조건 | 시도 | 성공 | 시간 | 기준 |
+|---|---|---|---|---|
+| 팔 1 · soma_t 방향 0° → 새 H1, 손목 0° | 1 | 1 | 24.2초 | 칸 안에 놓기 |
+
+- 자세: config/handover_poses.yaml H1 follower_1 above [-4.56, 23.61, -30.82, 51.6, 4.9] · release [-4.98, 38.4, -14.27, 27.56, 5.0] (커밋 e2791b8). 계산한 놓는 자세 손끝 (45, 127, 29), 조각 최저 8mm.
+- 잡은 칸 (1, 1, 0), 집게 방향 0°. 쥔 집게 12.6 → 옮기는 동안 7.6. 사람 답: y (기록 success true).
+- 팔 2 · H2 새 자세는 아직 안 함 (팔 2 x 10mm 어긋남을 수납 칸 세션에서 보는 중).
+- 기록 파일: `logs/ik_pick_place/20261204_151830_follower_1_to_slot.jsonl`
+- 명령: `& "..\Thursday\.venv\Scripts\python.exe" -X utf8 spikes/ik_pick_place.py --arm follower_1 --from 175 320 0 --to-slot H1 --piece soma_t --open 40 --close 5`
