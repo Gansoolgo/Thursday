@@ -251,3 +251,57 @@ def test_chosen_layout_keeps_each_piece_on_its_arm_side(method):
     )
     r = lo.assign(_request(START, usage={"soma_p": 10.0}), ctx, method)
     assert all(ARM[r.assignment[f"{c}_0"]] == ARM[s] for c, s in START.items())
+
+
+# ---------------- 옮기는 순서: 로봇이 스스로 정함 ----------------
+
+POS = {**CENTERS, "H1": HANDOVER["follower_1"], "H2": HANDOVER["follower_2"]}
+ARM_H = {**ARM, "H1": "follower_1", "H2": "follower_2"}
+
+
+def test_nearest_first_from_where_the_hand_is():
+    """옮길 수 있는 것 중 팔이 지금 있는 곳에서 가장 가까운 것부터 (팔 1 은 H1 근처에서 시작)."""
+    cur = {"far": "S2", "near": None}
+    pos = {**POS, "near": (100.0, 150.0)}  # 칸 밖, H1 바로 옆
+    steps = lo.plan_moves(cur, {"far": "S1", "near": "S3"}, arm_of=ARM_H, pos=pos, start=HANDOVER)
+    assert [s[0] for s in steps] == ["near", "far"]
+    # 위치를 모르면 예전처럼 적힌 순서
+    assert [s[0] for s in lo.plan_moves(cur, {"far": "S1", "near": "S3"})] == ["far", "near"]
+
+
+def test_next_pick_is_nearest_to_where_the_last_piece_was_put():
+    """하나 놓은 뒤에는 그 놓은 칸에서 가장 가까운 것을 집는다 (왔다 갔다 줄이기)."""
+    cur = {"a": None, "b": None, "c": None}
+    pos = {**POS, "a": (130.0, 140.0), "b": (330.0, 250.0), "c": (140.0, 300.0)}
+    tgt = {"a": "S2", "b": "S4", "c": "S1"}
+    steps = lo.plan_moves(cur, tgt, arm_of=ARM_H, pos=pos, start=HANDOVER)
+    # a(H1 바로 옆) → S2 에 놓음 → S2(215,365) 에서 c(140,300) 99 mm, b(330,250) 163 mm
+    assert [s[0] for s in steps] == ["a", "c", "b"]
+
+
+def test_blocked_waits_until_its_slot_is_cleared():
+    """가려는 칸에 다른 조각이 있으면 그 조각을 먼저 치운 뒤 옮긴다 (가까워도 기다림)."""
+    cur = {"x": "H1", "y": "S1"}  # x 는 팔 1 바로 앞이지만 가려는 S1 에 y 가 있음
+    steps = lo.plan_moves(cur, {"x": "S1", "y": "S4"}, arm_of=ARM_H, pos=POS, start=HANDOVER)
+    assert steps == [("y", "S1", "S4"), ("x", "H1", "S1")]
+
+
+def test_unsure_pieces_go_last():
+    """겹쳤거나 잘 안 보이는(defer) 조각은 가까워도 맨 뒤 — 다른 것을 치운 뒤 다시 본다."""
+    cur = {"unsure": "H1", "ok": "S2"}
+    tgt = {"unsure": "S3", "ok": "S1"}
+    steps = lo.plan_moves(cur, tgt, arm_of=ARM_H, pos=POS, start=HANDOVER, defer={"unsure"})
+    assert [s[0] for s in steps] == ["ok", "unsure"]
+
+
+def test_to_steps_defers_low_confidence_objects():
+    """to_steps: 인식 신뢰도가 낮은(겹침 · 가림) 조각은 맨 뒤 단계."""
+    slots, ctx = lo.soma_context()
+    objs = [
+        ObjectInfo("soma_v", "soma_v", 0.3, (60.0, 130.0, 0.0), None, "H1"),
+        ObjectInfo("soma_l", "soma_l", 0.9, (140.0, 140.0, 0.0), None, None),
+    ]
+    req = LayoutRequest(objs, slots, {}, None, 1.0, 1.0)
+    res = lo.assign(req, ctx, "fusion")
+    order = [s["object_id"] for s in lo.to_steps(req, res, ctx)]
+    assert order[-1] == "soma_v" and "soma_l" in order

@@ -102,12 +102,19 @@ def plan_moves(
     buffer_slot: str | None = None,
     arm_of: dict[str, str] | None = None,
     buffer_by_arm: dict[str, str] | None = None,
+    pos: dict[str, tuple[float, float]] | None = None,
+    start: dict[str, tuple[float, float]] | None = None,
+    defer: set[str] | None = None,
 ) -> list[tuple[str, str | None, str]]:
     """지금 배치 → 목표 배치로 가는 pick_place 순서 [(물건, 어디서, 어디로)].
 
-    빈칸으로 가는 것부터 옮긴다. 남은 것이 모두 서로의 칸을 기다리면(꽉 찬 고리)
-    하나를 임시 칸에 잠깐 놓았다가 마지막에 제자리로 옮긴다. 임시 칸은 그 물건 칸의 팔 쪽
-    (buffer_by_arm), 없으면 buffer_slot. 임시 칸이 없으면 ValueError.
+    순서는 로봇이 스스로 정한다:
+    1. 막힌 것은 나중에 — 가려는 칸이 빈 것부터 옮긴다. 남은 것이 모두 서로의 칸을
+       기다리면(꽉 찬 고리) 하나를 임시 칸에 잠깐 놓았다가 마지막에 제자리로 옮긴다.
+       임시 칸은 그 물건 칸의 팔 쪽(buffer_by_arm), 없으면 buffer_slot. 없으면 ValueError.
+    2. 가까운 것 먼저 — 옮길 수 있는 것 중 그 팔이 지금 있는 곳(처음은 start, 그 뒤는
+       마지막에 놓은 칸)에서 집을 곳이 가장 가까운 것. pos(칸 · 물건 → (x, y) mm)가 있을 때만.
+    3. 애매한 것은 맨 뒤 — defer(겹쳤거나 잘 안 보이는 물건)는 다른 것을 다 옮긴 뒤.
 
     arm_of(칸 → 팔)를 주면 pick_place 한 번은 한 팔로만 한다고 보고, 출발 칸과 도착 칸의
     팔이 다르면 ValueError (팔 사이로 넘길 공유 칸이 아직 없음, Safety Gate 7번과 같은 조건).
@@ -115,34 +122,45 @@ def plan_moves(
     where = dict(current)
     taken = {s: o for o, s in where.items() if s is not None}
     pending = [o for o in target if where.get(o) != target[o]]
-    if arm_of:
-        for o in pending:
-            src, dst = where.get(o), target[o]
-            if src in arm_of and dst in arm_of and arm_of[src] != arm_of[dst]:
-                raise ValueError(f"{o}: {src} → {dst} 는 한 팔로 옮길 수 없음")
+    arm_of, pos, defer = arm_of or {}, pos or {}, defer or set()
+    for o in pending:
+        src, dst = where.get(o), target[o]
+        if src in arm_of and dst in arm_of and arm_of[src] != arm_of[dst]:
+            raise ValueError(f"{o}: {src} → {dst} 는 한 팔로 옮길 수 없음")
+    at = dict(start or {})  # 팔 → 지금 손 위치 (모르면 거리 0 으로 봄)
+
+    def arm(o: str) -> str | None:
+        return arm_of.get(where.get(o)) or arm_of.get(target[o])
+
+    def key(o: str) -> tuple[bool, float]:
+        here, hand = pos.get(where.get(o)) or pos.get(o), at.get(arm(o))
+        return (o in defer, _dist(hand, here) if here and hand else 0.0)
+
+    def move(o: str, to: str) -> None:
+        steps.append((o, where.get(o), to))
+        if where.get(o) is not None:
+            taken.pop(where[o], None)
+        a = arm(o)
+        where[o], taken[to] = to, o
+        if a and to in pos:
+            at[a] = pos[to]
+
     steps: list[tuple[str, str | None, str]] = []
-    parked: list[str] = []
     while pending:
-        ready = next((o for o in pending if target[o] not in taken), None)
-        if ready is None:
-            o = pending[0]
-            buf = (buffer_by_arm or {}).get((arm_of or {}).get(where[o]), buffer_slot)
+        ready = [o for o in pending if target[o] not in taken]
+        if not ready:
+            o = min(pending, key=key)
+            buf = buffer_by_arm.get(arm_of.get(where[o])) if buffer_by_arm else None
+            buf = buf or buffer_slot
             if buf is None:
                 raise ValueError("빈칸이 없어 옮길 수 없음 — 임시 칸이 필요")
             if buf in taken:
                 raise ValueError(f"임시 칸 {buf} 이 이미 차 있음")
-            steps.append((o, where[o], buf))
-            taken.pop(where[o], None)
-            where[o] = buf
-            taken[buf] = o
-            parked.append(o)
+            move(o, buf)
             continue
-        steps.append((ready, where.get(ready), target[ready]))
-        if where.get(ready) is not None:
-            taken.pop(where[ready], None)
-        where[ready] = target[ready]
-        taken[target[ready]] = ready
-        pending.remove(ready)
+        o = min(ready, key=key)  # 같으면 앞의 것 (min 은 처음 것을 고름)
+        move(o, target[o])
+        pending.remove(o)
     return steps
 
 
@@ -254,19 +272,45 @@ def assign(request: LayoutRequest, ctx: SomaLayoutContext, method: str = "fusion
     return LayoutResult(dict(zip(ids, best[2], strict=True)), before, best[0], method)
 
 
+LOW_CONFIDENCE = 0.5  # 이보다 덜 확실히 본 물건(겹침 · 가림)은 맨 뒤에 옮긴다
+
+
 def to_steps(request: LayoutRequest, result: LayoutResult, ctx: SomaLayoutContext) -> list[dict]:
-    """결과를 Plan 의 pick_place 단계 목록으로 (interfaces.md 3장 steps 형식)."""
+    """결과를 Plan 의 pick_place 단계 목록으로 (interfaces.md 3장 steps 형식).
+
+    순서: 막힌 것 나중 · 가까운 것 먼저 · 덜 확실한 것 맨 뒤 (plan_moves).
+    """
     current = {o.id: o.slot_id for o in request.objects}
+    pos = {s.id: (s.center_mm[0], s.center_mm[1]) for s in request.free_slots}
+    pos |= {o.id: (o.pose_mm[0], o.pose_mm[1]) for o in request.objects if o.slot_id is None}
+    defer = {o.id for o in request.objects if o.confidence < LOW_CONFIDENCE}
     return [
         {"skill": "pick_place", "object_id": o, "slot_id": to}
-        for o, _src, to in _moves(current, result.assignment, ctx)
+        for o, _src, to in _moves(current, result.assignment, ctx, pos, defer)
     ]
 
 
-def _moves(current, target, ctx: SomaLayoutContext):
-    """설정 묶음의 칸 → 팔 · 임시 칸으로 plan_moves (전달 칸도 그 팔 칸으로 봄)."""
+def _moves(current, target, ctx: SomaLayoutContext, pos=None, defer=None):
+    """설정 묶음의 칸 → 팔 · 임시 칸으로 plan_moves (전달 칸도 그 팔 칸으로 봄).
+
+    팔의 첫 위치는 그 팔 전달 칸 (팔이 쉬는 자리에 가장 가까운 아는 점).
+    """
     arm_of = {**ctx.arm_of, **{b: a for a, b in ctx.buffer_by_arm.items()}}
-    return plan_moves(current, target, ctx.buffer_slot, arm_of, ctx.buffer_by_arm)
+    if pos is not None:
+        pos = dict(pos)
+        for a, b in ctx.buffer_by_arm.items():
+            if a in ctx.handover_mm:
+                pos.setdefault(b, ctx.handover_mm[a])
+    return plan_moves(
+        current,
+        target,
+        ctx.buffer_slot,
+        arm_of,
+        ctx.buffer_by_arm,
+        pos,
+        dict(ctx.handover_mm) if pos is not None else None,
+        defer,
+    )
 
 
 # ---------------- 칸 설정 (config/slots_soma.yaml) ----------------
