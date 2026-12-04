@@ -126,7 +126,7 @@ def soma_arm_of() -> dict[str, str]:
 def soma_reach() -> dict[str, list[str]]:
     """안전 검사에 넘길 소마 칸 → 닿는 팔. 설정에 `checked: false` 인 칸은 뺀다.
 
-    팔이 실제로 집고 놓는 것을 확인하지 않은 칸(지금 전달 칸 H1 · H2)을 Gate 가 "닿음"으로
+    팔이 실제로 집고 놓는 것을 확인하지 않은 칸을 Gate 가 "닿음"으로
     보지 않게 (PR #175 리뷰 — 수직 집게로 y 225 아래는 안 닿음). 빠진 칸은 Gate 7번이 거절한다.
     """
     from app.core.layout import load_soma_slots

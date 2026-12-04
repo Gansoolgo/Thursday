@@ -57,7 +57,7 @@ def plan_context() -> dict:
     if world_name == "soma":
         # 소마 작업대: 시작할 때 설정 파일 칸을 넣음 (hanbang.init_state).
         # 칸마다 닿는 팔이 설정 파일에 정해져 있어 반지름으로 재지 않음 (#16).
-        # 팔이 닿는지 확인 안 한 칸(checked: false, 지금 H1 · H2)은 넘기지 않음 → Gate 가 거절
+        # 팔이 닿는지 확인 안 한 칸(checked: false)은 넘기지 않음 → Gate 가 거절
         slots = ss.get("slots") or sl.soma_slots()
         reach_of = sl.soma_reach()
         reachable = {s.id: reach_of[s.id] for s in slots if s.id in reach_of}  # 칸 → 닿는 팔

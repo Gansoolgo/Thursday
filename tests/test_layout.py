@@ -20,11 +20,11 @@ from app.core.types import LayoutRequest, ObjectInfo, Slot
 CENTERS = {
     "S1": (135, 365),
     "S2": (215, 365),
-    "S3": (135, 285),
-    "S4": (215, 285),
-    "S5": (385, 365),
-    "S6": (465, 365),
-    "S7": (385, 285),
+    "S3": (135, 295),
+    "S4": (385, 365),
+    "S5": (465, 365),
+    "S6": (385, 295),
+    "S7": (465, 295),
 }
 ARM = {s: "follower_1" if int(s[1:]) <= 3 else "follower_2" for s in CENTERS}
 HANDOVER = {"follower_1": (60.0, 130.0), "follower_2": (520.0, 130.0)}

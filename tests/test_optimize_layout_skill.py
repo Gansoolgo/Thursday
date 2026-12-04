@@ -671,7 +671,31 @@ def test_message_says_nearest_slot_and_distance():
 # ---------------- PR #175 리뷰: 팔이 닿는지 확인 안 한 전달 칸 ----------------
 
 
-def test_unchecked_handover_slots_are_not_given_to_the_gate():
+def test_checked_handover_slots_are_given_to_the_gate():
+    """12/04 실물 확인 뒤: 팀 설정의 H1 · H2 는 Gate 의 '닿는 칸'에 들어간다."""
+    from app.ui import slots as sl
+
+    reach = sl.soma_reach()
+    assert reach["H1"] == ["follower_1"] and reach["H2"] == ["follower_2"]
+
+
+@pytest.fixture
+def unchecked_handover(monkeypatch):
+    """전달 칸에 checked: false 가 붙은 설정 (확인 전 상태를 흉내)."""
+    from app.core import layout as lo
+
+    load = lo.load_soma_slots
+
+    def unchecked(*args, **kwargs):
+        slots, arm_of, cfg = load(*args, **kwargs)
+        for h in cfg["handover"].values():
+            h["checked"] = False
+        return slots, arm_of, cfg
+
+    monkeypatch.setattr(lo, "load_soma_slots", unchecked)
+
+
+def test_unchecked_handover_slots_are_not_given_to_the_gate(unchecked_handover):
     """설정의 checked: false 인 H1 · H2 는 Gate 의 '닿는 칸'에서 빠진다."""
     from app.ui import slots as sl
 
@@ -681,7 +705,7 @@ def test_unchecked_handover_slots_are_not_given_to_the_gate():
 
 
 @pytest.mark.parametrize("obj", ["soma_l", "soma_v"])
-def test_hand_over_is_rejected_until_handover_reach_is_checked(obj):
+def test_hand_over_is_rejected_until_handover_reach_is_checked(obj, unchecked_handover):
     """전달 칸에 팔이 닿는지 확인 전에는 건네기를 Gate 가 거절 (실제 팔이 못 갈 수 있음)."""
     from app.ui import logic as lg
     from app.ui import slots as sl
@@ -695,7 +719,9 @@ def test_hand_over_is_rejected_until_handover_reach_is_checked(obj):
     assert g["v"] == "REJECT" and g["code"] == "OUT_OF_REACH"
 
 
-def test_robot_does_not_offer_or_talk_when_handover_is_unchecked(auto, monkeypatch):
+def test_robot_does_not_offer_or_talk_when_handover_is_unchecked(
+    auto, monkeypatch, unchecked_handover
+):
     """먼저 묻기: 전달 칸 조각 정리가 Gate 에서 막히면 묻지도, 말하지도 않는다 (기록만)."""
     from app.ui import slots as sl
 
