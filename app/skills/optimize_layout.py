@@ -13,7 +13,7 @@ from __future__ import annotations
 import time
 
 from app.core import layout as lo
-from app.core.types import LayoutRequest, ObjectInfo, SkillResult, WorldState
+from app.core.types import LayoutRequest, ObjectInfo, SkillResult, Slot, WorldState
 from app.skills.grasp import SHAPES
 
 name = "optimize_layout"
@@ -21,41 +21,76 @@ METHOD = "fusion"
 OUTSIDE_MM = (0.0, 0.0, 0.0)  # 칸 상태를 모를 때 쓰는 자리 (칸 밖. 비용 '전' 값에만 쓰임)
 
 
-def _objects(world) -> tuple[list[ObjectInfo], bool]:
-    """정리할 소마 조각 → (목록, 칸 상태를 아는가).
+def _objects(world) -> tuple[list[ObjectInfo], list[str], list[Slot], bool]:
+    """정리할 소마 조각 → (옮길 수 있는 것, 뺀 것 ID, 쓸 수 있는 수납칸, 칸 상태를 아는가).
 
-    World State 가 있으면 거기 보이는 조각만.
-    없으면 7조각이 모두 칸 밖(조립 뒤 돌려받음)이라고 본다.
+    - World State 가 없으면: 7조각이 모두 칸 밖이라고 가정 (미리보기용, 실행 제안 아님).
+    - 있으면: 소마 칸(수납 · 전달)에 든 조각만 옮긴다. 칸 밖 · 팔이 쥔 조각은 Gate 7번이
+      집는 곳을 몰라 거절하므로 빼고 사람에게 알린다. 다른 물건이 든 수납칸은 후보에서 뺀다.
     """
+    slots, _ctx = lo.soma_context()
     if world is None:
-        return [ObjectInfo(c, c, 1.0, OUTSIDE_MM, None, None) for c in sorted(SHAPES)], False
+        objs = [ObjectInfo(c, c, 1.0, OUTSIDE_MM, None, None) for c in sorted(SHAPES)]
+        return objs, [], slots, False
     if isinstance(world, dict):
         world = WorldState.from_dict(world)
-    return [o for o in world.objects if o.cls in SHAPES], True
+    known = {s.id for s in slots} | set(_ctx.buffer_by_arm.values())
+    held = {r.holding for r in world.robots.values() if getattr(r, "holding", None)}
+    soma = [o for o in world.objects if o.cls in SHAPES]
+    movable = [o for o in soma if o.slot_id in known and o.id not in held]
+    ids = {o.id for o in movable}
+    skipped = [o.id for o in soma if o.id not in ids]
+    occupied = {sid for sid, s in world.slots.items() if s.occupied_by and s.occupied_by not in ids}
+    free = [s for s in slots if s.id not in occupied]
+    return movable, skipped, free, True
 
 
 def propose(world=None, usage: dict[str, float] | None = None) -> dict:
-    """정리 제안: {"steps": pick_place 목록, "moves": 옮기는 횟수, "cost_before", "cost_after",
-    "assignment", "known": 칸 상태를 아는가, "message": 사람에게 할 말}."""
-    slots, ctx = lo.soma_context()
-    objects, known = _objects(world)
+    """정리 제안: {"steps": pick_place 목록, "moves", "cost_before", "cost_after", "assignment",
+    "known": 칸 상태를 아는가, "preview": 실행 제안이 아닌 미리보기인가, "skipped": 뺀 조각,
+    "message": 사람에게 할 말}.
+
+    칸 상태를 모르면 미리보기만 (옮길까요? 라고 묻지 않음, Codex 재검증 수정 필요 1번).
+    """
+    _slots, ctx = lo.soma_context()
+    objects, skipped, free, known = _objects(world)
     if not objects:
-        raise ValueError("정리할 소마 조각이 보이지 않음")
-    request = LayoutRequest(objects, slots, usage or {}, None, 1.0, 1.0)
+        raise ValueError("옮길 수 있는 소마 조각이 칸에 없음")
+    if len(objects) > len(free):  # 다른 물건이 수납칸을 차지함 → 계산하지 않고 알림
+        taken = sorted({s.id for s in _slots} - {s.id for s in free})
+        return {
+            "steps": [],
+            "moves": 0,
+            "cost_before": 0.0,
+            "cost_after": 0.0,
+            "assignment": {},
+            "known": known,
+            "preview": not known,
+            "skipped": skipped,
+            "message": (
+                f"빈 수납칸이 모자라요: 조각 {len(objects)}개, 쓸 수 있는 칸 {len(free)}개 "
+                f"(다른 물건이 든 칸: {', '.join(taken)}). 그 칸을 비워 주세요."
+            ),
+        }
+    request = LayoutRequest(objects, free, usage or {}, None, 1.0, 1.0)
     result = lo.assign(request, ctx, METHOD)
     steps = lo.to_steps(request, result, ctx)
     before, after = result.cost_before, result.cost_after
-    if not steps:
-        msg = "지금 배치가 가장 좋아요. 옮길 조각이 없어요."
-    elif known:
+    where = ", ".join(f"{s['object_id']} → {s['slot_id']}" for s in steps)
+    note = (
+        f" 칸 밖이거나 팔이 쥔 조각({', '.join(skipped)})은 위치를 몰라 뺐어요." if skipped else ""
+    )
+    if not known:
         msg = (
-            f"{len(steps)}번 옮기면 예상 비용이 {before:.0f} → {after:.0f} mm "
-            f"({before - after:.0f} 줄어요). 옮길까요?"
+            "칸 상태를 몰라서 옮기지는 않아요. 조각을 모두 처음부터 넣는다면 "
+            f"이렇게 둬요 (미리보기): {where}"
         )
+    elif not steps:
+        msg = "지금 배치가 가장 좋아요. 옮길 조각이 없어요." + note
     else:
         msg = (
-            f"칸 상태를 몰라서 조각 {len(objects)}개를 처음부터 넣는다고 계산했어요. "
-            f"{len(steps)}번 옮겨요. 옮길까요?"
+            f"{len(steps)}번 옮기면 예상 비용이 {before:.0f} → {after:.0f} mm "
+            f"({before - after:.0f} 줄어요).{note} 옮길까요?"
         )
     return {
         "steps": steps,
@@ -64,6 +99,8 @@ def propose(world=None, usage: dict[str, float] | None = None) -> dict:
         "cost_after": after,
         "assignment": dict(result.assignment),
         "known": known,
+        "preview": not known,
+        "skipped": skipped,
         "message": msg,
     }
 

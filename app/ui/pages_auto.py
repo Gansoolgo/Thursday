@@ -98,12 +98,8 @@ def layout_offer_plan(proposal: dict) -> dict:
     return {"decision": "act", "steps": steps, "question": None, "reply": proposal["message"]}
 
 
-def _offer_layout(L, text: str, proposal: dict) -> None:
-    """정리 제안을 안전 검사에 다시 넣고, 통과하면 묻는다 (자동 모드여도 — interfaces.md 6장)."""
-    if not proposal["steps"]:
-        _add(L, "say", "IDLE", f'로봇 말: "{proposal["message"]}"')
-        return
-    plan = layout_offer_plan(proposal)
+def _gate_layout(L, text: str, plan: dict) -> tuple[dict, float]:
+    """정리 제안(pick_place 목록)을 지금 상태로 안전 검사. 결과를 흐름에 남긴다."""
     ctx = pt.plan_context()
     g0 = time.perf_counter()
     g = lg.gate_plan(
@@ -115,7 +111,7 @@ def _offer_layout(L, text: str, proposal: dict) -> None:
         reachable=ctx["reachable"],
         estop=st.session_state.get("estop", False),
         max_steps=w.cfg("gate")["max_steps"],
-        check_mentions=False,  # 칸 · 물건은 사람이 아니라 최적화가 정함
+        check_mentions=False,  # 칸 · 물건은 사람이 아니라 최적화가 정함 (이 내부 단계에서만)
         world=ctx["world_name"],
         world_state=ctx["world_state"],
     )
@@ -129,6 +125,19 @@ def _offer_layout(L, text: str, proposal: dict) -> None:
         gate_ms,
         bad=g["v"] == "REJECT",
     )
+    return g, gate_ms
+
+
+def _offer_layout(L, text: str, proposal: dict) -> None:
+    """정리 제안을 안전 검사에 다시 넣고, 통과하면 묻는다 (자동 모드여도 — interfaces.md 6장).
+
+    칸 상태를 모르는 미리보기 · 옮길 것 없음이면 말만 하고 묻지 않는다.
+    """
+    if proposal.get("preview") or not proposal["steps"]:
+        _add(L, "say", "IDLE", f'로봇 말: "{proposal["message"]}"')
+        return
+    plan = layout_offer_plan(proposal)
+    g, gate_ms = _gate_layout(L, text, plan)
     if g["v"] != "OK":
         _add(L, "say", "IDLE", f'로봇 말: "정리 제안이 안전 검사를 못 지났어요: {g["msg"]}"')
         return
@@ -138,7 +147,33 @@ def _offer_layout(L, text: str, proposal: dict) -> None:
         "text": f"{text} (정리 제안)",
         "plan": plan,
         "lat": {"asr": None, "plan": None, "gate": gate_ms},
+        "layout": {"text": text, "steps": proposal["steps"]},
     }
+
+
+def _recheck_layout(L, p: dict, world_name: str) -> bool:
+    """'응' 직전: 지금 상태로 다시 계산 · 검사 (Codex 재검증 수정 필요 2번).
+
+    같은 목록이고 검사를 지나면 True. 목록이 바뀌면 새 제안으로 다시 묻고, 안 되면 실행 안 함.
+    """
+    text = p["layout"]["text"]
+    status, _ms, obs = _run_skill({"skill": "optimize_layout", "args": {}}, world_name)
+    prop = obs.get("proposal") if status == "HOLD" else None
+    if prop is None or prop.get("preview"):
+        _add(L, "say", "IDLE", '로봇 말: "지금 작업대를 다시 확인하지 못해서 옮기지 않을게요."')
+        _event(L, p["text"], "CANCEL", p["lat"], 1)
+        return False
+    if prop["steps"] != p["layout"]["steps"]:
+        _add(L, "say", "IDLE", '로봇 말: "작업대가 바뀌어서 정리 제안을 다시 만들었어요."')
+        _event(L, p["text"], "CANCEL", p["lat"], 1)
+        _offer_layout(L, text, prop)
+        return False
+    g, _gate_ms = _gate_layout(L, text, p["plan"])
+    if g["v"] != "OK":
+        _add(L, "say", "IDLE", f'로봇 말: "지금은 옮길 수 없어요: {g["msg"]}"')
+        _event(L, p["text"], "REJECT", p["lat"], 1)
+        return False
+    return True
 
 
 def _handle_utterance(L, text: str, asr_ms: int | None, device: str) -> None:
@@ -172,6 +207,19 @@ def _handle_utterance(L, text: str, asr_ms: int | None, device: str) -> None:
         return
     if r["v"] == "ASK":
         _add(L, "ask", "ASK", f'로봇: "{r["msg"]}" (다시 말해 주세요)')
+        _event(L, text, "ASK", lat, asked=1)
+        return
+    skills = [x.get("skill") for x in r["plan"].get("steps") or []]
+    if (
+        "optimize_layout" in skills and len(skills) > 1
+    ):  # 정리 뒤 단계가 사라지지 않게 (수정 필요 5번)
+        _add(
+            L,
+            "ask",
+            "ASK",
+            '로봇: "정리는 다른 동작과 같이 할 수 없어요. 다른 동작을 먼저 말하고, '
+            '정리해 줘는 따로 말해 주세요."',
+        )
         _event(L, text, "ASK", lat, asked=1)
         return
     L["pending"] = {"text": text, "plan": r["plan"], "lat": lat}
@@ -218,6 +266,8 @@ def _execute(L, asked: int) -> None:
         return
     statuses, offer = [], None
     world_name = pt.plan_context()["world_name"]
+    if p.get("layout") and not _recheck_layout(L, p, world_name):
+        return
     for step in p["plan"]["steps"]:
         if st.session_state.get("estop"):
             _add(L, "act", "ESTOP", "비상 정지 — 실행 안 함")

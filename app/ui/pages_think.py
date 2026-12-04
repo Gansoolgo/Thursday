@@ -59,7 +59,7 @@ def plan_context() -> dict:
         # 칸마다 닿는 팔이 설정 파일에 정해져 있어 반지름으로 재지 않음 (#16)
         slots = ss.get("slots") or sl.soma_slots()
         arm_of = sl.soma_arm_of()
-        reachable = {s.id for s in slots if s.id in arm_of}
+        reachable = {s.id: [arm_of[s.id]] for s in slots if s.id in arm_of}  # 칸 → 닿는 팔
     else:
         slots = ss.get("slots") or sl.default_slots()
         reachable = {s.id for s in slots if sl.in_reach(s, reach, robots)}

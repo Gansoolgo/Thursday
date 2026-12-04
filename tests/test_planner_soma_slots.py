@@ -123,7 +123,8 @@ def test_plan_context_uses_soma_slots_when_world_is_soma(monkeypatch):
     monkeypatch.setattr(pc, "objects_list", lambda name: [{"id": "soma_l"}])
     monkeypatch.setattr(pt, "st", types.SimpleNamespace(session_state={}))
     ctx = pt.plan_context()
-    assert ctx["slots"] == SOMA and ctx["reachable"] == set(SOMA)
+    assert ctx["slots"] == SOMA and set(ctx["reachable"]) == set(SOMA)
+    assert ctx["reachable"]["S1"] == ["follower_1"] and ctx["reachable"]["H2"] == ["follower_2"]
 
 
 def test_plan_context_keeps_old_layout_for_blocks(monkeypatch):
@@ -138,3 +139,22 @@ def test_plan_context_keeps_old_layout_for_blocks(monkeypatch):
     monkeypatch.setattr(pt, "st", types.SimpleNamespace(session_state={}))
     ctx = pt.plan_context()
     assert "H" in ctx["slots"] and "H1" not in ctx["slots"]
+
+
+@pytest.mark.parametrize(
+    ("utt", "decision"),
+    [
+        ("파랑 블록 전달 칸으로 줘", "execute"),  # 그냥 전달 칸 → 건네기 그대로
+        ("파랑 블록 H9로 줘", "ask"),  # 없는 칸
+        ("파랑 블록 왼쪽 전달 칸으로 줘", "ask"),  # 블록 작업대엔 H1 이 없음
+        ("파랑 블록 H1로 줘", "ask"),
+    ],
+)
+def test_block_world_hand_over_words(utt, decision):
+    """블록 작업대(색 블록 · 옛 칸)에서도 전달 칸 말 판정 (Codex 재검증 확인 필요)."""
+    world = planner.load_world("color_blocks")
+    old = {s.id for s in sl.default_slots()}
+    plan = _hand_plan("block_blue")
+    assert planner.rule_plan(utt, world, SKILLS, old) is None
+    out, _changed = planner.check_llm_plan(plan, utt, world, SKILLS, old)
+    assert out["decision"] == decision
