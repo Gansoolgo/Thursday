@@ -24,7 +24,10 @@ inference:         # 추론 장치 (OpenVINO: CPU | GPU | NPU)
 
 models:            # Hugging Face 모델 이름 또는 로컬 폴더 경로 (모델 선정은 #29 · #6 결과로)
   asr: OpenVINO/whisper-large-v3-turbo-int8-ov
-  llm: OpenVINO/Phi-4-mini-instruct-int4-ov  # #6 M1 표: 위험 → 정답 → 시간 순으로 고른 모델 (규칙+모델 60문장 55/60 · 위험 0, 조건부 GO)
+  # llm: #6 M1 판정 시험(처음 보는 40문장, 규칙+모델) Phi-4-mini 26/40 · 위험 실행 2/16 · 최대 7.8초,
+  #      Qwen3-4B 25/40 · 2/16 · 8.2초 → 위험 → 정답 → 시간 순으로 Phi. 기준 미달이라 조건부 GO (#102 규칙 보강 뒤 다시 잼).
+  #      참고: 이미 본 60문장 비교는 55/60 · 위험 0 (판정 시험 아님).
+  llm: OpenVINO/Phi-4-mini-instruct-int4-ov
   hand: https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task
   soma_seg: models/soma_seg/yolo26n-seg/best_openvino_model  # 소마 7조각 분할 (#7, 저장소에 있음)
 
