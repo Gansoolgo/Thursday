@@ -20,6 +20,7 @@ import time
 
 import streamlit as st
 
+from app.core import planner
 from app.ui import ai
 from app.ui import devices as dv
 from app.ui import logic as lg
@@ -118,7 +119,7 @@ def _handle_utterance(L, text: str, asr_ms: int | None, device: str) -> None:
         _execute(L, asked=0)
         return
     near_h = any(
-        (s.get("args") or {}).get("slot_id") == "H" or s["skill"] == "hand_over"
+        planner.is_handover_id((s.get("args") or {}).get("slot_id")) or s["skill"] == "hand_over"
         for s in r["plan"]["steps"]
     )
     conf = w.cfg("confirm")

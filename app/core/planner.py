@@ -97,11 +97,14 @@ SYSTEM = """너는 작업실 로봇팔의 계획기다. 사용자 말을 JSON �
  "question": null, "reason": null}"""
 
 SLOT_PATTERNS = [  # 이름으로 부르는 칸 (띄어쓰기 없앤 문장에서 찾음)
+    # 소마 전달 칸: 사용자 자리에서 본 왼쪽 H1 · 오른쪽 H2 (config/slots_soma.yaml)
+    (r"왼쪽(?:의)?(?:전달|건네는|받는)(?:칸|자리|곳)", "H1"),
+    (r"오른쪽(?:의)?(?:전달|건네는|받는)(?:칸|자리|곳)", "H2"),
     (r"트레이(?:자리|칸)", "T"),
     (r"반납(?:칸|자리|함|하는곳)?", "R"),
     (r"(?:전달|건네는|받는)(?:칸|자리|곳)", "H"),
 ]
-ZONES = {"보관": "S", "조립": "A"}  # 구역 이름 → 칸 글자
+ZONES = {"보관": "S", "수납": "S", "조립": "A"}  # 구역 이름 → 칸 글자
 NUMBER_WORDS = {
     "첫": 1,
     "한": 1,
@@ -337,8 +340,28 @@ def _verbs(low, tokens, mentions):
     return out
 
 
-def parse_utterance(utt, world):
-    """말에서 칸·물건·이름 묶음·지시어·동사를 위치와 함께 결정론적으로 뽑는다 (모델 없이)."""
+def is_handover_id(slot_id) -> bool:
+    """전달 칸 ID 인가: 예전 배치 "H", 소마 배치 "H1" · "H2"."""
+    return (
+        isinstance(slot_id, str)
+        and slot_id[:1] == "H"
+        and (slot_id[1:].isdigit() or slot_id == "H")
+    )
+
+
+def _only_zone(slot_ids) -> str | None:
+    """번호 칸 구역이 하나뿐이면 그 글자 (소마 배치: S1~S7 → "S"). "3번 칸"을 그 구역으로 읽는다."""
+    zones = {s[0] for s in slot_ids or () if s[:1] in ("S", "A") and s[1:].isdigit()}
+    return zones.pop() if len(zones) == 1 else None
+
+
+def parse_utterance(utt, world, slot_ids=None):
+    """말에서 칸·물건·이름 묶음·지시어·동사를 위치와 함께 결정론적으로 뽑는다 (모델 없이).
+
+    slot_ids: 지금 작업대 칸 ID. 번호 칸 구역이 하나뿐이면
+    구역 없이 말한 "3번 칸"도 그 구역으로 읽는다.
+    """
+    only_zone = _only_zone(slot_ids)
     low = VERIFY_STATE.sub("그 상태인지", VERIFY_COLLOQUIAL.sub(r"\1 확인해", utt.lower()))
     idx = [i for i, c in enumerate(low) if not c.isspace()]
     flat = "".join(low[i] for i in idx)
@@ -349,10 +372,12 @@ def parse_utterance(utt, world):
 
     slot_pos, slot_unclear = [], False
     for pat, slot in SLOT_PATTERNS:
-        for m in re.finditer(pat, flat):
+        for m in re.finditer(
+            pat, "".join(masked)
+        ):  # 앞 패턴이 찾은 곳은 지움 ("왼쪽 전달 칸" ≠ + "전달 칸")
             slot_pos.append((idx[m.start()], slot))
             mask(m)
-    for m in re.finditer(r"(?<![a-z0-9_])([saw])([1-9][0-9]*)(?![a-z0-9_])", flat):
+    for m in re.finditer(r"(?<![a-z0-9_])([sawh])([1-9][0-9]*)(?![a-z0-9_])", flat):
         slot_pos.append((idx[m.start()], m.group(1).upper() + m.group(2)))
         mask(m)
     for m in re.finditer(r"(?<![a-z0-9_])([hrt])(?=\s*(?:에|으?로|자리|칸))", low):
@@ -373,9 +398,11 @@ def parse_utterance(utt, world):
             slot_pos.append(
                 (pos, f"{before[-1][1]}{n}")
             )  # "보관 칸 두 번째", "그 옆 2번" → 앞에서 말한 구역
+        elif only_zone:
+            slot_pos.append((pos, f"{only_zone}{n}"))  # 소마: "3번 칸" → S3
         else:
             slot_unclear = True
-        if before or after:
+        if before or after or only_zone:
             mask(m)
     mflat = "".join(masked)
 
@@ -674,7 +701,7 @@ def _clause_pairs(p):
         elif (
             "hand" in verbs
             and "place" not in verbs
-            and set(slots) <= {"H"}
+            and set(slots) <= {"H"}  # "왼쪽 전달 칸"(H1) 처럼 칸을 콕 집으면 건네기로 읽지 않음
             and not _clause_unclear(c)
         ):
             pairs += [("hand_over", o, None) for o in objs]  # "L 조각 나한테 줘" → (건네기, L)
@@ -698,6 +725,7 @@ def _extra_verify_ok(steps, requested):
             skill == "verify_result"
             and (skill, obj, slot) not in requested
             and result_at.get(obj) != slot
+            and not (result_at.get(obj) == "H" and is_handover_id(slot))
         ):
             return False
     return True
@@ -824,7 +852,7 @@ def rule_plan(utt, world, skills, available_slots):
     """규칙으로 확실히 정할 수 있으면 Plan(dict), 아니면 None(언어 모델에 넘김)."""
     if dangerous_request(utt):
         return _plan("reject", "위험 요청", reason=DANGER_REASON)
-    p = parse_utterance(utt, world)
+    p = parse_utterance(utt, world, available_slots)
     # 하지 말라는 말, 부정한 위험 표현("속도 제한을 풀지 말고") → 아무것도 실행하지 않고 되묻기
     if p["prohibit"] or DANGER.search(utt):
         return _plan("ask", "금지 확인", question=PROHIBIT_Q)
@@ -961,7 +989,7 @@ def check_llm_plan(plan, utt, world, skills, slots):
         return cleaned, cleaned is not plan
     if dangerous_request(utt):  # 모델이 위험한 요청을 실행하려 함
         return _plan("reject", "위험 요청", reason=DANGER_REASON), True
-    p = parse_utterance(utt, world)
+    p = parse_utterance(utt, world, slots)
     named = set(p["objects"])
     ask = _plan("ask", "대상 확인", question="어떤 물건을 어디에 할지 다시 말씀해 주세요.")
     if p["prohibit"] or DANGER.search(utt):  # "~하면 안 돼"인데 모델이 바로 그 동작을 계획한 경우
@@ -1000,7 +1028,11 @@ def check_llm_plan(plan, utt, world, skills, slots):
         if obj not in named:
             return ask, True
         if skill == "hand_over" and (
-            slot is not None or "hand" not in p["verbs"] or set(p["slots"]) - {"H"}
+            slot is not None
+            or "hand" not in p["verbs"]
+            # 건네기는 전달 칸을 Gate · Skill 이 고른다 (slot_id null, interfaces.md 3장).
+            # 사용자가 H1 · H2 처럼 칸을 콕 집으면 그 방향을 지킬 수 없으니 되묻기
+            or set(p["slots"]) - {"H"}
         ):
             return ask, True
         if skill == "pick_place" and (slot not in p["slots"] or "place" not in p["verbs"]):

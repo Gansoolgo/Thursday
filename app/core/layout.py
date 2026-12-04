@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import itertools
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from app.core.types import LayoutRequest, LayoutResult, ObjectInfo, Slot
 
@@ -37,12 +39,21 @@ class SomaLayoutContext:
     arm_of: dict[str, str]  # 칸 ID → 닿는 팔 ID ("follower_1" · "follower_2")
     handover_mm: dict[str, tuple[float, float]]  # 팔 ID → 그 팔 전달 칸 가운데 (x, y)
     orders: list[list[str]] = field(default_factory=list)  # 조립 순서들 (ObjectInfo.cls 나열)
+    # (앞 조각, 바로 다음 조각) → 조립 한 번에 연달아 나올 기대 횟수 (soma.pair_weights()).
+    # 있으면 orders 보다 먼저 쓴다.
+    pair_weights: dict[tuple[str, str], float] = field(default_factory=dict)
+    # 조각 → 팔 나누기를 받아 "같은 팔이 연달아 건네는 평균 횟수"를 주는 함수
+    # (soma.policy_same_arm).
+    # 있으면 pair_weights · orders 보다 먼저 쓴다.
+    same_arm_fn: Callable[[dict[str, str]], float] | None = None
     sizes_mm: dict[str, tuple[float, float]] = field(default_factory=dict)  # cls → 바닥 크기
     # (cls 또는 "*", 칸) → 집기 벌점 mm
     grasp_penalty_mm: dict[tuple[str, str], float] = field(default_factory=dict)
     gamma: float = 150.0  # 번갈기 1회 벌점 (mm)
     delta: float = 100.0  # 옮기기 1회 벌점 (mm)
     buffer_slot: str | None = None  # 꽉 찬 고리를 풀 때 잠깐 쓰는 칸 (전달 칸 ID)
+    # 팔 ID → 그 팔이 임시로 쓰는 칸. 있으면 buffer_slot 보다 먼저 (고리의 팔 쪽 칸을 씀)
+    buffer_by_arm: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -86,30 +97,44 @@ def _overhang(size: tuple[float, float] | None, slot: Slot) -> float:
 
 
 def plan_moves(
-    current: dict[str, str | None], target: dict[str, str], buffer_slot: str | None = None
+    current: dict[str, str | None],
+    target: dict[str, str],
+    buffer_slot: str | None = None,
+    arm_of: dict[str, str] | None = None,
+    buffer_by_arm: dict[str, str] | None = None,
 ) -> list[tuple[str, str | None, str]]:
     """지금 배치 → 목표 배치로 가는 pick_place 순서 [(물건, 어디서, 어디로)].
 
     빈칸으로 가는 것부터 옮긴다. 남은 것이 모두 서로의 칸을 기다리면(꽉 찬 고리)
-    하나를 buffer_slot 에 잠깐 놓았다가 마지막에 제자리로 옮긴다. buffer_slot 이 없으면 ValueError.
+    하나를 임시 칸에 잠깐 놓았다가 마지막에 제자리로 옮긴다. 임시 칸은 그 물건 칸의 팔 쪽
+    (buffer_by_arm), 없으면 buffer_slot. 임시 칸이 없으면 ValueError.
+
+    arm_of(칸 → 팔)를 주면 pick_place 한 번은 한 팔로만 한다고 보고, 출발 칸과 도착 칸의
+    팔이 다르면 ValueError (팔 사이로 넘길 공유 칸이 아직 없음, Safety Gate 7번과 같은 조건).
     """
     where = dict(current)
     taken = {s: o for o, s in where.items() if s is not None}
     pending = [o for o in target if where.get(o) != target[o]]
+    if arm_of:
+        for o in pending:
+            src, dst = where.get(o), target[o]
+            if src in arm_of and dst in arm_of and arm_of[src] != arm_of[dst]:
+                raise ValueError(f"{o}: {src} → {dst} 는 한 팔로 옮길 수 없음")
     steps: list[tuple[str, str | None, str]] = []
     parked: list[str] = []
     while pending:
         ready = next((o for o in pending if target[o] not in taken), None)
         if ready is None:
-            if buffer_slot is None:
-                raise ValueError("빈칸이 없어 옮길 수 없음 — buffer_slot(임시 칸)이 필요")
-            if buffer_slot in taken:
-                raise ValueError(f"임시 칸 {buffer_slot} 이 이미 차 있음")
             o = pending[0]
-            steps.append((o, where[o], buffer_slot))
+            buf = (buffer_by_arm or {}).get((arm_of or {}).get(where[o]), buffer_slot)
+            if buf is None:
+                raise ValueError("빈칸이 없어 옮길 수 없음 — 임시 칸이 필요")
+            if buf in taken:
+                raise ValueError(f"임시 칸 {buf} 이 이미 차 있음")
+            steps.append((o, where[o], buf))
             taken.pop(where[o], None)
-            where[o] = buffer_slot
-            taken[buffer_slot] = o
+            where[o] = buf
+            taken[buf] = o
             parked.append(o)
             continue
         steps.append((ready, where.get(ready), target[ready]))
@@ -146,7 +171,15 @@ def terms(
         fit += ctx.grasp_penalty_mm.get((o.cls, sid), ctx.grasp_penalty_mm.get(("*", sid), 0.0))
         arm_count[arm] = arm_count.get(arm, 0) + 1
         arm_of_cls[o.cls] = arm
-    if ctx.orders:
+    if ctx.same_arm_fn is not None:
+        alternation = ctx.same_arm_fn(arm_of_cls)
+    elif ctx.pair_weights:
+        alternation = sum(
+            w
+            for (a, b), w in ctx.pair_weights.items()
+            if a in arm_of_cls and b in arm_of_cls and arm_of_cls[a] == arm_of_cls[b]
+        )
+    elif ctx.orders:
         same = 0
         for order in ctx.orders:
             arms = [arm_of_cls[c] for c in order if c in arm_of_cls]
@@ -157,7 +190,7 @@ def terms(
         alternation = float(max(counts) - min(counts)) if counts else 0.0
     current = {o.id: o.slot_id for o in objects}
     try:
-        moves: float = len(plan_moves(current, assignment, ctx.buffer_slot))
+        moves: float = len(_moves(current, assignment, ctx))
     except ValueError:
         moves = math.inf
     return Terms(access, fit, alternation, moves)
@@ -225,5 +258,73 @@ def to_steps(request: LayoutRequest, result: LayoutResult, ctx: SomaLayoutContex
     current = {o.id: o.slot_id for o in request.objects}
     return [
         {"skill": "pick_place", "object_id": o, "slot_id": to}
-        for o, _src, to in plan_moves(current, result.assignment, ctx.buffer_slot)
+        for o, _src, to in _moves(current, result.assignment, ctx)
     ]
+
+
+def _moves(current, target, ctx: SomaLayoutContext):
+    """설정 묶음의 칸 → 팔 · 임시 칸으로 plan_moves (전달 칸도 그 팔 칸으로 봄)."""
+    arm_of = {**ctx.arm_of, **{b: a for a, b in ctx.buffer_by_arm.items()}}
+    return plan_moves(current, target, ctx.buffer_slot, arm_of, ctx.buffer_by_arm)
+
+
+# ---------------- 칸 설정 (config/slots_soma.yaml) ----------------
+SLOTS_SOMA = Path(__file__).resolve().parents[2] / "config" / "slots_soma.yaml"
+
+
+def load_soma_slots(path: Path = SLOTS_SOMA) -> tuple[list[Slot], dict[str, str], dict]:
+    """칸 설정을 읽는다 → (수납칸 목록, 칸 ID → 팔 ID, 원본 dict).
+
+    전달 칸은 목록에 넣지 않고 원본 dict 의 handover 로 둔다 (정리 후보 칸이 아님).
+    """
+    import yaml
+
+    cfg = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    slots, arm_of = [], {}
+    for sid, s in cfg["storage"].items():
+        x, y = s["center_mm"]
+        slots.append(
+            Slot(str(sid), "storage", (float(x), float(y), 0.0), tuple(cfg["slot_mm"]), None)
+        )
+        arm_of[str(sid)] = s["arm"]
+    return slots, arm_of, cfg
+
+
+def footprint_mm(piece: str, cube_mm: float) -> tuple[float, float]:
+    """조각을 바닥에 놓은 기본 자세의 바닥 크기 (SHAPES 의 x · y 칸 수 × 한 칸 길이)."""
+    from app.skills.grasp import SHAPES
+
+    cells = SHAPES[piece]
+    nx = max(c[0] for c in cells) - min(c[0] for c in cells) + 1
+    ny = max(c[1] for c in cells) - min(c[1] for c in cells) + 1
+    return (nx * cube_mm, ny * cube_mm)
+
+
+def soma_context(path: Path = SLOTS_SOMA, **overrides) -> tuple[list[Slot], SomaLayoutContext]:
+    """설정 파일 + 소마큐브 해답 통계로 기본 설정 묶음을 만든다.
+
+    - 번갈기: D-14 처럼 다음 조각을 고를 때 같은 팔이 연달아 건네는 평균 횟수 (soma.policy_same_arm)
+    - 맞음: 조각 바닥 크기 (SHAPES × cube_mm), 칸별 집기 벌점 (설정 파일)
+    - 임시 칸: 팔마다 그 팔 쪽 전달 칸 (고리를 그 팔 쪽에서 품)
+    """
+    from app.core import soma
+    from app.skills.grasp import SHAPES
+
+    slots, arm_of, cfg = load_soma_slots(path)
+    hand = {h["arm"]: tuple(map(float, h["center_mm"])) for h in cfg["handover"].values()}
+    kw = {
+        "arm_of": arm_of,
+        "handover_mm": hand,
+        "same_arm_fn": soma.policy_same_arm,
+        "sizes_mm": {p: footprint_mm(p, float(cfg["cube_mm"])) for p in SHAPES},
+        "grasp_penalty_mm": {
+            ("*", str(sid)): float(s.get("grasp_penalty_mm", 0.0))
+            for sid, s in cfg["storage"].items()
+            if s.get("grasp_penalty_mm")
+        },
+        "gamma": float(cfg["weights"]["gamma"]),
+        "delta": float(cfg["weights"]["delta"]),
+        "buffer_by_arm": {h["arm"]: str(hid) for hid, h in cfg["handover"].items()},
+    }
+    kw.update(overrides)
+    return slots, SomaLayoutContext(**kw)
