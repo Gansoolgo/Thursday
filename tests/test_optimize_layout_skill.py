@@ -416,3 +416,96 @@ def test_reply_with_more_words_is_a_new_command(said):
 
     assert pa.reply_kind(said) is None
     assert pa.reply_kind("응") == "yes" and pa.reply_kind("아니야!") == "no"
+
+
+# ---------------- 먼저 말 걸기 (능동 정리 제안) ----------------
+
+
+def _quiet(L, now=100.0):
+    L["t_active"] = now - 60.0  # 1분 동안 조용함
+    return now
+
+
+def _nudge_n(pa, L, ws, n=3, **kw):
+    """눈이 n 번 돌 때 (작업대 그대로). 마지막 결과."""
+    args = {"world_name": "soma", "busy": False, "estop": False, "now": 100.0} | kw
+    out = None
+    for _ in range(n):
+        out = pa.nudge_proposal(L, ws, **args)
+    return out
+
+
+def test_robot_offers_tidy_first_when_piece_left_on_handover(auto, monkeypatch):
+    """조용하고 작업대가 그대로인데 전달 칸에 조각 → 먼저 '정리할까요?' (검사 뒤 묻기)."""
+    pa, L, ss = auto
+    _quiet(L)
+    ws = _world(L_ON_H1)
+    assert _nudge_n(pa, L, ws, n=2) is None  # 아직 바뀌는 중일 수 있음 (3번 연속이어야)
+    prop = _nudge_n(pa, L, ws, n=1)
+    assert prop["steps"] == [{"skill": "pick_place", "object_id": "soma_l", "slot_id": "S2"}]
+    assert prop["message"].startswith("전달 칸에 조각(soma_l)이 남아 있어요.")
+    # 화면 연결: 안전 검사 → 묻기 (자동 모드여도)
+    ss["world_state"] = ws
+    L.pop("nudge_seen"), L.pop("nudge_done")
+    monkeypatch.setattr(pa.dv, "busy", lambda: False)
+    for _ in range(2):
+        assert pa._maybe_nudge(L) is False
+    assert pa._maybe_nudge(L) is True
+    assert L["pending"]["layout"]["steps"] and "옮길까요" in L["pending"]["prompt"]
+
+
+def test_tidy_table_is_left_alone(auto):
+    """지금 배치가 가장 좋으면 묻지 않는다."""
+    pa, L, _ss = auto
+    _quiet(L)
+    assert _nudge_n(pa, L, _world(NOW), n=5) is None
+
+
+@pytest.mark.parametrize(
+    "why",
+    ["busy", "estop", "human", "hand", "recent", "pending", "block_world", "no_state"],
+)
+def test_robot_does_not_nudge_while_people_or_arm_are_busy(auto, why):
+    pa, L, _ss = auto
+    _quiet(L)
+    ws = _world(L_ON_H1)
+    kw: dict = {}
+    if why == "busy":
+        kw["busy"] = True
+    elif why == "estop":
+        kw["estop"] = True
+    elif why == "human":
+        ws["safety"]["human_in_zone"] = True
+    elif why == "hand":
+        ws["hands"] = [{"id": "h0"}]
+    elif why == "recent":
+        L["t_active"] = 95.0  # 5초 전에 말함
+    elif why == "pending":
+        L["pending"] = {"text": "x"}
+    elif why == "block_world":
+        kw["world_name"] = "color_blocks"
+    elif why == "no_state":
+        ws = None
+    assert _nudge_n(pa, L, ws, n=5, **kw) is None
+
+
+def test_after_no_the_robot_does_not_nag_for_the_same_table(auto):
+    """'아니' 하면 같은 작업대로는 다시 조르지 않고, 작업대가 바뀌면 다시 판단한다."""
+    pa, L, _ss = auto
+    _quiet(L)
+    assert _nudge_n(pa, L, _world(L_ON_H1)) is not None
+    assert _nudge_n(pa, L, _world(L_ON_H1), n=10) is None  # 같은 상태
+    other = dict(NOW, soma_z="H1")
+    assert _nudge_n(pa, L, _world(other)) is not None  # 바뀐 상태 → 다시 판단
+
+
+def test_people_moving_pieces_resets_the_wait(auto):
+    """사람 손이 보이면 세던 것을 처음부터 — 사람이 만지는 중에는 끼어들지 않는다."""
+    pa, L, _ss = auto
+    _quiet(L)
+    ws = _world(L_ON_H1)
+    assert _nudge_n(pa, L, ws, n=2) is None
+    hand = dict(ws, hands=[{"id": "h0"}])
+    assert _nudge_n(pa, L, hand, n=1) is None
+    assert _nudge_n(pa, L, ws, n=2) is None  # 손 사라진 뒤 다시 3번 세야
+    assert _nudge_n(pa, L, ws, n=1) is not None

@@ -7,6 +7,8 @@
 - 확인 모드면 묻고, '응' 이면 등록된 Skill(app/skills/<이름>.py 의 execute) 실행. Skill 이 아직 없으면 'UNAVAILABLE' 로 기록 (#10).
 - 눈: 위 카메라(보정 있으면)로 조립 줄 A1~A6 색을 지켜보다가 놓인 색이 기대와 다르면 묻기 (D-14),
        작업 구역에 손이 보이면 움직이던 팔을 세움 (안전 보조).
+- 먼저 말 걸기(소마 작업대): 한동안 아무 일이 없고 작업대가 그대로이면, 정리하면 나아질 때
+       "정리할까요?" 하고 먼저 묻는다. 움직이기 전에는 늘 묻는다 (자동 모드여도).
 켰다 끈 한 번 = 세션 → logs/sessions/<이름>.jsonl. 모든 시간은 실제로 잰 값. 가짜 사건 없음.
 """
 
@@ -197,12 +199,84 @@ def _answer_yes(L) -> None:
 
 def _answer_no(L) -> None:
     """'아니': 기다리던 제안 취소."""
+    L["t_active"] = time.time()
     p = L.pop("pending")
     _add(L, "say", "IDLE", '로봇 말: "알겠어요, 안 할게요."')
     _event(L, p["text"], "CANCEL", p["lat"], 1)
 
 
+# ---------------- 먼저 말 걸기 (능동 정리 제안) ----------------
+NUDGE_IDLE_S = 20.0  # 마지막 말 · 동작 뒤 이만큼 조용해야 먼저 말을 건다
+NUDGE_STABLE = 3  # 작업대가 눈으로 몇 번 연속 그대로여야 (사람이 아직 만지는 중이 아니게, 약 4.5초)
+NUDGE_MIN_GAIN_MM = 50.0  # 정리해서 줄어드는 예상 비용이 이보다 작으면 굳이 묻지 않음
+
+
+def _table_print(ws: dict) -> tuple:
+    """작업대 모양 (물건 → 칸). 같으면 같은 상태로 본다."""
+    return tuple(sorted((o["id"], o.get("slot_id")) for o in ws.get("objects") or []))
+
+
+def nudge_proposal(L, ws: dict | None, world_name: str, busy: bool, estop: bool, now: float):
+    """먼저 '정리할까요?' 를 물을 때면 정리 제안(dict), 아니면 None.
+
+    묻지 않는 때: 소마 작업대가 아님 · 칸 상태 모름 · 이미 묻는 중 · 팔이 움직이는 중 · 비상 정지 ·
+    사람 손이 작업 구역에 있음 · 최근에 말 · 동작이 있었음 · 작업대가 아직 바뀌는 중 ·
+    이 상태로 이미 한 번 판단함(거절했으면 같은 상태로 다시 조르지 않음) · 나아지는 게 작음.
+    전달 칸(H1 · H2)에 조각이 남아 있으면 나아지는 양과 상관없이 묻는다 (건네기에 써야 하는 칸).
+    """
+    from app.skills import optimize_layout as ol
+
+    if world_name != "soma" or not ws or L.get("pending") or (L.get("prog") or {}).get("ask"):
+        return None
+    safety = ws.get("safety") or {}
+    if busy or estop or safety.get("estop") or safety.get("human_in_zone") or ws.get("hands"):
+        L.pop("nudge_seen", None)  # 사람이 작업 중 — 조용해질 때부터 다시 센다
+        return None
+    if not ws.get("valid", True) or now - L.get("t_active", L["t0"]) < NUDGE_IDLE_S:
+        return None
+    fp = _table_print(ws)
+    seen = L.get("nudge_seen") or {"fp": None, "n": 0}
+    seen = {"fp": fp, "n": seen["n"] + 1 if seen["fp"] == fp else 1}
+    L["nudge_seen"] = seen
+    if seen["n"] < NUDGE_STABLE or L.get("nudge_done") == fp:
+        return None
+    L["nudge_done"] = fp  # 이 상태는 판단 끝 (묻든 안 묻든)
+    try:
+        prop = ol.propose(ws)
+    except ValueError:
+        return None
+    if prop["preview"] or not prop["steps"]:
+        return None
+    zone = {sid: s.get("zone") for sid, s in (ws.get("slots") or {}).items()}
+    on_h = sorted(o["id"] for o in ws["objects"] if zone.get(o.get("slot_id")) == "handover")
+    gain = prop["cost_before"] - prop["cost_after"]
+    if on_h:
+        why = f"전달 칸에 조각({', '.join(on_h)})이 남아 있어요."
+    elif gain >= NUDGE_MIN_GAIN_MM:
+        why = "작업대를 보니 정리하면 꺼내기가 더 편해져요."
+    else:
+        return None
+    return dict(prop, message=f"{why} {prop['message']}")
+
+
+def _maybe_nudge(L) -> bool:
+    """눈이 돌 때마다: 먼저 물을 때면 정리 제안을 안전 검사 → 묻기. 물었으면 True."""
+    ss = st.session_state
+    if not ss.get("world_state"):  # 칸 상태를 아직 아무도 안 채움 (#14) — 1.5초마다 헛일 안 함
+        return False
+    ctx = pt.plan_context()
+    prop = nudge_proposal(
+        L, ss.get("world_state"), ctx["world_name"], dv.busy(), bool(ss.get("estop")), time.time()
+    )
+    if prop is None:
+        return False
+    _add(L, "see", "OBSERVE", "봄: 한동안 조용하고 작업대가 그대로 → 정리 제안을 먼저 꺼냄")
+    _offer_layout(L, "로봇이 먼저 (정리)", prop)
+    return "pending" in L
+
+
 def _handle_utterance(L, text: str, asr_ms: int | None, device: str) -> None:
+    L["t_active"] = time.time()
     _add(L, "hear", "OBSERVE", f'들음: "{text}"', asr_ms)
     kind = reply_kind(text) if L.get("pending") else None
     if kind == "yes":  # 마이크 · 키보드로 한 대답도 버튼과 같게 (Codex 4차 수정 필요 A)
@@ -278,6 +352,7 @@ def _handle_utterance(L, text: str, asr_ms: int | None, device: str) -> None:
 
 
 def _execute(L, asked: int) -> None:
+    L["t_active"] = time.time()
     p = L.pop("pending")
     t0 = time.perf_counter()
     sysc = p["plan"].get("system")
@@ -362,6 +437,8 @@ def _eyes() -> None:
     L = ss.get("live")
     if not L or L["task"] != ss.task:
         return
+    if _maybe_nudge(L):  # 먼저 말 걸기 — 묻는 버튼이 보이게 화면 전체를 다시 그림
+        st.rerun()
     cam = "top" if dv.cam("top") else None
     if cam is None:
         st.caption("눈: 위 카메라가 연결되지 않아 지켜보지 않음 (0-7)")
