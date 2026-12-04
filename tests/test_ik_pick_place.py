@@ -423,6 +423,56 @@ def test_aim_grasp_turns_yaw_and_shifts_toward_fixed_jaw():
     assert g.tip == pp.Spot(150, 321.25, 0) and g.fixed_side == (-0.0, -1.0)
 
 
+def test_plan_uses_given_seeds_for_above_poses():
+    seen = []
+
+    def solve(x, y, z, yaw, seed, down):
+        seen.append((round(z), None if seed is None else tuple(seed)))
+        return (x, y, z, yaw, 0.0)
+
+    start = [150, 330, 80, 1, 1, 40]  # fake_tip 높이 80mm
+    sa, sb = (7, 7, 7, 7, 7), (9, 9, 9, 9, 9)
+    pp.plan_pick_place(solve, fake_tip, start, A, B, 40, 5, seeds=(sa, sb))
+    above = [s for z, s in seen if z == round(pp.ABOVE_MM)]
+    assert above == [sa, sb]  # 지금 자세(start)가 아니라 주어진 시작값으로
+    seen.clear()
+    pp.plan_pick_place(solve, fake_tip, start, A, B, 40, 5)
+    assert seen[0][1] == tuple(start[:5])  # 주지 않으면 전처럼 지금 자세에서
+
+
+def test_arm2_grasp_keeps_jaw_side_from_any_start():
+    # 12/04: 0° 자세(㉑ 끝)에서 출발하니 칸 6 90° 집기가 손목 180° 뒤집힌 해 → 고정 손가락 로봇 쪽
+    solve = pp.mat_solver("follower_2", down_bias=False)
+    axes = lambda q: pp.grip_axes("follower_2", q)  # noqa: E731
+    spot = pp.Spot(470, 370, 90)
+    g = pp.aim_grasp(solve, axes, spot, 50, None, (0.0, -8.0))
+    assert g.fixed_side[1] < -0.9 and abs(g.tip.y - 362.0) < 0.5  # 고정 손가락 사용자 쪽
+    # ㉑ 은 칸 7 0° (손목 돌리기 34°) 위 높이에서 끝남
+    up7 = solve(390, 290, 50, -90, [34.5, 25.9, -2.6, 76.9, 34.2], False)
+    assert up7 is not None and up7[4] > 0
+    start = [*up7, 90.0]
+    flipped = pp.aim_grasp(solve, axes, spot, 50, start, (0.0, -8.0))
+    assert flipped.fixed_side[1] > 0.9  # 고치기 전처럼 지금 자세를 시작값으로 쓰면 뒤집힘
+    gb = pp.aim_grasp(solve, axes, pp.Spot(390, 370, 90), 50, None, (0.0, -8.0))
+    tip = lambda q: pp.tip_mat("follower_2", q)  # noqa: E731
+    plan = pp.plan_pick_place(
+        solve, tip, start, g.tip, gb.tip, 90, 5, 9.0, 50.0, place_z=14.0, seeds=(g.seed, gb.seed)
+    )
+    assert pp.jaw_problem(axes, plan.steps[1].joints, g) == ""
+    assert pp.jaw_problem(axes, plan.steps[5].joints, gb) == ""
+
+
+def test_arm2_place_keeps_jaw_side_of_pick():
+    # B 를 A 와 따로 풀면 같은 닫힘 각도라도 손목 180° 반대 해 → 옮기는 동안 조각이 뒤집힘
+    solve = pp.mat_solver("follower_2", down_bias=False)
+    axes = lambda q: pp.grip_axes("follower_2", q)  # noqa: E731
+    ga = pp.aim_grasp(solve, axes, pp.Spot(390, 370, 55), 50, None, (0.0, -8.0))
+    alone = pp.aim_grasp(solve, axes, pp.Spot(470, 370, 55), 50, None, (0.0, -8.0))
+    assert alone.fixed_side[1] * ga.fixed_side[1] < 0  # 따로 풀면 반대쪽
+    gb = pp.aim_grasp(solve, axes, pp.Spot(470, 370, 55), 50, ga.seed, (0.0, -8.0))
+    assert gb.fixed_side[0] * ga.fixed_side[0] > 0 and gb.fixed_side[1] * ga.fixed_side[1] > 0
+
+
 def test_aim_grasp_zero_shift_keeps_point():
     g = pp.aim_grasp(fake_solver(), _axes(), pp.Spot(220, 360, 0), 50, None, (0.0, 0.0))
     assert (g.tip.x, g.tip.y, g.tip.yaw) == (220, 360, -90)
@@ -492,6 +542,28 @@ def test_danger_stops_when_reread_fails_or_load_high():
     arm = _MotorArm([39.0], load=90.0)
     assert pp.danger_check(arm, gap_s=0)() == "2 shoulder_lift 부하 90%"  # 부하는 바로
     assert arm.calls == 1
+
+
+class _NoneTempArm:
+    """robot.py 가 범위 밖 온도를 None 으로 주는 경우 (#159). temps 의 'x' = 온도 None."""
+
+    def __init__(self, temps):
+        self.temps, self.calls = list(temps), 0
+
+    def read_motors(self):
+        self.calls += 1
+        t = self.temps.pop(0) if self.temps else 39.0
+        return [_M(40.0, 0.0, "shoulder_lift", 2), _M(None if t == "x" else t)]
+
+
+def test_danger_handles_none_temperature():
+    # 12/04 팔 2: 온도 None 에서 TypeError → 이동 실패로 멈춤. 한 번이면 무시, 두 번이면 멈춤
+    ignored = []
+    check = pp.danger_check(_NoneTempArm(["x", 39.0, 39.0]), on_ignore=ignored.append, gap_s=0)
+    assert check() == ""
+    assert ignored == ["6 gripper 온도 값 이상 (읽기 범위 밖)"]
+    arm = _NoneTempArm(["x", "x", 39.0])
+    assert pp.danger_check(arm, gap_s=0)() == "6 gripper 온도 값 이상 (읽기 범위 밖) (3번 중 2번)"
 
 
 def test_danger_normal_reads_once():

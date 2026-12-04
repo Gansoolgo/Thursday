@@ -162,11 +162,48 @@ def test_pan_axis_mount_puts_axis_in_front():
 
 @pytest.mark.parametrize(("arm", "x", "y"), [("follower_1", 150, 320), ("follower_2", 400, 300)])
 def test_mat_to_joints_reaches_storage_area(arm, x, y):
-    r = mat_to_joints(arm, x, y, 30, 0)  # 기본: 명령 보정 없음 → 명령값 = fk 에 넣는 값
+    r = mat_to_joints(arm, x, y, 30, 0)  # 기본: 늘 더하는 보정만 → 그것을 빼면 fk 에 넣는 값
     assert r is not None
     c = CALIB_MAT[arm]
-    got = fk(r.q_deg, offsets_deg=c.offsets_deg)[:3, 3]
+    q_fk = np.asarray(r.q_deg) - np.asarray(c.hold_bias_deg)
+    got = fk(q_fk, offsets_deg=c.offsets_deg)[:3, 3]
     assert np.linalg.norm(got - c.mount.to_base((x, y, 30))) < 1.0
+
+
+def test_arm2_lift_hold_bias_always_added():
+    # 팔 2: 도착 lift 가 명령보다 평균 1.76° 처짐 (12/03 13점) → 출발과 상관없이 lift -1.8° 명령
+    c = CALIB_MAT["follower_2"]
+    assert c.hold_bias_deg == (0.0, -1.8, 0.0, 0.0, 0.0)
+    assert CALIB_MAT["follower_1"].hold_bias_deg == (0.0,) * 5
+    for folded in (False, True):
+        r = mat_to_joints("follower_2", 450, 310, 30, 90, from_folded=folded)
+        assert r is not None
+        q = np.asarray(r.q_deg)
+        assert np.all(q >= QMIN - 1e-6) and np.all(q <= QMAX + 1e-6)
+        q_fk = q - np.asarray(c.hold_bias_deg)
+        got = fk(q_fk, offsets_deg=c.offsets_deg)[:3, 3]
+        assert np.linalg.norm(got - c.mount.to_base((450, 310, 30))) < 1.0
+        # 부호 확인: 도착 lift 가 + 로 처지면 손끝이 낮아진다 (13차: +2.7° 에 -10mm) → 보정은 - 쪽
+        sagged = fk(q_fk + np.array([0.0, 1.8, 0.0, 0.0, 0.0]), offsets_deg=c.offsets_deg)
+        assert sagged[2, 3] < got[2] - 3
+
+
+def test_hold_and_folded_bias_add_up(monkeypatch):
+    # 늘 더하는 보정과 접힌 자세 보정이 둘 다 있으면 둘 다 더한다
+    import app.skills.ik as ik
+
+    c = ik.CALIB_MAT["follower_1"]
+    both = ik.ArmCalib(
+        c.mount, c.offsets_deg, c.cmd_bias_deg, c.roll_range_deg, (0.0, -1.0, 0.0, 0.0, 0.0)
+    )
+    monkeypatch.setitem(ik.CALIB_MAT, "follower_1", both)
+    plain = mat_to_joints("follower_1", 160, 370, 40, 0)
+    folded = mat_to_joints("follower_1", 160, 370, 40, 0, from_folded=True)
+    assert folded.q_deg[1] == pytest.approx(plain.q_deg[1], abs=1e-3)
+    assert folded.q_deg[2] == pytest.approx(plain.q_deg[2] - 2.3, abs=1e-3)
+    for r, bias in ((plain, both.hold_bias_deg), (folded, (0.0, -1.0, -2.3, 0.0, 0.0))):
+        got = fk(np.asarray(r.q_deg) - np.asarray(bias), offsets_deg=c.offsets_deg)[:3, 3]
+        assert np.linalg.norm(got - c.mount.to_base((160, 370, 40))) < 1.0
 
 
 def test_elbow_command_bias_only_from_folded():
