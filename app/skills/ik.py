@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -259,6 +259,9 @@ PAN_AXIS_MM = 38.8353  # URDF: 어깨 회전축은 받침 원점에서 앞으로
 #   (hold_bias_deg). 처짐은 같은 자세에서도 0.9~3.2° 로 달라 남는 차이는 약 ±2°.
 #   맞춘 범위: 매트 x 350~507, y 260~370.
 #   기록: 2026-12-01_4_ik-touch-calibration.md 의 "2026-12-03" 절.
+#   12/04 오후: 받침이 매트 x 쪽으로 약 10mm 밀림 (FOLLOWER_2_MOUNT_SHIFT_MM). 세 점 (465, 295) ·
+#   (390, 300) · (390, 370) 모두 도착 관절로 계산한 손끝보다 실제가 x +8~11mm, 팔 1 은 그대로.
+#   관절 보정값은 그대로 두고 받침 위치만 옮겼다. 기록: 같은 파일 "2026-12-04 오후" 절.
 @dataclass(frozen=True)
 class ArmCalib:
     mount: ArmMount
@@ -273,6 +276,10 @@ class ArmCalib:
     hold_bias_deg: tuple[float, float, float, float, float] = (0.0, 0.0, 0.0, 0.0, 0.0)
 
 
+# 팔 2 받침: 12/03 9점으로 맞춘 자리와, 그 뒤 받침이 밀린 만큼 (매트 mm, 12/04 오후 3점, x 만)
+FOLLOWER_2_MOUNT_1203 = ArmMount.from_pan_axis(519.99, 483.38, -88.03, True, -7.68)
+FOLLOWER_2_MOUNT_SHIFT_MM = (10.0, 0.0)
+
 CALIB_MAT = {
     "follower_1": ArmCalib(
         ArmMount.from_pan_axis(51.91, 493.94, -95.97, True, -35.53),
@@ -283,7 +290,11 @@ CALIB_MAT = {
         (-70.0, float(QMAX[4])),
     ),
     "follower_2": ArmCalib(
-        ArmMount.from_pan_axis(519.99, 483.38, -88.03, True, -7.68),
+        replace(
+            FOLLOWER_2_MOUNT_1203,
+            x_mm=FOLLOWER_2_MOUNT_1203.x_mm + FOLLOWER_2_MOUNT_SHIFT_MM[0],
+            y_mm=FOLLOWER_2_MOUNT_1203.y_mm + FOLLOWER_2_MOUNT_SHIFT_MM[1],
+        ),
         (0.0, 2.32, -9.62, -0.42, 0.0),
         hold_bias_deg=(0.0, -1.8, 0.0, 0.0, 0.0),
     ),
