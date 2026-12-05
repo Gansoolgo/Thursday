@@ -19,10 +19,11 @@
              app/core/app_control.py — 앱 조작 (Gate 없음, 팔을 움직이는 함수는 모름)
              app/core/voice.py     — 계속 듣기 · 호출어 · 말하기 순서
              app/core/eventlog.py  — 사건 기록 · 그래프 자료
+             app/core/recorder.py  — 녹화 · 사진 (위 · 손목 원본 + 인식 결과 JSON)
      │  함수 호출
 [몸 연결]    app/hw/hub.py         — 팔 4 · 카메라 5 · 일꾼 스레드 · 원격조작 · ■ 정지
              app/hw/speaker.py · app/hw/pico.py · app/hw/microphone.py(있음)
-[눈]         app/vision/gesture.py · app/vision/overlay.py · app/vision/backend.py(있음)
+[눈]         app/vision/gesture.py · app/vision/overlay.py · app/vision/render.py · app/vision/backend.py(있음)
 [그대로 씀]  app/ui/ai.py(계획 · 음성 인식 · 손) · app/ui/logic.py(Gate) · app/ui/slots.py · app/skills/registry.py
 ```
 
@@ -44,6 +45,7 @@
 | 입 | 말할 문장 줄 → Windows 음성 | 문장마다 |
 | 손짓 | 노트북 카메라 → 손 커서 · 집기 | 카메라 속도 |
 | 작업 | Skill 실행 (v1 `start_job`) + 화면 소식 감시 | 실행 동안 |
+| 녹화 | 위 · 손목 카메라 마지막 화면 → MP4, 인식 결과 → JSON 줄 | 녹화 동안, 설정 fps |
 
 화면은 두뇌의 "스냅숏"만 그린다. 스냅숏은 지금 단계, 지금 하는 일, 질문, 귀 상태(대기 · 듣는 중 · 생각 중 · 말하는 중), 장치 상태, 경고를 담은 dict다.
 화면이 보내는 조작은 `{"op": ..., "args": ...}` 하나의 모양이다. 서버는 이것을 두뇌 함수에 넘기기만 한다.
@@ -164,16 +166,32 @@ intent에 적힌 대로 호출 장면 애니메이션 때문에 Streamlit은 쓰
 - 그래프 자료: 사건마다 단계별 시간, 팔마다 모터 온도(켜진 뒤부터 메모리에).
 - 음성 원본 · 얼굴 · 손짓 카메라 화면은 저장하지 않는다.
 
+### app/core/recorder.py — 녹화 · 사진 (F14)
+
+- 녹화 스레드가 정해진 fps로 장치 모음의 마지막 화면(위 · 손목 2대)을 읽어 카메라마다 MP4(OpenCV `mp4v`)에 쓴다. 카메라 일꾼을 기다리게 하지 않는다.
+- 같은 박자에 `frames.jsonl`에 한 줄을 쓴다: 시각, 카메라별 프레임 번호, 그 순간의 World State(없으면 null과 이유), 손 위치.
+- 녹화 폴더: `logs/hanbang2/recordings/<YYYYMMDD-HHMMSS>/` 안에 `top.mp4` · `left.mp4` · `right.mp4` · `frames.jsonl` · `meta.json`(카메라 이름 · 해상도 · fps · 시작 · 끝 · 끝난 이유).
+- 녹화할 카메라 목록은 코드에 `("top", "left", "right")`로 고정한다. 설정으로 측면 · 손짓 카메라를 넣을 수 없게 한다 (얼굴).
+- 최대 길이 · 남은 디스크 하한 · fps는 `config/hanbang_v2.yaml`에서 읽는다.
+- 사진: 위 카메라 원본 PNG + 같은 모양의 JSON 한 개.
+- 녹화는 로봇을 움직이지 않는다. 앱 조작 길(`app_control`)에서 켜고 끈다.
+
+### app/vision/render.py — 그림 넣어 내보내기 (F14)
+
+- `overlay.py`가 만든 도형 목록을 OpenCV로 원본 프레임에 그린다. 화면(브라우저)과 같은 도형을 쓰므로 화면에서 보던 그림과 같다.
+- 내려받기를 누를 때 녹화 폴더의 MP4 · JSON을 읽어 그림 넣은 MP4를 새로 만든다. 원본은 바꾸지 않는다.
+- 조각 윤곽 · 각도 · 점은 World State에 그 값이 있을 때만 그린다 (#195 · #182 병합 뒤).
+
 ### app/ui/v2/ — 화면
 
-- `server.py`: Starlette 앱을 uvicorn으로 띄운다. 127.0.0.1에만 연다. 페이지 · WebSocket · 카메라 MJPEG.
+- `server.py`: Starlette 앱을 uvicorn으로 띄운다. 127.0.0.1에만 연다. 페이지 · WebSocket · 카메라 MJPEG · 녹화 내려받기.
 - `static/index.html` · `app.js` · `style.css`: 탭 4개, ■ 정지 고정, 버튼 높이 44px 이상, 확인 창, 손 커서.
 - 브라우저는 0.5초마다 살아 있다는 신호를 보낸다. 실행 중 3초 넘게 끊기면 두뇌가 팔을 세운다.
 - 실행: `python -m app.ui.v2` (실장비), `python -m app.ui.v2 --mock` (가짜 장비, 맥에서 개발 · 확인용).
 
 ## 5. 설정
 
-- 새 파일 `config/hanbang_v2.yaml`: 작업대 종류(soma), 호출어, 대답 대기 8초, 확인 창 10초, 화면 소식 3초, 손 감지 4초, 눈 주기, 손짓 카메라, Pico 포트, 서버 포트.
+- 새 파일 `config/hanbang_v2.yaml`: 작업대 종류(soma), 호출어, 대답 대기 8초, 확인 창 10초, 화면 소식 3초, 손 감지 4초, 눈 주기, 손짓 카메라, Pico 포트, 서버 포트, 녹화 fps · 최대 길이 · 디스크 하한.
 - 기존 `config/devices.yaml`은 읽기만 하고 고치지 않는다.
 - 비밀값은 없다. 외부 서비스와 통신하지 않는다.
 
@@ -196,3 +214,6 @@ intent에 적힌 대로 호출 장면 애니메이션 때문에 Streamlit은 쓰
 | 5. 손 감지 속도 | 손 겹쳐 그리기가 늦음 | 노트북에서 재고 눈 주기를 설정으로 조정 |
 | 6. #182 · #195 병합 시점 | 실제로 옮기지 못함 | HOLD로 표시, 병합 뒤 연결 한 곳만 고침 |
 | 7. Whisper 부하 | 노트북 느려짐 | 말 조각이 있을 때만 인식, 노트북에서 실제로 잼 |
+| 8. 녹화 3대 동시 저장 부하 · 용량 | 화면 · 손 감지가 느려짐 | fps를 설정으로 낮춤, 최대 길이 · 디스크 하한 |
+| 9. 노트북 OpenCV의 MP4 저장 | 녹화 안 됨 | 맥에서는 mp4v 저장 · 읽기 확인, 노트북은 STEP 05 0.3에서 같이 확인 |
+| 10. F14 추가로 P0 늘어남 | 12/11 마감 위험 | M2 끝에 일정 다시 보고 미룰 것을 사용자가 정함 |
