@@ -133,7 +133,8 @@ class EventLog:
         try:
             self._log_dir.mkdir(parents=True, exist_ok=True)
             day = time.strftime("%Y-%m-%d", time.localtime(self._clock()))
-            line = json.dumps(record, ensure_ascii=False)
+            # JSON 으로 못 바꾸는 값(set · 객체)은 글자로 — 기록 때문에 두뇌가 멈추지 않게
+            line = json.dumps(record, ensure_ascii=False, default=str)
             with (self._log_dir / f"{day}.jsonl").open("a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
         except OSError as exc:

@@ -225,3 +225,13 @@ def test_eventlog_does_not_import_streamlit():
     root = Path(__file__).resolve().parent.parent
     result = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_unserializable_extra_value_does_not_stop(tmp_path):
+    """JSON 으로 못 바꾸는 값이 와도 멈추지 않고 글자로 쓴다 (합칠 때 더함)."""
+    from app.core.eventlog import EventLog
+
+    log = EventLog(tmp_path)
+    log.step("act", "EXECUTE", "실행", extra={1, 2})
+    assert log.write_error is None
+    assert len(list(tmp_path.glob("*.jsonl"))) == 1
