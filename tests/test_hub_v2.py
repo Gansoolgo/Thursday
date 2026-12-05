@@ -245,7 +245,7 @@ def test_connect_all_partial_failure(hub, made):
     assert rows["left"]["ok"] and not rows["right"]["ok"]
     # 설정이 none 인 위 · 측면은 v1 HP60C 번호 규칙으로 (#37)
     assert "hp60c:0" in asked and "hp60c:1" in asked
-    assert not rows["gesture"]["ok"]  # 손짓 카메라 설정 없음
+    assert not rows["gesture"]["ok"] and rows["gesture"]["skip"]  # 손짓 카메라 설정 없음
     assert hub.arm("follower_a") is not None and hub.arm("follower_b") is None
     # 다시 누르면 연결된 것은 그대로
     again = {r["slot"]: r for r in hub.connect_all()}

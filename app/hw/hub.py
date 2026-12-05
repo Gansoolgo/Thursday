@@ -681,7 +681,9 @@ class Hub:
                     if default.startswith("usb@")
                     else "설정에 카메라 없음"
                 )
-                out.append({"slot": slot, "name": name, "ok": False, "msg": msg})
+                # 설정에 없는 자리는 실패가 아니라 건너뜀 (말로 "안 됐어요" 라고 하지 않게)
+                skip = not default.startswith("usb@")
+                out.append({"slot": slot, "name": name, "ok": False, "msg": msg, "skip": skip})
                 continue
             r = self.connect_cam(slot, src)
             out.append({"slot": slot, "name": name, "ok": r.ok, "msg": f"{src} · {r.msg}"})
