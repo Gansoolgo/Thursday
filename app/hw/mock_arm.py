@@ -1,0 +1,181 @@
+"""한방 v2 용 가짜 SO-101 팔 — 실제 `robot.SO101Arm` 과 같은 이름 · 같은 반환 모양.
+
+장치 모음(hub)의 테스트와 `--mock` 실행이 쓴다. 직렬 포트 · LeRobot 을 건드리지 않는다.
+(`app/hw/mock_robot.py` 는 다른 모양의 기존 mock 이라 건드리지 않는다.)
+
+실제 팔과 같게 둔 것
+- 연결: 팔로워는 토크 켬, 리더는 토크 끔.
+- `close()` 는 토크 값을 바꾸지 않는다 (공중의 팔이 떨어지지 않게).
+- `stop()` 은 연결이 없어도 오류 없이 끝난다.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable
+
+from app.hw.robot import JOINTS, MotorStatus, clamp, steps_toward
+
+# 가짜 팔의 시작 자세 (관절 범위 안, 그리퍼 0 %)
+_HOME = [0.0] * len(JOINTS)
+_DEFAULT_TEMP_C = 30.0
+_DEFAULT_VOLT_V = 12.0
+
+
+class MockSO101Arm:
+    """SO-101 팔 하나의 가짜 (role = "follower" 팔로워 | "leader" 리더)."""
+
+    def __init__(
+        self,
+        port: str,
+        role: str = "follower",
+        arm_id: str | None = None,
+        *,
+        fail_connect: str | None = None,
+        temps_c: list[float | None] | None = None,
+        step_s: float = 0.0,
+    ):
+        if role not in ("follower", "leader"):
+            raise ValueError("role 은 follower 또는 leader")
+        if temps_c is not None and len(temps_c) != len(JOINTS):
+            raise ValueError(f"temps_c 는 모터 {len(JOINTS)}개 값이어야 합니다")
+        self.port, self.role, self.arm_id = port, role, arm_id or role
+        self.fail_connect = fail_connect
+        self.temps_c = list(temps_c) if temps_c is not None else [_DEFAULT_TEMP_C] * len(JOINTS)
+        self.step_s = step_s  # move_joints 걸음 사이 쉬는 시간 (테스트는 작게)
+        self.status = "연결 안 됨"
+        self.error = ""
+        self.stopped = False
+        self.torque_on: bool | None = None
+        self.torque_motors: list[int] | None = None
+        self.lock = threading.RLock()
+        self.calls: list[tuple] = []  # 부른 함수 기록 (테스트용)
+        self._joints = list(_HOME)
+        self._fail_next: set[str] = set()
+
+    # ---------- 테스트를 돕는 것 ----------
+    def fail_next(self, action: str) -> None:
+        """다음 한 번 `action` 함수가 실패한다 (torque 는 False, read_joints 는 None 등)."""
+        self._fail_next.add(action)
+
+    def _should_fail(self, action: str) -> bool:
+        if action in self._fail_next:
+            self._fail_next.discard(action)
+            return True
+        return False
+
+    # ---------- 연결 ----------
+    def connect(self) -> str:
+        """연결하고 상태 문장을 돌려준다. `fail_connect` 가 있으면 그 문장이 상태가 된다."""
+        self.calls.append(("connect",))
+        if self.fail_connect is not None:
+            self.status = self.fail_connect
+            self.error = f"가짜 팔 연결 실패: {self.fail_connect}"
+            return self.status
+        self.status, self.error = "연결됨", ""
+        self.torque_on = self.role == "follower"
+        self.torque_motors = [int(self.torque_on)] * len(JOINTS)
+        return self.status
+
+    @property
+    def ok(self) -> bool:
+        return self.status == "연결됨"
+
+    # ---------- 읽기 ----------
+    def read_joints(self) -> list[float] | None:
+        """관절 6개 (도, 그리퍼 %). 연결 안 됐거나 실패 예약이면 None."""
+        if self._should_fail("read_joints") or not self.ok:
+            return None
+        with self.lock:
+            return [round(v, 1) for v in self._joints]
+
+    def read_motors(self) -> list[MotorStatus] | None:
+        """모터 6개 부하 · 온도 · 전압. 연결 안 됐거나 실패 예약이면 None."""
+        if self._should_fail("read_motors") or not self.ok:
+            return None
+        return [
+            MotorStatus(i + 1, n, 0.0, self.temps_c[i], _DEFAULT_VOLT_V)
+            for i, n in enumerate(JOINTS)
+        ]
+
+    def read_torque(self) -> bool | None:
+        """지금 토크 값 (모두 켜짐 True · 모두 꺼짐 False · 일부/모름 None).
+
+        torque_motors 도 채운다."""
+        if self._should_fail("read_torque") or not self.ok:
+            return None
+        if self.torque_motors is None:
+            return self.torque_on
+        s = sum(self.torque_motors)
+        self.torque_on = True if s == len(JOINTS) else False if s == 0 else None
+        return self.torque_on
+
+    def torque(self, on: bool) -> bool:
+        """토크 켜기 · 끄기. 연결 안 됐거나 실패 예약이면 False."""
+        self.calls.append(("torque", on))
+        if self._should_fail("torque") or not self.ok:
+            return False
+        with self.lock:
+            self.torque_motors = [int(on)] * len(JOINTS)
+            self.torque_on = on
+        return True
+
+    # ---------- 움직이기 (팔로워만) ----------
+    def move_joints(
+        self,
+        target: list[float],
+        speed_pct: float = 20,
+        should_stop: Callable[[], bool] | None = None,
+    ) -> str:
+        """목표 관절값으로 여러 걸음에 나눠 이동.
+
+        결과: "SUCCESS" | "ESTOP" | "UNAVAILABLE" | "FAILED".
+        """
+        self.calls.append(("move_joints",))
+        if self.role != "follower" or not self.ok:
+            return "UNAVAILABLE"
+        if self.stopped:
+            return "ESTOP"
+        if self._should_fail("move_joints"):
+            return "FAILED"
+        with self.lock:
+            cur = list(self._joints)
+        for j in steps_toward(cur, clamp(target), speed_pct):
+            if self.stopped or (should_stop and should_stop()):
+                self.stop()
+                return "ESTOP"
+            with self.lock:
+                self._joints = list(j)
+            if self.step_s > 0:
+                time.sleep(self.step_s)
+        return "SUCCESS"
+
+    def teleop_reset(self) -> None:
+        """원격조작을 새로 시작할 때 부른다 (가짜는 기록만 남긴다)."""
+        self.calls.append(("teleop_reset",))
+
+    def send_joints(self, target: list[float]) -> bool:
+        """원격조작 한 박자: 팔로워 · 연결됨 · 정지 아닐 때만 관절값을 바꾸고 True."""
+        self.calls.append(("send_joints",))
+        if self.role != "follower" or not self.ok or self.stopped:
+            return False
+        if self._should_fail("send_joints"):
+            return False
+        with self.lock:
+            self._joints = clamp(target)
+        return True
+
+    def stop(self) -> None:
+        """멈춤 표시. 연결이 없어도 오류 없이 끝난다."""
+        self.calls.append(("stop",))
+        self.stopped = True
+
+    def release_stop(self) -> None:
+        self.calls.append(("release_stop",))
+        self.stopped = False
+
+    def close(self) -> None:
+        """연결 끊기. 토크 값은 바꾸지 않는다 (실제 팔과 같다)."""
+        self.calls.append(("close",))
+        self.status = "연결 안 됨"
