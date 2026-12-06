@@ -463,3 +463,28 @@ def test_log_js_shows_broken_recording_warning():
     js_path = Path(__file__).resolve().parents[1] / "app/ui/v2/static/log.js"
     js = js_path.read_text(encoding="utf-8")
     assert "r.complete === false" in js and "깨진 녹화" in js
+
+
+def test_r5_export_refuses_a_hard_link_to_the_original(tmp_path):
+    """[R5-F10'] 다른 경로여도 같은 파일(하드링크)이면 원본을 덮어쓰지 않는다."""
+    import os
+
+    png, js = tmp_path / "a.png", tmp_path / "a.json"
+    png.write_bytes(b"x")
+    js.write_text("{}", encoding="utf-8")
+    link = tmp_path / "out" / "same.png"
+    link.parent.mkdir()
+    try:
+        os.link(js, link)
+    except OSError:
+        pytest.skip("하드링크를 만들 수 없는 파일 시스템")
+    with pytest.raises(ValueError):
+        render.render_photo(png, js, builder=None, out_path=link)
+    assert js.read_text(encoding="utf-8") == "{}"
+
+
+def test_r5_notes_without_a_korean_font_leave_a_visible_marker(monkeypatch):
+    """[R5-F12'] 한글 글꼴이 없는 환경에서도 안내가 조용히 빠지지 않고 표시가 남는다."""
+    monkeypatch.setattr(render, "_load_font", lambda size: None)
+    note = {"kind": "note", "pos": [0.02, 0.05], "text": "칸 상태 모름", "state": "warn"}
+    assert render.draw_shapes(blank(), [note]).any()

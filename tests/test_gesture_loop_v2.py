@@ -239,8 +239,17 @@ def test_status_is_json_friendly_and_has_the_screen_fields():
 
     st = gl.GestureLoop().status()
     assert set(st) == {
-        "camera", "on", "reason", "present", "x", "y", "pinch", "click_seq", "click_x", "click_y",
-    }  # fmt: skip
+        "camera",
+        "on",
+        "reason",
+        "present",
+        "x",
+        "y",
+        "pinch",
+        "click_seq",
+        "click_x",
+        "click_y",
+    }
     assert st["click_x"] is None and st["click_y"] is None  # 아직 집은 적 없음
     json.dumps(st)
 
@@ -420,6 +429,63 @@ def test_late_result_after_stop_is_not_published_and_restart_waits(monkeypatch):
         assert lp.status()["click_seq"] == 0  # 늦은 집기는 세지 않는다
         assert len(calls) == n
         assert cam.closes >= 1  # 카메라는 작업자가 끝나면서 닫았다
+    finally:
+        gate.set()
+        lp.stop()
+
+
+# ---------------- R5 재검토 open 항목 회귀 ----------------
+def test_click_point_survives_a_late_snapshot_until_it_is_served_once(started):
+    """[R5-F3] 스냅숏이 0.15초 넘게 늦어도 새 누름 번호에는 집은 자리가 한 번 붙는다."""
+    now = [100.0]
+    seq = [[gl.hand_for_cursor(0.3, 0.4)]] * 2
+    seq += [[gl.hand_for_cursor(0.3, 0.4, True)]]
+    seq += [[gl.hand_for_cursor(0.8, 0.8, True)]] * 400
+    lp = started(loop_of(Cam(), Hands(*seq), clock=lambda: now[0]))
+    assert wait_until(lambda: lp.frames >= 10 and lp._click_at is not None)
+    now[0] += 0.5  # 첫 스냅숏이 0.5초 늦음 (CLICK_HOLD_S 보다 길다)
+    st = lp.status()
+    assert st["click_seq"] == 1
+    assert (st["x"], st["y"]) == pytest.approx((0.3, 0.4), abs=0.02)
+    assert (st["click_x"], st["click_y"]) == pytest.approx((0.3, 0.4), abs=0.02)
+    st = lp.status()  # 이미 한 번 알려 줬으니 이제는 손을 따라간다
+    assert (st["x"], st["y"]) != pytest.approx((0.3, 0.4), abs=0.02)
+
+
+def test_camera_read_exceptions_count_as_missing_frames(started, monkeypatch):
+    """[R5-F8] 읽기가 연달아 예외를 내도 카메라를 다시 연다."""
+    monkeypatch.setattr(gl, "MISS_REOPEN", 5)
+
+    class Boom(Cam):
+        def read(self):
+            raise OSError("끊김")
+
+    cam = Boom()
+    started(loop_of(cam, Hands([])))
+    assert wait_until(lambda: cam.opens >= 2)
+
+
+def test_late_inference_after_stop_does_not_move_the_tracker(monkeypatch):
+    """[R5-F9] 멈춘 뒤 돌아온 옛 추론은 트래커도 바꾸지 않는다 (다시 켠 뒤 커서가 안 튄다)."""
+    monkeypatch.setattr(gl, "JOIN_S", 0.1)
+    gate, entered = threading.Event(), threading.Event()
+
+    def slow(frame):
+        entered.set()
+        gate.wait(5.0)
+        return [gl.hand_for_cursor(0.1, 0.1)]
+
+    lp = loop_of(Cam(), slow)
+    lp.start()
+    try:
+        assert entered.wait(3.0)
+        before = (lp.tracker.update([]).x, lp.tracker.update([]).y)
+        lp.stop()
+        gate.set()
+        assert wait_until(lambda: lp._thread is None or not lp._thread.is_alive())
+        time.sleep(0.05)
+        after = lp.tracker.update([])
+        assert (after.x, after.y) == pytest.approx(before, abs=1e-9)
     finally:
         gate.set()
         lp.stop()

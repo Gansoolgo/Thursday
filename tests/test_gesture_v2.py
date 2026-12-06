@@ -87,7 +87,7 @@ def test_mirror_with_asymmetric_box_maps_box_first():
     assert right_edge.x == pytest.approx(0.0)
 
 
-def test_hand_landmarks_clips_out_of_range(monkeypatch):
+def test_hand_landmarks_keeps_slightly_out_of_range_and_caps_extremes(monkeypatch):
     from types import SimpleNamespace
 
     from app.vision import backend
@@ -95,8 +95,9 @@ def test_hand_landmarks_clips_out_of_range(monkeypatch):
     class FakeLandmarker:
         def detect(self, image):
             out = SimpleNamespace(x=-0.2, y=1.3, z=0.0)
+            far = SimpleNamespace(x=-7.0, y=9.0, z=0.0)
             inside = SimpleNamespace(x=0.4, y=0.6, z=0.0)
-            hand = [out] * 20 + [inside]
+            hand = [out] * 19 + [far, inside]
             return SimpleNamespace(hand_landmarks=[hand])
 
     fake_mp = SimpleNamespace(
@@ -106,7 +107,9 @@ def test_hand_landmarks_clips_out_of_range(monkeypatch):
     monkeypatch.setattr(backend, "_CACHE", {"hand:model.task": (fake_mp, FakeLandmarker())})
     hands = backend.hand_landmarks(Path("model.task"), np.zeros((2, 2, 3), dtype=np.uint8))
     assert len(hands) == 1 and len(hands[0]) == 21
-    assert hands[0][0] == (0.0, 1.0)
+    # 화면 밖 손끝끼리 거리가 사라지지 않게 0~1 로 자르지 않고, 넓은 범위(-1~2)에서만 제한한다
+    assert hands[0][0] == (-0.2, 1.3)
+    assert hands[0][19] == (-1.0, 2.0)
     assert hands[0][20] == (0.4, 0.6)
 
 
