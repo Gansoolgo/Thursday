@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     kind = "가짜 장비" if args.mock else "실장비"
     print(f"한방 v2 ({kind}) http://{cfg.host}:{cfg.port} — 끄려면 Ctrl+C", flush=True)
     try:
-        server.serve(brain, cfg)
+        server.serve(brain, cfg, pico=runtime.build_pico(cfg, mock=args.mock))
     finally:
         hub.close()
     return 0

@@ -258,6 +258,8 @@ def test_no_screen_op_can_approve_a_robot_plan():
         "cancel_question",
         "connect_all",
         "disconnect_all",
+        "connect_arm",
+        "disconnect_arm",
         "teleop",
         "torque",
     }
@@ -319,6 +321,62 @@ def test_connect_all_and_disconnect_all_ops(brain, hub, client):
         assert brain.last_rows  # 장치별 결과가 화면 스냅숏으로 간다
         assert call(ws, "disconnect_all")["ok"]
     assert hub.arm("follower_a") is None
+
+
+def test_connect_all_ack_has_message_and_rows_per_device(brain, hub, client):
+    """모두 연결 → ack 에 문장, 스냅숏 rows 에 장치별 결과 (작업 2.3 완료 기준)."""
+    with connect(client) as ws:
+        ack = call(ws, "connect_all")
+    assert ack["ok"] and isinstance(ack["msg"], str) and ack["msg"]
+    rows = brain.snapshot()["rows"]
+    assert {r["slot"] for r in rows} >= {"follower_a", "leader_a", "top"}
+    assert all({"slot", "name", "ok", "msg"} <= set(r) for r in rows)
+
+
+def test_connect_all_failing_device_does_not_stop_the_rest(brain, hub, client, monkeypatch):
+    from app.hw.hub import Done
+
+    real = hub.connect_arm
+
+    def flaky(slot, port, arm_id=None, *a, **k):
+        if slot == "leader_a":
+            return Done(False, "포트를 열 수 없음")
+        return real(slot, port, arm_id, *a, **k)
+
+    monkeypatch.setattr(hub, "connect_arm", flaky)
+    with connect(client) as ws:
+        call(ws, "connect_all")
+    rows = {r["slot"]: r for r in brain.snapshot()["rows"]}
+    assert rows["leader_a"]["ok"] is False and "포트를 열 수 없음" in rows["leader_a"]["msg"]
+    assert rows["follower_a"]["ok"] is True and rows["top"]["ok"] is True  # 나머지는 계속
+
+
+def test_connect_arm_and_disconnect_arm_ops(brain, hub, client):
+    with connect(client) as ws:
+        ack = call(ws, "connect_arm", {"slot": "follower_b"})
+        assert ack["ok"] and ack["msg"]
+        assert hub.arm("follower_b") is not None and hub.arm("follower_a") is None  # 그 팔만
+        ack = call(ws, "disconnect_arm", {"slot": "follower_b"})
+        assert ack["ok"]
+    assert hub.arm("follower_b") is None
+
+
+def test_arm_ops_reject_bad_slot(brain, hub, client):
+    with connect(client) as ws:
+        for op in ("connect_arm", "disconnect_arm", "torque"):
+            ack = call(ws, op, {"slot": "../etc", "on": True})
+            assert ack["ok"] is False and "slot" in ack["error"]
+
+
+def test_state_has_models_and_pico_for_settings_tab(brain, hub, client):
+    with connect(client) as ws:
+        msg = ws.receive_json()
+        while msg.get("type") != "state":
+            msg = ws.receive_json()
+    srv = msg["server"]
+    assert set(srv["models"]) == {"asr", "llm", "hand", "soma_seg"}
+    assert all("ready" in m for m in srv["models"].values())
+    assert "pico" in srv  # 없으면 None
 
 
 def test_torque_off_asks_first_and_only_confirm_turns_it_off(brain, hub, client):
@@ -618,6 +676,13 @@ def test_screen_only_sends_known_ops_and_has_no_plan_approval():
     html = read_static("index.html")
     used = set(re.findall(r'HB\.send\("(\w+)"', js)) | set(re.findall(r'op: "(\w+)"', js))
     assert used and used <= server.OPS
+    sjs = read_static("settings.js")  # 설정 탭: act(버튼, "조작", ...) 과 HB.send("조작", ...)
+    sused = set(re.findall(r'HB\.send\("(\w+)"', sjs))
+    sused |= set(re.findall(r'act\([\w.]+, "(\w+)"', sjs))
+    sused |= set(re.findall(r'"(\w+_arm)"', sjs))  # 켜짐 여부에 따라 고르는 조작
+    need = {"connect_all", "disconnect_all", "connect_arm", "disconnect_arm"}
+    assert need | {"torque", "teleop", "say"} <= sused
+    assert sused <= server.OPS
     assert {"stop", "release", "beat"} <= used
     labels = re.findall(r"<button[^>]*>([^<]*)</button>", html)
     assert labels
@@ -626,3 +691,26 @@ def test_screen_only_sends_known_ops_and_has_no_plan_approval():
     assert not re.search(
         r"approve|run_plan|start_job", js, flags=re.I
     )  # 상태 이름 EXECUTE 는 괜찮다
+
+
+def test_settings_tab_structure():
+    """설정 탭: 인라인 없음 · textContent 만 · 승인 버튼 없음 · 장치 칸이 다 있다."""
+    import re
+
+    html = read_static("index.html")
+    sjs = read_static("settings.js")
+    for ident in (
+        "connect-all", "disconnect-all", "conn-rows", "arm-cards", "teleop-cards",
+        "cam-cards", "model-list", "pico-card", "text-form", "text-input",
+    ):  # fmt: skip
+        assert f'id="{ident}"' in html, ident
+    assert "/static/settings.js" in html
+    assert "innerHTML" not in sjs and "eval(" not in sjs and "insertAdjacentHTML" not in sjs
+    assert "style=" not in sjs
+    # 토크 끄기 · 원격조작을 켜지 못하는 이유는 글자로 보인다
+    assert "block" in sjs
+    # 글자 칸은 들은 말과 같은 길 (질문 번호 seen_q 를 같이 보낸다)
+    assert "seen_q" in sjs
+    for slot in ("follower_a", "leader_a", "follower_b", "leader_b", "gesture"):
+        assert slot in sjs
+    assert not re.search(r"approve|confirm_plan|run_plan", sjs, flags=re.I)

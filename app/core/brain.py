@@ -305,7 +305,7 @@ class Brain:
         self._say(f"앞의 제안({q['text']})은 취소했어요.")
         self._event(q["text"], "CANCEL", q["lat"], 0)  # 사람이 답한 게 아니라 새 말로 대신함
 
-    def run_app(self, cmd: ac.AppCommand) -> None:
+    def run_app(self, cmd: ac.AppCommand) -> ac.AppResult:
         """화면 설정 탭 버튼: 앱 조작 하나를 말과 같은 길로 실행한다 (같은 기록 · 같은 확인).
 
         새 말이 오는 것과 같게 다룬다 — 기다리던 질문은 취소하고 생각 중이던 계획은 버린다
@@ -318,9 +318,9 @@ class Brain:
                 self._drop_question()
             self.gen += 1
             self.thinking = None
-            self._run_app(cmd)
+            return self._run_app(cmd)
 
-    def _run_app(self, cmd: ac.AppCommand) -> None:
+    def _run_app(self, cmd: ac.AppCommand) -> ac.AppResult:
         r = self.app.run(cmd)
         if r.tab:
             self.tab, self.tab_seq = r.tab, self.tab_seq + 1
@@ -330,8 +330,9 @@ class Brain:
             self.question = self._new_q("app", r.say, deadline=self.app.pending.deadline)
             self._step("app", "ASK", f'로봇: "{r.say}"')
             self._talk(r.say)
-            return
+            return r
         self._app_say(r.say)
+        return r
 
     # ---------- 계획 · 검사 ----------
     def _think(self, text: str, utt: Utterance, my: int) -> None:

@@ -22,6 +22,8 @@ from __future__ import annotations
 import asyncio
 import json
 import threading
+import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -57,6 +59,8 @@ OPS = frozenset(
         "cancel_question",  # 기다리는 질문 취소
         "connect_all",
         "disconnect_all",
+        "connect_arm",  # {"slot": 팔 자리} 설정 탭 팔 카드의 연결 스위치
+        "disconnect_arm",
         "teleop",  # {"pair": "a" | "b", "on": bool}
         "torque",  # {"slot": 팔 자리, "on": bool} — 끄기는 확인 질문이 된다
     }
@@ -129,20 +133,28 @@ def run_op(brain: Brain, op: str, args: dict) -> dict:
         qid = _need_int(args, "qid", optional=True)
         return {"ok": bool(brain.cancel_question(qid))}
     if op in ("connect_all", "disconnect_all"):
-        brain.run_app(ac.AppCommand(op))
-        return {"ok": True}
+        return _app_result(brain.run_app(ac.AppCommand(op)))
     if op == "teleop":
         pair = args.get("pair")
         if pair not in hb.PAIRS:
             raise OpError(f"pair 는 {sorted(hb.PAIRS)} 중 하나여야 합니다")
-        brain.run_app(ac.AppCommand("teleop", target=pair, on=_need_bool(args, "on")))
-        return {"ok": True}
-    # torque
+        return _app_result(
+            brain.run_app(ac.AppCommand("teleop", target=pair, on=_need_bool(args, "on")))
+        )
     slot = args.get("slot")
     if slot not in hb.ARM_SLOTS:
         raise OpError(f"slot 은 {sorted(hb.ARM_SLOTS)} 중 하나여야 합니다")
-    brain.run_app(ac.AppCommand("torque", target=slot, on=_need_bool(args, "on")))
-    return {"ok": True}
+    if op in ("connect_arm", "disconnect_arm"):
+        return _app_result(brain.run_app(ac.AppCommand(op, target=slot)))
+    # torque
+    return _app_result(
+        brain.run_app(ac.AppCommand("torque", target=slot, on=_need_bool(args, "on")))
+    )
+
+
+def _app_result(r: ac.AppResult) -> dict:
+    """앱 조작 결과 → ack. msg 는 화면이 그대로 보여 줄 문장 (실패 이유 포함)."""
+    return {"ok": bool(r.ok), "msg": r.say, "asking": bool(r.asking)}
 
 
 def _same_origin_ws(websocket: WebSocket) -> bool:
@@ -163,6 +175,25 @@ def _bad_post_origin(request: Request) -> bool:
     origin = request.headers.get("origin")
     host = request.headers.get("host")
     return not (origin and host and origin == f"http://{host}")
+
+
+MODEL_KEYS = ("asr", "llm", "hand", "soma_seg")  # config/devices.yaml 의 models 와 같은 이름
+MODEL_TTL_S = 10.0
+
+
+def read_model_status() -> dict[str, dict]:
+    """AI 모델이 이 PC 에 준비됐는지 (내려받지는 않는다: 파일만 본다)."""
+    out: dict[str, dict] = {}
+    try:
+        from app.ui import ai
+    except Exception as e:
+        return {k: {"ready": False, "error": f"{type(e).__name__}: {e}"} for k in MODEL_KEYS}
+    for key in MODEL_KEYS:
+        try:
+            out[key] = {"ready": ai.model_path(key) is not None}
+        except Exception as e:  # 한 모델이 실패해도 나머지는 본다
+            out[key] = {"ready": False, "error": f"{type(e).__name__}: {e}"}
+    return out
 
 
 def encode_jpeg(rgb, quality: int = 70) -> bytes | None:
@@ -186,9 +217,16 @@ class ScreenServer:
         tick_s: float | None = 0.2,
         mjpeg_fps: float = 10.0,
         mjpeg_max_frames: int | None = None,
+        pico=None,
+        model_status: Callable[[], dict] = read_model_status,
     ):
         self.brain = brain
         self.hub = brain.hub
+        self.pico = pico  # start() · close() · status() 가 있는 것 (Pico 비상 정지 상태, 읽기만)
+        self._model_status = model_status
+        self._models: dict = {}
+        self._models_at = float("-inf")
+        self._models_lock = threading.Lock()
         self.snapshot_hz = snapshot_hz
         self.tick_s = tick_s
         self.mjpeg_fps = mjpeg_fps
@@ -214,6 +252,8 @@ class ScreenServer:
             self.tick_count += 1
 
     def start(self) -> None:
+        if self.pico is not None:
+            self.pico.start()  # 실패해도 예외 없이 status().error 에 이유가 남는다
         if self.tick_s is not None and self._tick_thread is None:
             self._tick_stop.clear()
             self._tick_thread = threading.Thread(
@@ -226,6 +266,8 @@ class ScreenServer:
         t, self._tick_thread = self._tick_thread, None
         if t is not None:
             t.join(timeout=2.0)
+        if self.pico is not None:
+            self.pico.close()
         self.stop_pool.shutdown(wait=False)
         self.op_pool.shutdown(wait=False)
 
@@ -236,8 +278,40 @@ class ScreenServer:
             msg = {"type": "state", "snapshot": snap}
         except Exception as e:
             msg = {"type": "state_error", "error": f"{type(e).__name__}: {e}"}
-        msg["server"] = {"clients": self.clients, "tick_error": self.tick_error}
+        msg["server"] = {
+            "clients": self.clients,
+            "tick_error": self.tick_error,
+            "models": self.models(),
+            "pico": self.pico_status(),
+        }
         return dumps(msg)
+
+    def models(self) -> dict:
+        """AI 모델 준비 상태. 파일 확인이라 10초마다만 다시 본다."""
+        with self._models_lock:
+            if time.monotonic() - self._models_at >= MODEL_TTL_S:
+                try:
+                    self._models = self._model_status()
+                except Exception as e:
+                    self._models = {"error": f"{type(e).__name__}: {e}"}
+                self._models_at = time.monotonic()
+            return self._models
+
+    def pico_status(self) -> dict | None:
+        if self.pico is None:
+            return None
+        try:
+            st = self.pico.status()
+            return {
+                "connected": st.connected,
+                "port": st.port,
+                "state": st.state,
+                "reasons": list(st.reasons),
+                "estop_open": st.estop_open,
+                "error": st.error,
+            }
+        except Exception as e:
+            return {"connected": False, "state": "?", "error": f"{type(e).__name__}: {e}"}
 
     # ---------- 조작 ----------
     async def run_op(self, op: str, args: dict) -> dict:
@@ -408,6 +482,8 @@ def create_app(
     tick_s: float | None = 0.2,
     mjpeg_fps: float = 10.0,
     mjpeg_max_frames: int | None = None,
+    pico=None,
+    model_status: Callable[[], dict] = read_model_status,
 ) -> Starlette:
     """화면 서버 앱. `app.state.server` 로 ScreenServer 를 꺼낼 수 있다 (시험용).
 
@@ -419,6 +495,8 @@ def create_app(
         tick_s=tick_s,
         mjpeg_fps=mjpeg_fps,
         mjpeg_max_frames=mjpeg_max_frames,
+        pico=pico,
+        model_status=model_status,
     )
 
     from contextlib import asynccontextmanager
@@ -472,6 +550,7 @@ __all__ = [
     "ScreenServer",
     "create_app",
     "encode_jpeg",
+    "read_model_status",
     "run_op",
     "serve",
     "uvicorn_config",

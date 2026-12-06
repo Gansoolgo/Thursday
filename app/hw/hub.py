@@ -725,6 +725,25 @@ class Hub:
         out.extend(self._connect_all_cams())
         return out
 
+    def connect_one_arm(self, slot: str) -> Done:
+        """팔 하나를 설정(config/devices.yaml 의 포트 · 시리얼)대로 연결한다 (설정 탭 연결 스위치).
+
+        포트를 못 찾으면 이유를 돌려준다. 이미 연결돼 있으면 건드리지 않는다.
+        """
+        if slot not in ARM_SLOTS:
+            return Done(False, f"모르는 팔 자리: {slot}")
+        if self.arm(slot) is not None:
+            return Done(True, "이미 연결됨")
+        try:
+            ports = list(self.find_ports())
+        except Exception as e:
+            return Done(False, f"포트 찾기 실패: {type(e).__name__}: {e}")
+        cfg = self.robot_default(slot)
+        port = rb.pick_port(ports, cfg.get("port"), cfg.get("serial"))
+        if port is None:
+            return Done(False, f"포트를 못 찾음 (시리얼 {cfg.get('serial') or '없음'})")
+        return self.connect_arm(slot, port, cfg.get("id"))
+
     def _connect_all_cams(self) -> list[dict]:
         out: list[dict] = []
         want = {

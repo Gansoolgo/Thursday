@@ -77,8 +77,9 @@ CONFIRM_QUESTION = "팔을 받치고 계신가요?"
 
 @dataclass(frozen=True)
 class AppCommand:
-    """앱 조작 하나. kind: connect_all · disconnect_all · goto · torque · teleop ·
-    record_start · record_stop · photo. target: 탭 이름 · 팔 자리 · 원격조작 짝(없으면 None)."""
+    """앱 조작 하나. kind: connect_all · disconnect_all · connect_arm · disconnect_arm · goto ·
+    torque · teleop · record_start · record_stop · photo.
+    target: 탭 이름 · 팔 자리 · 원격조작 짝(없으면 None)."""
 
     kind: str
     target: str | None = None
@@ -214,6 +215,25 @@ class AppControl:
         if len(rows) == 1 and rows[0].get("slot") == "-":
             return AppResult(cmd, False, f"지금은 끊을 수 없어요. {rows[0]['msg']}.", rows=rows)
         return AppResult(cmd, True, "모두 끊었어요. 팔 토크는 그대로예요.", rows=rows)
+
+    def _run_connect_arm(self, cmd: AppCommand) -> AppResult:
+        """설정 탭 팔 카드의 연결 스위치 (말 목록에는 없음)."""
+        if cmd.target not in hb.ARM_SLOTS:
+            return AppResult(cmd, False, "어느 팔인지 알 수 없어요.")
+        name = self._arm_name(cmd.target)
+        r = self.hub.connect_one_arm(cmd.target)
+        say = f"{name} 연결했어요." if r.ok else f"{name} 연결이 안 됐어요: {r.msg}"
+        return AppResult(cmd, r.ok, say)
+
+    def _run_disconnect_arm(self, cmd: AppCommand) -> AppResult:
+        if cmd.target not in hb.ARM_SLOTS:
+            return AppResult(cmd, False, "어느 팔인지 알 수 없어요.")
+        name = self._arm_name(cmd.target)
+        r = self.hub.disconnect_arm(cmd.target)
+        say = (
+            f"{name} 연결을 끊었어요. 토크는 그대로예요." if r.ok else f"{name} 못 끊어요. {r.msg}"
+        )
+        return AppResult(cmd, r.ok, say)
 
     def _run_goto(self, cmd: AppCommand) -> AppResult:
         tab = cmd.target if cmd.target in TABS else "main"

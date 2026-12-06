@@ -152,6 +152,7 @@
     }
     if (remember && location.hash !== `#${name}`) history.replaceState(null, "", `#${name}`);
     HB.tab = name;
+    document.dispatchEvent(new CustomEvent("hb:tab", { detail: name }));
   };
 
   function wireTabs() {

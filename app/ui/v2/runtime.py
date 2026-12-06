@@ -16,6 +16,7 @@ from app.hw import hub as hb
 from app.hw import robot as rb
 from app.hw.mock_arm import MockSO101Arm
 from app.hw.mock_camera import MockCamera
+from app.hw.pico import MockPico, PicoMonitor
 
 MOCK_CAMERAS = {"left": "usb:1", "right": "usb:2", "side": "usb:3", "top": "usb:4"}
 
@@ -51,3 +52,8 @@ def build_hub(cfg: V2Config, *, mock: bool) -> hb.Hub:
 def build_brain(cfg: V2Config, hub: hb.Hub) -> br.Brain:
     """두뇌. 부품은 실제(계획기 · Gate · Skill). World State 는 #195 병합 전이라 없다 (None)."""
     return br.Brain(hub, br.default_parts(cfg), config=cfg)
+
+
+def build_pico(cfg: V2Config, *, mock: bool):
+    """Pico 비상 정지 상태 읽기 (읽기만 한다). --mock 은 가짜 (정상 RUN)."""
+    return MockPico() if mock else PicoMonitor(port=cfg.pico_port)

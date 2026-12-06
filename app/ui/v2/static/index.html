@@ -80,13 +80,64 @@
       <p class="todo">단계별 걸린 시간과 모터 온도는 작업 2.8 에서 붙어요.</p>
     </section>
 
-    <!-- 설정 (작업 2.3) -->
+    <!-- 설정: 모두 연결 · 팔 카드 · 원격조작 · 카메라 · 모델 · Pico · 글자 칸 (작업 2.3) -->
     <section class="panel" role="tabpanel" id="tab-settings" aria-labelledby="tab-btn-settings" hidden>
-      <div class="panel-head"><h1>설정</h1></div>
-      <p class="todo">모두 연결 · 팔 카드 · 카메라 미리보기 · 글자 칸은 작업 2.3 에서 붙어요.</p>
+      <div class="panel-head">
+        <h1>설정</h1>
+        <div class="actions">
+          <button id="connect-all" class="btn btn-primary" type="button">모두 연결</button>
+          <button id="disconnect-all" class="btn" type="button">모두 끊기</button>
+        </div>
+      </div>
+      <p id="settings-msg" class="result-msg" role="status" hidden></p>
+
+      <div id="pending-q" class="card card-ask" hidden>
+        <p id="pending-q-text"></p>
+        <p class="hint">토크 끄기 확인은 말로 "응" 하면 돼요. 확인 창은 작업 2.4 에서 붙어요.</p>
+        <button id="pending-q-cancel" class="btn" type="button">취소</button>
+      </div>
+
+      <div class="card">
+        <h2>장치별 연결 결과</h2>
+        <ul id="conn-rows" class="rows"></ul>
+        <p class="hint">"모두 끊기"는 연결만 끊어요. 팔 토크는 그대로라 팔이 떨어지지 않아요.</p>
+      </div>
+
+      <h2 class="group">로봇팔</h2>
+      <div id="arm-cards" class="grid"></div>
+
+      <h2 class="group">원격조작</h2>
+      <div id="teleop-cards" class="grid"></div>
+
+      <h2 class="group">카메라 미리보기</h2>
+      <div id="cam-cards" class="grid grid-cams"></div>
+
+      <div class="two-col">
+        <div class="card">
+          <h2>AI 모델</h2>
+          <ul id="model-list" class="rows"></ul>
+        </div>
+        <div class="card">
+          <h2>Pico 비상 정지</h2>
+          <div id="pico-card"></div>
+          <p class="hint">상태를 보기만 해요. 정지 · 풀기 명령은 보내지 않아요.</p>
+        </div>
+      </div>
+
+      <details id="text-box" class="card">
+        <summary>말 대신 글자 넣기</summary>
+        <form id="text-form" class="text-form" autocomplete="off">
+          <label class="sr-only" for="text-input">말 대신 넣을 글자</label>
+          <input id="text-input" type="text" maxlength="500" placeholder="예: 팔 1 토크 켜 줘 / 정리해 줘">
+          <button class="btn btn-primary" type="submit">보내기</button>
+        </form>
+        <p class="hint">넣은 글자는 들은 말과 똑같이 처리돼요. 로봇이 물으면 여기에 "응" 이라고 넣어 대답해요.</p>
+        <p id="text-result" class="result-msg" role="status" hidden></p>
+      </details>
     </section>
   </main>
 
   <script src="/static/app.js" defer></script>
+  <script src="/static/settings.js" defer></script>
 </body>
 </html>
