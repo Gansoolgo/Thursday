@@ -107,13 +107,20 @@ class EyesLoop:
             return True
         finally:
             del rgb  # 화면은 저장하지 않는다
+        age = self.wall() - t  # 추론이 끝난 지금, 그 화면이 얼마나 오래됐나
+        if age > self.max_age_s:
+            self.reason = "손 인식이 느려서 결과가 낡았어요 (낡은 결과는 알리지 않아요)"
+            return True
         self._last_t = t
         self.reason = None
         with self._lock:
             self.last_ms = round((time.perf_counter() - t0) * 1000)
             self.last_hands = len(hands)
             self.count += 1
-        self.brain.eyes(list(hands))
+        # 두뇌의 손 감지 시각은 알린 때가 아니라 그 화면의 시각으로 적는다
+        # (추론이 늦어도 신선한 시간이 늘어나지 않게)
+        clock = getattr(self.brain, "clock", None)
+        self.brain.eyes(list(hands), t=None if clock is None else clock() - age)
         return True
 
     # ---------- 화면 ----------

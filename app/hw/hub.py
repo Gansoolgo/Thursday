@@ -133,7 +133,8 @@ class CamWorker(threading.Thread):
         super().__init__(daemon=True)
         self.cam, self.idle_s = cam, idle_s
         self._latest: tuple = (None, None)
-        self.t = 0.0
+        self.t = 0.0  # 새 프레임을 받은 시각 (같은 프레임을 다시 읽은 것은 새로 치지 않는다)
+        self._seq: int | None = None
         self._lock = threading.Lock()
         self._run = True
 
@@ -146,8 +147,14 @@ class CamWorker(threading.Thread):
             if rgb is None and depth is None:
                 time.sleep(0.05)
                 continue
-            with self._lock:
-                self._latest, self.t = (rgb, depth), time.time()
+            # 프레임 순번을 주는 카메라(HP60C bridge)가 멈추면 마지막 프레임이 계속 읽힌다.
+            # 순번이 그대로면 시각을 올리지 않아 "화면이 멈춤"을 알아볼 수 있게 한다.
+            seq = getattr(self.cam, "frame_seq", None)
+            fresh = seq is None or seq != self._seq
+            self._seq = seq
+            if fresh:
+                with self._lock:
+                    self._latest, self.t = (rgb, depth), time.time()
             time.sleep(self.idle_s)
 
     def latest(self) -> tuple:

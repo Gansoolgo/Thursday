@@ -9,6 +9,7 @@ mock 팔 · mock 카메라 · 가짜 추론으로만 돈다. 실제 로봇 명�
 import subprocess
 import sys
 import threading
+import time
 
 import pytest
 from test_brain_v2 import (  # noqa: F401 — 같은 가짜 부품 · 도우미를 쓴다
@@ -338,3 +339,106 @@ def test_hand_line_on_the_screen_shows_the_reason():
 
     js = (Path(server.__file__).parent / "static" / "ops.js").read_text(encoding="utf-8")
     assert "s.eyes.reason" in js and "innerHTML" not in js
+
+
+# ---------------- 코덱스 리뷰 R3: 굳은 화면 · 늦은 추론 결과 ----------------
+def test_frozen_camera_source_does_not_refresh_the_frame_time():
+    """[R3-F1] 멈춘 카메라(bridge)의 같은 프레임을 다시 읽어도 프레임 시각은 그대로다."""
+    from app.hw import hub as hb
+
+    class Frozen:
+        """같은 그림 · 같은 쓰기 순번을 계속 돌려주는 가짜 (멈춘 bridge)."""
+
+        status, frame_seq = "연결됨", 7
+
+        def read(self):
+            return object(), None
+
+    w = hb.CamWorker(Frozen(), idle_s=0.001)
+    w.start()
+    try:
+        assert wait_until(lambda: w.t > 0)
+        t0 = w.t
+        time.sleep(0.15)  # 그동안 수십 번 다시 읽는다
+        assert w.t == t0  # 새 프레임이 아니라서 시각이 그대로
+        w.cam.frame_seq = 8  # bridge 가 새 프레임을 씀
+        assert wait_until(lambda: w.t > t0)
+    finally:
+        w.stop()
+
+
+def test_cameras_without_a_sequence_keep_the_old_behavior():
+    from app.hw import hub as hb
+
+    class Plain:
+        status = "연결됨"
+
+        def read(self):
+            return object(), None
+
+    w = hb.CamWorker(Plain(), idle_s=0.001)
+    w.start()
+    try:
+        assert wait_until(lambda: w.t > 0)
+        t0 = w.t
+        assert wait_until(lambda: w.t > t0)  # 순번이 없으면 읽을 때마다 새 것 (USB · 손목 카메라)
+    finally:
+        w.stop()
+
+
+def test_frozen_frame_ends_as_a_stale_picture_for_the_eyes(b, hub, world, clock, said):
+    """[R3-F1] 멈춘 화면은 몇 초 뒤 '오래된 화면'이 되어 두뇌에 알리지 않는다."""
+    feed, seen, n = Feed(clock.t), Seen([]), calls_of(b)
+    lp = loop_of(b, feed, seen, max_age_s=2.0)
+    lp.step()
+    assert len(n) == 1
+    clock.t += 3.0  # 화면 시각(feed.t)은 그대로 3초 흐름 = 굳은 화면
+    feed.now = clock.t
+    lp.step()
+    assert len(n) == 1 and "멈췄어요" in lp.status()["reason"]
+
+
+def test_hp60c_reader_exposes_the_bridge_write_sequence():
+    """[R3-F1] HP60C 읽기는 쓰기 순번(frame_seq)을 남긴다. 같은 프레임을 다시 읽으면 값이 같다."""
+    import struct
+
+    from app.hw import camera as cm
+
+    cam = cm.HP60CCamera()
+    buf = bytearray(cm.SHM_TOTAL)
+    struct.pack_into("<I", buf, 28, 10)  # 쓰기 순번 (짝수 = 쓰기 끝)
+    struct.pack_into("<III", buf, 4, 2, 2, 3)  # 컬러 2x2
+    struct.pack_into("<II", buf, 48, 1, 0)  # 컬러만 준비됨
+    cam.buf = buf
+    assert cam.frame_seq is None
+    rgb, _ = cam.read()
+    assert rgb is not None and cam.frame_seq == 10
+    cam.read()
+    assert cam.frame_seq == 10  # bridge 가 멈춰 같은 프레임 → 순번 그대로
+    struct.pack_into("<I", buf, 28, 12)
+    cam.read()
+    assert cam.frame_seq == 12
+
+
+def test_slow_inference_result_is_dropped_when_the_picture_is_stale_by_then(b, clock):
+    """[R3-F2] 추론이 늦게 끝나 그 사이 화면이 낡았으면 결과를 두뇌에 알리지 않는다."""
+    feed, n = Feed(clock.t), calls_of(b)
+
+    def slow(rgb):
+        feed.now += 2.5  # 추론하는 동안 시간이 흘렀다
+        return []
+
+    lp = el.EyesLoop(b, frame=feed, detect=slow, wall=lambda: feed.now, max_age_s=2.0)
+    assert lp.step() is True and n == [] and "낡았어요" in lp.status()["reason"]
+    assert b.hand_at != clock.t + 2.5
+
+
+def test_brain_records_the_picture_time_not_the_report_time(b, hub, clock):
+    """[R3-F2] 두뇌의 손 감지 시각은 알린 때가 아니라 그 화면의 시각이다."""
+    feed, seen = Feed(clock.t), Seen([])
+    feed.t = feed.now - 1.5  # 1.5초 전에 찍은 화면
+    lp = loop_of(b, feed, seen, max_age_s=2.0)
+    lp.step()
+    assert b.hand_at == pytest.approx(clock.t - 1.5)
+    clock.t += 2.6  # 화면 시각 기준 4.1초 → 알린 때 기준이면 아직 2.6초라 신선했을 것
+    assert b.snapshot()["hand_fresh"] is False
