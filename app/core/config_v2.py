@@ -27,7 +27,13 @@ DEFAULTS: dict = {
     },
     "confirm_timeout_s": 10.0,
     "gate": {"max_steps": 12},
-    "safety": {"heartbeat_s": 3.0, "hand_fresh_s": 4.0, "eyes_period_s": 0.5},
+    "safety": {
+        "heartbeat_s": 3.0,
+        "hand_fresh_s": 4.0,
+        "eyes_period_s": 0.5,
+        "world_period_s": 1.0,
+        "world_fresh_s": 10.0,
+    },
     "gesture": {"camera": "none"},
     "pico": {"port": None},
     "server": {"port": 8502},
@@ -47,6 +53,8 @@ class V2Config:
     heartbeat_s: float
     hand_fresh_s: float
     eyes_period_s: float
+    world_period_s: float
+    world_fresh_s: float
     gesture_camera: str
     pico_port: str | None
     host: str
@@ -133,6 +141,8 @@ def from_dict(data: dict | None) -> V2Config:
         heartbeat_s=_num(c["safety"]["heartbeat_s"], "safety.heartbeat_s", 0.5, 10),
         hand_fresh_s=_num(c["safety"]["hand_fresh_s"], "safety.hand_fresh_s", 0.5, 10),
         eyes_period_s=_num(c["safety"]["eyes_period_s"], "safety.eyes_period_s", 0.05, 5),
+        world_period_s=_num(c["safety"]["world_period_s"], "safety.world_period_s", 0.2, 30),
+        world_fresh_s=_num(c["safety"]["world_fresh_s"], "safety.world_fresh_s", 1, 60),
         gesture_camera=_source(c["gesture"]["camera"], "gesture.camera"),
         pico_port=pico.strip() if pico is not None else None,
         host=HOST,
