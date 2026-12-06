@@ -438,3 +438,39 @@ def test_mock_follower_starts_inside_checked_area():
         assert mo.inside(mo.CHECKED_AREA["follower_1"], x, y) and z > 25.0
     finally:
         h.close()
+
+
+def test_mock_gripper_stops_as_if_holding_a_piece():
+    """grip_hold_pct: 닫으면 그 값에서 멈추고, 열면 다시 열린다 (기본은 끝까지 닫힘)."""
+    from app.hw.mock_arm import MockSO101Arm
+
+    a = MockSO101Arm("P", "follower", "follower_1", grip_hold_pct=15.0)
+    a.connect()
+    q = a.read_joints()
+    assert a.move_joints(q[:5] + [40.0], 100) == "SUCCESS"
+    assert a.move_joints(q[:5] + [5.0], 100) == "SUCCESS" and a.read_joints()[5] == 15.0
+    assert a.move_joints(q[:5] + [40.0], 100) == "SUCCESS" and a.read_joints()[5] == 40.0
+    plain = MockSO101Arm("P", "follower")
+    plain.connect()
+    assert plain.move_joints(q[:5] + [5.0], 100) == "SUCCESS" and plain.read_joints()[5] == 5.0
+
+
+def test_mock_hand_over_t_runs_to_the_end():
+    """--mock 팔로워 1 · 샘플 World State 로 "T 조각 줘" 건네기가 끝까지 돈다 (가짜 팔).
+
+    놓은 뒤 결과 확인(observe)이 없으면 HOLD STATE_INVALID (verified False) — 12/04 실물과 같다.
+    """
+    from app.skills import registry
+
+    h = runtime.build_mock_hub(load())
+    try:
+        assert h.connect_arm("follower_a", "MOCK-follower_a").ok
+        ws = runtime.mock_world()
+        ws["robots"] = ARMS_OK["robots"]
+        step = {"skill": "hand_over", "object_id": "soma_t_0", "slot_id": None}
+        (r,) = registry.run_steps([step], ws, h.skill_arms(), lambda: False)
+        obs = r.observations
+        assert obs["run_status"] == "DONE" and obs["placed_on"] == "H1", obs
+        assert (r.status, r.failure_code, obs["verified"]) == ("HOLD", "STATE_INVALID", False)
+    finally:
+        h.close()

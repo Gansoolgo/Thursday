@@ -28,6 +28,9 @@ MOCK_CAMERAS = {"left": "usb:1", "right": "usb:2", "side": "usb:3", "top": "usb:
 # 팔 1: 확인 범위 가운데 (175, 317.5) 위 60mm 를 IK(app/skills/ik.mat_to_joints, 방향 0°)로 구한 값.
 # 팔 2 는 확인 범위가 아직 없어 Skill 이 쓰지 않으므로 그대로 둔다.
 MOCK_START_JOINTS = {"follower_1": [-42.6, 17.3, -13.6, 95.0, 56.1, 0.0]}
+# --mock 팔로워의 집게는 닫으면 이 값(%)에서 멈춘다 — 늘 조각을 쥔 것처럼 (가짜 팔은 조각이 없어
+# 끝까지 닫히면 Skill 이 GRASP_FAILED 로 본다). 닫기 5 · 열기 40 사이, 판정 여유 3 보다 넉넉히.
+MOCK_GRIP_HOLD_PCT = 15.0
 
 
 def mock_devices() -> dict:
@@ -43,7 +46,11 @@ def build_mock_hub(cfg: V2Config) -> hb.Hub:
     scratch = Path(tempfile.gettempdir()) / "hanbang-v2-mock"  # 없는 경로 = 이름 · 짝 없음
     return hb.Hub(
         arm_factory=lambda port, role, arm_id: MockSO101Arm(
-            port, role, arm_id, joints=MOCK_START_JOINTS.get(arm_id) if role == "follower" else None
+            port,
+            role,
+            arm_id,
+            joints=MOCK_START_JOINTS.get(arm_id) if role == "follower" else None,
+            grip_hold_pct=MOCK_GRIP_HOLD_PCT if role == "follower" else None,
         ),
         cam_factory=lambda src: MockCamera(index=int(src.partition(":")[2] or 0)),
         find_ports=lambda: [rb.PortInfo(f"MOCK-{slot}", "가짜 포트") for slot in hb.ARM_SLOTS],
