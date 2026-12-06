@@ -89,6 +89,28 @@ def hand_centers(model_path: Path, rgb: np.ndarray) -> list[tuple[int, int]]:
     ]
 
 
+def hand_landmarks(model_path: Path, rgb: np.ndarray) -> list[list[tuple[float, float]]]:
+    """손마다 마디 21개 (x, y). 0~1 정규화 좌표 (MediaPipe Hand Landmarker)."""
+
+    def make():
+        import mediapipe as mp
+        from mediapipe.tasks.python import vision
+        from mediapipe.tasks.python.core.base_options import BaseOptions
+
+        opts = vision.HandLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=str(model_path)), num_hands=2
+        )
+        return mp, vision.HandLandmarker.create_from_options(opts)
+
+    mp, lm = _get(f"hand:{model_path}", make)
+    res = lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb)))
+    # 화면 가장자리에서는 MediaPipe 좌표가 0~1 밖으로 나올 수 있어 잘라서 돌려준다.
+    return [
+        [(min(1.0, max(0.0, float(p.x))), min(1.0, max(0.0, float(p.y)))) for p in hand]
+        for hand in res.hand_landmarks
+    ]
+
+
 def soma_segmentation(
     model_path: Path, device: str, rgb: np.ndarray, confidence: float = 0.5
 ) -> list[tuple[str, float, np.ndarray]]:
