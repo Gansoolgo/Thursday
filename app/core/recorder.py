@@ -11,7 +11,10 @@
   그림은 내려받을 때 render.py (작업 2.10)가 JSON 으로 다시 그린다.
 - 폴더: <root>/<YYYYMMDD-HHMMSS>/ 안에 top.mp4 · left.mp4 · right.mp4 · frames.jsonl · meta.json.
 - 최대 길이를 넘으면 저절로 끝난다.
-  남은 디스크가 하한보다 적으면 시작하지 않고, 도는 중에도 끝낸다.
+  남은 디스크가 하한보다 적으면 시작하지 않고, 도는 중에도 끝낸다 (확인하지 못해도 끝낸다).
+- 프레임과 JSON 줄이 안 맞거나 MP4 쓰기가 중간에 실패하면
+  meta.json 에 complete=false · broken 이유를 남긴다.
+- 카메라가 연결돼 있어도 새 화면이 STALE_S 동안 안 오면 끊긴 것으로 본다 (모두 끊기면 no_camera).
 - 로봇을 움직이지 않는다. 장치 모음에서 cam · frame · frame_time 만 읽는다.
 - cv2 는 파일을 쓸 때 처음 불러온다 (`import app.core.recorder` 는 가볍다).
 """
@@ -19,6 +22,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import threading
 import time
@@ -37,6 +41,7 @@ CAMERAS: tuple[str, ...] = ("top", "left", "right")
 PHOTO_CAMERA = "top"
 NO_WORLD = "World State 없음"
 DISK_CHECK_S = 2.0  # 도는 중 디스크를 다시 보는 간격
+STALE_S = 3.0  # 카메라 새 화면이 이만큼 안 오면 영상이 끊긴 것으로 본다 (시작 직후 · 일시 지연 유예 겸용)
 
 # 끝난 이유 (meta.json "reason")
 R_STOPPED = "stopped"  # 사람이 끝냄
@@ -44,6 +49,7 @@ R_MAX = "max_length"  # 최대 길이
 R_DISK = "disk_low"  # 남은 디스크가 하한보다 적음
 R_WRITE = "write_error"  # 파일을 쓰지 못함
 R_NO_CAMERA = "no_camera"  # 녹화할 카메라가 모두 끊김 (도는 중)
+R_DISK_UNKNOWN = "disk_unknown"  # 도는 중 남은 디스크를 확인하지 못함 (안전 쪽으로 끝냄)
 
 
 def _cv2():
@@ -79,10 +85,11 @@ class _Writer:
         self.path, self.fps = path, fps
         self.size: tuple[int, int] | None = None  # (너비, 높이)
         self.count = 0
+        self.tainted: str | None = None  # MP4 에 쓰다 실패했다 — 파일이 온전한지 알 수 없다
         self._vw = None
 
     def write(self, rgb) -> int:
-        """화면 한 장을 쓰고 그 프레임 번호(0부터)를 돌려준다. 실패하면 OSError."""
+        """화면 한 장을 쓰고 그 프레임 번호(0부터)를 돌려준다. 실패하면 예외."""
         cv2 = _cv2()
         h, w = rgb.shape[:2]
         if self._vw is None:
@@ -95,7 +102,12 @@ class _Writer:
                 raise OSError(f"{self.path.name} 을 열 수 없어요")
         if (w, h) != self.size:
             rgb = cv2.resize(rgb, self.size)
-        self._vw.write(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        try:
+            self._vw.write(bgr)
+        except Exception as e:  # 일부만 쓰였을 수 있다 (프레임 수는 안 늘어난다)
+            self.tainted = f"{self.path.name} 쓰기가 중간에 실패해 파일을 믿을 수 없어요: {e}"
+            raise
         n = self.count
         self.count += 1
         return n
@@ -104,6 +116,17 @@ class _Writer:
         if self._vw is not None:
             self._vw.release()
             self._vw = None
+
+
+class _Session:
+    """녹화 한 번. stop() 이 자기가 요청한 그 녹화에만 듣도록 이 객체를 잡아 둔다."""
+
+    __slots__ = ("evt", "thread", "meta")
+
+    def __init__(self) -> None:
+        self.evt = threading.Event()  # 이 녹화의 정지 신호 (다른 녹화는 끄지 않는다)
+        self.thread: threading.Thread | None = None
+        self.meta: dict | None = None  # 끝나면 채워지는 마감 meta
 
 
 class Recorder:
@@ -127,6 +150,8 @@ class Recorder:
         world: Callable[[], object] = lambda: None,
         hands: Callable[[], list] = lambda: [],
         clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
+        stale_s: float = STALE_S,
         now: Callable[[], datetime] = datetime.now,
         free_bytes: Callable[[Path], int] | None = None,
         thread: bool = True,
@@ -138,17 +163,21 @@ class Recorder:
         self.min_free = float(min_free_gb) * 1e9
         self.world, self.hands = world, hands
         self.clock, self.now = clock, now
+        self.wall, self.stale_s = wall, float(stale_s)  # wall 은 hub.frame_time 과 같은 시계
         self._free = free_bytes or (lambda p: shutil.disk_usage(p).free)
         self._use_thread = thread
         self._lock = threading.RLock()
-        self._stop_evt = threading.Event()
-        self._thread: threading.Thread | None = None
+        self._photo_lock = threading.Lock()  # 사진 이름 예약 (녹화 박자를 막지 않게 따로 둔다)
+        self._session: _Session | None = None  # 지금 도는 녹화 (없으면 None)
+        self._wall0 = 0.0  # 녹화를 시작한 때의 wall 시각
         self._writers: dict[str, _Writer] = {}
         self._jsonl = None
         self._dir: Path | None = None
         self._meta: dict = {}
         self._t0 = 0.0
         self._lines = 0
+        self._lined: dict[str, int] = {}  # 카메라마다 JSON 줄이 따라 남은 프레임 수
+        self._broken: str | None = None  # 깨짐 이유 (있으면 meta complete=false)
         self._next_disk_check = 0.0
         self.recording = False
         self.last: dict | None = None  # 마지막으로 끝난 녹화의 meta
@@ -167,7 +196,7 @@ class Recorder:
             if not cams:
                 return {"ok": False, "msg": "연결된 위 · 손목 카메라가 없어요", "dir": None}
             try:
-                free = self._free(self.root if self.root.exists() else self._existing_parent())
+                free = self._free(self._existing_parent(self.root))
             except OSError as e:
                 return {"ok": False, "msg": f"남은 디스크를 알 수 없어요: {e}", "dir": None}
             if free < self.min_free:
@@ -186,7 +215,10 @@ class Recorder:
                 self._cleanup()
                 return {"ok": False, "msg": f"녹화 폴더를 만들 수 없어요: {e}", "dir": None}
             self._t0 = self.clock()
+            self._wall0 = self.wall()
             self._lines = 0
+            self._lined = dict.fromkeys(cams, 0)
+            self._broken = None
             self._next_disk_check = self._t0 + DISK_CHECK_S
             self._meta = {
                 "dir": self._dir.name,
@@ -196,61 +228,108 @@ class Recorder:
                 "ended": None,
                 "reason": None,
                 "max_minutes": self.max_s / 60.0,
+                "complete": False,  # 정상으로 마감하기 전까지는 완전하다고 하지 않는다
+                "broken": None,
             }
             self._write_meta()
             self.error = None
+            self._session = sess = _Session()
             self.recording = True
-            self._stop_evt.clear()
             if self._use_thread:
-                self._thread = threading.Thread(target=self._loop, name="recorder", daemon=True)
-                self._thread.start()
+                sess.thread = threading.Thread(
+                    target=self._loop, args=(sess,), name="recorder", daemon=True
+                )
+                sess.thread.start()
             return {"ok": True, "msg": "녹화를 시작했어요", "dir": str(self._dir)}
 
     def stop(self, reason: str = R_STOPPED) -> dict:
-        """녹화를 끝낸다 (녹화 중이 아니면 마지막 녹화 정보). meta 를 돌려준다."""
-        self._stop_evt.set()
-        t = self._thread
+        """녹화를 끝낸다 (녹화 중이 아니면 마지막 녹화 정보). meta 를 돌려준다.
+
+        부른 그 순간 돌던 녹화(세션)에만 듣는다. 그 세션은 잠금을 기다리기 *전에* 잡는다.
+        기다리는 사이 그 녹화가 이미 끝나고 새 녹화가 먼저 시작됐다면
+        새 녹화는 건드리지 않고 요청한 녹화의 meta 를 돌려준다.
+        """
+        sess = self._session  # 잠금 없이 한 번 읽는다 (대입 하나라 안전하다)
+        if sess is None:
+            with self._lock:
+                return dict(self.last or {})
+        sess.evt.set()
+        with self._lock:  # start() 가 스레드를 만드는 중이면 끝나기를 기다린다
+            t = sess.thread
         if t is not None and t is not threading.current_thread():
             t.join(timeout=5.0)
         with self._lock:
-            self._thread = None
-            if not self.recording:
-                return dict(self.last or {})
+            if self._session is not sess:  # 요청한 녹화는 이미 끝났다
+                return dict(sess.meta or {})
             return self._finish(reason)
 
     def close(self) -> None:
         self.stop()
 
     def _finish(self, reason: str) -> dict:
-        self.recording = False
+        """녹화를 마감한다 (잠금 안에서). recording 은 마감이 다 끝난 뒤에 내린다."""
+        try:
+            return self._finish_locked(reason)
+        finally:
+            self.recording = False
+            self._session = None
+
+    def _finish_locked(self, reason: str) -> dict:
         for c, w in self._writers.items():
-            w.close()
+            try:
+                w.close()
+            except Exception as e:  # 닫다 실패해도 나머지를 마감한다
+                self.error = f"{c}: {e}"
+                self._broken = self._broken or f"{c}.mp4 를 닫지 못했어요: {e}"
             self._meta["cameras"][c] = {"size": list(w.size) if w.size else None, "frames": w.count}
         if self._jsonl is not None:
             try:
                 self._jsonl.close()
-            except OSError as e:
+            except (OSError, ValueError) as e:
                 self.error = str(e)
+                self._broken = self._broken or f"frames.jsonl 을 닫지 못했어요: {e}"
             self._jsonl = None
+        if self._broken is None:  # 쓰다 실패한 MP4 는 온전하다고 하지 않는다
+            for c, w in self._writers.items():
+                if w.tainted:
+                    self._broken = w.tainted
+                    break
+        if self._broken is None:  # 프레임마다 JSON 줄이 짝으로 있는지 확인한다
+            for c, w in self._writers.items():
+                n_line = self._lined.get(c, 0)
+                if w.count != n_line:
+                    self._broken = f"{c}.mp4 프레임 {w.count}장, JSON 줄 {n_line}개가 안 맞아요"
+                    break
         self._meta["ended"] = self.now().isoformat(timespec="seconds")
         self._meta["reason"] = reason
         self._meta["lines"] = self._lines
         self._meta["seconds"] = round(self.clock() - self._t0, 1)
+        self._meta["complete"] = self._broken is None
+        self._meta["broken"] = self._broken
         self._write_meta()
         self.last = dict(self._meta)
+        if self._session is not None:  # 기다리던 stop() 이 자기 녹화의 meta 를 받게
+            self._session.meta = dict(self._meta)
         self._writers = {}
         return dict(self.last)
 
     def _cleanup(self) -> None:
         for w in self._writers.values():
-            w.close()
+            try:
+                w.close()
+            except Exception:
+                pass
         self._writers = {}
         if self._jsonl is not None:
-            self._jsonl.close()
+            try:
+                self._jsonl.close()
+            except (OSError, ValueError):
+                pass
             self._jsonl = None
 
-    def _existing_parent(self) -> Path:
-        p = self.root
+    def _existing_parent(self, path: Path) -> Path:
+        """path 자신 또는 가장 가까운 있는 상위 폴더."""
+        p = Path(path)
         while not p.exists() and p != p.parent:
             p = p.parent
         return p
@@ -276,62 +355,98 @@ class Recorder:
             self.error = str(e)
 
     # ---------- 박자 ----------
-    def _loop(self) -> None:
+    def _loop(self, sess: _Session) -> None:
+        evt = sess.evt
         period = 1.0 / self.fps
         nxt = self.clock()
-        while not self._stop_evt.is_set():
-            self.tick()
-            if not self.recording:
+        while not evt.is_set():
+            if not self._tick(sess):  # 끝났거나 이 스레드의 녹화가 아니다
                 return
             nxt += period
             wait = nxt - self.clock()
             if wait < 0:  # 밀리면 몰아서 쓰지 않는다 (시간이 늘어지지 않게 박자를 다시 잡는다)
                 nxt = self.clock()
                 wait = 0.0
-            self._stop_evt.wait(wait)
+            evt.wait(wait)
 
     def tick(self) -> bool:
         """한 박자: 카메라마다 마지막 화면 한 장 + frames.jsonl 한 줄. 녹화 중이면 True."""
+        return self._tick(None)
+
+    def _tick(self, sess: _Session | None) -> bool:
         with self._lock:
-            if not self.recording:
+            if not self.recording or (sess is not None and sess is not self._session):
                 return False
-            t = self.clock() - self._t0
-            if t >= self.max_s:
-                self._finish(R_MAX)
-                return False
-            if self.clock() >= self._next_disk_check:
-                self._next_disk_check = self.clock() + DISK_CHECK_S
-                try:
-                    if self._free(self._dir) < self.min_free:
-                        self._finish(R_DISK)
-                        return False
-                except OSError:
-                    pass
-            frames: dict[str, int | None] = {}
-            seen: dict[str, float | None] = {}
-            for c, w in self._writers.items():
-                rgb, _ = self.hub.frame(c)
-                if rgb is None:  # 이 박자에는 화면이 없다 — 빈칸으로 두고 지어내지 않는다
-                    frames[c], seen[c] = None, None
-                    continue
-                try:
-                    frames[c] = w.write(rgb)
-                except (OSError, ValueError) as e:
-                    self.error = f"{c}: {e}"
-                    self._finish(R_WRITE)
-                    return False
-                seen[c] = round(self.hub.frame_time(c), 3)
-            line = {"i": self._lines, "t": round(t, 3), "frames": frames, "frame_t": seen}
-            line.update(self._detections())
             try:
-                self._jsonl.write(dumps(line) + "\n")
-                self._jsonl.flush()
-            except (OSError, ValueError) as e:
-                self.error = f"frames.jsonl: {e}"
+                return self._tick_locked()
+            except Exception as e:  # cv2.error 등 — 스레드가 죽어 "녹화 중"만 남지 않게 마감한다
+                self.error = f"{type(e).__name__}: {e}"
                 self._finish(R_WRITE)
                 return False
-            self._lines += 1
-            return True
+
+    def _tick_locked(self) -> bool:
+        t = self.clock() - self._t0
+        if t >= self.max_s:
+            self._finish(R_MAX)
+            return False
+        if self.clock() >= self._next_disk_check:
+            self._next_disk_check = self.clock() + DISK_CHECK_S
+            try:
+                low = self._free(self._dir) < self.min_free
+            except OSError as e:  # 확인하지 못하면 안전 쪽으로 끝낸다
+                self.error = f"남은 디스크를 알 수 없어요: {e}"
+                self._finish(R_DISK_UNKNOWN)
+                return False
+            if low:
+                self._finish(R_DISK)
+                return False
+        if not any(self._cam_alive(c) for c in self._writers):  # 모두 끊기면 마감한다
+            self._finish(R_NO_CAMERA)
+            return False
+        frames: dict[str, int | None] = {}
+        seen: dict[str, float | None] = {}
+        for c, w in self._writers.items():
+            rgb, _ = self.hub.frame(c)
+            if rgb is None:  # 이 박자에는 화면이 없다 — 빈칸으로 두고 지어내지 않는다
+                frames[c], seen[c] = None, None
+                continue
+            try:
+                frames[c] = w.write(rgb)
+            except Exception as e:
+                self.error = f"{c}: {e}"
+                self._finish(R_WRITE)
+                return False
+            seen[c] = round(self.hub.frame_time(c), 3)
+        line = {"i": self._lines, "t": round(t, 3), "frames": frames, "frame_t": seen}
+        line.update(self._detections())
+        try:
+            self._jsonl.write(dumps(line) + "\n")
+            self._jsonl.flush()
+        except (OSError, ValueError) as e:
+            self.error = f"frames.jsonl: {e}"
+            # 이 박자의 MP4 프레임은 이미 써졌고 대응 줄은 없거나 반쪽이다 — 정상으로 표시하지 않는다
+            self._broken = f"frames.jsonl 줄 {self._lines} 을 쓰지 못했어요: {e}"
+            self._finish(R_WRITE)
+            return False
+        self._lines += 1
+        for c, n in frames.items():
+            if n is not None:
+                self._lined[c] += 1
+        return True
+
+    def _cam_alive(self, c: str) -> bool:
+        """연결돼 있고 새 화면이 오고 있는가.
+
+        뽑혀도 연결 상태는 남고 hub 는 마지막 화면을 계속 돌려주므로 화면 시각도 본다.
+        녹화를 시작한 뒤 첫 화면 · 일시 지연은 stale_s 동안 기다려 준다.
+        """
+        if self.hub.cam(c) is None:
+            return False
+        try:
+            last = float(self.hub.frame_time(c) or 0.0)
+        except (TypeError, ValueError):
+            last = 0.0
+        return self.wall() - max(last, self._wall0) <= self.stale_s
 
     def _detections(self) -> dict:
         """그 순간의 World State · 손 위치. World State 가 없으면 null 과 이유를 적는다."""
@@ -358,25 +473,27 @@ class Recorder:
         rgb, _ = self.hub.frame(PHOTO_CAMERA)
         if rgb is None:
             return {"ok": False, "msg": "위 카메라 화면이 없어요", "png": None, "json": None}
+        try:  # 사진 폴더가 아직 없으면 가장 가까운 있는 상위 폴더의 남은 디스크를 본다
+            free = self._free(self._existing_parent(self.photos_dir))
+        except OSError as e:  # 확인하지 못하면 안전 쪽으로 거절한다
+            return {
+                "ok": False,
+                "msg": f"남은 디스크를 알 수 없어 사진을 찍지 않아요: {e}",
+                "png": None,
+                "json": None,
+            }
+        if free < self.min_free:
+            return {
+                "ok": False,
+                "msg": f"남은 디스크가 {free / 1e9:.1f}GB 라 사진을 찍지 않아요",
+                "png": None,
+                "json": None,
+            }
+        token: Path | None = None
+        tmps: list[Path] = []
+        finals: list[Path] = []
+        saved = False
         try:
-            free = self._free(self.photos_dir if self.photos_dir.exists() else ROOT)
-            if free < self.min_free:
-                return {
-                    "ok": False,
-                    "msg": f"남은 디스크가 {free / 1e9:.1f}GB 라 사진을 찍지 않아요",
-                    "png": None,
-                    "json": None,
-                }
-        except OSError:
-            pass
-        try:
-            self.photos_dir.mkdir(parents=True, exist_ok=True)
-            base = self.now().strftime("%Y%m%d-%H%M%S")
-            stem = base
-            for i in range(2, 100):
-                if not (self.photos_dir / f"{stem}.png").exists():
-                    break
-                stem = f"{base}-{i}"
             cv2 = _cv2()
             ok, buf = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
             if not ok:
@@ -386,8 +503,14 @@ class Recorder:
                     "png": None,
                     "json": None,
                 }
+            stem, token = self._reserve_photo()
             png, js = self.photos_dir / f"{stem}.png", self.photos_dir / f"{stem}.json"
-            png.write_bytes(buf.tobytes())
+            # 내용은 숨은 임시 파일에 다 쓴 뒤 공개한다
+            # (다운로드 목록은 *.png 와 짝 *.json 이 둘 다 있어야 사진으로 친다)
+            tmp_png = self.photos_dir / f".{stem}.png.tmp"
+            tmp_js = self.photos_dir / f".{stem}.json.tmp"
+            tmps += [tmp_png, tmp_js]
+            tmp_png.write_bytes(buf.tobytes())
             h, w = rgb.shape[:2]
             record = {
                 "camera": PHOTO_CAMERA,
@@ -396,10 +519,47 @@ class Recorder:
                 "frame_t": round(self.hub.frame_time(PHOTO_CAMERA), 3),
                 **self._detections(),
             }
-            js.write_text(dumps(record), encoding="utf-8")
+            tmp_js.write_text(dumps(record), encoding="utf-8")
+            finals += [js, png]
+            os.replace(tmp_js, js)  # JSON 먼저, PNG 는 마지막에 공개한다
+            os.replace(tmp_png, png)
+            saved = True
         except OSError as e:
             return {"ok": False, "msg": f"사진을 저장하지 못했어요: {e}", "png": None, "json": None}
+        finally:
+            if not saved:  # 못 끝낸 사진은 흔적을 남기지 않는다 (예약한 이름이라 우리 파일뿐)
+                for p in (*tmps, *finals):
+                    p.unlink(missing_ok=True)
+            else:
+                for p in tmps:
+                    p.unlink(missing_ok=True)
+            if token is not None:
+                token.unlink(missing_ok=True)
         return {"ok": True, "msg": "사진을 찍었어요", "png": str(png), "json": str(js)}
+
+    def _reserve_photo(self) -> tuple[str, Path]:
+        """같은 이름이 없는 사진 이름을 잠금 안에서 배타적으로 만든 예약 파일로 잡는다.
+
+        예약 파일(`.<이름>.reserve`)은 숨은 파일이라 목록에 나오지 않는다.
+        (이름, 예약 파일) 을 돌려준다.
+        """
+        self.photos_dir.mkdir(parents=True, exist_ok=True)
+        with self._photo_lock:
+            base = self.now().strftime("%Y%m%d-%H%M%S")
+            for i in range(1, 100):
+                stem = base if i == 1 else f"{base}-{i}"
+                token = self.photos_dir / f".{stem}.reserve"
+                try:
+                    with token.open("xb"):  # 배타적 생성 — 다른 요청 · 프로세스와 겹치지 않는다
+                        pass
+                except FileExistsError:
+                    continue
+                png, js = self.photos_dir / f"{stem}.png", self.photos_dir / f"{stem}.json"
+                if png.exists() or js.exists():  # 이미 공개된 사진의 이름은 건너뛴다
+                    token.unlink(missing_ok=True)
+                    continue
+                return stem, token
+        raise OSError("같은 이름의 사진이 너무 많아요")
 
     # ---------- 상태 ----------
     def status(self) -> dict:
