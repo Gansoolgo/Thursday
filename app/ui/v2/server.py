@@ -278,6 +278,9 @@ class ScreenServer:
         eyes = getattr(self.brain, "eyes_loop", None)
         if eyes is not None:
             eyes.start()  # 위 카메라 손 감지. 못 하면 두뇌가 안전 쪽(작업 막기 · 정지)으로 간다
+        world = getattr(self.brain, "world_loop", None)
+        if world is not None:
+            world.start()  # 위 카메라 → World State. 못 하면 World State 없음 → 로봇 명령 보류
         gesture = getattr(self.brain, "gesture", None)
         if gesture is not None:
             gesture.start()  # 손짓 스레드. 카메라 · 모델이 없으면 status 에 이유만 남는다
@@ -297,6 +300,9 @@ class ScreenServer:
         eyes = getattr(self.brain, "eyes_loop", None)
         if eyes is not None:
             eyes.stop()
+        world = getattr(self.brain, "world_loop", None)
+        if world is not None:
+            world.stop()
         gesture = getattr(self.brain, "gesture", None)
         if gesture is not None:
             gesture.stop()
@@ -316,6 +322,8 @@ class ScreenServer:
     def state_message(self) -> str:
         try:
             snap = self.brain.snapshot()
+            world = getattr(self.brain, "world_loop", None)  # 작업대 보기: 왜 모르는지 (작업 4.4)
+            snap["world"] = None if world is None else world.status()
             msg = {"type": "state", "snapshot": snap}
         except Exception as e:
             msg = {"type": "state_error", "error": f"{type(e).__name__}: {e}"}

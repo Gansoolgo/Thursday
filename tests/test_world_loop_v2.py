@@ -1,0 +1,426 @@
+# ruff: noqa: F811, F401  (test_brain_v2 의 fixture 를 가져다 쓴다)
+"""한방 v2 작업대 보기 스레드 (app/core/world_loop.py, WBS 4.4).
+
+mock 팔 · 가짜 화면 · 가짜 분할(test_vision_world_state.py 방식)로만 돈다.
+실제 로봇 명령은 실행하지 않는다 (AGENTS 3 · 4번). 확인하는 것:
+- 정상: 3프레임 규칙을 지키며 World State 를 낸다 (같은 SlotFilter).
+- 카메라 끊김 · 오래된 화면 · 같은 화면 · 모델 없음 · 추론 오류 · 느린 추론 · 스레드 예외 ·
+  팔이 움직인 뒤 → 두뇌에 None. valid=False → valid=False 그대로.
+- 두뇌가 그 World State 로 "T 조각 줘" → 계획 → Gate OK → '응' 뒤 검사한 단계
+  (팔은 mock, 실행은 가짜).
+"""
+
+import time
+
+import numpy as np
+import pytest
+from test_brain_v2 import (  # noqa: F401 — 같은 가짜 부품 · 도우미를 쓴다
+    Clock,
+    clock,
+    finish,
+    hub,
+    said,
+    voice,
+    wait_until,
+)
+from test_vision_world_state import CAM, RGB, SIZE, H, piece_mask
+
+from app.core import brain as br
+from app.core import world_loop as wl
+from app.core.config_v2 import from_dict, load
+from app.core.types import WorldState
+from app.ui import slots as sl
+from app.ui.v2 import runtime, server
+from app.vision import world_state as vw
+
+SLOTS = sl.soma_slots()  # config/slots_soma.yaml 그대로 (S3 = (135, 295), H1 = (60, 130))
+T_ON_S3 = ("soma_t_0", 0.9, piece_mask("soma_t", 0.0, (135.0, 295.0)))
+ARMS_OK = {
+    "robots": {
+        "follower_1": {"state": "IDLE", "calibrated": True, "holding": None},
+        "follower_2": {"state": "DISCONNECTED", "calibrated": False, "holding": None},
+    },
+    "hands": [],
+    "estop": False,
+}
+
+
+class Feed:
+    """frame 자리: 화면 한 장과 받은 시각."""
+
+    def __init__(self, now=1000.0):
+        self.now = now
+        self.rgb, self.t = RGB, now
+
+    def new(self, age=0.0, dt=0.5):
+        self.now += dt
+        self.rgb, self.t = RGB.copy(), self.now - age
+
+    def drop(self):
+        self.rgb = self.t = None
+
+    def __call__(self):
+        return self.rgb, self.t
+
+
+class Seg:
+    """가짜 분할: 정해 둔 검출을 돌려준다. 부른 횟수 · 오류 · 걸리는 시간을 바꿀 수 있다."""
+
+    def __init__(self, dets=(T_ON_S3,)):
+        self.dets, self.calls, self.error, self.slow = list(dets), 0, None, None
+
+    def __call__(self, rgb):
+        self.calls += 1
+        if self.error:
+            raise self.error
+        if self.slow:
+            self.slow()
+        return list(self.dets)
+
+
+def make_build(seg, Hm=H):
+    def build(rgb, *, timestamp, slot_filter):
+        return vw.build_world_state(
+            rgb, H=Hm, slots=SLOTS, image_size=SIZE, segment=seg,
+            slot_filter=slot_filter, timestamp=timestamp,
+        )  # fmt: skip
+
+    return build
+
+
+def loop_of(feed, seg, **kw):
+    kw.setdefault("extras", lambda: ARMS_OK)
+    kw.setdefault("max_age_s", 5.0)
+    return wl.WorldLoop(frame=feed, build=make_build(seg), wall=lambda: feed.now, **kw)
+
+
+# ---------------- 정상 ----------------
+def test_normal_frames_give_world_state_with_t_in_s3():
+    feed, seg = Feed(), Seg()
+    loop = loop_of(feed, seg)
+    assert loop.latest() is None  # 아직 본 것이 없음
+    assert loop.step() is True
+    ws = loop.latest()
+    WorldState.from_dict(ws)  # interfaces 1장 형식
+    assert ws["valid"] is True and ws["timestamp"] == feed.t
+    assert ws["slots"]["S3"]["occupied_by"] == "soma_t_0"
+    assert ws["robots"]["follower_1"]["state"] == "IDLE"  # 지금 팔 값으로 채움
+    st = loop.status()
+    assert st["valid"] is True and st["objects"] == 1 and st["reason"] is None
+
+
+def test_slot_filter_is_kept_between_frames_three_frame_rule():
+    """같은 SlotFilter 를 계속 넘긴다: T 가 S3 → H1 로 옮겨도 3프레임 연속 같아야 바뀐다."""
+    feed, seg = Feed(), Seg()
+    loop = loop_of(feed, seg)
+    loop.step()
+    seg.dets = [("soma_t_0", 0.9, piece_mask("soma_t", 0.0, (60.0, 130.0)))]
+    for _ in range(2):  # 바뀌는 중 → valid=False, 칸 상태는 그대로
+        feed.new()
+        loop.step()
+        ws = loop.latest()
+        assert ws["valid"] is False and ws["slots"]["S3"]["occupied_by"] == "soma_t_0"
+        assert "3프레임" in loop.status()["reason"]
+    feed.new()
+    loop.step()
+    ws = loop.latest()
+    assert ws["valid"] is True
+    assert (
+        ws["slots"]["H1"]["occupied_by"] == "soma_t_0" and ws["slots"]["S3"]["occupied_by"] is None
+    )
+
+
+def test_same_frame_is_not_computed_again_and_ages_out():
+    feed, seg = Feed(), Seg()
+    loop = loop_of(feed, seg, max_age_s=5.0)
+    loop.step()
+    loop.step()  # 같은 화면
+    assert seg.calls == 1
+    feed.now += 4.0
+    assert loop.latest() is not None
+    feed.now += 2.0  # 화면 시각으로 5초가 넘음 → 낡은 결과는 내지 않는다
+    loop.step()
+    assert seg.calls == 1 and loop.latest() is None
+
+
+# ---------------- 믿을 수 없음 → None ----------------
+def test_camera_lost_clears_result():
+    feed, seg = Feed(), Seg()
+    loop = loop_of(feed, seg)
+    loop.step()
+    assert loop.latest() is not None
+    feed.drop()
+    loop.step()
+    assert loop.latest() is None and "화면이 없어요" in loop.status()["reason"]
+
+
+def test_stale_frame_is_not_used():
+    feed, seg = Feed(), Seg()
+    loop = loop_of(feed, seg, max_age_s=5.0)
+    loop.step()
+    feed.new(age=6.0)  # 카메라가 멈춰 6초 전 화면
+    loop.step()
+    assert seg.calls == 1 and loop.latest() is None
+    assert "멈췄어요" in loop.status()["reason"]
+
+
+def test_slow_inference_result_is_dropped():
+    """계산하는 동안 화면이 낡으면 (화면 시각 기준) 결과를 내지 않는다."""
+    feed, seg = Feed(), Seg()
+    loop = loop_of(feed, seg, max_age_s=5.0)
+    seg.slow = lambda: setattr(feed, "now", feed.now + 6.0)
+    loop.step()
+    assert seg.calls == 1 and loop.latest() is None
+    assert "느려서" in loop.status()["reason"]
+
+
+def test_valid_false_is_passed_as_valid_false():
+    """점수 미달 검출이 칸에 있음 → World State 만들기가 valid=False → 그대로 (Gate 가 거절)."""
+    feed = Feed()
+    seg = Seg([("soma_t_0", 0.4, T_ON_S3[2])])
+    loop = loop_of(feed, seg)
+    loop.step()
+    ws = loop.latest()
+    assert ws is not None and ws["valid"] is False
+    assert "못 믿는 화면" in loop.status()["reason"]
+
+
+def test_bad_calibration_gives_valid_false():
+    feed, seg = Feed(), Seg()
+    loop = wl.WorldLoop(
+        frame=feed, build=make_build(seg, Hm=None), extras=lambda: ARMS_OK, wall=lambda: feed.now
+    )
+    loop.step()
+    assert loop.latest()["valid"] is False
+
+
+def test_inference_error_inside_segmenter_gives_valid_false():
+    """분할 함수 오류는 world_state.py 가 잡아 valid=False 로 둔다."""
+    feed, seg = Feed(), Seg()
+    seg.error = RuntimeError("NPU 오류")
+    loop = loop_of(feed, seg)
+    loop.step()
+    assert loop.latest()["valid"] is False
+
+
+def test_build_error_clears_result_and_keeps_running():
+    feed, seg = Feed(), Seg()
+    loop = loop_of(feed, seg)
+    loop.step()
+    calls = []
+
+    def broken(rgb, **kw):
+        calls.append(1)
+        raise RuntimeError("계산 오류")
+
+    loop.build = broken
+    feed.new()
+    assert loop.step() is True  # 다음 화면에서 다시 해 본다
+    assert loop.latest() is None and "오류" in loop.status()["reason"]
+
+
+@pytest.mark.parametrize("err", [FileNotFoundError("best.xml"), wl.Unavailable("보정 없음")])
+def test_missing_model_or_calibration_stops_loop(err):
+    feed = Feed()
+
+    def build(rgb, **kw):
+        raise err
+
+    loop = wl.WorldLoop(frame=feed, build=build, wall=lambda: feed.now)
+    assert loop.step() is False
+    assert loop.latest() is None and "못 해요" in loop.status()["reason"]
+
+
+def test_arm_moving_hides_result_until_new_frame_after_moving():
+    """팔이 움직인 뒤에는 움직이기 전 화면의 결과를 내지 않는다 (작업대가 바뀌었을 수 있다)."""
+    feed, seg = Feed(), Seg()
+    moving = [False]
+    loop = loop_of(feed, seg, moving=lambda: moving[0])
+    loop.step()
+    assert loop.latest() is not None
+    moving[0] = True
+    feed.new()
+    loop.step()
+    assert seg.calls == 1  # 움직이는 동안은 보지 않는다
+    assert loop.latest() is None
+    moving[0] = False
+    assert loop.latest() is None  # 움직이기 전 화면
+    feed.new()
+    loop.step()
+    assert loop.latest() is not None
+
+
+def test_moving_arm_in_extras_makes_valid_false():
+    feed, seg = Feed(), Seg()
+    ex = {**ARMS_OK, "robots": {**ARMS_OK["robots"]}}
+    ex["robots"]["follower_1"] = {"state": "MOVING", "calibrated": True, "holding": None}
+    loop = loop_of(feed, seg, extras=lambda: ex)
+    loop.step()
+    assert loop.latest()["valid"] is False
+
+
+def test_extras_error_gives_none():
+    feed, seg = Feed(), Seg()
+
+    def bad():
+        raise RuntimeError("허브 오류")
+
+    loop = loop_of(feed, seg, extras=bad)
+    loop.step()
+    assert loop.latest() is None
+
+
+def test_thread_exception_and_death_give_none():
+    """스레드: 예외가 나도 돌고, 죽거나 멈추면 결과를 내지 않는다."""
+    feed, seg = Feed(), Seg()
+    loop = loop_of(feed, seg, period_s=0.01)
+    feed.now = time.time()
+    feed.t = feed.now
+    loop.wall = time.time
+    loop.start()
+    assert wait_until(lambda: loop.latest() is not None)
+    boom = [0]
+
+    def frame():
+        boom[0] += 1
+        raise RuntimeError("frame 오류")
+
+    loop.frame = frame
+    assert wait_until(lambda: boom[0] >= 2)  # 예외 뒤에도 계속 돈다
+    assert loop.latest() is None and "오류" in loop.status()["reason"]
+    loop.frame = feed
+    loop.stop()
+    assert loop.latest() is None and loop.status()["on"] is False
+
+
+def test_no_build_means_off():
+    loop = wl.WorldLoop(frame=lambda: (None, None), build=None)
+    loop.start()
+    assert loop.status()["on"] is False and loop.latest() is None
+
+
+# ---------------- 런타임 연결 ----------------
+def test_world_extras_fills_arms_hands_estop(hub):
+    b = br.Brain(hub, br.default_parts(load()), clock=Clock(), spawn=lambda fn: fn())
+    b.eyes([(320, 240)], t=b.clock())
+    ex = runtime.world_extras(hub, b, H, frozenset({"follower_1"}))
+    assert ex["robots"]["follower_1"] == {"state": "IDLE", "calibrated": True, "holding": None}
+    assert ex["robots"]["follower_2"]["state"] == "DISCONNECTED"
+    (hand,) = ex["hands"]
+    assert hand["zone"] == "robot" and 0 < hand["pose_mm"][0] < 600
+    assert ex["estop"] is False
+    hub.stop_all()
+    assert runtime.world_extras(hub, b, H)["robots"]["follower_1"]["state"] == "ESTOP"
+
+
+def test_top_frame_reads_hub_top_camera(hub):
+    assert runtime._top_frame(hub) == (None, None)  # 위 카메라 연결 안 됨
+
+
+def test_build_world_real_without_model_stops_and_brain_holds(hub, monkeypatch, tmp_path):
+    """실장비 모양: 보정이 없으면 스레드는 멈추고 두뇌의 World State 는 None."""
+    monkeypatch.setattr(vw, "load_top_h", lambda cfg=None: (None, None, "카메라 보정 파일 없음"))
+    feed = Feed(now=time.time())
+    monkeypatch.setattr(runtime, "_top_frame", lambda h: feed())
+    b = runtime.build_brain(
+        load(), hub, log_dir=None, record_dir=tmp_path,
+        world=runtime.build_world(load(), hub, mock=False),
+    )  # fmt: skip
+    assert b.world_loop.step() is False
+    assert "보정 파일 없음" in b.world_loop.status()["reason"]
+    assert b.parts.world_state() is None
+
+
+def test_mock_world_sample_has_t_on_s3(hub, tmp_path):
+    b = runtime.build_brain(
+        load(), hub, log_dir=None, record_dir=tmp_path,
+        world=runtime.build_world(load(), hub, mock=True),
+    )  # fmt: skip
+    ws = b.parts.world_state()
+    WorldState.from_dict(ws)
+    assert ws["valid"] is True and ws["slots"]["S3"]["occupied_by"] == "soma_t_0"
+    assert ws["robots"]["follower_1"]["state"] == "IDLE"
+
+
+def test_server_starts_stops_world_loop_and_shows_status(hub, tmp_path):
+    b = runtime.build_brain(
+        load(), hub, log_dir=None, record_dir=tmp_path,
+        world=runtime.build_world(load(), hub, mock=True),
+    )  # fmt: skip
+    s = server.ScreenServer(b, tick_s=None)
+    s.start()
+    assert b.world_loop.running
+    import json
+
+    msg = json.loads(s.state_message())
+    assert msg["snapshot"]["world"]["objects"] == 1
+    assert msg["snapshot"]["world_state"] is True
+    s.shutdown()
+    assert not b.world_loop.running
+
+
+# ---------------- 두뇌 끝까지: "T 조각 줘" → 계획 → Gate OK ----------------
+def test_brain_plans_give_t_with_camera_world_state_gate_ok(hub, clock, said):
+    """카메라식 World State(soma_t_0 이 S3) 로 실제 계획기(규칙) · 실제 Gate 가 OK.
+
+    '응' 뒤에는 Gate 가 검사한 단계(soma_t_0 건네기)가 실행 자리로 간다 (실행은 가짜, 팔은 mock).
+    """
+    feed, seg = Feed(now=time.time()), Seg()
+    b_holder = {}
+    loop = wl.WorldLoop(
+        frame=feed,
+        build=make_build(seg),
+        extras=lambda: runtime.world_extras(hub, b_holder["b"], H, frozenset({"follower_1"})),
+        wall=time.time,
+    )
+    real = br.default_parts(load(), world_state=loop.latest)
+    ran = []
+    parts = br.Parts(
+        plan=real.plan,
+        gate=real.gate,
+        run_steps=lambda steps, ws, arms, cancelled: ran.append((steps, ws, sorted(arms))) or [],
+        context=real.context,
+        world_state=real.world_state,
+        layout=real.layout,
+        system_command=real.system_command,
+    )
+    b = b_holder["b"] = br.Brain(
+        hub, parts, config=from_dict(None), speak=said.append, clock=clock,
+        spawn=lambda fn: fn(),
+    )  # fmt: skip
+    b.eyes([], t=clock.t)
+    feed.t = feed.now = time.time()
+    assert loop.step() is True and loop.latest()["valid"] is True
+    assert voice(b, "T 조각 줘", clock) == "robot"
+    assert b.question is not None and b.question["kind"] == "plan", said[-1]
+    assert voice(b, "응", clock) == "answer"
+    finish(b, hub)
+    (steps, ws, arms) = ran[0]
+    assert steps == [{"skill": "hand_over", "object_id": "soma_t_0", "slot_id": None}]
+    assert ws["slots"]["S3"]["occupied_by"] == "soma_t_0" and arms == ["follower_1"]
+
+
+def test_brain_holds_when_world_loop_has_no_result(hub, clock, said):
+    """카메라 결과가 없으면(None) 두뇌는 계획은 세워도 실행하지 않는다."""
+    loop = wl.WorldLoop(frame=lambda: (None, None), build=make_build(Seg()))
+    loop.step()
+    real = br.default_parts(load(), world_state=loop.latest)
+    b = br.Brain(
+        hub, real, config=from_dict(None), speak=said.append, clock=clock, spawn=lambda fn: fn()
+    )
+    b.eyes([], t=clock.t)
+    voice(b, "T 조각 줘", clock)
+    assert hub.motion is None
+    if b.question is not None:
+        voice(b, "응", clock)
+    assert hub.motion is None
+    assert "작업대 칸 상태를 아직 몰라요" in said[-1], said
+
+
+def test_camera_numpy_is_not_kept():
+    """화면을 결과에 담지 않는다 (World State dict 만)."""
+    feed, seg = Feed(), Seg()
+    loop = loop_of(feed, seg)
+    loop.step()
+    assert not any(isinstance(v, np.ndarray) for v in loop._result.values())
+    assert CAM is not None

@@ -19,6 +19,8 @@ safety:
   heartbeat_s: 3.0       # 실행 중 화면 소식이 이만큼 없으면 팔 정지 (v1 JOB_HEARTBEAT_S)
   hand_fresh_s: 4.0      # 손 감지가 이만큼 안 돌았으면 팔을 움직이지 않음 (v1 HAND_FRESH_S)
   eyes_period_s: 0.5     # 위 카메라 손 감지 주기 (v1 은 1.5초 — 노트북 부하는 확인 필요)
+  world_period_s: 1.0    # 위 카메라 → World State 주기. 계산(조각 하나 CPU 약 1초)이 더 느리면 그만큼 늦어짐
+  world_fresh_s: 10.0    # 이보다 오래된 화면으로 만든 World State 는 쓰지 않음 (칸 상태 모름 → 팔 안 움직임)
 
 gesture:
   camera: none           # 노트북 손짓 카메라: none | usb:<번호>
