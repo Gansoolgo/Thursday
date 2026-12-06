@@ -279,3 +279,21 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 @media (prefers-reduced-motion: no-preference) {
   .btn, .tab { transition: background-color 0.12s, border-color 0.12s, color 0.12s; }
 }
+
+/* ---------- 기록 · 그래프 탭 (작업 2.8) ---------- */
+.log-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.log-list:empty::before { content: "아직 없어요"; color: var(--muted); }
+.log-item { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 6px 8px; border-radius: 6px; background: var(--panel-2); overflow-wrap: anywhere; }
+.log-time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.log-label { flex: 1 1 200px; }
+.log-total { color: var(--muted); font-variant-numeric: tabular-nums; }
+.log-mono .log-item { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 0.88rem; }
+.log-kind { padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 0.85rem; }
+.log-kind[data-kind="완료"] { border-color: var(--ok); }
+.log-kind[data-kind="정지"] { border-color: var(--stop); }
+.log-kind[data-kind="보류"], .log-kind[data-kind="거절"] { border-color: var(--busy); }
+.graph { width: 100%; height: auto; max-height: 300px; display: block; margin-top: 8px; background: #05080c; border-radius: 8px; }
+.legend { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font-size: 0.9rem; }
+.legend li::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; background: var(--sw, var(--muted)); }
+.text-list { margin: 8px 0 0; padding-left: 20px; color: var(--text); font-size: 0.9rem; overflow-wrap: anywhere; }
+.text-list:empty { display: none; }

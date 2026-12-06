@@ -109,16 +109,46 @@
       </div>
     </section>
 
-    <!-- 기록 (작업 2.8) -->
+    <!-- 기록 (작업 2.8, F5): 기본은 중요한 것만, 전체 로그는 따로 연다 -->
     <section class="panel" role="tabpanel" id="tab-log" aria-labelledby="tab-btn-log" hidden>
-      <div class="panel-head"><h1>기록</h1></div>
-      <p class="todo">중요한 사건과 전체 기록은 작업 2.8 에서 붙어요.</p>
+      <div class="panel-head">
+        <h1>기록</h1>
+        <div class="actions">
+          <button id="log-show-all" class="btn" type="button" aria-pressed="false">전체 로그 열기</button>
+        </div>
+      </div>
+      <p id="log-msg" class="result-msg" role="status" hidden></p>
+      <div class="card">
+        <h2>중요한 것만</h2>
+        <p class="hint">완료 · 보류 · 정지 · 거절을 한 줄씩 보여 줘요.</p>
+        <ol id="log-important" class="log-list"></ol>
+      </div>
+      <div id="log-full-card" class="card" hidden>
+        <h2>전체 로그</h2>
+        <p class="hint">마지막 진행 줄 300개까지 보여 줘요. 음성 원본과 얼굴 사진은 저장하지 않아요.</p>
+        <ol id="log-full" class="log-list log-mono"></ol>
+      </div>
     </section>
 
-    <!-- 그래프 (작업 2.8) -->
+    <!-- 그래프 (작업 2.8, F5): 실제로 잰 값만 그린다. 값이 없는 칸은 빈칸 -->
     <section class="panel" role="tabpanel" id="tab-graph" aria-labelledby="tab-btn-graph" hidden>
       <div class="panel-head"><h1>그래프</h1></div>
-      <p class="todo">단계별 걸린 시간과 모터 온도는 작업 2.8 에서 붙어요.</p>
+      <div class="card">
+        <h2>사건마다 걸린 시간</h2>
+        <p class="hint">최근 사건 12개. 재지 않은 단계는 비워 둬요 (합계에도 넣지 않아요).</p>
+        <canvas id="graph-stages" class="graph" width="720" height="260"
+                role="img" aria-label="사건마다 단계별 걸린 시간 막대그래프"></canvas>
+        <ul id="graph-stages-legend" class="legend"></ul>
+        <ul id="graph-stages-text" class="text-list"></ul>
+      </div>
+      <div class="card">
+        <h2>모터 온도</h2>
+        <p class="hint">팔마다 가장 뜨거운 모터. 온도는 연결된 동안만 쌓여요. 선이 끊긴 곳은 못 읽은 때예요.</p>
+        <canvas id="graph-temps" class="graph" width="720" height="260"
+                role="img" aria-label="팔마다 모터 온도 시간 변화 선그래프"></canvas>
+        <ul id="graph-temps-legend" class="legend"></ul>
+        <ul id="graph-temps-text" class="text-list"></ul>
+      </div>
     </section>
 
     <!-- 설정: 모두 연결 · 팔 카드 · 원격조작 · 카메라 · 모델 · Pico · 글자 칸 (작업 2.3) -->
@@ -194,5 +224,6 @@
   <script src="/static/settings.js" defer></script>
   <script src="/static/ops.js" defer></script>
   <script src="/static/confirm.js" defer></script>
+  <script src="/static/log.js" defer></script>
 </body>
 </html>

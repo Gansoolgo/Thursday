@@ -877,3 +877,78 @@ def test_screen_draws_overlay_shapes_with_canvas_only():
     assert "pointer-events: none" in read_static(
         "style.css"
     )  # 그림이 영상 아래 클릭을 가로채지 않는다
+
+
+# ---------------- 기록 · 그래프 (작업 2.8, F5) ----------------
+def test_api_log_is_empty_but_well_formed_before_anything_happens(brain, hub, client):
+    r = client.get("/api/log")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["events"] == [] and body["stage_times"] == [] and body["temps"] == {}
+    assert body["steps"] == [] and body["to_file"] is False and body["write_error"] is None
+
+
+def test_api_log_returns_measured_values_only(brain, hub, client):
+    # 움직임을 재지 못한 사건(거절): 움직임 칸은 None 이라 화면이 빈칸으로 둔다
+    brain.log.event("바이올린 꺼내", "REJECT", {"asr": 120, "plan": 800, "gate": 5})
+    brain.log.event("정리해", "OK", {"asr": 100, "plan": 700, "gate": 4, "motion": 3000})
+    brain.log.step("hear", "THINK", "들었어요")
+    body = client.get("/api/log").json()
+    assert [e["kind"] for e in body["events"]] == ["거절", "완료"]
+    assert body["events"][0]["total"] is None and body["events"][1]["total"] == 3804
+    assert body["stage_times"][0]["motion"] is None
+    assert body["stage_times"][1] == {
+        "label": "정리해", "asr": 100, "plan": 700, "gate": 4, "motion": 3000,
+    }  # fmt: skip
+    assert body["steps"][-1]["t"] == "들었어요"
+
+
+def test_api_log_temps_come_as_seconds_ago_and_unread_stays_none(brain, hub, client):
+    now = brain.clock()
+    brain.log.add_temps("follower_a", [30.0, 41.0, None], t=now - 20)
+    brain.log.add_temps("follower_a", [None, None, None], t=now - 10)  # 못 읽은 때
+    pts = client.get("/api/log").json()["temps"]["follower_a"]
+    assert [p["max"] for p in pts] == [41.0, None]
+    assert 19 < pts[0]["ago_s"] < 22 and 9 < pts[1]["ago_s"] < 12
+
+
+def test_api_log_thins_long_temperature_history_but_keeps_newest(brain, hub, client):
+    now = brain.clock()
+    for i in range(server.LOG_TEMP_POINTS * 3 + 1):
+        brain.log.add_temps("leader_a", [float(i % 50)], t=now - (server.LOG_TEMP_POINTS * 3 - i))
+    pts = client.get("/api/log").json()["temps"]["leader_a"]
+    assert len(pts) <= server.LOG_TEMP_POINTS
+    assert pts[-1]["ago_s"] < 1.5  # 가장 새 점은 남는다
+
+
+def test_api_log_is_refused_from_other_sites(brain, hub, client):
+    assert client.get("/api/log", headers={"sec-fetch-site": "cross-site"}).status_code == 403
+    assert client.get("/api/log", headers={"sec-fetch-site": "same-origin"}).status_code == 200
+
+
+def test_mock_hub_temperatures_reach_the_event_log(tmp_path):
+    h = runtime.build_mock_hub(CFG)
+    h.arm_hz, h.temp_s = 100.0, 0.05
+    try:
+        b = runtime.build_brain(CFG, h, log_dir=tmp_path)
+        assert b.log.log_dir == tmp_path and h.on_temps == b.log.add_temps
+        h.connect_all()
+        assert wait_until(lambda: "follower_a" in b.log.temps())
+        assert b.log.temps()["follower_a"][0]["max"] is not None
+        b.log.event("확인", "OK", {"motion": 1})
+        assert list(tmp_path.glob("*.jsonl"))  # 사건은 날짜별 파일에도 덧붙는다
+        assert not any("temps" in f.read_text(encoding="utf-8") for f in tmp_path.glob("*.jsonl"))
+    finally:
+        h.close()
+
+
+def test_log_and_graph_tabs_are_wired_and_safe():
+    html = read_static("index.html")
+    ljs = read_static("log.js")
+    for ident in ("log-important", "log-full", "log-show-all", "log-full-card", "graph-stages",
+                  "graph-temps", "graph-stages-text", "graph-temps-text"):  # fmt: skip
+        assert f'id="{ident}"' in html, ident
+    assert "/static/log.js" in html and "작업 2.8 에서 붙어요" not in html
+    assert "innerHTML" not in ljs and "eval(" not in ljs and "style=" not in ljs
+    assert "/api/log" in ljs
+    assert "hidden" in html.split('id="log-full-card"')[1].split(">")[0]  # 전체 로그는 따로 연다

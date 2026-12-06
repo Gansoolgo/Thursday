@@ -28,7 +28,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"설정 오류: {e}", file=sys.stderr)
         return 2
     hub = runtime.build_hub(cfg, mock=args.mock)
-    brain = runtime.build_brain(cfg, hub)
+    # 가짜 장비로 돌 때는 사건 기록을 파일에 쓰지 않는다 (메모리에만)
+    brain = runtime.build_brain(cfg, hub, log_dir=None if args.mock else runtime.LOG_DIR)
     kind = "가짜 장비" if args.mock else "실장비"
     print(f"한방 v2 ({kind}) http://{cfg.host}:{cfg.port} — 끄려면 Ctrl+C", flush=True)
     try:

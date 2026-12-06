@@ -47,6 +47,11 @@ class EventLog:
         self.write_error: str | None = None
 
     @property
+    def log_dir(self) -> Path | None:
+        """파일로 덧붙이는 폴더 (None 이면 메모리에만)."""
+        return self._log_dir
+
+    @property
     def fsm(self) -> str:
         """마지막 진행 줄의 상태 (처음엔 "IDLE")."""
         with self._lock:

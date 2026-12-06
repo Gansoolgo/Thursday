@@ -177,6 +177,8 @@ def _bad_post_origin(request: Request) -> bool:
     return not (origin and host and origin == f"http://{host}")
 
 
+LOG_STEPS = 300  # 전체 로그로 보내는 진행 줄 수 (마지막 것부터)
+LOG_TEMP_POINTS = 240  # 그래프 2 에 보내는 온도 점 수 (자리마다, 넘으면 건너뛰어 줄임)
 MODEL_KEYS = ("asr", "llm", "hand", "soma_seg")  # config/devices.yaml 의 models 와 같은 이름
 MODEL_TTL_S = 10.0
 
@@ -370,6 +372,35 @@ class ScreenServer:
             return JSONResponse({"ok": False, "error": "같은 화면에서만 보낼 수 있어요"}, 403)
         return JSONResponse(await self.run_op("stop", {}))
 
+    def log_data(self) -> dict:
+        """기록 · 그래프 탭 자료. 쌓인 값만 담는다 — 없는 값은 None 이라 화면이 빈칸으로 둔다."""
+        log = self.brain.log
+        now = self.brain.clock()
+        temps = {}
+        for slot, pts in log.temps().items():
+            if len(pts) > LOG_TEMP_POINTS:
+                step = -(-len(pts) // LOG_TEMP_POINTS)
+                pts = pts[::-1][::step][::-1]  # 가장 새 점은 늘 남긴다
+            temps[slot] = [
+                {"ago_s": round(now - p["t"], 1), "max": p["max"], "temps": p["temps"]} for p in pts
+            ]
+        return {
+            "events": log.events(),
+            "steps": log.steps(last=LOG_STEPS),
+            "stage_times": log.stage_times(),
+            "temps": temps,
+            "write_error": log.write_error,
+            "to_file": log.log_dir is not None,
+        }
+
+    async def api_log(self, request: Request) -> Response:
+        if _cross_site(request):
+            return Response("다른 사이트에서는 열 수 없어요", status_code=403)
+        try:
+            return Response(dumps(self.log_data()), media_type="application/json")
+        except Exception as e:  # 기록 때문에 서버가 죽지 않게
+            return JSONResponse({"error": f"{type(e).__name__}: {e}"}, status_code=500)
+
     async def camera(self, request: Request) -> Response:
         if _cross_site(request):
             return Response("다른 사이트에서는 열 수 없어요", status_code=403)
@@ -544,6 +575,7 @@ def create_app(
             Route("/", server.index),
             Route("/api/health", server.health),
             Route("/api/stop", server.post_stop, methods=["POST"]),
+            Route("/api/log", server.api_log),
             Route("/cam/{slot}.mjpg", server.camera),
             WebSocketRoute("/ws", server.ws),
             Mount("/static", StaticFiles(directory=STATIC_DIR), name="static"),

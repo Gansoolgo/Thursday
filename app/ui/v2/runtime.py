@@ -12,12 +12,14 @@ from pathlib import Path
 
 from app.core import brain as br
 from app.core.config_v2 import V2Config
+from app.core.eventlog import EventLog
 from app.hw import hub as hb
 from app.hw import robot as rb
 from app.hw.mock_arm import MockSO101Arm
 from app.hw.mock_camera import MockCamera
 from app.hw.pico import MockPico, PicoMonitor
 
+LOG_DIR = Path(__file__).resolve().parents[3] / "logs" / "hanbang2"  # .gitignore 의 logs/ 안
 MOCK_CAMERAS = {"left": "usb:1", "right": "usb:2", "side": "usb:3", "top": "usb:4"}
 
 
@@ -49,9 +51,16 @@ def build_hub(cfg: V2Config, *, mock: bool) -> hb.Hub:
     return hb.Hub(gesture_source=cfg.gesture_camera)
 
 
-def build_brain(cfg: V2Config, hub: hb.Hub) -> br.Brain:
-    """두뇌. 부품은 실제(계획기 · Gate · Skill). World State 는 #195 병합 전이라 없다 (None)."""
-    return br.Brain(hub, br.default_parts(cfg), config=cfg)
+def build_brain(cfg: V2Config, hub: hb.Hub, *, log_dir: Path | None = LOG_DIR) -> br.Brain:
+    """두뇌. 부품은 실제(계획기 · Gate · Skill). World State 는 #195 병합 전이라 없다 (None).
+
+    사건 기록은 log_dir/<날짜>.jsonl 에 덧붙고 (None 이면 메모리에만), 모터 온도는 장치 모음이
+    잴 때마다 사건 기록으로 간다 (기록 · 그래프 탭). 연결하기 전에 불러야 팔 일꾼이 이 길을 쓴다.
+    """
+    log = EventLog(log_dir=log_dir)
+    if hub.on_temps is None:
+        hub.on_temps = log.add_temps
+    return br.Brain(hub, br.default_parts(cfg), config=cfg, eventlog=log)
 
 
 def build_pico(cfg: V2Config, *, mock: bool):
