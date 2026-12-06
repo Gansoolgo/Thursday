@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from app.hw import hub as hb
 
 TABS = ("main", "log", "graph", "settings")  # 운영 · 기록 · 그래프 · 설정
+# 녹화 · 사진: 팔도 장치 연결도 건드리지 않아서, 기다리던 확인(토크 끄기)을 취소하지 않는다.
+RECORD_KINDS = ("record_start", "record_stop", "photo")
 
 # ---------------- 문장 목록 ----------------
 # 비교는 띄어쓰기 · 문장 부호를 뺀 글자로 한다 ("다 연결해 줘" → "다연결해줘").
@@ -187,8 +189,12 @@ class AppControl:
 
     # ---------- 실행 ----------
     def run(self, cmd: AppCommand) -> AppResult:
-        """조작 하나를 실행한다. 새 조작이 오면 기다리던 확인은 취소한다 (질문 자리는 하나)."""
-        self.pending = None
+        """조작 하나를 실행한다. 새 조작이 오면 기다리던 확인은 취소한다 (질문 자리는 하나).
+
+        녹화 · 사진은 예외 — 화면 버튼으로 누르는 동안에도 토크 끄기 확인은 그대로 기다린다.
+        """
+        if cmd.kind not in RECORD_KINDS:
+            self.pending = None
         fn = getattr(self, f"_run_{cmd.kind}", None)
         if fn is None:
             return AppResult(cmd, False, "모르는 앱 조작이에요.")

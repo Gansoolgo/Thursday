@@ -65,6 +65,9 @@ OPS = frozenset(
         "disconnect_arm",
         "teleop",  # {"pair": "a" | "b", "on": bool}
         "torque",  # {"slot": 팔 자리, "on": bool} — 끄기는 확인 질문이 된다
+        "record_start",  # 녹화 시작 (말 "녹화 시작해 줘" 와 같은 길)
+        "record_stop",  # 녹화 끝 ("녹화 멈춰" 는 정지 말이라 쓰지 않는다)
+        "photo",  # 위 카메라 사진
     }
 )
 
@@ -134,7 +137,7 @@ def run_op(brain: Brain, op: str, args: dict) -> dict:
     if op == "cancel_question":
         qid = _need_int(args, "qid", optional=True)
         return {"ok": bool(brain.cancel_question(qid))}
-    if op in ("connect_all", "disconnect_all"):
+    if op in ("connect_all", "disconnect_all", "record_start", "record_stop", "photo"):
         return _app_result(brain.run_app(ac.AppCommand(op)))
     if op == "teleop":
         pair = args.get("pair")
@@ -224,15 +227,20 @@ class ScreenServer:
         pico=None,
         model_status: Callable[[], dict] = read_model_status,
         overlay_builder=None,
-        recordings_dir: Path = rec.RECORDINGS_DIR,
-        photos_dir: Path = rec.PHOTOS_DIR,
-        exports_dir: Path = rec.EXPORTS_DIR,
+        recordings_dir: Path | None = None,
+        photos_dir: Path | None = None,
+        exports_dir: Path | None = None,
     ):
         self.brain = brain
         self.hub = brain.hub
         self._overlay = (
             overlay_builder  # None 이면 처음 쓸 때 설정 파일로 만든다 (app.vision.overlay)
         )
+        # 내려받을 곳은 녹화기가 쓰는 폴더와 같아야 한다 (녹화기가 없으면 기본 위치)
+        r = getattr(brain, "recorder", None)
+        recordings_dir = recordings_dir or (r.root if r else rec.RECORDINGS_DIR)
+        photos_dir = photos_dir or (r.photos_dir if r else rec.PHOTOS_DIR)
+        exports_dir = exports_dir or (r.root.parent / "exports" if r else rec.EXPORTS_DIR)
         self.downloads = Downloads(recordings_dir, photos_dir, exports_dir, self.overlay_builder)
         self.pico = pico  # start() · close() · status() 가 있는 것 (Pico 비상 정지 상태, 읽기만)
         self._model_status = model_status
@@ -274,6 +282,9 @@ class ScreenServer:
             self._tick_thread.start()
 
     def shutdown(self) -> None:
+        r = getattr(self.brain, "recorder", None)
+        if r is not None:
+            r.stop()  # 녹화 중이면 그때까지를 meta.json 과 함께 닫는다
         self._tick_stop.set()
         t, self._tick_thread = self._tick_thread, None
         if t is not None:
@@ -603,9 +614,9 @@ def create_app(
     pico=None,
     model_status: Callable[[], dict] = read_model_status,
     overlay_builder=None,
-    recordings_dir: Path = rec.RECORDINGS_DIR,
-    photos_dir: Path = rec.PHOTOS_DIR,
-    exports_dir: Path = rec.EXPORTS_DIR,
+    recordings_dir: Path | None = None,
+    photos_dir: Path | None = None,
+    exports_dir: Path | None = None,
 ) -> Starlette:
     """화면 서버 앱. `app.state.server` 로 ScreenServer 를 꺼낼 수 있다 (시험용).
 

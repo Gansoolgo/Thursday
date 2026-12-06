@@ -302,3 +302,5 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 .dl-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 8px; border-radius: 6px; background: var(--panel-2); }
 .dl-name { flex: 1 1 220px; overflow-wrap: anywhere; }
 .dl-item a.btn { text-decoration: none; display: inline-flex; align-items: center; }
+.chip[hidden] { display: none; }
+#rec-chip { font-variant-numeric: tabular-nums; }

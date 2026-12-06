@@ -38,6 +38,7 @@ from app.core import app_control as ac
 from app.core.config_v2 import V2Config, from_dict
 from app.core.estop import is_stop_command
 from app.core.eventlog import EventLog
+from app.core.recorder import RecorderControl
 
 STAGES = ("듣기", "계획", "안전", "확인", "실행", "결과")
 _STAGE_OF = {"hear": 0, "plan": 1, "gate": 2, "ask": 3, "act": 4, "say": 5}
@@ -149,6 +150,7 @@ class Brain:
         config: V2Config | None = None,
         eventlog: EventLog | None = None,
         app: ac.AppControl | None = None,
+        recorder=None,
         speak: Callable[[str], None] | None = None,
         clock: Callable[[], float] = time.time,
         spawn: Callable[[Callable[[], None]], None] = _thread,
@@ -158,9 +160,11 @@ class Brain:
         self.cfg = config or from_dict(None)
         self.log = eventlog or EventLog(clock=clock)
         self.clock = clock
+        self.recorder = recorder  # app.core.recorder.Recorder 또는 None (녹화 · 사진, 작업 2.9)
         self.app = app or ac.AppControl(
             hub,
             eventlog=self.log,
+            recorder=None if recorder is None else RecorderControl(recorder),
             clock=clock,
             confirm_timeout_s=self.cfg.confirm_timeout_s,
             wake_words=self.cfg.wake_words,
@@ -314,6 +318,9 @@ class Brain:
         """
         with self._lock:
             self.t_active = self.clock()
+            if cmd.kind in ac.RECORD_KINDS:
+                # 녹화 · 사진 버튼은 로봇이 묻는 중이어도 그 질문을 취소하지 않는다
+                return self._run_app(cmd)
             if self.question is not None:
                 self._drop_question()
             self.gen += 1
@@ -939,6 +946,7 @@ class Brain:
             "world_state": ws is not None,
             "missing": self.missing(ws),
             "devices": self.hub.status(),
+            "record": None if self.recorder is None else self.recorder.status(),
         }
 
 

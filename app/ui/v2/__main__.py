@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import argparse
 import sys
+import tempfile
+from pathlib import Path
 
 from app.core import config_v2
 from app.ui.v2 import runtime, server
@@ -29,7 +31,14 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     hub = runtime.build_hub(cfg, mock=args.mock)
     # 가짜 장비로 돌 때는 사건 기록을 파일에 쓰지 않는다 (메모리에만)
-    brain = runtime.build_brain(cfg, hub, log_dir=None if args.mock else runtime.LOG_DIR)
+    # 녹화 · 사진도 가짜 장비일 때는 임시 폴더에 둔다 (진짜 녹화와 섞이지 않게)
+    mock_dir = Path(tempfile.gettempdir()) / "hanbang-v2-mock" / "logs"
+    brain = runtime.build_brain(
+        cfg,
+        hub,
+        log_dir=None if args.mock else runtime.LOG_DIR,
+        record_dir=mock_dir if args.mock else None,
+    )
     kind = "가짜 장비" if args.mock else "실장비"
     print(f"한방 v2 ({kind}) http://{cfg.host}:{cfg.port} — 끄려면 Ctrl+C", flush=True)
     try:

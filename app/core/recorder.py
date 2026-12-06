@@ -25,6 +25,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 
 ROOT = Path(__file__).resolve().parents[2]
 RECORDINGS_DIR = ROOT / "logs" / "hanbang2" / "recordings"
@@ -424,3 +425,32 @@ class Recorder:
                 "error": self.error,
                 "last": self.last,
             }
+
+
+class Result(NamedTuple):
+    ok: bool
+    msg: str
+
+
+class RecorderControl:
+    """앱 조작(`app_control`)이 쓰는 모양: start · stop · photo 가 .ok · .msg 를 돌려준다.
+
+    말("녹화 시작해 줘" · "녹화 끝" · "사진 찍어 줘")과 화면 버튼이 같은 길로 온다.
+    """
+
+    def __init__(self, recorder: Recorder):
+        self.recorder = recorder
+
+    def start(self) -> Result:
+        r = self.recorder.start()
+        return Result(bool(r["ok"]), r["msg"])
+
+    def stop(self) -> Result:
+        if not self.recorder.recording:
+            return Result(False, "녹화 중이 아니에요")
+        meta = self.recorder.stop()
+        return Result(True, f"{meta.get('seconds', '?')}초 동안 {meta.get('lines', 0)}장 남겼어요")
+
+    def photo(self) -> Result:
+        r = self.recorder.photo()
+        return Result(bool(r["ok"]), r["msg"])

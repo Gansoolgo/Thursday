@@ -357,10 +357,58 @@
       ...PAIRS.map(buildTele),
     );
     built = true;
+    $("#rec-toggle").addEventListener("click", (e) => act(e.currentTarget, e.currentTarget.dataset.op));
+    $("#photo-btn").addEventListener("click", (e) => act(e.currentTarget, "photo"));
+  }
+
+  const END_REASON = {
+    stopped: "사람이 끝냈어요",
+    max_length: "최대 길이에 닿아 저절로 끝났어요",
+    disk_low: "남은 디스크가 모자라 끝냈어요",
+    write_error: "파일을 쓰지 못해 끝났어요",
+    no_camera: "녹화할 카메라가 모두 끊겨 끝났어요",
+  };
+
+  function clock(sec) {
+    const m = Math.floor(sec / 60);
+    return `${m}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+  }
+
+  /* 녹화 · 사진: 어느 탭에서든 맨 위 줄의 "녹화 중" 표시가 보인다 */
+  function renderRecord(s) {
+    const r = s.record;
+    const chip = $("#rec-chip");
+    const on = Boolean(r && r.recording);
+    chip.hidden = !on;
+    if (on) chip.textContent = `● 녹화 중 ${clock(r.elapsed_s || 0)}`;
+    const toggle = $("#rec-toggle");
+    const photo = $("#photo-btn");
+    toggle.textContent = on ? "녹화 끝" : "녹화 시작";
+    const none = r === null || r === undefined;
+    toggle.dataset.op = on ? "record_stop" : "record_start";
+    toggle.disabled = toggle.dataset.busy === "1" || none;
+    photo.disabled = photo.dataset.busy === "1" || none;
+    const info = $("#rec-info");
+    if (none) {
+      info.textContent = "이 서버에는 녹화 기능이 없어요";
+    } else if (on) {
+      const n = Object.entries(r.frames || {})
+        .map(([cam, c]) => `${cam} ${c}장`)
+        .join(" · ");
+      info.textContent = `녹화 중 · ${clock(r.elapsed_s || 0)} / 최대 ${clock(r.max_s || 0)} · ${n}`;
+    } else if (r.last) {
+      const l = r.last;
+      info.textContent =
+        `마지막 녹화: ${l.seconds ?? "?"}초 · ${l.lines ?? 0}장 · ${END_REASON[l.reason] || l.reason}`;
+    } else {
+      info.textContent = "아직 녹화하지 않았어요";
+    }
+    if (r && r.error) info.textContent += ` (오류: ${r.error})`;
   }
 
   function render(s) {
     if (!built) build();
+    renderRecord(s);
     const d = s.devices || {};
     const busy = Boolean(d.busy);
     for (const slot of [BIG, ...SMALL]) if (d.cams && d.cams[slot]) renderCam(slot, d.cams[slot]);

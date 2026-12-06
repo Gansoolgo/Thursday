@@ -15,6 +15,7 @@ import pytest
 from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from app.core import app_control as ac
 from app.core import brain as br
 from app.core.config_v2 import HOST, from_dict
 from app.ui.v2 import runtime, server
@@ -262,6 +263,9 @@ def test_no_screen_op_can_approve_a_robot_plan():
         "disconnect_arm",
         "teleop",
         "torque",
+        "record_start",
+        "record_stop",
+        "photo",
     }
     for name in ("approve", "yes", "confirm", "confirm_plan", "run", "execute", "start_job"):
         assert name not in server.OPS
@@ -952,3 +956,162 @@ def test_log_and_graph_tabs_are_wired_and_safe():
     assert "innerHTML" not in ljs and "eval(" not in ljs and "style=" not in ljs
     assert "/api/log" in ljs
     assert "hidden" in html.split('id="log-full-card"')[1].split(">")[0]  # 전체 로그는 따로 연다
+
+
+# ---------------- 녹화 버튼 · "녹화 중" 표시 · 말 명령 (작업 2.11, F14) ----------------
+def rec_brain(hub, tmp_path, **kw):
+    from app.core.recorder import Recorder
+
+    recorder = Recorder(
+        hub,
+        root=tmp_path / "recordings",
+        photos_dir=tmp_path / "photos",
+        fps=20,
+        free_bytes=lambda p: 50 * 10**9,
+        **kw,
+    )
+    return br.Brain(hub, parts(), config=CFG, recorder=recorder), recorder
+
+
+def connected_cams(hub):
+    hub.connect_all()
+    assert wait_until(lambda: all(hub.frame(c)[0] is not None for c in ("top", "left", "right")))
+
+
+def test_record_buttons_start_photo_and_stop_a_recording(hub, tmp_path):
+    brain, recorder = rec_brain(hub, tmp_path)
+    connected_cams(hub)
+    with make_client(brain) as c, connect(c) as ws:
+        ack = call(ws, "record_start")
+        assert ack["ok"] and "시작" in ack["msg"]
+        assert wait_until(lambda: brain.snapshot()["record"]["recording"])
+        assert wait_until(lambda: brain.snapshot()["record"]["frames"].get("top", 0) >= 3)
+        assert call(ws, "record_start")["ok"] is False  # 두 번 시작은 안 됨
+        assert call(ws, "photo")["ok"]
+        ack = call(ws, "record_stop")
+        assert ack["ok"] and not brain.snapshot()["record"]["recording"]
+        last = brain.snapshot()["record"]["last"]
+        assert last["reason"] == "stopped" and last["lines"] >= 3
+    assert list((tmp_path / "photos").glob("*.png"))
+    assert (tmp_path / "recordings" / last["dir"] / "top.mp4").exists()
+    assert not (tmp_path / "recordings" / last["dir"] / "side.mp4").exists()
+
+
+def test_record_without_cameras_says_why_and_stop_when_idle_says_so(hub, tmp_path):
+    brain, _ = rec_brain(hub, tmp_path)  # 카메라를 연결하지 않았다
+    with make_client(brain) as c, connect(c) as ws:
+        ack = call(ws, "record_start")
+        assert ack["ok"] is False and "카메라" in ack["msg"]
+        ack = call(ws, "record_stop")
+        assert ack["ok"] is False and "녹화 중이 아니에요" in ack["msg"]
+        assert call(ws, "photo")["ok"] is False
+
+
+def test_snapshot_record_is_none_without_a_recorder_and_buttons_say_so(brain, hub, client):
+    assert brain.snapshot()["record"] is None
+    with connect(client) as ws:
+        ack = call(ws, "record_start")
+    assert ack["ok"] is False and "없어요" in ack["msg"]
+
+
+def test_state_message_carries_recording_status(hub, tmp_path):
+    brain, recorder = rec_brain(hub, tmp_path)
+    connected_cams(hub)
+    with make_client(brain) as c:
+        assert recorder.start()["ok"]
+        with connect(c) as ws:
+            msg = ws.receive_json()
+            while msg.get("type") != "state":
+                msg = ws.receive_json()
+        recorder.stop()
+    assert msg["snapshot"]["record"]["recording"] is True
+    assert msg["snapshot"]["record"]["max_s"] == CFG.record_max_minutes * 60
+
+
+def test_record_buttons_do_not_cancel_a_robot_question_or_torque_confirm(hub, tmp_path):
+    brain, _ = rec_brain(hub, tmp_path)
+    connected_cams(hub)
+    brain.question = brain._new_q("plan", "옮길까요?", text="x", lat={})
+    qid = brain.question["qid"]
+    brain.run_app(ac.AppCommand("photo"))
+    brain.run_app(ac.AppCommand("record_start"))
+    brain.run_app(ac.AppCommand("record_stop"))
+    assert (
+        brain.question is not None and brain.question["qid"] == qid
+    )  # 로봇이 묻는 중이어도 그대로
+    brain.question = None
+    # 토크 끄기 확인을 기다리는 중에도 녹화 버튼은 그 확인을 지우지 않는다
+    hub.connect_arm("follower_a", "MOCK-follower_a")
+    brain.run_app(ac.AppCommand("torque", target="follower_a", on=False))
+    assert brain.app.pending is not None and brain.question["kind"] == "app"
+    brain.run_app(ac.AppCommand("record_start"))
+    assert brain.app.pending is not None and brain.question["kind"] == "app"
+    brain.run_app(ac.AppCommand("record_stop"))
+    # 다른 앱 조작은 여전히 확인을 취소한다 (질문 자리는 하나)
+    brain.run_app(ac.AppCommand("connect_all"))
+    assert brain.app.pending is None
+
+
+def test_spoken_record_commands_use_the_same_recorder_and_are_not_stop_words(hub, tmp_path):
+    from app.core.estop import is_stop_command
+
+    for phrase in ("녹화 시작해 줘", "녹화 끝", "사진 찍어 줘"):
+        assert not is_stop_command(phrase), phrase  # 정지 말로 잡히면 팔이 멈춘다
+    brain, recorder = rec_brain(hub, tmp_path)
+    connected_cams(hub)
+    assert brain.hear(br.Utterance(text="녹화 시작해 줘", source="text")) == "app"
+    assert recorder.recording
+    assert brain.hear(br.Utterance(text="사진 찍어 줘", source="text")) == "app"
+    assert list((tmp_path / "photos").glob("*.png"))
+    assert brain.hear(br.Utterance(text="녹화 끝", source="text")) == "app"
+    assert not recorder.recording and not brain.hub.estop  # 팔은 멈추지 않았다
+    assert brain.hear(br.Utterance(text="녹화 멈춰", source="text")) != "app"  # 이건 정지 명령
+
+
+def test_closing_the_server_finishes_a_recording(hub, tmp_path):
+    brain, recorder = rec_brain(hub, tmp_path)
+    connected_cams(hub)
+    with make_client(brain):
+        assert recorder.start()["ok"]
+    assert not recorder.recording
+    assert recorder.last["reason"] == "stopped" and recorder.last["ended"]
+
+
+def test_downloads_follow_the_recorders_folders(hub, tmp_path):
+    brain, recorder = rec_brain(hub, tmp_path)
+    connected_cams(hub)
+    recorder.start()
+    time.sleep(0.2)
+    recorder.stop()
+    with make_client(brain) as c:
+        names = [r["name"] for r in c.get("/api/recordings").json()["recordings"]]
+        assert names == [recorder.last["dir"]]
+        assert c.get(f"/api/recordings/{names[0]}/original.zip").status_code == 200
+    assert (tmp_path / "exports").is_dir()  # 만든 파일은 녹화 폴더 옆 exports 에
+
+
+def test_build_brain_wires_a_recorder_under_the_given_folder(tmp_path):
+    h = runtime.build_mock_hub(CFG)
+    try:
+        b = runtime.build_brain(CFG, h, log_dir=None, record_dir=tmp_path)
+        assert (
+            b.recorder.root == tmp_path / "recordings"
+            and b.recorder.photos_dir == tmp_path / "photos"
+        )
+        assert b.recorder.fps == CFG.record_fps and b.recorder.max_s == CFG.record_max_minutes * 60
+        assert b.app.recorder.recorder is b.recorder
+        assert b.snapshot()["record"]["recording"] is False
+    finally:
+        h.close()
+
+
+def test_record_ui_is_wired_and_safe():
+    html = read_static("index.html")
+    ojs = read_static("ops.js")
+    for ident in ("rec-chip", "rec-toggle", "photo-btn", "rec-info"):
+        assert f'id="{ident}"' in html, ident
+    assert html.index('id="rec-chip"') < html.index(
+        'id="tab-main"'
+    )  # 맨 위 줄 → 모든 탭에서 보인다
+    assert "record_start" in ojs and "record_stop" in ojs and '"photo"' in ojs
+    assert "innerHTML" not in ojs and "style=" not in ojs

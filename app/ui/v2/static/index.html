@@ -26,6 +26,7 @@
     </nav>
 
     <div class="topbar-right">
+      <span id="rec-chip" class="chip" data-state="stop" role="status" hidden>녹화 중</span>
       <span id="link-chip" class="chip" data-state="connecting">서버 연결 중</span>
       <button id="stop-btn" class="btn btn-stop" type="button"
               aria-label="정지: 모든 팔을 바로 세웁니다">■ 정지</button>
@@ -77,6 +78,16 @@
             <h2>로봇이 묻고 있어요</h2>
             <p id="ops-ask-text"></p>
             <p class="hint">말로 "응" 또는 "아니" 하고 대답해 주세요. 화면에는 승인 버튼이 없어요.</p>
+          </div>
+          <div class="card">
+            <h2>녹화 · 사진</h2>
+            <div class="actions">
+              <button id="rec-toggle" class="btn" type="button" data-op="record_start">녹화 시작</button>
+              <button id="photo-btn" class="btn" type="button">사진 찍기</button>
+            </div>
+            <p id="rec-info" class="hint"></p>
+            <p class="hint">위 카메라와 손목 카메라 2대만 녹화해요 (음성과 측면 카메라는 안 해요).
+              말로는 "녹화 시작해 줘" · "녹화 끝" · "사진 찍어 줘". 내려받기는 기록 탭에 있어요.</p>
           </div>
           <div class="card">
             <h2>진행</h2>

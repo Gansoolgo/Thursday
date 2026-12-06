@@ -13,6 +13,7 @@ from pathlib import Path
 from app.core import brain as br
 from app.core.config_v2 import V2Config
 from app.core.eventlog import EventLog
+from app.core.recorder import Recorder
 from app.hw import hub as hb
 from app.hw import robot as rb
 from app.hw.mock_arm import MockSO101Arm
@@ -51,16 +52,37 @@ def build_hub(cfg: V2Config, *, mock: bool) -> hb.Hub:
     return hb.Hub(gesture_source=cfg.gesture_camera)
 
 
-def build_brain(cfg: V2Config, hub: hb.Hub, *, log_dir: Path | None = LOG_DIR) -> br.Brain:
+def build_brain(
+    cfg: V2Config,
+    hub: hb.Hub,
+    *,
+    log_dir: Path | None = LOG_DIR,
+    record_dir: Path | None = None,
+) -> br.Brain:
     """두뇌. 부품은 실제(계획기 · Gate · Skill). World State 는 #195 병합 전이라 없다 (None).
 
     사건 기록은 log_dir/<날짜>.jsonl 에 덧붙고 (None 이면 메모리에만), 모터 온도는 장치 모음이
     잴 때마다 사건 기록으로 간다 (기록 · 그래프 탭). 연결하기 전에 불러야 팔 일꾼이 이 길을 쓴다.
+    녹화 · 사진은 record_dir (기본 logs/hanbang2) 아래 recordings · photos 에 남는다.
     """
     log = EventLog(log_dir=log_dir)
     if hub.on_temps is None:
         hub.on_temps = log.add_temps
-    return br.Brain(hub, br.default_parts(cfg), config=cfg, eventlog=log)
+    base = Path(record_dir) if record_dir is not None else LOG_DIR
+    holder: dict = {}
+    recorder = Recorder(
+        hub,
+        root=base / "recordings",
+        photos_dir=base / "photos",
+        fps=cfg.record_fps,
+        max_minutes=cfg.record_max_minutes,
+        min_free_gb=cfg.record_min_free_gb,
+        world=lambda: holder["brain"].parts.world_state(),
+        hands=lambda: list(holder["brain"].hands),
+    )
+    brain = br.Brain(hub, br.default_parts(cfg), config=cfg, eventlog=log, recorder=recorder)
+    holder["brain"] = brain
+    return brain
 
 
 def build_pico(cfg: V2Config, *, mock: bool):
