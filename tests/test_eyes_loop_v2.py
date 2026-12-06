@@ -442,3 +442,72 @@ def test_brain_records_the_picture_time_not_the_report_time(b, hub, clock):
     assert b.hand_at == pytest.approx(clock.t - 1.5)
     clock.t += 2.6  # 화면 시각 기준 4.1초 → 알린 때 기준이면 아직 2.6초라 신선했을 것
     assert b.snapshot()["hand_fresh"] is False
+
+
+# ---------------- 코덱스 재검토(R3 2차): 재연결 · 늦게 보인 손 ----------------
+def test_frame_present_at_connect_time_is_not_a_new_frame():
+    """[R3-F1'] 멈춘 bridge 에 다시 연결해도, 연결 때 이미 있던 프레임은 새 화면이 아니다."""
+    from app.hw import hub as hb
+
+    class Reconnected:
+        """연결 순간 공유 메모리에 있던 순번 7 의 프레임만 계속 읽힌다 (bridge 정지)."""
+
+        status, initial_seq, frame_seq = "연결됨", 7, 7
+
+        def read(self):
+            return object(), None
+
+    cam = Reconnected()
+    w = hb.CamWorker(cam, idle_s=0.001)
+    w.start()
+    try:
+        time.sleep(0.15)
+        assert w.t == 0.0 and w.latest() == (None, None)  # 화면 없음으로 보인다
+        cam.frame_seq = 8  # bridge 가 다시 쓰기 시작
+        assert wait_until(lambda: w.t > 0)
+    finally:
+        w.stop()
+
+
+def test_hp60c_open_remembers_the_sequence_present_at_connect(monkeypatch):
+    """[R3-F1'] HP60C 연결 때 공유 메모리의 쓰기 순번을 initial_seq 로 기억한다."""
+    import struct
+    import types
+
+    from app.hw import camera as cm
+
+    buf = bytearray(cm.SHM_TOTAL)
+    struct.pack_into("<I", buf, 0, cm.SHM_MAGIC)
+    struct.pack_into("<I", buf, 28, 42)
+    monkeypatch.setattr(cm.sys, "platform", "win32")
+    monkeypatch.setattr(cm, "mmap", types.SimpleNamespace(mmap=lambda *a, **k: buf, ACCESS_READ=1))
+    cam = cm.HP60CCamera()
+    assert cam.open(wait_s=0.1) == "연결됨" and cam.initial_seq == 42
+
+
+def test_late_result_with_a_hand_still_stops_the_arms(b, hub, clock):
+    """[R3-NEW] 추론이 늦어도 손이 보였다는 결과는 버리지 않는다 (세우는 쪽은 안전하다)."""
+    hub.connect_arm("leader_a", "P2")
+    assert hub.teleop_set("a", True).ok
+    feed, n = Feed(clock.t), calls_of(b)
+
+    def slow(rgb):
+        feed.now += 2.5
+        return HAND
+
+    lp = el.EyesLoop(b, frame=feed, detect=slow, wall=lambda: feed.now, max_age_s=2.0)
+    lp.step()
+    assert len(n) == 1 and hub.estop and not hub.teleop.get("a")
+    assert b.hand_at == pytest.approx(b.clock() - 2.5)  # 시각은 화면 시각 (신선함은 늘지 않는다)
+
+
+def test_late_result_without_a_hand_is_still_dropped(b, clock):
+    feed, n = Feed(clock.t), calls_of(b)
+
+    def slow(rgb):
+        feed.now += 2.5
+        return []
+
+    lp = el.EyesLoop(b, frame=feed, detect=slow, wall=lambda: feed.now, max_age_s=2.0)
+    lp.step()
+    assert n == []

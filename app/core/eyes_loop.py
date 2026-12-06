@@ -109,10 +109,14 @@ class EyesLoop:
             del rgb  # 화면은 저장하지 않는다
         age = self.wall() - t  # 추론이 끝난 지금, 그 화면이 얼마나 오래됐나
         if age > self.max_age_s:
-            self.reason = "손 인식이 느려서 결과가 낡았어요 (낡은 결과는 알리지 않아요)"
-            return True
+            self.reason = "손 인식이 느려서 결과가 낡았어요 (손이 없다는 낡은 결과는 알리지 않아요)"
+            if not hands:
+                return True
+            # 손이 보였다는 늦은 결과는 버리지 않는다: 세우는 쪽은 항상 안전하다.
+            # 시각은 화면 시각이라 신선함은 늘지 않는다 (아래 hand_at).
+        else:
+            self.reason = None
         self._last_t = t
-        self.reason = None
         with self._lock:
             self.last_ms = round((time.perf_counter() - t0) * 1000)
             self.last_hands = len(hands)

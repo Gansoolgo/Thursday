@@ -134,7 +134,8 @@ class CamWorker(threading.Thread):
         self.cam, self.idle_s = cam, idle_s
         self._latest: tuple = (None, None)
         self.t = 0.0  # 새 프레임을 받은 시각 (같은 프레임을 다시 읽은 것은 새로 치지 않는다)
-        self._seq: int | None = None
+        # 연결 때 이미 있던 프레임(initial_seq)은 새 프레임이 아니다 (멈춘 bridge 에 다시 연결해도)
+        self._seq: int | None = getattr(cam, "initial_seq", None)
         self._lock = threading.Lock()
         self._run = True
 
