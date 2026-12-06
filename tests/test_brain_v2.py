@@ -323,7 +323,8 @@ def test_text_answer_needs_the_shown_question(b, hub, world, clock):
 def test_new_utterance_cancels_pending_proposal(b, hub, world, clock, said):
     voice(b, ROBOT, clock)
     first = b.question["qid"]
-    world.plan = dict(PLAN, reply="L 조각을 S1 칸에 놓을게요")
+    step = {"skill": "pick_place", "args": {"object_id": "L", "slot_id": "S1"}}
+    world.plan = dict(PLAN, steps=[step], reply="L 조각을 S1 칸에 놓을게요")
     voice(b, "L 조각을 S1 칸에 놔 줘", clock)
     assert "취소했어요" in " ".join(said[-3:])
     assert b.question["qid"] != first and "L 조각" in b.question["prompt"]

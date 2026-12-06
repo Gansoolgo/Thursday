@@ -121,6 +121,41 @@ def _table_print(ws: dict) -> tuple:
     return objs, slots
 
 
+def _step_sig(steps) -> list:
+    """계획 단계의 (동작, 칸) 목록 — 확인한 동작과 다시 검사한 동작이 같은지 비교한다."""
+    out = []
+    for s in steps or []:
+        args = s.get("args") or {}
+        out.append((s.get("skill"), args.get("slot_id") or s.get("slot_id")))
+    return out
+
+
+def _describe(steps) -> str:
+    """검사한 단계에서 만든 설명 (계획기가 쓴 문장이 아니라 실제 동작)."""
+    parts = []
+    for s in steps or []:
+        a = s.get("args") or {}
+        obj, slot = a.get("object_id") or s.get("object_id"), a.get("slot_id") or s.get("slot_id")
+        if s.get("skill") == "pick_place" and obj and slot:
+            parts.append(f"{obj} 를 {slot} 칸에 놓을게요")
+        else:
+            parts.append(f"{s.get('skill')} 동작을 할게요")
+    return ", ".join(parts)
+
+
+def _spoken(plan: dict) -> str:
+    """확인 질문에 쓸 문장. 계획기의 reply 가 실제 단계(물건 · 칸)와 다르면 단계로 만든다."""
+    reply = plan.get("reply") or "이렇게 할게요"
+    steps = plan.get("steps") or []
+    names = []
+    for s in steps:
+        a = s.get("args") or {}
+        names += [a.get("object_id") or s.get("object_id"), a.get("slot_id") or s.get("slot_id")]
+    if steps and all(str(n) in reply for n in names if n):
+        return reply
+    return _describe(steps) or reply
+
+
 def _skill_why(r) -> str:
     obs = r.observations or {}
     return " · ".join(str(x) for x in (r.failure_code, obs.get("reason"), obs.get("error")) if x)
@@ -181,6 +216,9 @@ class Brain:
         self.gen = 0  # 말 세대 — 새 말 · 정지가 오면 늘어 생각 중이던 계획을 버린다
         self.thinking: int | None = None  # 지금 계획 중인 말 세대
         self.hand_at = float("-inf")  # 손 감지가 마지막으로 돈 시각
+        self.stop_t = float(
+            "-inf"
+        )  # 두뇌가 마지막으로 정지한 시각 (그 전에 말하기 시작한 명령은 버림)
         self.hands: list = []
         self.t_active = clock()
         self.said: list[dict] = []
@@ -223,7 +261,34 @@ class Brain:
 
     def _new_q(self, kind: str, prompt: str, **kw) -> dict:
         self.qid += 1
-        return {"kind": kind, "qid": self.qid, "prompt": prompt, "asked_t": self.clock(), **kw}
+        return {
+            "kind": kind,
+            "qid": self.qid,
+            "prompt": prompt,
+            "asked_t": self.clock(),
+            "stop_seq": self._stop_seq(),  # 이 질문이 나온 뒤 정지가 있었는지 보려고
+            **kw,
+        }
+
+    def _stop_seq(self) -> int:
+        return int(getattr(self.hub, "stop_seq", 0))
+
+    def _expire_after_stop(self) -> None:
+        """질문이 나온 뒤 정지(■ · 손 · 감시기)가 있었으면 그 로봇 계획 질문은 버린다.
+
+        정지가 풀린 뒤 '응' 으로 옛 계획이 되살아나지 않게 한다 (자동 정지도 같다).
+        """
+        q = self.question
+        if q is None or q["kind"] != "plan" or q.get("stop_seq") in (None, self._stop_seq()):
+            return
+        self.question = None
+        self.gen += 1
+        self.thinking = None
+        self._event(q["text"], "CANCEL", q["lat"], 0)
+        self._say("정지가 있어서 앞의 제안은 취소했어요. 필요하면 다시 말해 주세요.", self.log.fsm)
+
+    def _note_stop(self) -> None:
+        self.stop_t = self.clock()
 
     # ---------- 말 나누기 (1.8) ----------
     def hear(self, utt: Utterance) -> str:
@@ -234,10 +299,21 @@ class Brain:
         if self._is_stop(text):  # 기록보다 먼저 — 정지는 기다리지 않는다
             self.stop("voice" if utt.source == "voice" else "text", heard=text)
             return "stop"
+        record = None
         with self._lock:
             self.t_active = self.clock()
+            self._expire_after_stop()
             self._step("hear", "OBSERVE", f'들음: "{text}"', utt.asr_ms, source=utt.source)
+            if utt.started_at is not None and utt.started_at < self.stop_t:
+                # 정지 전에 말하기 시작한 말이 정지 뒤에 인식됐다 — 실행하지 않는다
+                self._say(
+                    "정지 전에 들은 말이라 실행하지 않았어요. 다시 말해 주세요.", self.log.fsm
+                )
+                return "ignored"
             q = self.question
+            if q is None and utt.source == "text" and utt.seen_q is not None and reply_kind(text):
+                self._say("이미 끝난 질문에 대한 대답이라 받지 않았어요.", self.log.fsm)
+                return "ignored"
             kind = reply_kind(text) if q else None
             if kind:
                 if not self._after_question(q, utt):
@@ -255,10 +331,19 @@ class Brain:
             cmd = self.app.parse(text)
             if cmd is not None:
                 self.thinking = None
-                self._run_app(cmd)
-                return "app"
-            my = self.thinking = self.gen
-        self.spawn(lambda: self._think(text, utt, my))
+                if cmd.kind not in ac.RECORD_KINDS:
+                    self._run_app(cmd)
+                    return "app"
+                record = cmd
+            else:
+                my = self.thinking = self.gen
+                seq0 = self._stop_seq()
+        if record is not None:
+            r = self.app.run(record)  # 녹화 끝내기는 오래 걸릴 수 있다 — 두뇌 잠금 밖에서
+            with self._lock:
+                self._app_done(r)
+            return "app"
+        self.spawn(lambda: self._think(text, utt, my, seq0))
         return "robot"
 
     def _is_stop(self, text: str) -> bool:
@@ -319,19 +404,39 @@ class Brain:
         (옛 계획이 나중에 "응" 으로 실행되지 않게). 팔을 움직이는 일은 하지 않는다.
         토크 끄기는 확인 질문이 되고, 확인은 confirm_app 으로만 받는다.
         """
+        if cmd.kind in ac.RECORD_KINDS:
+            # 녹화 · 사진 버튼은 로봇이 묻는 중이어도 그 질문을 취소하지 않는다.
+            # 녹화 끝내기는 오래 걸릴 수 있어 잠금 밖에서 한다 (tick 의 손 감지 감시가 안 막히게)
+            with self._lock:
+                self.t_active = self.clock()
+            r = self.app.run(cmd)
+            with self._lock:
+                return self._app_done(r)
         with self._lock:
             self.t_active = self.clock()
-            if cmd.kind in ac.RECORD_KINDS:
-                # 녹화 · 사진 버튼은 로봇이 묻는 중이어도 그 질문을 취소하지 않는다
-                return self._run_app(cmd)
             if self.question is not None:
                 self._drop_question()
             self.gen += 1
             self.thinking = None
             return self._run_app(cmd)
 
+    def _hand_block(self) -> str | None:
+        """팔을 움직이는 일을 시작하면 안 되는 이유 (손 감지가 안 돎 · 손이 보임)."""
+        if not self._hand_fresh():
+            return "손 감지가 안 돌아요. 위 카메라와 손 모델을 확인해 주세요."
+        if self.hands:
+            return "작업 구역에 손이 보여요. 손을 빼고 다시 말해 주세요."
+        return None
+
     def _run_app(self, cmd: ac.AppCommand) -> ac.AppResult:
-        r = self.app.run(cmd)
+        if cmd.kind == "teleop" and cmd.on:  # 원격조작도 손 감지 없이는 켜지 않는다 (안전 2 · 3)
+            why = self._hand_block()
+            if why:
+                return self._app_done(ac.AppResult(cmd, False, f"원격조작을 켜지 않았어요. {why}"))
+        return self._app_done(self.app.run(cmd))
+
+    def _app_done(self, r: ac.AppResult) -> ac.AppResult:
+        """앱 조작 결과를 기록 · 화면에 반영한다 (두뇌 잠금 안에서)."""
         if r.tab:
             self.tab, self.tab_seq = r.tab, self.tab_seq + 1
         if r.rows:
@@ -345,7 +450,7 @@ class Brain:
         return r
 
     # ---------- 계획 · 검사 ----------
-    def _think(self, text: str, utt: Utterance, my: int) -> None:
+    def _think(self, text: str, utt: Utterance, my: int, seq0: int | None = None) -> None:
         """별도 스레드: 계획(LLM, 몇 초) → Gate. 그동안 귀는 "멈춰" 를 계속 듣는다."""
         err = None
         try:
@@ -355,15 +460,17 @@ class Brain:
         with self._lock:
             if self.thinking == my:
                 self.thinking = None
-            if my != self.gen:  # 그 사이 새 말 · 정지가 왔다
-                self._step("plan", "IDLE", f'계획 버림: "{text}" 뒤에 새 말 · 정지가 왔어요')
+            if my != self.gen or (seq0 is not None and seq0 != self._stop_seq()):
+                # 그 사이 새 말 · 정지가 왔다. 버린 계획이 지금의 진행 상태(fsm · 단계)를 덮지 않게
+                # 6단계에 안 들어가는 종류("app")로 남기고 상태는 그대로 둔다
+                self._step("app", self.log.fsm, f'계획 버림: "{text}" 뒤에 새 말 · 정지가 왔어요')
                 return
             if r is None:
                 self._step("plan", "HOLD", f"계획 실패: {err}")
                 self._say("계획을 만들지 못했어요. 설정 화면에서 계획 모델을 확인해 주세요.")
                 self._event(text, "FAILED", {"asr": utt.asr_ms, "plan": None, "gate": None})
                 return
-            self._after_plan(text, r)
+            self._after_plan(text, r, seq0)
 
     def _gate(self, text: str, plan, check: bool, ws, ctx: dict | None = None) -> dict:
         ctx = ctx or self.parts.context()
@@ -419,7 +526,7 @@ class Brain:
             "lat": {"asr": asr_ms, "plan": plan_ms, "gate": gate_ms},
         }
 
-    def _after_plan(self, text: str, r: dict) -> None:
+    def _after_plan(self, text: str, r: dict, seq0: int | None = None) -> None:
         plan = r["plan"]
         shown = json.dumps(plan, ensure_ascii=False) if plan else f"JSON 아님 ({r['raw'][:60]})"
         self._step("plan", "PLAN", f"계획: {shown}", r["lat"]["plan"])
@@ -458,16 +565,22 @@ class Brain:
         if is_layout_plan(plan):
             self._run_layout(text, lat)
             return
-        prompt = f"{plan.get('reply') or '이렇게 할게요'}. 괜찮으세요?"
+        if self.parts.world_state() is None:  # 칸 상태를 모르면 묻지 않고 바로 보류를 알린다
+            self._hold({"text": text, "lat": lat}, 0, "작업대 칸 상태를 아직 몰라요.")
+            return
+        prompt = f"{_spoken(plan)}. 괜찮으세요?"
+        kw = {} if seq0 is None else {"stop_seq": seq0}  # 말을 들은 뒤 정지가 있었는지 본다
         self.question = self._new_q(
-            "plan", prompt, text=text, plan=plan, check=r.get("check", True), lat=lat
+            "plan", prompt, text=text, plan=plan, check=r.get("check", True), lat=lat, **kw
         )
         self._ask(prompt)
 
     # ---------- 실행 ----------
     def _hand_fresh(self) -> bool:
         """손 감지가 최근에 실제로 돌았는가 (위 카메라 · 손 모델이 있어야 eyes 가 불림)."""
-        return self.clock() - self.hand_at <= self.cfg.hand_fresh_s
+        age = self.clock() - self.hand_at
+        # 시계가 거꾸로 가면(음수) 신선하다고 믿지 않는다. 0.5초는 두 시계의 작은 어긋남 몫
+        return -0.5 <= age <= self.cfg.hand_fresh_s
 
     def _hold(self, p: dict, asked: int, why: str) -> None:
         self._step("act", "HOLD", f"실행 안 함: {why}")
@@ -484,6 +597,9 @@ class Brain:
 
     def _start_skills(self, p: dict, asked: int) -> None:
         """Plan 단계를 hub 작업 스레드에서 실행 (v1 _start_skills, #180)."""
+        if p.get("stop_seq") is not None and p["stop_seq"] != self._stop_seq():
+            self._hold(p, asked, "질문한 뒤 정지가 눌렸어요. 필요하면 다시 말해 주세요.")
+            return
         job = self.job
         if job is not None:
             if not job["m"]["done"]:
@@ -514,6 +630,10 @@ class Brain:
         if checked is None:  # 공통 Gate 가 World State 로 검사한 계획이 없으면 실행 안 함
             self._hold(p, asked, "지금 작업대로 검사하지 않은 계획이에요. 다시 말해 주세요.")
             return
+        if _step_sig(p["plan"].get("steps")) != _step_sig(checked["steps"]):
+            # 확인한 동작(물건 · 칸)과 지금 다시 검사한 동작이 다르면 그대로 실행하지 않는다
+            self._hold(p, asked, "작업대가 바뀌어 동작이 달라졌어요. 다시 말해 주세요.")
+            return
         steps = list(checked["steps"])
         run_steps = self.parts.run_steps
         blocked: list[str] = []
@@ -521,10 +641,10 @@ class Brain:
         def guard() -> str | None:
             # World State 를 다시 읽고 검사하는 사이 손이 들어왔을 수 있다 →
             # hub 가 자리 잡기와 같은 잠금 안에서 마지막으로 다시 본다 (안전 2 · 3)
-            if not self._hand_fresh():
-                blocked.append("손 감지가 안 돌아요. 위 카메라와 손 모델을 확인해 주세요.")
-            elif self.hands:
-                blocked.append("작업 구역에 손이 보여요. 손을 빼고 다시 말해 주세요.")
+            if p.get("stop_seq") is not None and p["stop_seq"] != self._stop_seq():
+                blocked.append("질문한 뒤 정지가 눌렸어요. 필요하면 다시 말해 주세요.")
+            elif (why := self._hand_block()) is not None:
+                blocked.append(why)
             return blocked[-1] if blocked else None
 
         started, m = self.hub.start_job(
@@ -577,9 +697,12 @@ class Brain:
             whys.append(m["error"])
         if m.get("lost"):  # 화면 소식이 끊겨 감시 스레드가 팔을 세움 (안전 5)
             self._step("act", "ESTOP", "화면 연결이 끊겨 팔 정지 (사람이 확인 후 '정지 풀기')")
-        ok = bool(statuses) and all(s == "SUCCESS" for s in statuses)
+        aborted = bool(m.get("lost") or job.get("stopped"))  # 정지 · 소식 끊김이 걸린 실행
+        ok = bool(statuses) and all(s == "SUCCESS" for s in statuses) and not aborted
         lat = dict(p["lat"], motion=m["ms"] if statuses and statuses[0] == "SUCCESS" else None)
         res = "OK" if ok else statuses[-1] if statuses else "FAILED"
+        if aborted and res == "SUCCESS":  # 정지 뒤에 끝난 단계가 성공을 돌려줘도 결과는 정지다
+            res = "ESTOP"
         self._step("say", "DONE" if ok else "HOLD", f"결과: {res}")
         self._event(
             p["text"], res if res in ("OK", "ESTOP", "UNAVAILABLE") else "FAILED", lat, asked
@@ -722,6 +845,8 @@ class Brain:
         """
         if world_name != "soma" or self.question is not None or self.parts.layout is None:
             return None
+        if self.thinking is not None:  # 계획을 만드는 중에는 먼저 묻지 않는다
+            return None
         if not ws or not ws.get("valid", True):  # 못 봄 → 세던 것을 처음부터
             self.nudge_seen = None
             return None
@@ -785,6 +910,8 @@ class Brain:
             return
         failed = self.hub.stop_all()  # 브레인 잠금 없이 먼저 세운다
         with self._lock:
+            self._note_stop()
+            self._expire_after_stop()  # 기다리던 계획 질문은 버린다 (정지가 풀려도 안 되살아나게)
             job = self.job
             first = teleop
             if job is not None and not job.get("stopped"):
@@ -801,10 +928,17 @@ class Brain:
     def tick(self) -> None:
         """주기적으로: 실행 결과 기록 · 손 감지 멈춤 정지 · 토크 확인 시간 · 먼저 말 걸기."""
         with self._lock:
+            self._expire_after_stop()
+            if any(self.hub.teleop.values()) and not self._hand_fresh():
+                failed = self.hub.stop_all()  # 원격조작 중 손 감지가 멈춤 (안전 4)
+                self._note_stop()
+                self._step("act", "ESTOP", "손 감지가 멈춰 원격조작 팔 정지 (확인 후 '정지 풀기')")
+                self._talk(self._stopped_words("손 감지가 멈춰서 팔을 세웠어요.", failed))
             job = self.job
             if job is not None:
                 if not job["m"]["done"] and not job.get("stopped") and not self._hand_fresh():
                     failed = self.hub.stop_all()  # 실행 중 손 감지가 멈춤 (안전 4)
+                    self._note_stop()
                     job["stopped"] = "nohand"
                     self._step(
                         "act", "ESTOP", "손 감지가 멈춰 팔 정지 (카메라 확인 후 '정지 풀기')"
@@ -831,6 +965,7 @@ class Brain:
         """
         failed = self.hub.stop_all()  # 브레인 잠금을 기다리지 않는다
         with self._lock:
+            self._note_stop()
             self.gen += 1  # 생각 중이던 계획은 버린다
             self.thinking = None
             q, self.question = self.question, None
