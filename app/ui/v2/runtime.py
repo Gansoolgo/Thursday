@@ -23,6 +23,11 @@ from app.hw.pico import MockPico, PicoMonitor
 
 LOG_DIR = Path(__file__).resolve().parents[3] / "logs" / "hanbang2"  # .gitignore 의 logs/ 안
 MOCK_CAMERAS = {"left": "usb:1", "right": "usb:2", "side": "usb:3", "top": "usb:4"}
+# --mock 팔로워의 시작 자세 (관절 6개, 마지막은 집게 %). 관절이 모두 0° 이면 손끝이 매트 (16, 153)
+# 높이 256mm 로 확인한 범위(app/skills/motion.CHECKED_AREA) 밖이라 Skill 이 OUT_OF_REACH 로 멈춘다.
+# 팔 1: 확인 범위 가운데 (175, 317.5) 위 60mm 를 IK(app/skills/ik.mat_to_joints, 방향 0°)로 구한 값.
+# 팔 2 는 확인 범위가 아직 없어 Skill 이 쓰지 않으므로 그대로 둔다.
+MOCK_START_JOINTS = {"follower_1": [-42.6, 17.3, -13.6, 95.0, 56.1, 0.0]}
 
 
 def mock_devices() -> dict:
@@ -37,7 +42,9 @@ def mock_devices() -> dict:
 def build_mock_hub(cfg: V2Config) -> hb.Hub:
     scratch = Path(tempfile.gettempdir()) / "hanbang-v2-mock"  # 없는 경로 = 이름 · 짝 없음
     return hb.Hub(
-        arm_factory=lambda port, role, arm_id: MockSO101Arm(port, role, arm_id),
+        arm_factory=lambda port, role, arm_id: MockSO101Arm(
+            port, role, arm_id, joints=MOCK_START_JOINTS.get(arm_id) if role == "follower" else None
+        ),
         cam_factory=lambda src: MockCamera(index=int(src.partition(":")[2] or 0)),
         find_ports=lambda: [rb.PortInfo(f"MOCK-{slot}", "가짜 포트") for slot in hb.ARM_SLOTS],
         devices=mock_devices(),

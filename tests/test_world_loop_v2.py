@@ -424,3 +424,17 @@ def test_camera_numpy_is_not_kept():
     loop.step()
     assert not any(isinstance(v, np.ndarray) for v in loop._result.values())
     assert CAM is not None
+
+
+def test_mock_follower_starts_inside_checked_area():
+    """--mock 팔로워 1 의 시작 자세는 확인 범위 안 (관절 0° 면 Skill 이 OUT_OF_REACH 로 멈춤)."""
+    from app.skills import motion as mo
+
+    h = runtime.build_mock_hub(load())
+    try:
+        assert h.connect_arm("follower_a", "MOCK-follower_a").ok
+        q = h.arms["follower_a"].read_joints()
+        x, y, z = mo.tip_mat("follower_1", q[:5])
+        assert mo.inside(mo.CHECKED_AREA["follower_1"], x, y) and z > 25.0
+    finally:
+        h.close()

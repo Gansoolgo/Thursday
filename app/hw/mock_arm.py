@@ -35,9 +35,12 @@ class MockSO101Arm:
         fail_connect: str | None = None,
         temps_c: list[float | None] | None = None,
         step_s: float = 0.0,
+        joints: list[float] | None = None,
     ):
         if role not in ("follower", "leader"):
             raise ValueError("role 은 follower 또는 leader")
+        if joints is not None and len(joints) != len(JOINTS):
+            raise ValueError(f"joints 는 관절 {len(JOINTS)}개 값이어야 합니다")
         if temps_c is not None and len(temps_c) != len(JOINTS):
             raise ValueError(f"temps_c 는 모터 {len(JOINTS)}개 값이어야 합니다")
         self.port, self.role, self.arm_id = port, role, arm_id or role
@@ -51,7 +54,7 @@ class MockSO101Arm:
         self.torque_motors: list[int] | None = None
         self.lock = threading.RLock()
         self.calls: list[tuple] = []  # 부른 함수 기록 (테스트용)
-        self._joints = list(_HOME)
+        self._joints = clamp(list(joints)) if joints is not None else list(_HOME)  # 시작 자세
         self._fail_next: set[str] = set()
 
     # ---------- 테스트를 돕는 것 ----------
