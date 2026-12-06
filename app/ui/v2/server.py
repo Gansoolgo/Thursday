@@ -23,14 +23,16 @@ import asyncio
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from typing import Any
 
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
-from starlette.routing import Route, WebSocketRoute
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from starlette.routing import Mount, Route, WebSocketRoute
+from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from app.core import app_control as ac
@@ -42,10 +44,7 @@ ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 MAX_MESSAGE_BYTES = 8 * 1024  # 화면이 보내는 조작은 작다. 큰 것은 받지 않는다
 MAX_TEXT_CHARS = 500  # 글자 칸 한 번에
 MJPEG_BOUNDARY = "frame"
-PLACEHOLDER_PAGE = (
-    "<!doctype html><html lang='ko'><meta charset='utf-8'><title>한방 v2</title>"
-    "<body><h1>한방 v2 화면 서버</h1><p>화면(HTML)은 작업 2.2 에서 붙습니다.</p></body></html>"
-)
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 # 화면이 보낼 수 있는 조작 전부. 로봇 계획을 승인하는 조작은 일부러 없다.
 OPS = frozenset(
@@ -256,7 +255,7 @@ class ScreenServer:
     async def index(self, request: Request) -> Response:
         if _cross_site(request):
             return Response("다른 사이트에서는 열 수 없어요", status_code=403)
-        return HTMLResponse(PLACEHOLDER_PAGE)
+        return FileResponse(STATIC_DIR / "index.html", media_type="text/html; charset=utf-8")
 
     async def health(self, request: Request) -> Response:
         if _cross_site(request):
@@ -389,7 +388,7 @@ class _SecurityHeaders:
                     b"x-frame-options": b"DENY",
                     b"content-security-policy": (
                         b"default-src 'self'; img-src 'self' data: blob:; "
-                        b"style-src 'self' 'unsafe-inline'; connect-src 'self' ws:"
+                        b"style-src 'self'; script-src 'self'; connect-src 'self' ws:"
                     ),
                 }
                 if b"cache-control" not in existing:
@@ -439,6 +438,7 @@ def create_app(
             Route("/api/stop", server.post_stop, methods=["POST"]),
             Route("/cam/{slot}.mjpg", server.camera),
             WebSocketRoute("/ws", server.ws),
+            Mount("/static", StaticFiles(directory=STATIC_DIR), name="static"),
         ],
         middleware=[
             Middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS),

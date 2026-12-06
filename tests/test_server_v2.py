@@ -542,3 +542,87 @@ def test_real_uvicorn_serves_on_loopback(brain, hub):
     finally:
         srv.should_exit = True
         t.join(timeout=10)
+
+
+# ---------------- 화면 틀 (WBS 2.2, PRD F2) ----------------
+STATIC = ROOT / "app" / "ui" / "v2" / "static"
+
+
+def read_static(name):
+    return (STATIC / name).read_text(encoding="utf-8")
+
+
+def test_index_and_static_files_are_served(brain, hub, client):
+    r = client.get("/")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
+    assert "써스데이 한방" in r.text
+    assert client.get("/static/app.js").status_code == 200
+    assert client.get("/static/style.css").status_code == 200
+    assert client.get("/static/없는파일.js").status_code == 404
+    assert client.get("/static/../server.py").status_code in (400, 404)  # 폴더 밖은 안 줌
+
+
+def test_frame_has_four_tabs_in_order():
+    import re
+
+    html = read_static("index.html")
+    tabs = re.findall(r'<button class="tab" role="tab"[^>]*data-tab="(\w+)"', html)
+    assert tabs == ["main", "log", "graph", "settings"]
+    for name in tabs:
+        assert f'id="tab-{name}"' in html and f'aria-controls="tab-{name}"' in html
+
+
+def test_stop_button_is_in_the_top_bar_outside_every_tab_panel():
+    """■ 정지는 탭 안에 없다 — 탭을 바꿔도 같은 자리 (F2)."""
+    import re
+
+    html = read_static("index.html")
+    header = html[html.index("<header") : html.index("</header>")]
+    assert 'id="stop-btn"' in header
+    for panel in re.findall(r'<section class="panel".*?</section>', html, flags=re.S):
+        assert "stop-btn" not in panel
+    assert html.count('id="stop-btn"') == 1
+
+
+def test_buttons_are_at_least_44px_and_colors_follow_the_palette():
+    import re
+
+    css = read_static("style.css")
+    assert "--tap: 44px" in css
+    for sel in (".tab {", ".btn {"):
+        block = css[css.index(sel) :].split("}", 1)[0]
+        assert "min-height: var(--tap)" in block, sel
+    stop = css[css.index(".btn-stop {") :].split("}", 1)[0]
+    assert float(re.search(r"min-height: (\d+)px", stop).group(1)) >= 44
+    # 어두운 바탕 · 하늘색 강조 · 주황 = 진행 중 · 빨강 = 정지
+    for name in ("--bg: #0b0f14", "--accent: #38bdf8", "--busy: #fb923c", "--stop: #ef4444"):
+        assert name in css
+
+
+def test_page_obeys_its_own_csp_no_inline_script_or_style():
+    import re
+
+    html = read_static("index.html")
+    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html)  # 속이 있는 script 없음
+    assert " style=" not in html and "<style" not in html
+    assert "onclick=" not in html.lower()
+    js = read_static("app.js")
+    assert "innerHTML" not in js and "eval(" not in js  # 글자는 textContent 로만
+
+
+def test_screen_only_sends_known_ops_and_has_no_plan_approval():
+    """화면 코드가 보내는 조작은 서버 OPS 안에만 있다. 로봇 계획을 승인하는 버튼은 없다."""
+    import re
+
+    js = read_static("app.js")
+    html = read_static("index.html")
+    used = set(re.findall(r'HB\.send\("(\w+)"', js)) | set(re.findall(r'op: "(\w+)"', js))
+    assert used and used <= server.OPS
+    assert {"stop", "release", "beat"} <= used
+    labels = re.findall(r"<button[^>]*>([^<]*)</button>", html)
+    assert labels
+    for label in labels:  # 버튼 글자에 승인 · 확인 · 실행 · 응이 없다 (토크 확인 창은 작업 2.4)
+        assert not re.search(r"승인|실행|응\b|예\b|허락", label), label
+    assert not re.search(
+        r"approve|run_plan|start_job", js, flags=re.I
+    )  # 상태 이름 EXECUTE 는 괜찮다

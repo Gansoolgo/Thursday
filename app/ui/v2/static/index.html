@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>써스데이 한방</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <!-- 맨 위 줄: 탭 4개와 ■ 정지. 탭을 바꿔도 이 줄은 그대로라 ■ 정지는 늘 같은 자리에 있다. -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">T</span>
+      <span class="brand-name">써스데이 한방</span>
+    </div>
+
+    <nav class="tabs" role="tablist" aria-label="화면">
+      <button class="tab" role="tab" id="tab-btn-main" data-tab="main"
+              aria-controls="tab-main" aria-selected="true">운영</button>
+      <button class="tab" role="tab" id="tab-btn-log" data-tab="log"
+              aria-controls="tab-log" aria-selected="false" tabindex="-1">기록</button>
+      <button class="tab" role="tab" id="tab-btn-graph" data-tab="graph"
+              aria-controls="tab-graph" aria-selected="false" tabindex="-1">그래프</button>
+      <button class="tab" role="tab" id="tab-btn-settings" data-tab="settings"
+              aria-controls="tab-settings" aria-selected="false" tabindex="-1">설정</button>
+    </nav>
+
+    <div class="topbar-right">
+      <span id="link-chip" class="chip" data-state="connecting">서버 연결 중</span>
+      <button id="stop-btn" class="btn btn-stop" type="button"
+              aria-label="정지: 모든 팔을 바로 세웁니다">■ 정지</button>
+    </div>
+  </header>
+
+  <!-- 알림 줄: 정지 중 · 정지 실패 · 서버 끊김. 있을 때만 보인다. -->
+  <div class="banners" aria-live="assertive">
+    <div id="banner-link" class="banner banner-warn" hidden>
+      화면 서버와 연결이 끊겼어요. 다시 잇는 중이에요. 팔이 움직이는 중이었다면 3초 뒤 저절로 멈춰요.
+      ■ 정지는 지금도 눌러요.
+    </div>
+    <div id="banner-stopfail" class="banner banner-stop" hidden>
+      <strong>정지 명령이 실패한 팔이 있어요.</strong>
+      <span id="stopfail-list"></span>
+      멀티탭을 꺼 주세요.
+    </div>
+    <div id="banner-estop" class="banner banner-stop" hidden>
+      <span><strong>정지 중이에요.</strong> 팔이 멈춰 있어요. 카메라로 팔 주변을 확인한 뒤에 풀어 주세요.</span>
+      <button id="release-btn" class="btn btn-release" type="button">정지 풀기</button>
+    </div>
+    <div id="banner-note" class="banner banner-info" hidden></div>
+  </div>
+
+  <main class="stage">
+    <!-- 운영: 카메라 · 진행 막대 · 팔 카드 (작업 2.6 이 채운다) -->
+    <section class="panel" role="tabpanel" id="tab-main" aria-labelledby="tab-btn-main">
+      <div class="panel-head">
+        <h1>운영</h1>
+        <span id="fsm-chip" class="chip" data-state="idle">대기</span>
+      </div>
+      <div class="card">
+        <h2>지금 하는 일</h2>
+        <p id="doing" class="doing">아직 아무것도 안 했어요.</p>
+      </div>
+      <div class="card">
+        <h2>아직 없는 부분</h2>
+        <ul id="missing" class="plain-list"></ul>
+      </div>
+      <p class="todo">카메라 · 6단계 진행 막대 · 팔 카드는 작업 2.6 에서 붙어요.</p>
+    </section>
+
+    <!-- 기록 (작업 2.8) -->
+    <section class="panel" role="tabpanel" id="tab-log" aria-labelledby="tab-btn-log" hidden>
+      <div class="panel-head"><h1>기록</h1></div>
+      <p class="todo">중요한 사건과 전체 기록은 작업 2.8 에서 붙어요.</p>
+    </section>
+
+    <!-- 그래프 (작업 2.8) -->
+    <section class="panel" role="tabpanel" id="tab-graph" aria-labelledby="tab-btn-graph" hidden>
+      <div class="panel-head"><h1>그래프</h1></div>
+      <p class="todo">단계별 걸린 시간과 모터 온도는 작업 2.8 에서 붙어요.</p>
+    </section>
+
+    <!-- 설정 (작업 2.3) -->
+    <section class="panel" role="tabpanel" id="tab-settings" aria-labelledby="tab-btn-settings" hidden>
+      <div class="panel-head"><h1>설정</h1></div>
+      <p class="todo">모두 연결 · 팔 카드 · 카메라 미리보기 · 글자 칸은 작업 2.3 에서 붙어요.</p>
+    </section>
+  </main>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
