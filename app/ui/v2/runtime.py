@@ -60,6 +60,7 @@ def build_brain(
     log_dir: Path | None = LOG_DIR,
     record_dir: Path | None = None,
     voice: Callable | None = None,
+    gesture: Callable | None = None,
 ) -> br.Brain:
     """두뇌. 부품은 실제(계획기 · Gate · Skill). World State 는 #195 병합 전이라 없다 (None).
 
@@ -67,6 +68,7 @@ def build_brain(
     잴 때마다 사건 기록으로 간다 (기록 · 그래프 탭). 연결하기 전에 불러야 팔 일꾼이 이 길을 쓴다.
     녹화 · 사진은 record_dir (기본 logs/hanbang2) 아래 recordings · photos 에 남는다.
     voice: (두뇌) → 귀 · 입 스레드(VoiceLoop). 주면 두뇌의 말하기가 그 입으로 간다.
+    gesture: (두뇌) → 손짓 스레드(GestureLoop). 두뇌는 이 값을 스냅숏에 싣기만 한다.
     스레드는 화면 서버가 켜질 때 시작한다.
     """
     log = EventLog(log_dir=log_dir)
@@ -95,6 +97,8 @@ def build_brain(
     holder["brain"] = brain
     if voice is not None:
         brain.voice = holder["voice"] = voice(brain)
+    if gesture is not None:
+        brain.gesture = gesture(brain)
     return brain
 
 
@@ -131,6 +135,45 @@ def build_voice(cfg: V2Config, *, mock: bool) -> Callable:
             speaker=spk.make_speaker(),
             **kw,
         )
+
+    return make
+
+
+def build_gesture(
+    cfg: V2Config, *, mock: bool, mock_hand: tuple[float, float] | None = None
+) -> Callable:
+    """손짓 스레드를 만드는 함수 (두뇌를 받아 GestureLoop 을 돌려준다).
+
+    실장비: gesture.camera 가 usb:<번호> 이면 그 카메라 + MediaPipe 손 마디. none 이면 꺼 둔다.
+    --mock: 카메라 없이 꺼 둔다. mock_hand=(x, y) 이면 그 화면 점에 가짜 손을 두고 몇 초마다 집는다.
+    카메라 · 모델은 쓸 때 처음 불러온다.
+    """
+    from app.core.gesture_loop import FakeCamera, GestureLoop, ScriptedHands
+
+    def make(_brain) -> GestureLoop:
+        if mock:
+            if mock_hand is None:
+                return GestureLoop(off_reason="손짓 카메라가 꺼져 있어요 (--mock)")
+            return GestureLoop(
+                camera=FakeCamera(),
+                detect=ScriptedHands(*mock_hand),
+                label=f"mock:{mock_hand[0]},{mock_hand[1]}",
+            )
+        kind, _, num = cfg.gesture_camera.partition(":")
+        if kind != "usb":
+            return GestureLoop()
+        from app.hw.camera import USBCamera
+
+        def detect(rgb):
+            from app.ui import ai  # 모델 위치는 v1 과 같다 (처음 쓸 때 확인)
+            from app.vision import gesture
+
+            path = ai.model_path("hand")
+            if path is None:
+                raise FileNotFoundError("hand_landmarker.task")
+            return gesture.detect(path, rgb)
+
+        return GestureLoop(camera=USBCamera(int(num)), detect=detect, label=cfg.gesture_camera)
 
     return make
 

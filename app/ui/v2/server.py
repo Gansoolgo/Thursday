@@ -275,6 +275,9 @@ class ScreenServer:
         voice = getattr(self.brain, "voice", None)
         if voice is not None:
             voice.start()  # 귀 · 입 스레드. 마이크 · 모델이 없으면 status 에 이유만 남는다
+        gesture = getattr(self.brain, "gesture", None)
+        if gesture is not None:
+            gesture.start()  # 손짓 스레드. 카메라 · 모델이 없으면 status 에 이유만 남는다
         if self.pico is not None:
             self.pico.start()  # 실패해도 예외 없이 status().error 에 이유가 남는다
         if self.tick_s is not None and self._tick_thread is None:
@@ -288,6 +291,9 @@ class ScreenServer:
         voice = getattr(self.brain, "voice", None)
         if voice is not None:
             voice.stop()
+        gesture = getattr(self.brain, "gesture", None)
+        if gesture is not None:
+            gesture.stop()
         r = getattr(self.brain, "recorder", None)
         if r is not None:
             r.stop()  # 녹화 중이면 그때까지를 meta.json 과 함께 닫는다

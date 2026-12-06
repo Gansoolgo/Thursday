@@ -373,3 +373,7 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 
 @keyframes scene-grow { from { transform: scale(0.5); } to { transform: scale(1.15); } }
 @keyframes scene-spin { to { transform: rotate(360deg); } }
+.hand-cursor { position: fixed; left: 0; top: 0; z-index: 1000; width: 30px; height: 30px; margin: -15px 0 0 -15px; border: 3px solid var(--accent); border-radius: 50%; background: rgba(56, 189, 248, 0.18); pointer-events: none; transform: translate(var(--hx, 0px), var(--hy, 0px)); transition: transform 0.12s linear, background 0.1s, border-color 0.1s; }
+.hand-cursor[hidden] { display: none; }
+.hand-cursor[data-pinch="1"] { border-color: var(--busy); background: rgba(251, 146, 60, 0.55); }
+.hand-hover { outline: 3px solid var(--accent); outline-offset: 2px; }

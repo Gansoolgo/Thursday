@@ -520,6 +520,15 @@
     if (node.textContent !== text) node.textContent = text;
   }
 
+  /* 손짓 카드: 노트북 카메라 손짓이 켜져 있는지, 손이 보이는지, 안 되는 이유 */
+  function renderGesture(s) {
+    const g = s.gesture;
+    const node = $("#gesture-line");
+    if (!g) node.textContent = "이 서버에는 손짓 기능이 없어요";
+    else if (g.reason) node.textContent = g.reason;
+    else node.textContent = g.present ? (g.pinch ? "손짓: 집는 중" : "손짓: 손이 보여요") : "손짓: 손을 카메라에 보여 주세요";
+  }
+
   function render(s) {
     if (!built) build();
     renderRecord(s);
@@ -541,6 +550,7 @@
     const said = (s.said || []).slice(-1)[0];
     $("#said").textContent = said ? `마지막으로 한 말: ${said.text}` : "";
     setChip($("#ear-chip"), `귀: ${s.ear || "대기"}`, s.ear && s.ear !== "대기" ? "busy" : "idle");
+    renderGesture(s);
     $("#hand-line").textContent = s.hand_fresh
       ? `손 ${s.hands || 0}개 감지 중`
       : "손 감지가 돌지 않아요 (로봇 명령은 보류돼요)";
