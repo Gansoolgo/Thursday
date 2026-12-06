@@ -46,6 +46,8 @@
   const isNum = (v) => typeof v === "number" && Number.isFinite(v);
 
   let data = null;
+  let files = null; // 녹화 · 사진 목록
+  let filesKey = "";
   let showAll = false;
   let timer = null;
   let loading = false;
@@ -74,6 +76,58 @@
       loading = false;
     }
     render();
+  }
+
+  async function loadFiles() {
+    try {
+      const res = await fetch("/api/recordings", { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      files = await res.json();
+    } catch (e) {
+      files = null;
+    }
+    renderFiles();
+  }
+
+  function link(text, href) {
+    const a = el("a", "btn", text);
+    a.setAttribute("href", href);
+    a.setAttribute("download", "");
+    return a;
+  }
+
+  function renderFiles() {
+    if (!files) return;
+    const key = JSON.stringify(files);
+    if (key === filesKey) return; // 바뀐 게 없으면 다시 그리지 않는다 (누르는 중인 링크가 바뀌지 않게)
+    filesKey = key;
+    const recs = $("#dl-recordings");
+    recs.replaceChildren();
+    for (const r of files.recordings) {
+      const li = el("li", "dl-item");
+      const frames = Object.entries(r.frames || {})
+        .map(([cam, n]) => `${cam} ${n}장`)
+        .join(" · ");
+      const where = r.recording ? "녹화 중" : `${r.seconds ?? "?"}초 · ${frames}`;
+      li.append(el("span", "dl-name", `녹화 ${r.name} — ${where}`));
+      if (!r.recording) {
+        const base = `/api/recordings/${encodeURIComponent(r.name)}`;
+        li.append(link("원본 zip", `${base}/original.zip`));
+        li.append(link("그림 넣은 영상", `${base}/overlay.mp4`));
+      }
+      recs.append(li);
+    }
+    const photos = $("#dl-photos");
+    photos.replaceChildren();
+    for (const p of files.photos) {
+      const li = el("li", "dl-item");
+      li.append(el("span", "dl-name", `사진 ${p.name}`));
+      const base = `/api/photos/${encodeURIComponent(p.name)}`;
+      li.append(link("원본", `${base}/original.png`));
+      li.append(link("인식 결과 JSON", `${base}/original.json`));
+      li.append(link("그림 넣은 사진", `${base}/overlay.png`));
+      photos.append(li);
+    }
   }
 
   function visible() {
@@ -289,6 +343,7 @@
     if (!data) return;
     if (HB.tab === "log") {
       renderImportant(data.events);
+      loadFiles();
       if (showAll) renderFull(data.steps);
       if (data.write_error) say(`기록 파일에 쓰지 못했어요: ${data.write_error}. 화면에는 그대로 보여요.`);
     } else {

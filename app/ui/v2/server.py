@@ -38,9 +38,11 @@ from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from app.core import app_control as ac
+from app.core import recorder as rec
 from app.core.brain import Brain, Utterance
 from app.core.config_v2 import HOST, V2Config
 from app.hw import hub as hb
+from app.ui.v2.downloads import DownloadError, Downloads
 
 ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 MAX_MESSAGE_BYTES = 8 * 1024  # 화면이 보내는 조작은 작다. 큰 것은 받지 않는다
@@ -222,12 +224,16 @@ class ScreenServer:
         pico=None,
         model_status: Callable[[], dict] = read_model_status,
         overlay_builder=None,
+        recordings_dir: Path = rec.RECORDINGS_DIR,
+        photos_dir: Path = rec.PHOTOS_DIR,
+        exports_dir: Path = rec.EXPORTS_DIR,
     ):
         self.brain = brain
         self.hub = brain.hub
         self._overlay = (
             overlay_builder  # None 이면 처음 쓸 때 설정 파일로 만든다 (app.vision.overlay)
         )
+        self.downloads = Downloads(recordings_dir, photos_dir, exports_dir, self.overlay_builder)
         self.pico = pico  # start() · close() · status() 가 있는 것 (Pico 비상 정지 상태, 읽기만)
         self._model_status = model_status
         self._models: dict = {}
@@ -293,18 +299,23 @@ class ScreenServer:
         msg["overlay"] = self.overlay_shapes()
         return dumps(msg)
 
+    def overlay_builder(self):
+        """도형 만드는 것. 처음 쓸 때 설정 파일로 만든다 (보정이 없으면 안내 글만 그리는 빌더)."""
+        if self._overlay is None:
+            from app.vision import overlay
+
+            self._overlay = overlay.default_builder()
+        return self._overlay
+
     def overlay_shapes(self) -> list[dict]:
         """위 카메라 화면에 겹쳐 그릴 도형 (손 · 구역 · 칸). 실패해도 상태 소식은 계속 간다."""
         try:
-            if self._overlay is None:
-                from app.vision import overlay
-
-                self._overlay = overlay.default_builder()
+            builder = self.overlay_builder()
             try:
                 world = self.brain.parts.world_state()  # World State 병합 전에는 None
             except Exception:
                 world = None
-            return self._overlay.shapes(hands=list(self.brain.hands), world=world)
+            return builder.shapes(hands=list(self.brain.hands), world=world)
         except Exception as e:
             return [
                 {
@@ -400,6 +411,54 @@ class ScreenServer:
             return Response(dumps(self.log_data()), media_type="application/json")
         except Exception as e:  # 기록 때문에 서버가 죽지 않게
             return JSONResponse({"error": f"{type(e).__name__}: {e}"}, status_code=500)
+
+    # ---------- 녹화 · 사진 내려받기 (작업 2.10) ----------
+    async def _download(self, request: Request, make: Callable[[], Path], media: str):
+        """파일을 만들어(그림 넣기는 오래 걸려 스레드에서) 내려받게 한다."""
+        if _cross_site(request):
+            return Response("다른 사이트에서는 열 수 없어요", status_code=403)
+        loop = asyncio.get_running_loop()
+        try:
+            path = await loop.run_in_executor(self.op_pool, make)
+        except DownloadError as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=e.status)
+        except Exception as e:  # 그림 넣기 오류로 서버가 죽지 않게
+            return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {e}"}, 500)
+        return FileResponse(
+            path, media_type=media, filename=path.name, headers={"Cache-Control": "no-store"}
+        )
+
+    async def api_recordings(self, request: Request) -> Response:
+        if _cross_site(request):
+            return Response("다른 사이트에서는 열 수 없어요", status_code=403)
+        loop = asyncio.get_running_loop()
+        recs = await loop.run_in_executor(self.op_pool, self.downloads.list_recordings)
+        photos = await loop.run_in_executor(self.op_pool, self.downloads.list_photos)
+        return JSONResponse({"recordings": recs, "photos": photos})
+
+    async def dl_recording_zip(self, request: Request) -> Response:
+        name = request.path_params["name"]
+        return await self._download(
+            request, lambda: self.downloads.original_zip(name), "application/zip"
+        )
+
+    async def dl_recording_overlay(self, request: Request) -> Response:
+        name = request.path_params["name"]
+        return await self._download(
+            request, lambda: self.downloads.overlay_video(name), "video/mp4"
+        )
+
+    async def dl_photo(self, request: Request) -> Response:
+        name, kind = request.path_params["name"], request.path_params["kind"]
+        makers = {
+            "original.png": (self.downloads.photo_original, "image/png"),
+            "original.json": (self.downloads.photo_json, "application/json"),
+            "overlay.png": (self.downloads.overlay_photo, "image/png"),
+        }
+        if kind not in makers:
+            return Response("없는 파일이에요", status_code=404)
+        fn, media = makers[kind]
+        return await self._download(request, lambda: fn(name), media)
 
     async def camera(self, request: Request) -> Response:
         if _cross_site(request):
@@ -544,6 +603,9 @@ def create_app(
     pico=None,
     model_status: Callable[[], dict] = read_model_status,
     overlay_builder=None,
+    recordings_dir: Path = rec.RECORDINGS_DIR,
+    photos_dir: Path = rec.PHOTOS_DIR,
+    exports_dir: Path = rec.EXPORTS_DIR,
 ) -> Starlette:
     """화면 서버 앱. `app.state.server` 로 ScreenServer 를 꺼낼 수 있다 (시험용).
 
@@ -558,6 +620,9 @@ def create_app(
         pico=pico,
         model_status=model_status,
         overlay_builder=overlay_builder,
+        recordings_dir=recordings_dir,
+        photos_dir=photos_dir,
+        exports_dir=exports_dir,
     )
 
     from contextlib import asynccontextmanager
@@ -576,6 +641,10 @@ def create_app(
             Route("/api/health", server.health),
             Route("/api/stop", server.post_stop, methods=["POST"]),
             Route("/api/log", server.api_log),
+            Route("/api/recordings", server.api_recordings),
+            Route("/api/recordings/{name}/original.zip", server.dl_recording_zip),
+            Route("/api/recordings/{name}/overlay.mp4", server.dl_recording_overlay),
+            Route("/api/photos/{name}/{kind}", server.dl_photo),
             Route("/cam/{slot}.mjpg", server.camera),
             WebSocketRoute("/ws", server.ws),
             Mount("/static", StaticFiles(directory=STATIC_DIR), name="static"),

@@ -297,3 +297,8 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 .legend li::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; background: var(--sw, var(--muted)); }
 .text-list { margin: 8px 0 0; padding-left: 20px; color: var(--text); font-size: 0.9rem; overflow-wrap: anywhere; }
 .text-list:empty { display: none; }
+.dl-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+.dl-list:empty::before { content: "아직 없어요"; color: var(--muted); }
+.dl-item { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 8px; border-radius: 6px; background: var(--panel-2); }
+.dl-name { flex: 1 1 220px; overflow-wrap: anywhere; }
+.dl-item a.btn { text-decoration: none; display: inline-flex; align-items: center; }

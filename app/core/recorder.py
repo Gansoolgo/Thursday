@@ -29,6 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 RECORDINGS_DIR = ROOT / "logs" / "hanbang2" / "recordings"
 PHOTOS_DIR = ROOT / "logs" / "hanbang2" / "photos"
+EXPORTS_DIR = ROOT / "logs" / "hanbang2" / "exports"  # 내려받을 때 만든 그림 넣은 영상 · zip
 
 # 녹화할 카메라. 설정으로 늘릴 수 없다 (측면 · 손짓 카메라는 얼굴이 찍힐 수 있음).
 CAMERAS: tuple[str, ...] = ("top", "left", "right")
