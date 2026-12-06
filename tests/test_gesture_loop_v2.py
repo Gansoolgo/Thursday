@@ -309,9 +309,11 @@ def test_runtime_factories_pick_the_right_source():
         none = runtime.build_gesture(CFG, mock=False)(brain)  # gesture.camera 기본값 none
         assert none.camera is None and "gesture.camera" in none.status()["reason"]
         usb = from_dict({"gesture": {"camera": "usb:2"}})
-        real = runtime.build_gesture(usb, mock=False)(brain)
-        assert real.camera.index == 2 and real.label == "usb:2" and real.detect is not None
-        assert real.camera.status == "연결 안 됨"  # 만들기만 하고 열지 않았다
+        real = runtime.build_gesture(usb, mock=False, hub=hub)(brain)
+        # 카메라는 허브의 gesture 자리를 쓴다 (직접 열지 않아 모두 연결과 두 번 열리지 않는다)
+        assert isinstance(real.camera, runtime.HubCamera) and real.camera.source == "usb:2"
+        assert real.label == "usb:2" and real.detect is not None
+        assert hub.cam("gesture") is None  # 만들기만 하고 열지 않았다
     finally:
         hub.close()
 

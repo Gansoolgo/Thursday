@@ -239,14 +239,16 @@ class Recorder:
                     f"(하한 {self.min_free / 1e9:.1f}GB)",
                     "dir": None,
                 }
+            made: Path | None = None  # 이번 시작에서 새로 만든 폴더 (실패하면 이것만 치운다)
             try:
-                self._dir = self._new_dir()
+                made = self._new_dir()
+                self._dir = made
                 self._writers = {c: _Writer(self._dir / f"{c}.mp4", self.fps) for c in cams}
                 for w in self._writers.values():
                     w.probe()
                 self._jsonl = (self._dir / "frames.jsonl").open("a", encoding="utf-8")
             except OSError as e:
-                self._abort_start()
+                self._abort_start(made)
                 return {"ok": False, "msg": f"녹화를 시작할 수 없어요: {e}", "dir": None}
             self._t0 = self.clock()
             self._wall0 = self.wall()
@@ -268,7 +270,7 @@ class Recorder:
             self.error = None
             if not self._write_meta():  # 시작 meta 를 못 쓰면 녹화 폴더가 알아볼 수 없다
                 why = self.error
-                self._abort_start()
+                self._abort_start(made)
                 return {"ok": False, "msg": f"meta.json 을 쓸 수 없어요: {why}", "dir": None}
             self._session = sess = _Session()
             self.recording = True
@@ -358,13 +360,16 @@ class Recorder:
         self._writers = {}
         return dict(self.last)
 
-    def _abort_start(self) -> None:
-        """시작하다 실패했다 — 열었던 것을 닫고 방금 만든 (아직 빈) 폴더를 치운다."""
-        d = self._dir
+    def _abort_start(self, made: Path | None) -> None:
+        """시작하다 실패했다 — 열었던 것을 닫고, 이번에 새로 만든 (아직 빈) 폴더만 치운다.
+
+        made 가 None 이면(폴더를 만들기 전에 실패) 아무것도 지우지 않는다.
+        지난 녹화 폴더(self._dir 에 남아 있을 수 있다)는 건드리지 않는다.
+        """
         self._cleanup()
+        if made is not None:
+            shutil.rmtree(made, ignore_errors=True)
         self._dir = None
-        if d is not None:
-            shutil.rmtree(d, ignore_errors=True)
 
     def _cleanup(self) -> None:
         for w in self._writers.values():

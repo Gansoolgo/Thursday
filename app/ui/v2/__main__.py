@@ -60,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
         log_dir=None if args.mock else runtime.LOG_DIR,
         record_dir=mock_dir if args.mock else None,
         voice=runtime.build_voice(cfg, mock=args.mock),
-        gesture=runtime.build_gesture(cfg, mock=args.mock, mock_hand=mock_hand),
+        gesture=runtime.build_gesture(cfg, mock=args.mock, mock_hand=mock_hand, hub=hub),
         eyes=runtime.build_eyes(cfg, hub, mock=args.mock),
     )
     kind = "가짜 장비" if args.mock else "실장비"

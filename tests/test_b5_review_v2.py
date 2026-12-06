@@ -156,6 +156,28 @@ def test_release_accepted_before_a_new_stop_does_not_undo_that_stop(brain, hub):
         assert hub.estop is True
 
 
+def test_release_accepted_while_a_stop_is_being_sent_is_refused(brain, hub):
+    """F3(재검토): 정지를 보내는 중에 받은 풀기는 정지가 끝난 뒤 실행돼도 정지를 풀면 안 된다."""
+    hub.connect_all()
+    with make_client(brain) as c:
+        srv = c.app.state.server
+        gate = threading.Event()
+        srv.release_pool.submit(gate.wait, 5)  # 풀기가 줄 서 있게 일꾼을 붙잡아 둔다
+
+        async def scenario():
+            hub.stop_seq += 1  # ■ 정지를 보내는 중이다 (끝낸 횟수와 다르다)
+            hub.estop = True
+            rel = asyncio.create_task(srv.run_op("release", {}))
+            await asyncio.sleep(0.1)  # 풀기가 받아들여졌다
+            hub.stop_done_seq = hub.stop_seq  # 그 정지가 끝났다
+            asyncio.get_running_loop().call_later(0.05, gate.set)
+            return await rel
+
+        rel = asyncio.run(scenario())
+        assert rel["ok"] is False
+        assert hub.estop is True
+
+
 def test_ops_are_refused_and_queued_ones_dropped_once_the_server_is_closing(brain, hub, tmp_path):
     """F4: 끄는 중에는 녹화 시작 같은 조작이 늦게 들어가 녹화기를 다시 켜면 안 된다."""
     from app.core.recorder import Recorder
@@ -246,13 +268,68 @@ def test_heartbeat_from_a_closed_connection_does_not_refresh_the_watchdog(brain,
 
 
 # ---------------- runtime.py ----------------
-def test_real_hub_does_not_also_open_the_gesture_camera(monkeypatch):
-    """F5: 손짓 스레드가 손짓 카메라를 열므로 허브는 같은 usb 를 또 열지 않는다."""
+def _gesture_hub(tmp_path, opened):
+    """실장비 모양의 허브(카메라 열기는 가짜). 열린 소스를 opened 에 쌓는다."""
+    from app.hw import hub as hb
+    from app.hw.mock_camera import MockCamera
+
+    def factory(src):
+        opened.append(src)
+        return MockCamera(index=int(src.partition(":")[2] or 0))
+
+    return hb.Hub(
+        cam_factory=factory,
+        find_ports=lambda: [],
+        usb_cameras=lambda: [],
+        usb_locations=lambda: [],
+        devices={"robots": {}, "cameras": {}},
+        gesture_source="usb:0",
+        names_path=tmp_path / "n.yaml",
+        pairs_path=tmp_path / "p.yaml",
+    )
+
+
+def test_real_hub_keeps_the_gesture_slot_so_the_preview_stays(tmp_path):
+    """NEW2: 허브의 손짓 자리를 비우면 설정 탭 손짓 미리보기가 사라진다."""
     cfg = from_dict({"gesture": {"camera": "usb:0"}})
-    assert cfg.gesture_camera == "usb:0"
     hub = runtime.build_hub(cfg, mock=False)
     try:
-        assert hub.gesture_source == "none"
+        assert hub.gesture_source == "usb:0"
+    finally:
+        hub.close()
+
+
+@pytest.mark.parametrize("loop_first", [True, False])
+def test_gesture_loop_and_connect_all_open_the_gesture_camera_once(tmp_path, loop_first):
+    """F5: 손짓 스레드와 모두 연결이 같은 usb 를 두 번 열지 않는다 (둘 다 허브 한 곳을 쓴다)."""
+    cfg = from_dict({"gesture": {"camera": "usb:0"}})
+    opened: list[str] = []
+    hub = _gesture_hub(tmp_path, opened)
+    try:
+        loop = runtime.build_gesture(cfg, mock=False, hub=hub)(None)
+        if loop_first:
+            assert loop.camera.open() == "연결됨"
+            hub.connect_all()
+        else:
+            hub.connect_all()
+            assert loop.camera.open() == "연결됨"
+        assert opened.count("usb:0") == 1
+        assert hub.cam("gesture") is not None  # 미리보기가 쓰는 자리가 연결돼 있다
+        assert wait_until(lambda: loop.camera.read()[0] is not None)
+    finally:
+        hub.close()
+
+
+def test_gesture_camera_does_not_return_a_frozen_frame(tmp_path):
+    """손짓 스레드가 멈춘 카메라의 낡은 화면을 새 화면으로 읽지 않는다."""
+    cfg = from_dict({"gesture": {"camera": "usb:0"}})
+    hub = _gesture_hub(tmp_path, [])
+    try:
+        loop = runtime.build_gesture(cfg, mock=False, hub=hub)(None)
+        loop.camera.open()
+        assert wait_until(lambda: loop.camera.read()[0] is not None)
+        hub.cam_workers["gesture"].t -= 60  # 마지막 화면이 1분 전이다
+        assert loop.camera.read() == (None, None)
     finally:
         hub.close()
 
@@ -484,6 +561,25 @@ def test_completion_is_checked_against_the_real_mp4_frames(tmp_path):
         rc._Writer.close = real_close
     assert meta["complete"] is False
     assert "top.mp4" in (meta["broken"] or "")
+
+
+def test_failed_start_does_not_delete_the_previous_recording(tmp_path, monkeypatch):
+    """NEW1: 새 폴더를 못 만들어 시작이 실패해도 지난 녹화 폴더는 지우지 않는다."""
+    r, _, clock = recorder(tmp_path)
+    assert r.start()["ok"]
+    clock.t += 0.1
+    assert r.tick()
+    meta = r.stop()
+    prev = tmp_path / "rec" / meta["dir"]
+    assert (prev / "meta.json").is_file()
+
+    def boom():
+        raise OSError("폴더를 만들 수 없어요")
+
+    monkeypatch.setattr(r, "_new_dir", boom)
+    res = r.start()
+    assert res["ok"] is False
+    assert (prev / "meta.json").is_file() and (prev / "top.mp4").is_file()
 
 
 def test_a_stalled_camera_is_not_recorded_as_new_frames(tmp_path):

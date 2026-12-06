@@ -443,7 +443,13 @@ class ScreenServer:
             pool = self.stop_pool
         elif op == "release":
             pool = self.release_pool
+            done = self.hub.stop_done_seq  # 끝낸 횟수를 먼저 읽는다 (hub.release_all 과 같은 순서)
             stop_seen = self.hub.stop_seq  # 받아들인 순간 — 그 뒤 정지가 있었으면 풀지 않는다
+            if stop_seen != done:  # 정지를 보내는 중에 받은 풀기는 정지가 끝난 뒤에도 풀지 않는다
+                return {
+                    "ok": False,
+                    "msg": "정지 명령을 보내는 중입니다. 끝난 뒤 다시 풀어 주세요",
+                }
         elif op == "beat":
             pool = self.beat_pool
         else:
