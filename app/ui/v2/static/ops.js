@@ -352,6 +352,7 @@
     $("#cam-big").replaceChildren(buildCam(BIG, true));
     $("#cam-small").replaceChildren(...SMALL.map((s) => buildCam(s, false)));
     buildStageBar();
+    buildScene();
     $("#ops-arms").replaceChildren(
       ...FOLLOWERS.map(buildArm),
       ...PAIRS.map(buildTele),
@@ -450,10 +451,80 @@
     });
   }
 
+  /* ---------- 호출 장면 (작업 4.6, F11) ----------
+     귀 상태(s.ear)를 네 장면(부름 → 듣는 중 → 생각 중 → 대답)과 대기로 보여 준다.
+     여기서는 data-scene 과 글자, 막대 높이(--h)만 바꾼다. 링의 움직임은 CSS 가 한다. 읽기 전용. */
+  const SCENE_OF_EAR = {
+    "대기": "대기",
+    "부름 받음": "부름",
+    "듣는 중": "듣는 중",
+    "생각 중": "생각 중",
+    "말하는 중": "대답",
+  };
+  const SCENE_TEXT = {
+    "대기": "써스데이라고 불러 보세요",
+    "부름": "네, 말씀하세요",
+    "생각 중": "생각하는 중…",
+  };
+  const BAR_COUNT = 40;
+  const bars = [];
+
+  function buildScene() {
+    for (let i = 0; i < BAR_COUNT; i++) bars.push(el("span", "scene-bar"));
+    $("#scene-bars").replaceChildren(...bars);
+  }
+
+  // steps 에서 k 가 "plan" 인 가장 마지막 줄의 글자. 없으면 빈 글자 (지어내지 않는다).
+  function planLine(s) {
+    const steps = s.steps || [];
+    for (let i = steps.length - 1; i >= 0; i--) {
+      if (steps[i] && steps[i].k === "plan") return steps[i].t || "";
+    }
+    return "";
+  }
+
+  function renderScene(s) {
+    const box = $("#call-scene");
+    const tab = $("#tab-main");
+    const v = s.voice;
+    box.hidden = !v; // 음성 기능이 없으면 영역을 숨긴다
+    if (!v) {
+      delete tab.dataset.call;
+      return;
+    }
+    const scene = Object.prototype.hasOwnProperty.call(SCENE_OF_EAR, s.ear) ? SCENE_OF_EAR[s.ear] : "대기";
+    box.dataset.scene = scene;
+    if (scene === "부름") tab.dataset.call = "1"; // 운영 탭 나머지를 살짝 어둡게 (CSS)
+    else delete tab.dataset.call;
+    let text = SCENE_TEXT[scene] || "";
+    let plan = "";
+    if (scene === "듣는 중") {
+      text = v.heard && v.heard.text ? v.heard.text : "";
+      const lv = v.levels || [];
+      bars.forEach((b, i) => {
+        const x = typeof lv[i] === "number" && lv[i] > 0 ? Math.min(1, lv[i]) : 0;
+        b.style.setProperty("--h", `${Math.round(x * 100)}%`);
+      });
+    } else if (scene === "대답") {
+      const said = (s.said || []).slice(-1)[0];
+      text = said ? said.text : "";
+      plan = planLine(s);
+    }
+    // 같은 글자를 다시 쓰지 않는다 (aria-live 칸이 같은 안내를 되풀이해 읽지 않도록)
+    setText($("#scene-name"), scene);
+    setText($("#scene-text"), text);
+    setText($("#scene-plan"), plan);
+  }
+
+  function setText(node, text) {
+    if (node.textContent !== text) node.textContent = text;
+  }
+
   function render(s) {
     if (!built) build();
     renderRecord(s);
     renderVoice(s);
+    renderScene(s);
     const d = s.devices || {};
     const busy = Boolean(d.busy);
     for (const slot of [BIG, ...SMALL]) if (d.cams && d.cams[slot]) renderCam(slot, d.cams[slot]);

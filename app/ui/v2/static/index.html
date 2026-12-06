@@ -63,6 +63,17 @@
       </div>
       <p id="ops-msg" class="result-msg" role="status" hidden></p>
 
+      <!-- 호출 장면 (작업 4.6, F11): 귀 상태를 링 · 색 · 글자로 보여 준다. 읽기 전용 — 누르는 곳이 없다. -->
+      <div id="call-scene" class="scene" data-scene="대기" role="group" aria-label="호출 장면" hidden>
+        <div class="scene-ring" aria-hidden="true"></div>
+        <div class="scene-body">
+          <p id="scene-name" class="scene-name"></p>
+          <p id="scene-text" class="scene-text" aria-live="polite"></p>
+          <p id="scene-plan" class="scene-plan"></p>
+          <div id="scene-bars" class="scene-bars" aria-hidden="true"></div>
+        </div>
+      </div>
+
       <div class="ops-grid">
         <div class="ops-left">
           <div id="cam-big"></div>
