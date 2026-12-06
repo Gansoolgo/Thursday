@@ -106,6 +106,7 @@ class GestureLoop:
         self._lock = threading.Lock()
         self._state = GestureState(False, 0.5, 0.5, False, False)
         self.click_seq = 0
+        self._click_xy: tuple[float, float] | None = None  # 마지막 집기를 시작한 자리 (화면 0~1)
         self.reason: str | None = off_reason if camera is None else "카메라를 여는 중이에요"
         self.running = False
         self.frames = 0  # 지금까지 처리한 장수 (시험 · 화면 확인용)
@@ -208,15 +209,22 @@ class GestureLoop:
             if state.click:
                 self.click_seq += 1
                 self._click_at = (self._clock(), state.x, state.y)
+                self._click_xy = (state.x, state.y)
             self._state = state
 
     # ---------- 화면 ----------
     def status(self) -> dict:
-        """화면(스냅숏)에 보낼 값. click_seq 는 집기를 시작할 때마다 올라간다 (놓치지 않게)."""
+        """화면(스냅숏)에 보낼 값. click_seq 는 집기를 시작할 때마다 올라간다 (놓치지 않게).
+
+        click_x · click_y 는 그 집기를 시작한 순간의 커서 자리다.
+        화면은 지금 손 자리(x · y)가 아니라 이 자리의 버튼을 누른다
+        (집은 뒤 손이 움직여도 다른 버튼이 눌리지 않게).
+        """
         with self._lock:
             s = self._state
             seq = self.click_seq
             click = self._click_at
+            cxy = self._click_xy
         x, y = s.x, s.y
         held = click is not None and self._clock() - click[0] < CLICK_HOLD_S
         if held:  # 집은 바로 뒤에는 손이 옮겨 가도 집은 자리를 알려 화면이 엉뚱한 버튼을 안 누르게
@@ -230,4 +238,6 @@ class GestureLoop:
             "y": round(y, 3),
             "pinch": s.pinch,
             "click_seq": seq,
+            "click_x": None if cxy is None else round(cxy[0], 3),
+            "click_y": None if cxy is None else round(cxy[1], 3),
         }

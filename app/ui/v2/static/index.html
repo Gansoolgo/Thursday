@@ -46,7 +46,7 @@
     </div>
     <div id="banner-estop" class="banner banner-stop" hidden>
       <span><strong>정지 중이에요.</strong> 팔이 멈춰 있어요. 카메라로 팔 주변을 확인한 뒤에 풀어 주세요.</span>
-      <button id="release-btn" class="btn btn-release" type="button">정지 풀기</button>
+      <button id="release-btn" class="btn btn-release" type="button" data-no-hand>정지 풀기</button>
     </div>
     <div id="banner-note" class="banner banner-info" hidden></div>
   </div>
@@ -227,7 +227,7 @@
         <form id="text-form" class="text-form" autocomplete="off">
           <label class="sr-only" for="text-input">말 대신 넣을 글자</label>
           <input id="text-input" type="text" maxlength="500" placeholder="예: 팔 1 토크 켜 줘 / 정리해 줘">
-          <button class="btn btn-primary" type="submit">보내기</button>
+          <button class="btn btn-primary" type="submit" data-no-hand>보내기</button>
         </form>
         <p class="hint">넣은 글자는 들은 말과 똑같이 처리돼요. 로봇이 물으면 여기에 "응" 이라고 넣어 대답해요.</p>
         <p id="text-result" class="result-msg" role="status" hidden></p>

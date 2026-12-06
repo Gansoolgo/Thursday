@@ -48,6 +48,7 @@ ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 MAX_MESSAGE_BYTES = 8 * 1024  # 화면이 보내는 조작은 작다. 큰 것은 받지 않는다
 MAX_TEXT_CHARS = 500  # 글자 칸 한 번에
 MJPEG_BOUNDARY = "frame"
+SHUTDOWN_GRACE_S = 3.0  # Ctrl+C 뒤 열린 연결을 기다리는 최대 시간 (초)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 # 화면이 보낼 수 있는 조작 전부. 로봇 계획을 승인하는 조작은 일부러 없다.
@@ -170,9 +171,20 @@ def _same_origin_ws(websocket: WebSocket) -> bool:
 
 
 def _cross_site(request: Request) -> bool:
-    """다른 사이트가 보낸 요청인가. 브라우저는 Sec-Fetch-Site 를 붙여 준다."""
+    """다른 사이트가 보낸 요청인가. 브라우저는 Sec-Fetch-Site 를 붙여 준다.
+
+    Sec-Fetch-Site 를 안 보내는 브라우저 · 웹뷰도 있으므로, Origin 이 붙어 있으면
+    이 서버 주소(Host)와 같아야 한다 ("null" 포함 다르면 거절).
+    Origin 이 없으면(주소창 · <img>) 받는다.
+    """
     site = request.headers.get("sec-fetch-site")
-    return site not in (None, "same-origin", "none")
+    if site not in (None, "same-origin", "none"):
+        return True
+    origin = request.headers.get("origin")
+    if origin is None:
+        return False
+    host = request.headers.get("host")
+    return not (host and origin == f"http://{host}")
 
 
 def _bad_post_origin(request: Request) -> bool:
@@ -254,6 +266,12 @@ class ScreenServer:
         # 정지 · 풀기는 전용 스레드. 다른 조작이 스레드를 다 써도 정지는 바로 간다.
         self.stop_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="screen-stop")
         self.op_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="screen-op")
+        # 화면이 살아 있다는 신호(beat)도 전용 스레드. 다른 조작에 밀리면 감시기가 팔을 세운다.
+        self.beat_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="screen-beat")
+        # 녹화 · 사진 내려받기(영상 변환 · zip)는 오래 걸리므로 따로 돌린다 (조작 · 상태와 따로)
+        self.dl_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="screen-dl")
+        # Ctrl+C 를 받으면 켜진다. 끝없는 미리보기(MJPEG) 응답이 이걸 보고 끝난다.
+        self.closing = threading.Event()
         self.clients = 0
         self.tick_error: str | None = None
         self.tick_count = 0
@@ -290,7 +308,12 @@ class ScreenServer:
             )
             self._tick_thread.start()
 
+    def begin_close(self) -> None:
+        """서버를 끄기 시작한다 — 열린 미리보기 응답이 끝나 uvicorn 이 기다리지 않게."""
+        self.closing.set()
+
     def shutdown(self) -> None:
+        self.begin_close()
         voice = getattr(self.brain, "voice", None)
         if voice is not None:
             voice.stop()
@@ -309,8 +332,8 @@ class ScreenServer:
             t.join(timeout=2.0)
         if self.pico is not None:
             self.pico.close()
-        self.stop_pool.shutdown(wait=False)
-        self.op_pool.shutdown(wait=False)
+        for pool in (self.stop_pool, self.beat_pool, self.op_pool, self.dl_pool):
+            pool.shutdown(wait=False)
 
     # ---------- 상태 ----------
     def state_message(self) -> str:
@@ -385,7 +408,12 @@ class ScreenServer:
 
     # ---------- 조작 ----------
     async def run_op(self, op: str, args: dict) -> dict:
-        pool = self.stop_pool if op in ("stop", "release") else self.op_pool
+        if op in ("stop", "release"):
+            pool = self.stop_pool
+        elif op == "beat":
+            pool = self.beat_pool
+        else:
+            pool = self.op_pool
         loop = asyncio.get_running_loop()
         try:
             res = await loop.run_in_executor(pool, run_op, self.brain, op, args)
@@ -448,7 +476,7 @@ class ScreenServer:
             return Response("다른 사이트에서는 열 수 없어요", status_code=403)
         loop = asyncio.get_running_loop()
         try:
-            path = await loop.run_in_executor(self.op_pool, make)
+            path = await loop.run_in_executor(self.dl_pool, make)
         except DownloadError as e:
             return JSONResponse({"ok": False, "error": str(e)}, status_code=e.status)
         except Exception as e:  # 그림 넣기 오류로 서버가 죽지 않게
@@ -461,8 +489,8 @@ class ScreenServer:
         if _cross_site(request):
             return Response("다른 사이트에서는 열 수 없어요", status_code=403)
         loop = asyncio.get_running_loop()
-        recs = await loop.run_in_executor(self.op_pool, self.downloads.list_recordings)
-        photos = await loop.run_in_executor(self.op_pool, self.downloads.list_photos)
+        recs = await loop.run_in_executor(self.dl_pool, self.downloads.list_recordings)
+        photos = await loop.run_in_executor(self.dl_pool, self.downloads.list_photos)
         return JSONResponse({"recordings": recs, "photos": photos})
 
     async def dl_recording_zip(self, request: Request) -> Response:
@@ -508,7 +536,7 @@ class ScreenServer:
         period = 1.0 / self.mjpeg_fps
         last_t = None
         sent = 0
-        while self.hub.cam(slot) is not None:
+        while self.hub.cam(slot) is not None and not self.closing.is_set():
             rgb, _ = self.hub.frame(slot)
             t = self.hub.frame_time(slot)
             if rgb is not None and t != last_t:
@@ -693,14 +721,34 @@ def uvicorn_config(app: Starlette, cfg: V2Config):
     """uvicorn 설정. 주소는 늘 127.0.0.1 이다 (cfg.host 가 달라도 쓰지 않는다)."""
     import uvicorn
 
-    return uvicorn.Config(app, host=HOST, port=cfg.port, log_level="warning", ws_max_size=65536)
+    return uvicorn.Config(
+        app,
+        host=HOST,
+        port=cfg.port,
+        log_level="warning",
+        ws_max_size=65536,
+        # 열린 연결을 끝없이 기다리지 않는다 — 그 뒤에 장치 · 녹화 마감이 돌아야 한다
+        timeout_graceful_shutdown=SHUTDOWN_GRACE_S,
+    )
+
+
+def make_uvicorn_server(app: Starlette, cfg: V2Config):
+    """uvicorn 서버. Ctrl+C 를 받으면 먼저 미리보기 응답을 끝내게 한다."""
+    import uvicorn
+
+    screen: ScreenServer = app.state.server
+
+    class _Server(uvicorn.Server):
+        def handle_exit(self, sig, frame) -> None:
+            screen.begin_close()
+            super().handle_exit(sig, frame)
+
+    return _Server(uvicorn_config(app, cfg))
 
 
 def serve(brain: Brain, cfg: V2Config, **kw: Any) -> None:
     """화면 서버를 띄운다 (끝날 때까지 돌아오지 않는다)."""
-    import uvicorn
-
-    uvicorn.Server(uvicorn_config(create_app(brain, cfg, **kw), cfg)).run()
+    make_uvicorn_server(create_app(brain, cfg, **kw), cfg).run()
 
 
 __all__ = [
@@ -710,6 +758,7 @@ __all__ = [
     "ScreenServer",
     "create_app",
     "encode_jpeg",
+    "make_uvicorn_server",
     "read_model_status",
     "run_op",
     "serve",

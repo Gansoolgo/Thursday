@@ -7,6 +7,8 @@
   원본에 그림을 굳혀 저장하지 않는다.
 - 이름은 날짜 모양(`20261206-150000`, 같은 초면 `-2`)만 받는다. 경로 조각이나 `..` 은 거절한다.
 - 녹화 중인 폴더(meta.json 의 ended 가 비어 있음)는 내려받을 수 없다.
+- 링크(심볼릭 링크 등)는 따라가지 않는다. 녹화 폴더 · 그 안의 파일 · 사진 파일이 링크이거나
+  실제 위치가 저장 폴더 밖이면 없는 것으로 본다 (저장 폴더 밖 파일을 내주지 않게).
 """
 
 from __future__ import annotations
@@ -35,6 +37,21 @@ def valid_name(name: str) -> bool:
     return bool(NAME_RE.match(name or ""))
 
 
+def _inside(path: Path, root: Path) -> bool:
+    """path 가 링크가 아니고, 실제 위치가 root 바로 아래(또는 그 아래)인가."""
+    try:
+        if path.is_symlink():
+            return False
+        real, base = path.resolve(strict=True), root.resolve(strict=True)
+    except OSError:
+        return False
+    return real != base and real.is_relative_to(base)
+
+
+def _plain_file(path: Path, root: Path) -> bool:
+    return _inside(path, root) and path.is_file()
+
+
 def _read_json(path: Path) -> dict | None:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -52,7 +69,7 @@ class Downloads:
     def list_recordings(self) -> list[dict]:
         rows = []
         for d in sorted(self.recordings.glob("*"), reverse=True):
-            if not d.is_dir() or not valid_name(d.name):
+            if not valid_name(d.name) or not d.is_dir() or not _inside(d, self.recordings):
                 continue
             meta = _read_json(d / "meta.json") or {}
             cams = meta.get("cameras") or {}
@@ -74,7 +91,10 @@ class Downloads:
     def list_photos(self) -> list[dict]:
         rows = []
         for p in sorted(self.photos.glob("*.png"), reverse=True):
-            if not valid_name(p.stem) or not (self.photos / f"{p.stem}.json").is_file():
+            js = self.photos / f"{p.stem}.json"
+            if not valid_name(p.stem) or not (
+                _plain_file(p, self.photos) and _plain_file(js, self.photos)
+            ):
                 continue
             rec = _read_json(self.photos / f"{p.stem}.json") or {}
             rows.append({"name": p.stem, "taken": rec.get("taken")})
@@ -87,8 +107,13 @@ class Downloads:
         if not valid_name(name):
             raise DownloadError("녹화 이름이 올바르지 않아요")
         d = self.recordings / name
-        if not d.is_dir():
+        if not d.is_dir() or not _inside(d, self.recordings):
             raise DownloadError("그 녹화가 없어요", 404)
+        # 묶어 내줄 원본 파일 중 하나라도 링크 · 폴더 밖이면 통째로 거절한다
+        for n in render.ORIGINAL_FILES:
+            f = d / n
+            if (f.exists() or f.is_symlink()) and not _plain_file(f, d):
+                raise DownloadError("그 녹화가 없어요", 404)
         meta = _read_json(d / "meta.json")
         if meta is None or meta.get("ended") is None:
             raise DownloadError("녹화가 아직 끝나지 않았어요. 끝낸 뒤에 내려받아요", 409)
@@ -122,7 +147,7 @@ class Downloads:
         if not valid_name(name):
             raise DownloadError("사진 이름이 올바르지 않아요")
         png, js = self.photos / f"{name}.png", self.photos / f"{name}.json"
-        if not png.is_file() or not js.is_file():
+        if not _plain_file(png, self.photos) or not _plain_file(js, self.photos):
             raise DownloadError("그 사진이 없어요", 404)
         return png, js
 
