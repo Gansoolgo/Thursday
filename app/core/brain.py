@@ -848,9 +848,12 @@ class Brain:
             self._talk(self._stopped_words("멈췄어요.", failed))
         return failed
 
-    def release(self):
-        """정지 풀기 — 사람이 화면에서만 (말로는 풀지 않는다, estop.py 약속)."""
-        r = self.hub.release_all()
+    def release(self, stop_seen: int | None = None):
+        """정지 풀기 — 사람이 화면에서만 (말로는 풀지 않는다, estop.py 약속).
+
+        stop_seen: 화면이 풀기를 받아들인 순간의 정지 횟수 (그 뒤 정지가 있었으면 풀지 않는다).
+        """
+        r = self.hub.release_all(stop_seen) if stop_seen is not None else self.hub.release_all()
         with self._lock:
             self._step("act", "IDLE" if r.ok else "ESTOP", f"정지 풀기: {r.msg}")
             self._talk(r.msg)

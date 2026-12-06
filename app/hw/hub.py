@@ -459,14 +459,18 @@ class Hub:
             ok = a.torque(on)
         return Done(ok, "" if ok else (a.error or "토크 바꾸기 실패"))
 
-    def release_all(self) -> Done:
+    def release_all(self, stop_seen: int | None = None) -> Done:
         """정지 풀기 (사람이 화면에서만). 동작이 아직 끝나지 않았으면 풀지 않는다 (v1 #180).
 
         누른 순간 정지 중이었거나, 잠금을 기다리는 사이 ■ 정지가 또 눌렸으면 풀지 않는다
         (풀기를 누른 뒤에 일어난 정지를 풀기가 덮지 않게).
+        stop_seen: 풀기를 받아들인 순간의 stop_seq. 서버가 줄 서 있다 늦게 부르는 경우,
+        그 사이 정지가 있었으면 풀지 않는다.
         """
         done = self.stop_done_seq  # 끝낸 횟수를 먼저 읽는다 —
         seq = self.stop_seq  # 둘이 같으면 누른 순간 정지 중이 아니었다
+        if stop_seen is not None and seq != stop_seen:
+            return Done(False, "풀기를 누른 뒤 정지가 다시 눌렸습니다. 확인한 뒤 다시 풀어 주세요")
         if seq != done:
             return Done(False, "정지 명령을 보내는 중입니다. 끝난 뒤 다시 풀어 주세요")
         with self.lock:

@@ -6,6 +6,7 @@
 
 import hashlib
 import json
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -43,7 +44,7 @@ class FakeHub:
         return np.full((H, W, 3), 40, np.uint8), None
 
     def frame_time(self, slot):
-        return 100.0 + self.n
+        return time.time()  # 녹화기의 wall 과 같은 시계 (멈춘 카메라 사진 거절이 보는 시계)
 
 
 class Clock:

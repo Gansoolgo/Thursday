@@ -50,7 +50,9 @@ def build_mock_hub(cfg: V2Config) -> hb.Hub:
 def build_hub(cfg: V2Config, *, mock: bool) -> hb.Hub:
     if mock:
         return build_mock_hub(cfg)
-    return hb.Hub(gesture_source=cfg.gesture_camera)
+    # 손짓 카메라는 손짓 스레드(GestureLoop)가 직접 연다. 허브가 같은 usb 를 또 열면
+    # "모두 연결" 때 같은 카메라를 두 번 열어 한쪽이 실패하므로 허브의 손짓 자리는 비워 둔다.
+    return hb.Hub(gesture_source="none")
 
 
 def build_brain(
@@ -153,8 +155,11 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
     from app.core.eyes_loop import EyesLoop
 
     def frame() -> tuple:
+        # 시각을 화면보다 먼저 읽는다: 읽는 사이 새 화면이 와도 화면은 그 시각보다 같거나 새롭다.
+        # (화면을 먼저 읽으면 옛 화면에 새 시각이 붙어 낡은 손을 신선하다고 믿는다)
+        t = hub.frame_time("top")
         rgb, _ = hub.frame("top")
-        return rgb, (hub.frame_time("top") or None)
+        return rgb, (t or None)
 
     def detect(rgb):
         from app.ui import ai
