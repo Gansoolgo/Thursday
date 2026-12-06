@@ -51,6 +51,7 @@ NAMES_PATH = LOGS / "names.yaml"  # v1 0-7 에서 바꾼 이름 (이 PC 에만)
 CAM_PAIRS_PATH = LOGS / "cam_pairs.yaml"  # v1 0-7 짝 맞추기 (이 PC 에만)
 
 JOB_HEARTBEAT_S = 3.0
+LOST_STOP_WAIT_S = 10.0  # 소식이 끊겨 보내는 정지를 작업 끝 표시가 기다리는 최대 시간
 TEMP_PERIOD_S = 2.0
 
 
@@ -293,6 +294,12 @@ class Hub:
     arms: dict = field(default_factory=dict)
     cams: dict = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    # 정지 · 정지 풀기 · 원격조작 켜기가 서로 끼어들지 않게 하는 짧은 잠금 (일반 잠금과 따로 —
+    # stop_all 이 오래 걸리는 연결 · 작업 시작을 기다리지 않게)
+    estop_lock: threading.Lock = field(default_factory=threading.Lock)
+    stop_failed: dict = field(default_factory=dict)  # 마지막 ■ 정지에서 명령이 실패한 팔
+    stop_seq: int = 0  # ■ 정지를 시작한 횟수 — 풀기가 그 사이 정지를 덮지 않게
+    stop_done_seq: int = 0  # ■ 정지를 끝낸 횟수 (stop_seq 와 다르면 정지 중)
     teleop: dict = field(default_factory=dict)
     motion: dict | None = None
     estop: bool = False
@@ -395,8 +402,18 @@ class Hub:
 
         확인 창 없이 토크를 끄는 유일한 길이다 (리더만).
         정지 명령이 실패한 팔 {자리: 오류} 를 돌려준다.
-        잠금을 기다리지 않는다 — 다른 조작이 잠금을 쥐고 있어도 바로 세운다.
+        일반 잠금(lock)을 기다리지 않는다 — 연결 · 작업 시작이 잠금을 쥐고 있어도 바로 세운다.
+        estop_lock 은 정지 풀기 · 원격조작 켜기와 순서를 맞추는 짧은 잠금이다.
         """
+        with self.estop_lock:
+            self.stop_seq += 1
+            try:
+                return self._stop_all_locked()
+            finally:
+                self.stop_done_seq = self.stop_seq
+
+    def _stop_all_locked(self) -> dict[str, str]:
+        """stop_all 의 본체. estop_lock 을 쥔 채 부른다."""
         self.teleop.clear()  # 원격조작 먼저 끔
         self.teleop_epoch += 1
         self.estop = True
@@ -404,14 +421,16 @@ class Hub:
         if m is not None:
             m["cancel"] = True  # 도는 Skill 은 다음 단계로 넘어가지 않음
         failed: dict[str, str] = {}
-        for slot, a in list(self.arms.items()):  # 목록을 복사해서 돈다 (그 사이 연결이 바뀌어도)
+        for slot, a in list(self.arms.items()):  # 목록을 복사해서 돈다
             try:
                 if a.role == "follower":
-                    a.stop()
+                    if a.stop() is False:  # 목표를 쓰지 못함 (버스 오류 · 연결 끊김)
+                        failed[slot] = a.error or "정지 명령을 보내지 못함"
                 elif a.ok and not a.torque(False):
                     failed[slot] = a.error or "토크 끄기 실패"
             except Exception as e:  # 팔 하나가 실패해도 나머지는 세운다
                 failed[slot] = f"{type(e).__name__}: {e}"
+        self.stop_failed = dict(failed)
         return failed
 
     def set_torque(self, slot: str, on: bool, confirmed: bool = False) -> Done:
@@ -422,24 +441,44 @@ class Hub:
         if not on and not confirmed:
             return Done(False, "토크 끄기는 확인이 필요합니다")
         pair = slot.rsplit("_", 1)[-1]
+        # 확인부터 토크 쓰기까지 잠금 안에서 — 그 사이 작업이 시작돼 같은 팔을 잡지 않게
         with self.lock:
             if not on and a.role == "follower" and self._busy():
                 return Done(False, "작업 중에는 팔로워 토크를 끌 수 없습니다")
             if not on and a.role == "follower" and self.teleop.get(pair):
                 self.teleop[pair] = False  # 풀린 팔로워로 원격조작을 계속하지 않게
                 self.teleop_epoch += 1
-        ok = a.torque(on)
+            ok = a.torque(on)
         return Done(ok, "" if ok else (a.error or "토크 바꾸기 실패"))
 
     def release_all(self) -> Done:
-        """정지 풀기 (사람이 화면에서만). 동작이 아직 끝나지 않았으면 풀지 않는다 (v1 #180)."""
+        """정지 풀기 (사람이 화면에서만). 동작이 아직 끝나지 않았으면 풀지 않는다 (v1 #180).
+
+        누른 순간 정지 중이었거나, 잠금을 기다리는 사이 ■ 정지가 또 눌렸으면 풀지 않는다
+        (풀기를 누른 뒤에 일어난 정지를 풀기가 덮지 않게).
+        """
+        done = self.stop_done_seq  # 끝낸 횟수를 먼저 읽는다 —
+        seq = self.stop_seq  # 둘이 같으면 누른 순간 정지 중이 아니었다
+        if seq != done:
+            return Done(False, "정지 명령을 보내는 중입니다. 끝난 뒤 다시 풀어 주세요")
         with self.lock:
             if self._busy():
                 return Done(False, "작업이 아직 끝나지 않아 정지를 풀 수 없습니다")
-            for a in list(self.arms.values()):
-                with contextlib.suppress(Exception):
-                    a.release_stop()
-            self.estop = False
+            # 정지 명령을 보내는 중이면 기다리지 않고 거절
+            # (풀기가 정지보다 늦게 끝나 팔이 풀린 채로 남지 않게)
+            if not self.estop_lock.acquire(blocking=False):
+                return Done(False, "정지 명령을 보내는 중입니다. 끝난 뒤 다시 풀어 주세요")
+            try:
+                if self.stop_seq != seq:
+                    why = "풀기를 누른 뒤 정지가 다시 눌렸습니다. 확인한 뒤 다시 풀어 주세요"
+                    return Done(False, why)
+                for a in list(self.arms.values()):
+                    with contextlib.suppress(Exception):
+                        a.release_stop()
+                self.estop = False
+                self.stop_failed = {}
+            finally:
+                self.estop_lock.release()
         return Done(True, "정지 풀림 — 하던 일은 다시 물어봅니다")
 
     # ---------- 원격조작 ----------
@@ -458,8 +497,9 @@ class Hub:
 
     def teleop_set(self, pair: str, on: bool) -> Done:
         """원격조작 켜기 · 끄기 (pair = "a" | "b"). 켜면 일꾼이 60번/초 리더 → 팔로워."""
-        # 확인과 켜기를 start_job 과 같은 잠금 안에서 (두 쪽이 동시에 팔을 잡지 않게)
-        with self.lock:
+        # 확인과 켜기를 start_job 과 같은 잠금 안에서 (두 쪽이 동시에 팔을 잡지 않게).
+        # estop_lock 도 쥔다 — 확인한 뒤 켜기 전에 ■ 정지가 끼어들면 정지 뒤에 켜져 남는다.
+        with self.lock, self.estop_lock:
             if on:
                 why = self.teleop_block(pair)
                 if why:
@@ -511,6 +551,7 @@ class Hub:
         pick: Callable | None = None,
         heartbeat_s: float | None = JOB_HEARTBEAT_S,
         on_lost: Callable | None = None,
+        guard: Callable[[], str | None] | None = None,
     ) -> tuple[str, dict | None]:
         """Skill 실행을 별도 스레드에서 (v1 #180).
 
@@ -520,13 +561,17 @@ class Hub:
         - heartbeat_s: beat() 가 이만큼 없으면 on_lost() (기본 stop_all) 로 팔을 세우고
           "lost" = True.
         - 정지 상태(estop)면 시작하지 않는다.
+        - guard(): 시작 직전 마지막 확인 (예: 손 감지). 이유(str)를 돌려주면 "BLOCKED".
+          자리 잡기와 같은 잠금 안에서 부르므로, 확인한 뒤 시작 전에 끼어든 틈이 없다.
+        - 화면 소식이 끊겨 세울 때는 on_lost() 가 끝난 뒤에 "done" 이 된다
+          (정지 결과 stop_failed 가 정해지기 전에 끝났다고 알리지 않게). 결과는
+          "stop_failed" 에 붙고, LOST_STOP_WAIT_S 안에 안 끝나면 "stop_unknown" = True.
         """
         with self.lock:
             if self._busy():
                 return "BUSY", None
             if self.estop:
                 return "ESTOP", None
-            picked = pick() if pick is not None else None
             now = time.time()
             m = {
                 "label": label,
@@ -539,8 +584,19 @@ class Hub:
                 "out": None,
                 "error": None,
                 "ms": None,
+                "stop_failed": None,
+                "stop_unknown": False,
             }
-            self.motion = m
+            # 먼저 '작업 중' 으로 올린 뒤 guard 를 부른다. eyes() 는 손을 적은 다음 busy() 를
+            # 보므로, guard 가 손을 못 봤으면 eyes() 는 busy 를 보고 팔을 세운다 (틈 없음).
+            prev, self.motion = self.motion, m
+            if guard is not None and guard():
+                self.motion = prev
+                return "BLOCKED", None
+            picked = pick() if pick is not None else None
+        gate = threading.Lock()  # "done" 과 감시 스레드의 정지 시작 순서를 맞춘다
+        quiet = threading.Event()  # 감시 스레드가 정지를 보내는 중이 아님
+        quiet.set()
 
         def run() -> None:
             try:
@@ -552,13 +608,30 @@ class Hub:
                 last = out[-1] if isinstance(out, list) and out else None
                 m["res"] = "FAILED" if m["error"] else getattr(last, "status", "SUCCESS")
                 m["ms"] = int((time.time() - m["t0"]) * 1000)
-                m["done"] = True
+                deadline = time.time() + LOST_STOP_WAIT_S
+                while True:  # 감시 스레드가 정지를 보내는 중이면 끝날 때까지 기다린다
+                    quiet.wait(max(0.0, deadline - time.time()))
+                    with gate:
+                        if quiet.is_set() or time.time() >= deadline:
+                            # 기다려도 정지가 끝나지 않았으면 결과를 모른다고 남긴다
+                            m["stop_unknown"] = not quiet.is_set()
+                            m["done"] = True
+                            break
 
         def watch() -> None:
             while not m["done"]:
                 if time.time() - m["beat"] > heartbeat_s:
-                    m["cancel"] = m["lost"] = True
-                    (on_lost or self.stop_all)()
+                    with gate:
+                        if m["done"]:
+                            return
+                        m["cancel"] = m["lost"] = True
+                        quiet.clear()
+                    try:
+                        r = (on_lost or self.stop_all)()
+                        # 작업에 정지 결과를 붙여 둔다 (끝난 뒤 정지를 풀어도 지워지지 않게)
+                        m["stop_failed"] = dict(r if isinstance(r, dict) else self.stop_failed)
+                    finally:
+                        quiet.set()
                     return
                 time.sleep(0.2)
 

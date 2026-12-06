@@ -450,7 +450,7 @@ def test_torque_off_confirm_by_voice_and_screen(b, hub, clock, said):
     assert hub.arms["follower_a"].torque_on is False
     hub.set_torque("follower_a", True)
     voice(b, "팔 1 토크 꺼 줘", clock)
-    assert b.confirm_app() is True  # 화면 확인 창 · 손짓 집기
+    assert b.confirm_app(b.question["qid"]) is True  # 화면 확인 창 · 손짓 집기
     assert hub.arms["follower_a"].torque_on is False
 
 
@@ -465,7 +465,7 @@ def test_torque_confirm_times_out_in_tick(b, hub, clock, said):
 def test_robot_plan_cannot_be_approved_from_screen(b, hub, world, clock):
     """로봇 계획의 '응' 은 말로만 — 화면 확인 함수는 로봇 계획을 승인하지 않는다 (PRD F8)."""
     voice(b, ROBOT, clock)
-    assert b.confirm_app() is False
+    assert b.confirm_app(b.question["qid"]) is False
     assert b.question is not None and hub.motion is None and world.run_calls == []
     assert b.snapshot()["question"]["voice_only"] is True
     public = {n for n in dir(b) if not n.startswith("_") and callable(getattr(b, n))}
@@ -540,3 +540,196 @@ def test_default_parts_use_soma_without_loading_models():
         [sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, check=True
     )
     assert out.stdout.strip() == "soma True None []"
+
+
+# ---------------- Codex 리뷰 R1 (M1) 회귀 ----------------
+def test_stop_reports_failed_follower(b, hub, clock, said):
+    """[R1-F1] 정지 명령이 실패한 팔이 있으면 "멈췄어요" 대신 멀티탭 경고."""
+    hub.arms["follower_a"].fail_next("stop")
+    failed = b.stop()
+    assert list(failed) == ["follower_a"] and "멀티탭" in said[-1]
+    assert b.snapshot()["stop_failed"] == failed
+
+
+def test_geuman_stops_but_record_geuman_does_not(hub, world, clock, said):
+    """[R1-F2] 공통 규칙의 정지 말("그만")은 묻지 않고 바로 정지, "녹화 그만" 은 녹화만."""
+    from app.ui import logic
+
+    parts = world.parts()
+    parts.system_command = logic.system_command
+    b = br.Brain(hub, parts, speak=said.append, clock=clock, spawn=lambda fn: fn())
+    assert voice(b, "녹화 그만", clock) == "app" and not hub.estop
+    assert voice(b, "그만", clock) == "stop"
+    assert hub.estop and b.question is None and world.plan_calls == []
+
+
+def test_no_start_while_last_hand_reading_shows_a_hand(b, hub, world, clock, said):
+    """[R1-F3] 마지막 손 감지에 손이 있으면 '응' 뒤에도 시작하지 않는다."""
+    voice(b, ROBOT, clock)
+    b.eyes([{"u": 1, "v": 1, "depth_mm": None}], t=clock.t)
+    voice(b, "응", clock)
+    assert hub.motion is None and "손이 보여요" in said[-1]
+
+
+def test_hand_stops_teleoperated_follower(b, hub, clock, said):
+    """[R1-F4] 원격조작으로 움직이는 팔도 손이 보이면 세운다."""
+    hub.connect_arm("leader_a", "P2")
+    assert hub.teleop_set("a", True).ok
+    b.eyes([{"u": 1, "v": 1, "depth_mm": None}], t=clock.t)
+    assert hub.estop and not hub.teleop.get("a") and hub.arms["follower_a"].stopped
+    assert "손이 보여서" in said[-1]
+
+
+def test_screen_confirm_must_match_shown_question(b, hub, clock):
+    """[R1-F8] 사람이 본 확인 창(qid)과 지금 질문이 다르면 토크를 끄지 않는다."""
+    hub.connect_arm("follower_b", "P2")
+    voice(b, "팔 1 토크 꺼 줘", clock)
+    shown = b.question["qid"]
+    voice(b, "팔 2 토크 꺼 줘", clock)  # 누르는 사이 질문이 바뀜
+    assert b.confirm_app(shown) is False
+    assert hub.arms["follower_b"].torque_on is True
+    assert b.cancel_question(shown) is False and b.question is not None
+
+
+def test_layout_offer_passes_gate_with_piece_instance_ids(hub, clock, said):
+    """[R1-F9] 정리 제안의 조각 번호(soma_l_0)가 실제 Gate 에서 거절되지 않는다."""
+    import runpy
+
+    from app.core.config_v2 import load
+    from app.skills import optimize_layout
+
+    fx = runpy.run_path(str(ROOT / "tests" / "test_optimize_layout_skill.py"))
+    ws = fx["_world"](fx["L_ON_H1"])
+    for o in ws["objects"]:  # 카메라가 본 조각 하나하나 = 종류 + 번호
+        o["id"] = o["cls"] + "_0"
+        for s in ws["slots"].values():
+            if s.get("occupied_by") == o["cls"]:
+                s["occupied_by"] = o["id"]
+    real = br.default_parts(load(), world_state=lambda: ws)
+    tidy = {"decision": "act", "steps": [{"skill": "optimize_layout", "args": {}}]}
+    parts = br.Parts(
+        plan=lambda text, ctx: {"plan": tidy, "raw": "", "ms": 1},
+        gate=real.gate,
+        run_steps=lambda *a: [],
+        context=real.context,
+        world_state=real.world_state,
+        layout=optimize_layout,
+    )
+    b = br.Brain(hub, parts, speak=said.append, clock=clock, spawn=lambda fn: fn())
+    voice(b, "정리해 줘", clock)
+    assert b.question is not None and b.question["layout"], said[-1]
+    assert "soma_l_0" in b.question["moves"]
+
+
+def test_default_run_steps_reads_fresh_world_state(monkeypatch):
+    """[R1-F10] 실제 부품의 Skill 실행은 둘째 단계부터 새 World State 를 읽는다 (observe)."""
+    from app.core.config_v2 import load
+    from app.skills import registry
+
+    got = {}
+    monkeypatch.setattr(registry, "run_steps", lambda *a, **kw: got.update(kw) or [])
+    reader = lambda: {"objects": []}  # noqa: E731
+    br.default_parts(load(), world_state=reader).run_steps([], None, {}, lambda: False)
+    assert got["observe"] is reader
+
+
+# ---------------- Codex 리뷰 R2 (M1) 회귀 ----------------
+def test_lost_heartbeat_reports_failed_follower(hub, world, clock, said):
+    """[R2-F1] 화면 소식이 끊겨 세웠는데 정지가 실패한 팔이 있으면 멀티탭 경고."""
+    b = make(hub, world, clock, said, safety={"heartbeat_s": 0.5})
+    world.wait_cancel = True
+    fol = hub.arms["follower_a"]
+    real = fol.stop
+
+    def slow_failing_stop():
+        time.sleep(0.4)  # 작업 함수가 먼저 돌아온 뒤에 실패가 정해짐
+        real()
+        fol.error = "정지 실패"
+        return False
+
+    fol.stop = slow_failing_stop
+    voice(b, ROBOT, clock)
+    voice(b, "응", clock)
+    finish(b, hub)
+    assert "멀티탭" in said[-1]
+
+
+def test_hand_seen_while_world_state_is_refetched_blocks_start(b, hub, world, clock, said):
+    """[R2-F3] '응' 뒤 World State 를 다시 읽는 사이 손이 보이면 시작하지 않는다."""
+    voice(b, ROBOT, clock)
+
+    def ws_with_hand():
+        b.eyes([{"u": 1, "v": 1, "depth_mm": None}], t=clock.t)
+        return world.ws
+
+    b.parts.world_state = ws_with_hand
+    voice(b, "응", clock)
+    assert hub.motion is None and world.run_calls == []
+    assert "손이 보여요" in said[-1]
+
+
+def test_stop_event_keeps_the_heard_words(b, clock):
+    """[R2-F12] 말로 부른 정지는 중요 사건 기록에도 그 말을 남긴다."""
+    b.stop("voice", heard="그만")
+    ev = b.log.events()[-1]
+    assert ev["res"] == "STOPPED" and "그만" in ev["label"]
+
+
+# ---------------- Codex 리뷰 R3 (M1) 회귀 ----------------
+def _failing_stop(fol, delay=0.0):
+    real = fol.stop
+
+    def stop():
+        time.sleep(delay)
+        real()
+        fol.error = "정지 실패"
+        return False
+
+    fol.stop = stop
+
+
+def test_lost_stop_failure_survives_release_before_tick(hub, world, clock, said):
+    """[R3-F1] 끝난 뒤 tick 전에 정지를 풀어도, 소식 끊김 정지의 실패를 경고한다."""
+    b = make(hub, world, clock, said, safety={"heartbeat_s": 0.5})
+    world.wait_cancel = True
+    _failing_stop(hub.arms["follower_a"])
+    voice(b, ROBOT, clock)
+    voice(b, "응", clock)
+    assert wait_until(lambda: hub.motion["done"])
+    assert hub.release_all().ok  # tick 전에 사람이 풀어 stop_failed 가 비워짐
+    b.tick()
+    assert "멀티탭" in said[-1]
+
+
+def test_lost_stop_without_result_is_not_reported_as_stopped(hub, world, clock, said, monkeypatch):
+    """[R3-F1] 정지가 대기 한도 안에 안 끝나면 '멈췄어요' 대신 확인 못 함 + 멀티탭."""
+    monkeypatch.setattr(hb, "LOST_STOP_WAIT_S", 0.3)
+    b = make(hub, world, clock, said, safety={"heartbeat_s": 0.5})
+    world.wait_cancel = True
+    _failing_stop(hub.arms["follower_a"], delay=1.0)
+    voice(b, ROBOT, clock)
+    voice(b, "응", clock)
+    assert wait_until(lambda: hub.motion["done"])
+    b.tick()
+    assert "확인하지 못했어요" in said[-1] and "멀티탭" in said[-1]
+
+
+def test_hand_seen_while_arms_are_picked_stops_the_job(b, hub, world, clock, said, monkeypatch):
+    """[R3-F3] guard 통과 뒤 팔을 고르는 사이 손이 보이면 팔을 세운다."""
+    import threading
+
+    world.wait_cancel = True
+    real_pick = hub.skill_arms
+
+    def pick_with_hand():
+        t = threading.Thread(target=lambda: b.eyes([{"u": 1, "v": 1, "depth_mm": None}], t=clock.t))
+        t.start()
+        t.join(0.5)  # eyes 는 팔을 먼저 세운 뒤 브레인 잠금을 기다린다
+        return real_pick()
+
+    monkeypatch.setattr(hub, "skill_arms", pick_with_hand)
+    voice(b, ROBOT, clock)
+    voice(b, "응", clock)
+    assert hub.estop and hub.arms["follower_a"].stopped
+    finish(b, hub)
+    assert results(b)[-1] == "ESTOP"

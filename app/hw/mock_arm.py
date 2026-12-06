@@ -166,10 +166,19 @@ class MockSO101Arm:
             self._joints = clamp(target)
         return True
 
-    def stop(self) -> None:
-        """멈춤 표시. 연결이 없어도 오류 없이 끝난다."""
+    def stop(self) -> bool:
+        """멈춤 표시. 연결이 없어도 오류 없이 끝난다.
+
+        SO101Arm.stop 과 같이 팔로워에 목표를 쓰지 못하면(연결 없음 · 실패 예약) False.
+        """
         self.calls.append(("stop",))
         self.stopped = True
+        if self.role != "follower":
+            return True
+        if self._should_fail("stop") or not self.ok:
+            self.error = "정지 실패"
+            return False
+        return True
 
     def release_stop(self) -> None:
         self.calls.append(("release_stop",))

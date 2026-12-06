@@ -322,3 +322,178 @@ def test_hub_does_not_import_streamlit():
         [sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, check=True
     )
     assert out.stdout.strip() == "False"
+
+
+# ---------------- Codex 리뷰 R1 (M1) 회귀 ----------------
+def test_failed_follower_stop_is_reported(hub):
+    """[R1-F1] 팔로워에 정지 목표를 못 쓰면 실패로 돌려준다 (멀티탭 경고)."""
+    lead, fol = connect_pair(hub)
+    fol.fail_next("stop")
+    failed = hub.stop_all()
+    assert list(failed) == ["follower_a"] and hub.stop_failed == failed
+    assert hub.release_all().ok and hub.stop_failed == {}
+
+
+def test_torque_write_happens_inside_the_lock(hub):
+    """[R1-F5] 토크 끄기 확인과 쓰기 사이에 작업이 끼어들지 않는다 (쓰는 동안 잠금을 쥠)."""
+    lead, fol = connect_pair(hub)
+    held = []
+    real = fol.torque
+    fol.torque = lambda on: held.append(hub.lock.locked()) or real(on)
+    assert hub.set_torque("follower_a", False, confirmed=True).ok
+    assert held == [True]
+
+
+def _slow_stop(arm, gate):
+    real = arm.stop
+
+    def stop():
+        gate.wait(2.0)
+        return real()
+
+    arm.stop = stop
+
+
+def test_release_refused_while_stop_is_being_sent(hub):
+    """[R1-F6] 정지 명령을 보내는 중에는 정지 풀기를 거절한다."""
+    import threading
+
+    lead, fol = connect_pair(hub)
+    gate = threading.Event()
+    _slow_stop(fol, gate)
+    t = threading.Thread(target=hub.stop_all)
+    t.start()
+    assert wait_until(lambda: hub.estop_lock.locked())
+    r = hub.release_all()
+    assert not r.ok and "보내는 중" in r.msg
+    gate.set()
+    t.join(2.0)
+    assert hub.estop and fol.stopped
+
+
+def test_teleop_enable_cannot_survive_a_stop(hub):
+    """[R1-F7] 정지가 도는 사이 들어온 원격조작 켜기는 정지 뒤에 켜져 남지 않는다."""
+    import threading
+
+    lead, fol = connect_pair(hub)
+    gate = threading.Event()
+    _slow_stop(fol, gate)
+    t = threading.Thread(target=hub.stop_all)
+    t.start()
+    assert wait_until(lambda: hub.estop_lock.locked())
+    out = []
+    t2 = threading.Thread(target=lambda: out.append(hub.teleop_set("a", True)))
+    t2.start()
+    gate.set()
+    t.join(2.0)
+    t2.join(2.0)
+    assert not out[0].ok and not hub.teleop.get("a")
+
+
+# ---------------- Codex 리뷰 R2 (M1) 회귀 ----------------
+def test_lost_job_is_not_done_before_its_stop_finishes(hub):
+    """[R2-F1] 소식이 끊겨 보내는 정지가 끝나기 전에는 작업을 '끝남'으로 표시하지 않는다."""
+    import threading
+
+    gate = threading.Event()
+    stopping = threading.Event()
+
+    def on_lost():
+        stopping.set()
+        gate.wait(2.0)
+        hub.stop_failed = {"follower_a": "정지 실패"}
+
+    _, m = hub.start_job(
+        "시험", lambda cancelled, _: wait_until(cancelled, 3.0), heartbeat_s=0.2, on_lost=on_lost
+    )
+    assert stopping.wait(2.0)
+    time.sleep(0.3)  # 작업 함수는 cancel 을 보고 이미 돌아옴
+    assert m["done"] is False  # 정지 결과가 정해지기 전
+    gate.set()
+    assert wait_until(lambda: m["done"])
+    assert m["lost"] and hub.stop_failed == {"follower_a": "정지 실패"}
+
+
+def test_job_guard_blocks_start_inside_the_lock(hub):
+    """[R2-F3] 시작 직전 확인(guard)이 이유를 돌려주면 자리를 잡지 않고 시작하지 않는다."""
+    held = []
+
+    def guard():
+        held.append(hub.lock.locked())
+        return "손이 보임"
+
+    started, m = hub.start_job("시험", lambda c, _: None, guard=guard)
+    assert (started, m) == ("BLOCKED", None) and hub.motion is None
+    assert held == [True]
+
+
+def test_release_requested_before_a_stop_does_not_undo_it(hub):
+    """[R2-F6] 풀기가 잠금을 기다리는 사이 ■ 정지가 눌렸으면 그 정지를 풀지 않는다."""
+    import threading
+
+    lead, fol = connect_pair(hub)
+    hub.stop_all()
+    out = []
+    with hub.lock:  # 원격조작 켜기 등이 잠금을 쥐고 있는 중
+        t = threading.Thread(target=lambda: out.append(hub.release_all()))
+        t.start()
+        time.sleep(0.1)  # 풀기가 잠금을 기다림
+        hub.stop_all()  # 그사이 다시 ■ 정지
+    t.join(2.0)
+    assert not out[0].ok and "다시 눌렸" in out[0].msg
+    assert hub.estop and fol.stopped
+
+
+# ---------------- Codex 리뷰 R3 (M1) 회귀 ----------------
+def test_lost_stop_that_never_finishes_is_marked_unknown(hub, monkeypatch):
+    """[R3-F1] 소식이 끊겨 보낸 정지가 대기 한도 안에 안 끝나면 결과를 모른다고 남긴다."""
+    import threading
+
+    monkeypatch.setattr(hb, "LOST_STOP_WAIT_S", 0.3)
+    gate = threading.Event()
+    _, m = hub.start_job(
+        "시험",
+        lambda cancelled, _: wait_until(cancelled, 3.0),
+        heartbeat_s=0.1,
+        on_lost=lambda: gate.wait(2.0),
+    )
+    assert wait_until(lambda: m["done"], 2.0) and not gate.is_set()
+    assert m["lost"] and m["stop_unknown"] is True and m["stop_failed"] is None
+    gate.set()
+
+
+def test_lost_stop_result_is_kept_on_the_job(hub):
+    """[R3-F1] 정지 결과를 작업에 붙여 둔다 — 끝난 뒤 정지를 풀어도 지워지지 않는다."""
+    lead, fol = connect_pair(hub)
+    fol.fail_next("stop")
+    _, m = hub.start_job("시험", lambda cancelled, _: wait_until(cancelled, 3.0), heartbeat_s=0.2)
+    assert wait_until(lambda: m["done"], 3.0)
+    assert hub.release_all().ok and hub.stop_failed == {}
+    assert list(m["stop_failed"]) == ["follower_a"] and m["stop_unknown"] is False
+
+
+def test_job_is_busy_while_guard_runs(hub):
+    """[R3-F3] guard 를 부를 때 이미 '작업 중' — 그 뒤 들어온 손은 eyes() 가 busy 로 보고 세운다."""
+    seen = []
+    hub.start_job("시험", lambda c, _: None, guard=lambda: seen.append(hub.busy()))
+    assert seen == [True]
+    started, _ = hub.start_job("시험2", lambda c, _: None, guard=lambda: "손")
+    assert started in ("BLOCKED", "BUSY")
+
+
+def test_release_refused_whenever_a_stop_is_unfinished(hub):
+    """[R3-F6] 정지를 시작하고 아직 끝내지 않은 동안(시작 횟수 ≠ 끝낸 횟수) 풀기는 거절."""
+    import threading
+
+    lead, fol = connect_pair(hub)
+    gate = threading.Event()
+    _slow_stop(fol, gate)
+    t = threading.Thread(target=hub.stop_all)
+    t.start()
+    assert wait_until(lambda: hub.stop_seq != hub.stop_done_seq)
+    r = hub.release_all()
+    assert not r.ok and "보내는 중" in r.msg
+    gate.set()
+    t.join(2.0)
+    assert hub.stop_seq == hub.stop_done_seq and hub.estop
+    assert hub.release_all().ok
