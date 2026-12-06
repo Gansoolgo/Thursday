@@ -22,7 +22,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import threading
 import time
@@ -41,7 +40,8 @@ CAMERAS: tuple[str, ...] = ("top", "left", "right")
 PHOTO_CAMERA = "top"
 NO_WORLD = "World State 없음"
 DISK_CHECK_S = 2.0  # 도는 중 디스크를 다시 보는 간격
-STALE_S = 3.0  # 카메라 새 화면이 이만큼 안 오면 영상이 끊긴 것으로 본다 (시작 직후 · 일시 지연 유예 겸용)
+# 카메라 새 화면이 이만큼 안 오면 영상이 끊긴 것으로 본다 (시작 직후 · 일시 지연 유예 겸용)
+STALE_S = 3.0
 
 # 끝난 이유 (meta.json "reason")
 R_STOPPED = "stopped"  # 사람이 끝냄
@@ -290,7 +290,7 @@ class Recorder:
                 self._broken = self._broken or f"frames.jsonl 을 닫지 못했어요: {e}"
             self._jsonl = None
         if self._broken is None:  # 쓰다 실패한 MP4 는 온전하다고 하지 않는다
-            for c, w in self._writers.items():
+            for w in self._writers.values():
                 if w.tainted:
                     self._broken = w.tainted
                     break
@@ -424,7 +424,8 @@ class Recorder:
             self._jsonl.flush()
         except (OSError, ValueError) as e:
             self.error = f"frames.jsonl: {e}"
-            # 이 박자의 MP4 프레임은 이미 써졌고 대응 줄은 없거나 반쪽이다 — 정상으로 표시하지 않는다
+            # 이 박자의 MP4 프레임은 이미 써졌고 대응 줄은 없거나 반쪽이다
+            # — 정상으로 표시하지 않는다
             self._broken = f"frames.jsonl 줄 {self._lines} 을 쓰지 못했어요: {e}"
             self._finish(R_WRITE)
             return False
@@ -521,8 +522,8 @@ class Recorder:
             }
             tmp_js.write_text(dumps(record), encoding="utf-8")
             finals += [js, png]
-            os.replace(tmp_js, js)  # JSON 먼저, PNG 는 마지막에 공개한다
-            os.replace(tmp_png, png)
+            tmp_js.replace(js)  # JSON 먼저, PNG 는 마지막에 공개한다
+            tmp_png.replace(png)
             saved = True
         except OSError as e:
             return {"ok": False, "msg": f"사진을 저장하지 못했어요: {e}", "png": None, "json": None}

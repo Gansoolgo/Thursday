@@ -110,6 +110,11 @@
         .join(" · ");
       const where = r.recording ? "녹화 중" : `${r.seconds ?? "?"}초 · ${frames}`;
       li.append(el("span", "dl-name", `녹화 ${r.name} — ${where}`));
+      if (!r.recording && r.complete === false) {
+        // 녹화기가 깨졌다고 적은 녹화: 정상 녹화처럼 보이지 않게 이유를 붙인다 (원본은 원인 확인용으로 남김)
+        li.classList.add("dl-broken");
+        li.append(el("span", "dl-warn", ` ⚠ 깨진 녹화: ${r.broken || "이유 모름"}`));
+      }
       if (!r.recording) {
         const base = `/api/recordings/${encodeURIComponent(r.name)}`;
         li.append(link("원본 zip", `${base}/original.zip`));

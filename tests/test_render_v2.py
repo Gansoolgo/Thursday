@@ -434,3 +434,32 @@ def test_r5_export_never_writes_over_the_json_either(tmp_path):
     with pytest.raises(ValueError):
         render.render_video(mp4, jl, builder=None, out_path=jl)
     assert js.read_text(encoding="utf-8") == "{}"
+
+
+def test_list_marks_broken_recordings(tmp_path):
+    """R5 F14(화면): 녹화기가 complete=false 로 적은 녹화는 목록에서 깨짐으로 구분된다."""
+    import json
+
+    base = tmp_path / "rec"
+    why = "top.mp4 를 닫지 못했어요"
+    for name, meta in (
+        ("20261206-150000", {"ended": "x", "complete": True, "broken": None}),
+        ("20261206-160000", {"ended": "x", "complete": False, "broken": why}),
+        ("20261206-170000", {"ended": "x"}),  # complete 가 없는 예전 녹화
+    ):
+        (base / name).mkdir(parents=True)
+        (base / name / "meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    rows = {r["name"]: r for r in make_dl(tmp_path).list_recordings()}
+    assert rows["20261206-150000"]["complete"] is True
+    assert rows["20261206-160000"]["complete"] is False
+    assert rows["20261206-160000"]["broken"] == why
+    assert rows["20261206-170000"]["complete"] is None  # 모름: 깨졌다고 하지 않는다
+
+
+def test_log_js_shows_broken_recording_warning():
+    """R5 F14(화면): 기록 탭은 complete=false 녹화에 깨짐 표시를 붙인다."""
+    from pathlib import Path
+
+    js_path = Path(__file__).resolve().parents[1] / "app/ui/v2/static/log.js"
+    js = js_path.read_text(encoding="utf-8")
+    assert "r.complete === false" in js and "깨진 녹화" in js

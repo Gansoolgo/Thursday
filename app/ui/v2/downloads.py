@@ -82,6 +82,10 @@ class Downloads:
                     "seconds": meta.get("seconds"),
                     "frames": {c: v.get("frames") for c, v in cams.items() if isinstance(v, dict)},
                     "recording": bool(meta) and meta.get("ended") is None,
+                    # 녹화기가 깨졌다고 적은 녹화(complete=false)는 정상과 구분해 보인다.
+                    # complete 가 없는 예전 녹화는 깨졌다고 하지 않는다 (None).
+                    "complete": meta.get("complete"),
+                    "broken": meta.get("broken"),
                 }
             )
             if len(rows) >= LIST_LIMIT:
