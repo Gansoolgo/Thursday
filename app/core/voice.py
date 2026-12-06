@@ -25,11 +25,6 @@ MAX_BLOCKS = 300
 STOP = {*STOP_WORDS, "멈춰요"}
 
 
-def is_stop_phrase(text: str) -> bool:
-    """호출어 뒤에 붙었든 아니든, 말 전체가 정지 말("멈춰" 류)인가."""
-    return text.strip().lower().rstrip(".!?").strip() in STOP
-
-
 class Listening(Enum):
     WAKE = "wake"
     COMMAND = "command"
@@ -81,6 +76,13 @@ class VoiceTurn:
     def expire(self, now: float):
         if self.state in (Listening.COMMAND, Listening.ANSWER) and now > self._deadline:
             self.reset()
+
+    def is_stop_text(self, text: str) -> bool:
+        """말 전체가 정지 말("멈춰" 류)인가. 호출어가 붙어도 된다. 대화 상태는 안 바꾼다."""
+        text = text.strip()
+        wake = self._wake.match(text)
+        addressed = text[wake.end() :].lstrip(" ,!.?") if wake else text
+        return addressed.lower().rstrip(".!?").strip() in STOP
 
     def accept(self, text: str, started_at: float, finished_at: float) -> VoiceInput | None:
         """시간은 동일한 단조 시계 기준. 음성 출력과 겹친 발화는 버린다."""

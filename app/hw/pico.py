@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import sys
 import threading
@@ -84,6 +85,7 @@ class PicoMonitor:
         self._link = None
         self._error = ""
         self._restarted_at = -RESTART_WAIT_S
+        self._mask = None  # 끊겼다 다시 붙은 뒤 새 응답이 오기 전까지 가릴 이전 값 (reasons, pins)
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -122,19 +124,42 @@ class PicoMonitor:
                 self._restart(link)
                 return PicoStatus(error=self._error or READER_DEAD)
             state = link.state
-            pins = state.pins
             connected = bool(state.connected)
+            self._note_disconnects(link, state, connected)
+            known, pins_known = True, True
+            if connected and self._mask is not None:
+                # 다시 붙은 직후: 새 응답이 오기 전의 RUN · STOP 은 지금 값이 아니다
+                known = state.reasons is not self._mask[0]
+                pins_known = state.pins is not self._mask[1]
+                if known and pins_known:
+                    self._mask = None
+            pins = state.pins if connected and pins_known else None
             return PicoStatus(
                 connected=connected,
                 port=state.port,
                 # 끊긴 Pico 의 마지막 RUN · STOP 은 지금 상태가 아니다
-                state=state.state if connected else "?",
-                reasons=list(state.reasons) if connected else [],
-                estop_open=pins.get("estop_open") if pins and connected else None,
+                state=state.state if connected and known else "?",
+                reasons=list(state.reasons) if connected and known else [],
+                estop_open=pins.get("estop_open") if pins else None,
                 error=state.error,
             )
         except Exception as error:
             return PicoStatus(error=f"Pico 상태 읽기 실패: {error}")
+
+    def _note_disconnects(self, link, state, connected: bool) -> None:
+        """끊긴 적이 있으면 그때의 값을 기억해 둔다 (짧게 끊긴 것도 이벤트로 알아본다)."""
+        saw = not connected
+        events = getattr(link, "events", None)
+        if events is not None:
+            try:
+                while True:
+                    ev = events.get_nowait()
+                    if isinstance(ev, dict) and ev.get("kind") == "disconnected":
+                        saw = True
+            except Exception:  # queue.Empty — 다 읽었다 (큐가 쌓이기만 하지 않게 비운다)
+                pass
+        if saw:
+            self._mask = (state.reasons, state.pins)
 
     def _restart(self, dead) -> None:
         with self._lock:
@@ -175,7 +200,18 @@ def _close_link(link) -> str:
         link.close()
     except Exception as e:
         error = error or f"Pico 닫기 실패: {e}"
+    late = [t for t in getattr(link, "_threads", None) or [] if t.is_alive()]
+    if late:
+        # 기다리는 한도를 넘겨 포트를 여는 중인 스레드도 끝나면 그 포트를 닫는다
+        threading.Thread(target=_close_when_done, args=(link, late), daemon=True).start()
     return error
+
+
+def _close_when_done(link, threads) -> None:
+    for thread in threads:
+        thread.join()
+    with contextlib.suppress(Exception):
+        link.close()
 
 
 class MockPico:

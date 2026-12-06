@@ -258,7 +258,7 @@ def test_segments_overlapping_the_robots_own_speech_are_dropped(rig):
     r = rig("써스데이 그래프 보여 줘")
     r.loop.guard.speaking_started(500.0)
     r.loop.guard.speaking_finished(502.0)
-    r.loop._handle_segment([1000] * 400, 500.0, 505.0)  # 말하는 동안 긴 조각 = 자기 목소리
+    r.loop._handle_segment([1000] * 400, 500.0, 506.0)  # 말하는 동안 긴 조각 = 자기 목소리
     assert r.loop.dropped_echo == 1 and r.texts.calls == 0  # 인식하지도 않는다
     r.loop._handle_segment([1000] * 400, 501.0, 501.5)  # 짧은 조각은 정지 말인지 본다 → 아님
     assert r.loop.dropped_echo == 2 and r.texts.calls == 1
@@ -444,3 +444,50 @@ def test_voice_loop_has_no_hardware_or_model_imports():
     code = f"import sys, app.core.voice_loop; print(any(m in sys.modules for m in {heavy}))"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"
+
+
+# ---------------- 코덱스 리뷰 R4 재검토 · 다른 세션이 알려 준 음성 지적 ----------------
+def test_stop_over_the_robots_voice_works_for_long_pieces_and_with_the_wake_word(rig):
+    """[R4-F1'] 2.5초 짜리 "멈춰" 와 "써스데이, 멈춰" 도 말하는 동안 겹쳐서 놓치지 않는다."""
+    r = rig("멈춰", "써스데이, 멈춰")
+    r.loop.guard.speaking_started(500.0)  # 말하는 중
+    r.loop._handle_segment([1000] * 400, 501.0, 503.5)
+    assert r.hub.estop
+    r.hub.estop = False
+    r.loop._handle_segment([1000] * 400, 504.0, 504.5)
+    assert r.hub.estop and r.loop.dropped_echo == 0
+
+
+def test_short_stop_word_the_brain_reads_as_stop_works_without_the_wake_word(rig):
+    """[다른 세션 지적] 호출어 없는 "그만" 도 두뇌가 정지로 읽으면 정지시킨다 (대기 상태에서도)."""
+    from app.ui import logic
+
+    r = rig("그만")
+    r.brain.parts.system_command = logic.system_command  # 실제 부품과 같은 정지 규칙
+    r.mic.feed_speech()
+    assert wait_until(lambda: r.hub.estop)
+
+
+def test_long_sentence_with_a_stop_like_word_is_not_a_stop_without_the_wake_word(rig):
+    """호출어 없는 긴 말은 정지로 받지 않는다 (옆 사람 대화로 팔이 서지 않게)."""
+    r = rig("그만 얘기하고 점심 먹으러 가자")
+    r.loop._handle_segment([1000] * 400, 600.0, 600.5)
+    assert not r.hub.estop
+
+
+def test_recognition_finishing_after_stop_does_not_reach_the_brain(rig):
+    """[다른 세션 지적] stop() 뒤에 끝난 인식 결과는 두뇌에 넘기지 않는다."""
+    gate, entered = threading.Event(), threading.Event()
+
+    def slow(wav):
+        entered.set()
+        gate.wait(3)
+        return {"text": "멈춰", "ms": 5, "silent": False}
+
+    r = rig(transcribe=slow)
+    r.mic.feed_speech()
+    assert entered.wait(3)  # 귀가 인식하는 중
+    threading.Timer(0.2, gate.set).start()
+    r.loop.stop()  # 인식이 끝나기 전에 귀를 끈다
+    time.sleep(0.3)
+    assert not r.hub.estop and r.loop.heard is None

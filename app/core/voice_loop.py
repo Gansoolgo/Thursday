@@ -34,8 +34,8 @@ from app.core.voice import (
     EchoGuard,
     Listening,
     SpeechSegment,
+    VoiceInput,
     VoiceTurn,
-    is_stop_phrase,
     samples_to_wav,
 )
 
@@ -43,7 +43,10 @@ LEVEL_POINTS = 40  # 화면 파형에 보낼 막대 수
 LEVEL_EVERY = 3  # 블록 3개(0.06초)마다 막대 하나
 MIN_DBFS = -60.0  # 이보다 작은 소리는 막대 높이 0
 SPOKEN_KEEP = 20
-ECHO_STOP_MAX_S = 2.0  # 말하는 동안 겹친 조각 중 이보다 짧은 것만 정지 말인지 확인한다
+ECHO_STOP_MAX_S = (
+    5.0  # 말하는 동안 겹친 조각 중 이보다 짧은 것만 정지 말인지 확인한다 (인식 비용 한도)
+)
+SHORT_STOP_WORDS = 2  # 호출어 없이 두뇌가 정지로 읽는 말("그만")은 이 낱말 수까지만 받는다
 
 EAR_IDLE, EAR_CALLED, EAR_LISTENING, EAR_THINKING, EAR_SPEAKING = (
     "대기",
@@ -266,6 +269,20 @@ class VoiceLoop:
             elif qid not in self._spoken_q:
                 self.turn.question_started(str(qid))
 
+    def _stale(self) -> bool:
+        """이 스레드가 멈춘(또는 다시 켜서 새 귀가 생긴) 귀의 것인가. 그러면 결과를 쓰지 않는다."""
+        if self._stop.is_set():
+            return True
+        me = threading.current_thread()
+        return me.name == "voice-ear" and me is not self._ear_thread
+
+    def _is_stop_text(self, text: str) -> bool:
+        """정지 말인가: "멈춰" 류, 또는 두뇌가 정지로 읽는 짧은 말("그만"). 호출어는 없어도 된다."""
+        if self.turn.is_stop_text(text):
+            return True
+        check = getattr(self.brain, "_is_stop", None)  # 두뇌의 정지 판단과 같은 규칙
+        return bool(check and len(text.split()) <= SHORT_STOP_WORDS and check(text))
+
     def _handle_segment(self, samples, started: float, finished: float) -> None:
         """말 조각 하나: 자기 목소리면 버리고, 아니면 알아들어 두뇌로 보낸다."""
         echo = self.guard.overlaps(started, finished)
@@ -286,6 +303,8 @@ class VoiceLoop:
         finally:
             self._thinking = False
             self._publish_ear()
+        if self._stale():  # 인식하는 동안 귀가 꺼졌다면 옛 말을 두뇌에 넘기지 않는다
+            return
         self.asr_error = None
         text = (res.get("text") or "").strip()
         if res.get("silent") or not text:
@@ -293,7 +312,7 @@ class VoiceLoop:
         if echo:
             # 말하는 동안 겹친 짧은 조각도 "멈춰" 만은 놓치지 않는다 (PRD F8: 호출어 없이 언제나).
             # 그 밖의 말은 자기 목소리일 수 있어 버리고, 대화 상태는 건드리지 않는다.
-            if is_stop_phrase(text):
+            if self._is_stop_text(text):
                 self.heard = {"text": text, "accepted": True, "at": self.clock()}
                 self.brain.hear(
                     Utterance(text=text, source="voice", asr_ms=res.get("ms"), started_at=started)
@@ -304,6 +323,9 @@ class VoiceLoop:
             return
         with self._lock:
             vi = self.turn.accept(text, started, finished)
+        if vi is None and self._is_stop_text(text):
+            # 호출어 없는 정지 말도 놓치지 않는다 (두뇌가 "그만" 을 정지로 읽듯이)
+            vi = VoiceInput(text, stop=True)
         self.heard = {"text": text, "accepted": vi is not None, "at": self.clock()}
         if vi is None:
             self._publish_ear()

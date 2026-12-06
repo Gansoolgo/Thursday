@@ -286,3 +286,75 @@ def test_close_during_a_slow_port_open_still_releases_the_late_port(monkeypatch)
     threading.Timer(0.1, gate.set).start()  # 닫는 도중에 포트 열기가 끝난다
     monitor.close()
     assert opened and all(p.closed for p in opened)
+
+
+def test_previous_state_is_hidden_after_reconnect_until_a_new_reply_arrives():
+    """[R4-F3'] 다시 붙은 직후 새 응답이 오기 전에는 이전 STOP · 핀 값을 지금 값처럼 내지 않는다."""
+    link = FakeLink(
+        connected=True, port="COM11", state="STOP", reasons=["ESTOP"], pins={"estop_open": True}
+    )
+    monitor = make_monitor(link)
+    monitor.start()
+    assert monitor.status().state == "STOP"
+    link.state.connected = False  # 끊김
+    assert monitor.status().state == "?"
+    link.state.connected = True  # 다시 붙음 — 아직 새 응답 없음 (원본은 이전 값을 그대로 둔다)
+    st = monitor.status()
+    assert st.connected and st.state == "?" and st.reasons == [] and st.estop_open is None
+    link.state.reasons = ["ESTOP"]  # STATE 줄이 새로 옴
+    st = monitor.status()
+    assert st.state == "STOP" and st.estop_open is None  # 핀은 아직
+    link.state.pins = {"estop_open": False}  # 핀 줄이 새로 옴
+    assert monitor.status().estop_open is False
+
+
+def test_a_short_disconnect_seen_only_in_events_also_hides_the_old_state():
+    """[R4-F3'] 읽는 사이에 끊겼다 붙어 connected 가 계속 True 여도 이벤트로 알아본다."""
+    import queue
+
+    link = FakeLink(connected=True, port="COM11", state="STOP", reasons=["ESTOP"])
+    link.events = queue.Queue()
+    monitor = make_monitor(link)
+    monitor.start()
+    assert monitor.status().state == "STOP"
+    link.events.put({"kind": "disconnected", "text": "읽기 실패"})
+    link.events.put({"kind": "connected", "port": "COM11"})
+    assert monitor.status().state == "?"
+    assert link.events.empty()  # 큐도 비운다 (쌓이기만 하지 않게)
+
+
+def test_port_opened_after_the_join_budget_is_still_closed(monkeypatch):
+    """[R4-F4] 닫는 대기 한도를 넘겨 늦게 열린 포트도 결국 닫는다."""
+    import types
+
+    entered, gate, opened = threading.Event(), threading.Event(), []
+
+    class FakeSerial:
+        def __init__(self, port, baud, timeout=0.1):
+            entered.set()
+            gate.wait(5)
+            self.closed, self.in_waiting = False, 0
+            opened.append(self)
+
+        def write(self, data):
+            pass
+
+        def read(self, n=1):
+            time.sleep(0.01)
+            return b""
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setitem(sys.modules, "serial", types.SimpleNamespace(Serial=FakeSerial))
+    monkeypatch.setattr(pico, "JOIN_WAIT_S", 0.05)
+    monitor = PicoMonitor(port="FAKE", poll_s=0.05)
+    monitor.start()
+    assert entered.wait(2)
+    monitor.close()  # 대기 한도(0.05초) 안에 포트 열기가 안 끝난 채 돌아온다
+    assert not opened
+    gate.set()  # 닫기가 끝난 뒤에야 포트가 열린다
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline and not (opened and opened[0].closed):
+        time.sleep(0.02)
+    assert opened and all(p.closed for p in opened)
