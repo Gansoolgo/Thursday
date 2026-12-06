@@ -202,3 +202,110 @@ def test_main_camera_without_source_exits_with_reason(monkeypatch, capsys):
     monkeypatch.setattr(cws, "top_camera_source", lambda: None)
     assert cws.main(["--camera"]) == cws.EXIT_NO_RUN
     assert "--source" in capsys.readouterr().out
+
+
+# ---- R6 지적 ----
+class StuckCamera:
+    """bridge 가 멈춘 HP60C: 같은 화면이 계속 읽히고 순번(frame_seq)이 안 바뀐다."""
+
+    def __init__(self, seq=5, initial=4):
+        self.frame_seq, self.initial_seq, self.status, self.error = seq, initial, "연결됨", ""
+
+    def open(self):
+        return self.status
+
+    def read(self):
+        return RGB.copy(), None
+
+    def close(self):
+        pass
+
+
+class LiveCamera(StuckCamera):
+    def read(self):
+        self.frame_seq += 2
+        return RGB.copy(), None
+
+
+def test_r6_f9_stuck_bridge_counts_one_frame_not_five():
+    frames, why = cws.grab_frames(
+        "hp60c:0", 5, interval_s=0, timeout_s=0.3, make_camera=lambda s: StuckCamera()
+    )
+    assert len(frames) == 1 and why is None  # 순번이 한 번 달라진 것까지만 새 프레임
+
+
+def test_r6_f9_frame_from_connect_time_is_not_fresh():
+    frames, why = cws.grab_frames(
+        "hp60c:0", 2, interval_s=0, timeout_s=0.3, make_camera=lambda s: StuckCamera(5, 5)
+    )
+    assert frames == [] and "새 화면" in why
+
+
+def test_r6_f9_live_camera_gives_distinct_frames():
+    frames, why = cws.grab_frames(
+        "hp60c:0", 3, interval_s=0, timeout_s=1, make_camera=lambda s: LiveCamera()
+    )
+    assert why is None and len(frames) == 3
+
+
+def test_r6_f9_same_image_repeated_is_not_counted_as_distinct():
+    rep = run(frames=5)
+    assert rep.n_frames == 5 and rep.distinct_frames == 1
+    draft = cws.draft_body(rep, dt.date(2026, 12, 7), fresh=True)
+    assert "서로 다른 사진 1장" in draft and "5회" in draft
+    assert "같은 사진" in cws.format_validity(rep)
+
+
+def test_r6_f10_unsettled_slot_excluded_from_slot_score():
+    w = run().result.world
+    o = next(o for o in w["objects"] if o["id"] == "soma_z_0")
+    assert o["slot_id"] == "S1"
+    o["slot_id"] = "S4"  # 3프레임 규칙이 아직 못 채워 이전에 확정한 칸이 남은 상태
+    rows, s = cws.compare_truth(w, {"soma_z_0": {"x": 135, "y": 365, "slot": "S1"}})
+    assert "slot_ok" not in rows[0] and rows[0]["slot_pending"] is True
+    assert (s["slot_ok"], s["slot_total"], s["slot_pending"]) == (0, 0, 1)
+    assert "pos_err" in rows[0]  # 위치 진단값은 남긴다
+    assert "미확정" in cws.format_truth(rows, s)
+
+
+def test_r6_f11_camera_mode_rejects_depth_png(capsys):
+    with pytest.raises(SystemExit):
+        cws.main(["--camera", "--source", "hp60c:0", "--depth", "d.png"])
+    assert "--depth" in capsys.readouterr().err
+
+
+def test_r6_f11_empty_depth_without_live_depth_is_warned():
+    rep = run()
+    assert cws.depth_warnings(has_depth=False, has_empty=True)
+    assert cws.depth_warnings(has_depth=True, has_empty=False)
+    assert not cws.depth_warnings(has_depth=True, has_empty=True)
+    rep.warnings = cws.depth_warnings(has_depth=False, has_empty=True)
+    assert "깊이" in cws.draft_body(rep, dt.date(2026, 12, 7), fresh=True)
+
+
+def _main_with_fake_pipeline(monkeypatch, tmp_path, extra):
+    from PIL import Image
+
+    png = tmp_path / "a.png"
+    Image.fromarray(RGB).save(png)
+    z = piece_mask("soma_z", 20.0, (135.0, 365.0))
+    monkeypatch.setattr(vw, "load_top_h", lambda: (H, SIZE, "테스트 보정"))
+    monkeypatch.setattr(vw, "default_segmenter", lambda: seg_for(("soma_z_0", 0.95, z)))
+    monkeypatch.setattr(cws, "load_slots", lambda: SLOTS)
+    monkeypatch.setattr(cws, "RECORD_DIR", tmp_path / "rec")
+    return cws.main(["--image", str(png), "--no-overlay", "--record-draft", *extra])
+
+
+def test_r6_f12_bad_truth_is_recorded_and_exit_nonzero(monkeypatch, tmp_path, capsys):
+    code = _main_with_fake_pipeline(monkeypatch, tmp_path, ["--truth", str(tmp_path / "없음.yaml")])
+    assert code == cws.EXIT_TRUTH_FAIL and code != 0
+    draft = (tmp_path / "rec" / cws.RECORD_NAME).read_text(encoding="utf-8")
+    assert "정답과 비교: 실패" in draft and "FileNotFoundError" in draft and "없음.yaml" in draft
+    assert "안 함" not in draft  # '비교 안 함' 으로 쓰지 않는다
+    assert "정답 비교 못 함" in capsys.readouterr().out
+
+
+def test_r6_f12_no_truth_still_exit_zero_and_says_skipped(monkeypatch, tmp_path):
+    assert _main_with_fake_pipeline(monkeypatch, tmp_path, []) == 0
+    draft = (tmp_path / "rec" / cws.RECORD_NAME).read_text(encoding="utf-8")
+    assert "비교: 안 함" in draft
