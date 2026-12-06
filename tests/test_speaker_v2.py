@@ -187,3 +187,13 @@ def test_mock_speaker_waits_delay(monkeypatch):
 
     assert MockSpeaker(delay_s=0.5).say("안녕") is True
     assert sleeps == [0.5]
+
+
+def test_text_that_cannot_go_into_the_environment_is_a_failed_say_not_an_exception():
+    """[R4-F15] NUL 처럼 환경 변수에 못 넣는 글자도 말하기 실패(False + last_error)로 돌려준다."""
+    run = FakeRun(error=ValueError("embedded null byte"))
+    speaker = WindowsSpeaker(run=run)
+    assert speaker.say("안녕\0") is False
+    assert "embedded null byte" in speaker.last_error
+    ok, why = WindowsSpeaker(run=run).check()
+    assert ok is False and "embedded null byte" in why

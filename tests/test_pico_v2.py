@@ -1,6 +1,7 @@
 """Pico 상태 읽기(app/hw/pico.py) 테스트. 가짜 링크만 쓰고 실제 포트는 열지 않는다."""
 
 import sys
+import time
 
 import pytest
 
@@ -49,7 +50,7 @@ def test_monitor_never_sends_commands():
     monitor.status()
     monitor.close()
     names = [call[0] for call in link.calls]
-    assert names == ["start", "close"]
+    assert names == ["start", "close", "close"]  # 스레드가 끝난 뒤 한 번 더 닫는다 (늦게 열린 포트)
     assert "stop" not in names
     assert "set_heartbeat" not in names
     assert "send" not in names
@@ -209,3 +210,79 @@ def test_mock_pico_reasons_are_copied():
 @pytest.mark.parametrize("state", ["RUN", "STOP", "?"])
 def test_mock_pico_initial_state(state):
     assert MockPico(state=state).status().state == state
+
+
+# ---------------- 코덱스 리뷰 R4 (B1) ----------------
+import threading  # noqa: E402
+
+
+class DeadReaderLink(FakeLink):
+    """읽기 스레드가 이미 죽은 원본 링크 (줄 해석 오류로 스레드가 끝난 경우)."""
+
+    def __init__(self, **state_values):
+        super().__init__(**state_values)
+        dead = threading.Thread(target=lambda: None)
+        dead.start()
+        dead.join()
+        self._threads = [dead]
+
+
+def test_dead_reader_is_reported_as_unknown_and_restarted():
+    """[R4-F2] 읽기 스레드가 죽으면 마지막 RUN 을 현재처럼 내보내지 않고, 다시 시작한다."""
+    dead = DeadReaderLink(connected=True, port="COM11", state="RUN")
+    fresh = FakeLink(connected=True, port="COM11", state="STOP", reasons=["ESTOP"])
+    links = [dead, fresh]
+    monitor = PicoMonitor(link_factory=lambda port=None, poll_s=0.5: links.pop(0))
+    monitor.start()
+    st = monitor.status()
+    assert st.state == "?" and not st.connected and "멈춰서" in st.error
+    assert ("close",) in dead.calls and ("start",) in fresh.calls  # 새 링크로 다시 시작
+    assert monitor.status().state == "STOP"  # 다시 읽으면 새 링크의 값
+
+
+def test_disconnected_pico_does_not_report_its_last_run_or_stop():
+    """[R4-F3] 끊긴 Pico 의 마지막 STOP · 이유를 지금 상태로 내보내지 않는다."""
+    link = FakeLink(
+        connected=False,
+        state="STOP",
+        reasons=["ESTOP"],
+        error="USB disconnected",
+        pins={"estop_open": True},
+    )
+    monitor = make_monitor(link)
+    monitor.start()
+    st = monitor.status()
+    assert not st.connected and st.state == "?" and st.reasons == [] and st.estop_open is None
+    assert st.error == "USB disconnected"
+
+
+def test_close_during_a_slow_port_open_still_releases_the_late_port(monkeypatch):
+    """[R4-F4] 닫는 중에 포트가 늦게 열려도 그 포트를 놓아 준다 (원본 링크 + 가짜 serial)."""
+    import types
+
+    entered, gate, opened = threading.Event(), threading.Event(), []
+
+    class FakeSerial:
+        def __init__(self, port, baud, timeout=0.1):
+            entered.set()
+            gate.wait(3)
+            self.closed, self.in_waiting = False, 0
+            opened.append(self)
+
+        def write(self, data):
+            pass
+
+        def read(self, n=1):
+            time.sleep(0.01)
+            return b""
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setitem(sys.modules, "serial", types.SimpleNamespace(Serial=FakeSerial))
+    monitor = PicoMonitor(port="FAKE", poll_s=0.05)
+    monitor.start()
+    assert entered.wait(2)
+    threading.Timer(0.1, gate.set).start()  # 닫는 도중에 포트 열기가 끝난다
+    monitor.close()
+    assert opened and all(p.closed for p in opened)

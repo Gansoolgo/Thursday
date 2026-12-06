@@ -35,6 +35,7 @@ from app.core.voice import (
     Listening,
     SpeechSegment,
     VoiceTurn,
+    is_stop_phrase,
     samples_to_wav,
 )
 
@@ -42,6 +43,7 @@ LEVEL_POINTS = 40  # 화면 파형에 보낼 막대 수
 LEVEL_EVERY = 3  # 블록 3개(0.06초)마다 막대 하나
 MIN_DBFS = -60.0  # 이보다 작은 소리는 막대 높이 0
 SPOKEN_KEEP = 20
+ECHO_STOP_MAX_S = 2.0  # 말하는 동안 겹친 조각 중 이보다 짧은 것만 정지 말인지 확인한다
 
 EAR_IDLE, EAR_CALLED, EAR_LISTENING, EAR_THINKING, EAR_SPEAKING = (
     "대기",
@@ -266,8 +268,9 @@ class VoiceLoop:
 
     def _handle_segment(self, samples, started: float, finished: float) -> None:
         """말 조각 하나: 자기 목소리면 버리고, 아니면 알아들어 두뇌로 보낸다."""
-        if self.guard.overlaps(started, finished):
-            self.dropped_echo += 1
+        echo = self.guard.overlaps(started, finished)
+        if echo and finished - started > ECHO_STOP_MAX_S:
+            self.dropped_echo += 1  # 긴 말은 자기 목소리다 (인식하지 않는다)
             return
         self._thinking = True
         self._publish_ear()
@@ -286,6 +289,18 @@ class VoiceLoop:
         self.asr_error = None
         text = (res.get("text") or "").strip()
         if res.get("silent") or not text:
+            return
+        if echo:
+            # 말하는 동안 겹친 짧은 조각도 "멈춰" 만은 놓치지 않는다 (PRD F8: 호출어 없이 언제나).
+            # 그 밖의 말은 자기 목소리일 수 있어 버리고, 대화 상태는 건드리지 않는다.
+            if is_stop_phrase(text):
+                self.heard = {"text": text, "accepted": True, "at": self.clock()}
+                self.brain.hear(
+                    Utterance(text=text, source="voice", asr_ms=res.get("ms"), started_at=started)
+                )
+            else:
+                self.dropped_echo += 1
+            self._publish_ear()
             return
         with self._lock:
             vi = self.turn.accept(text, started, finished)

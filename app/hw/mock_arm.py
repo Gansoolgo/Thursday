@@ -15,7 +15,7 @@ import threading
 import time
 from collections.abc import Callable
 
-from app.hw.robot import JOINTS, MotorStatus, clamp, steps_toward
+from app.hw.robot import JOINTS, TELEOP_STEP_DEG, MotorStatus, clamp, steps_toward
 
 # 가짜 팔의 시작 자세 (관절 범위 안, 그리퍼 0 %)
 _HOME = [0.0] * len(JOINTS)
@@ -52,6 +52,7 @@ class MockSO101Arm:
         self.lock = threading.RLock()
         self.calls: list[tuple] = []  # 부른 함수 기록 (테스트용)
         self._joints = list(_HOME)
+        self._teleop_goal: list[float] | None = None  # 원격조작의 이전 목표 (실제 팔과 같다)
         self._fail_next: set[str] = set()
 
     # ---------- 테스트를 돕는 것 ----------
@@ -139,13 +140,16 @@ class MockSO101Arm:
             return "ESTOP"
         if self._should_fail("move_joints"):
             return "FAILED"
-        with self.lock:
-            cur = list(self._joints)
+        cur = self.read_joints()  # 실제 팔처럼 시작 자세를 읽지 못하면 움직이지 않는다
+        if cur is None:
+            return "FAILED"
         for j in steps_toward(cur, clamp(target), speed_pct):
             if self.stopped or (should_stop and should_stop()):
                 self.stop()
                 return "ESTOP"
             with self.lock:
+                if self.stopped:  # stop() 이 끝난 뒤에는 관절값이 바뀌지 않는다
+                    return "ESTOP"
                 self._joints = list(j)
             if self.step_s > 0:
                 time.sleep(self.step_s)
@@ -154,6 +158,7 @@ class MockSO101Arm:
     def teleop_reset(self) -> None:
         """원격조작을 새로 시작할 때 부른다 (가짜는 기록만 남긴다)."""
         self.calls.append(("teleop_reset",))
+        self._teleop_goal = None
 
     def send_joints(self, target: list[float]) -> bool:
         """원격조작 한 박자: 팔로워 · 연결됨 · 정지 아닐 때만 관절값을 바꾸고 True."""
@@ -163,7 +168,16 @@ class MockSO101Arm:
         if self._should_fail("send_joints"):
             return False
         with self.lock:
-            self._joints = clamp(target)
+            if self.stopped:
+                return False
+            base = self._teleop_goal if self._teleop_goal is not None else list(self._joints)
+            # 실제 팔처럼 한 박자에 이전 목표에서 TELEOP_STEP_DEG 까지만 다가간다
+            goal = [
+                b + max(-TELEOP_STEP_DEG, min(TELEOP_STEP_DEG, w - b))
+                for b, w in zip(base, clamp(target), strict=True)
+            ]
+            self._joints = goal
+            self._teleop_goal = goal
         return True
 
     def stop(self) -> bool:
@@ -172,7 +186,9 @@ class MockSO101Arm:
         SO101Arm.stop 과 같이 팔로워에 목표를 쓰지 못하면(연결 없음 · 실패 예약) False.
         """
         self.calls.append(("stop",))
-        self.stopped = True
+        with self.lock:  # 이동 중인 걸음이 끝난 뒤에야 멈춤 표시가 선다
+            self.stopped = True
+            self._teleop_goal = None
         if self.role != "follower":
             return True
         if self._should_fail("stop") or not self.ok:

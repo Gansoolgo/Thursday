@@ -60,3 +60,41 @@ def test_bad_values_stop(data):
 
 def test_camera_source_ok():
     assert cv.from_dict({"gesture": {"camera": "usb:0"}}).gesture_camera == "usb:0"
+
+
+# ---------------- 코덱스 리뷰 R4 (B1): 잘못된 값은 조용히 고치지 않고 멈춘다 ----------------
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"safety": {"eyes_period_s": 5, "hand_fresh_s": 0.5}},  # 주기가 신선한 시간의 절반 초과
+        {"safety": {"eyes_period_s": 2.5, "hand_fresh_s": 4.0}},
+        {"gesture": {"camera": False}},
+        {"gesture": {"camera": None}},
+        {"gesture": {"camera": ""}},
+        {"gesture": {"camera": "usb:²"}},
+        {"voice": {"wake_words": [None, False]}},
+        {"voice": {"wake_words": [1, "Thursday"]}},
+        {"gate": {"max_steps": 1.5}},
+        {"server": {"port": 8502.9}},
+        {"record": {"fps": 10.5}},
+        {"world": "color_blocks"},
+        {"pico": {"port": ""}},
+        {"pico": {"port": "   "}},
+    ],
+)
+def test_r4_values_are_rejected(bad):
+    with pytest.raises(ValueError):
+        cv.from_dict(bad)
+
+
+def test_r4_whole_numbers_written_as_floats_and_padded_port_are_fine():
+    c = cv.from_dict({"gate": {"max_steps": 12.0}, "pico": {"port": " COM3 "}})
+    assert c.max_steps == 12 and c.pico_port == "COM3"
+
+
+def test_r4_duplicate_yaml_key_is_an_error(tmp_path):
+    """같은 키가 두 번 있으면 앞 값(검증 대상)이 조용히 사라지므로 멈춘다."""
+    p = tmp_path / "c.yaml"
+    p.write_text("safety:\n  heartbeat_s: 0\n  heartbeat_s: 3\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="두 번"):
+        cv.load(p)

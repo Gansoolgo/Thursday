@@ -25,6 +25,11 @@ MAX_BLOCKS = 300
 STOP = {*STOP_WORDS, "멈춰요"}
 
 
+def is_stop_phrase(text: str) -> bool:
+    """호출어 뒤에 붙었든 아니든, 말 전체가 정지 말("멈춰" 류)인가."""
+    return text.strip().lower().rstrip(".!?").strip() in STOP
+
+
 class Listening(Enum):
     WAKE = "wake"
     COMMAND = "command"

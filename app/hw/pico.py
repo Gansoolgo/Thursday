@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,6 +20,10 @@ LINK_PATH = (
     Path(__file__).resolve().parents[2] / "firmware" / "pico_estop" / "tools" / "pico_link.py"
 )
 _MODULE_NAME = "hanbang_v2_pico_link"
+
+READER_DEAD = "Pico 읽기가 멈춰서 다시 시작했어요 (상태를 알 수 없음)"
+RESTART_WAIT_S = 2.0  # 읽기 스레드가 죽었을 때 다시 시작하기까지 최소 간격
+JOIN_WAIT_S = 3.0  # 닫을 때 링크 스레드가 끝나기를 기다리는 최대 시간
 
 _module_lock = threading.Lock()
 _module_cache = None
@@ -78,6 +83,7 @@ class PicoMonitor:
         self._link_factory = link_factory
         self._link = None
         self._error = ""
+        self._restarted_at = -RESTART_WAIT_S
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -102,28 +108,74 @@ class PicoMonitor:
             link, self._link = self._link, None
         if link is None:
             return
-        try:
-            link.close()
-        except Exception as error:
-            self._error = f"Pico 닫기 실패: {error}"
+        error = _close_link(link)
+        if error:
+            self._error = error
 
     def status(self) -> PicoStatus:
         link = self._link
         if link is None:
             return PicoStatus(error=self._error)
         try:
+            if not _reader_alive(link):
+                # 읽기 스레드가 죽으면 마지막 값을 현재처럼 보이지 않게 "모름"으로 알린다
+                self._restart(link)
+                return PicoStatus(error=self._error or READER_DEAD)
             state = link.state
             pins = state.pins
+            connected = bool(state.connected)
             return PicoStatus(
-                connected=bool(state.connected),
+                connected=connected,
                 port=state.port,
-                state=state.state,
-                reasons=list(state.reasons),
-                estop_open=pins.get("estop_open") if pins else None,
+                # 끊긴 Pico 의 마지막 RUN · STOP 은 지금 상태가 아니다
+                state=state.state if connected else "?",
+                reasons=list(state.reasons) if connected else [],
+                estop_open=pins.get("estop_open") if pins and connected else None,
                 error=state.error,
             )
         except Exception as error:
             return PicoStatus(error=f"Pico 상태 읽기 실패: {error}")
+
+    def _restart(self, dead) -> None:
+        with self._lock:
+            if self._link is not dead:
+                return
+            now = time.monotonic()
+            if now - self._restarted_at < RESTART_WAIT_S:
+                return
+            self._restarted_at = now
+            self._link = None
+        _close_link(dead)
+        self.start()  # 실패하면 start 가 이유를 _error 에 남긴다
+
+
+def _reader_alive(link) -> bool:
+    """원본 링크의 읽기 스레드(첫 번째)가 살아 있나. 스레드 표 없는 가짜는 살아 있다고 본다."""
+    threads = getattr(link, "_threads", None)
+    if not threads:
+        return True
+    return bool(threads[0].is_alive())
+
+
+def _close_link(link) -> str:
+    """링크를 닫고 스레드가 끝나기를 기다린 뒤 한 번 더 닫는다 (실패하면 이유 문장).
+
+    원본은 닫는 순간 포트를 여는 중이면 늦게 열린 포트를 정리하지 못한다.
+    스레드가 끝난 뒤 다시 닫아 그 포트도 놓아 준다.
+    """
+    error = ""
+    try:
+        link.close()
+    except Exception as e:
+        error = f"Pico 닫기 실패: {e}"
+    deadline = time.monotonic() + JOIN_WAIT_S
+    for thread in list(getattr(link, "_threads", None) or []):
+        thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    try:
+        link.close()
+    except Exception as e:
+        error = error or f"Pico 닫기 실패: {e}"
+    return error
 
 
 class MockPico:

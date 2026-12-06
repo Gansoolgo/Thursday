@@ -153,7 +153,7 @@ def test_stop_during_move_joints_gives_estop():
 def test_send_joints():
     arm = _connected()
     assert arm.send_joints([5, 6, 7, 8, 9, 10]) is True
-    assert arm.read_joints() == [5.0, 6.0, 7.0, 8.0, 9.0, 10.0]
+    assert arm.read_joints() == [5.0, 6.0, 6.0, 6.0, 6.0, 6.0]  # 한 박자에 6° 까지만 (실제 팔)
     arm.stop()
     assert arm.send_joints([0] * 6) is False
     arm.release_stop()
@@ -216,3 +216,45 @@ def test_camera_set_frame():
     cam.set_frame(img)
     rgb, _ = cam.read()
     assert np.array_equal(rgb, img)
+
+
+# ---------------- 코덱스 리뷰 R4 (B1) ----------------
+def test_send_joints_moves_at_most_one_beat_from_the_previous_goal():
+    """[R4-F6] 원격조작 한 박자는 이전 목표에서 6° 까지만, teleop_reset 은 다시 시작."""
+    arm = _connected()
+    arm.send_joints([30] * 6)
+    assert arm.read_joints()[0] == 6.0
+    arm.send_joints([30] * 6)
+    assert arm.read_joints()[0] == 12.0
+    arm.teleop_reset()
+    arm.send_joints([0] * 6)  # 지금 위치(12°)에서 출발해 6° 만 다가간다
+    assert arm.read_joints()[0] == 6.0
+
+
+def test_move_joints_fails_when_the_start_pose_cannot_be_read():
+    """[R4-F7] 실제 팔처럼 시작 자세를 읽지 못하면 움직이지 않고 FAILED."""
+    arm = _connected()
+    arm.fail_next("read_joints")
+    assert arm.move_joints([5] * 6) == "FAILED"
+    assert arm.read_joints() == [0.0] * 6
+
+
+def test_joints_do_not_change_after_stop_returns_even_if_should_stop_was_slow():
+    """[R4-F5] 정지 검사와 값 갱신 사이에 stop() 이 끝났다면 그 걸음은 적용되지 않는다."""
+    arm = _connected()
+    entered, gate, out = threading.Event(), threading.Event(), []
+
+    def slow_check():
+        entered.set()
+        gate.wait(2)
+        return False
+
+    t = threading.Thread(
+        target=lambda: out.append(arm.move_joints([1, 0, 0, 0, 0, 0], 100, should_stop=slow_check))
+    )
+    t.start()
+    assert entered.wait(2)
+    arm.stop()
+    gate.set()
+    t.join(2)
+    assert out == ["ESTOP"] and arm.read_joints()[0] == 0.0

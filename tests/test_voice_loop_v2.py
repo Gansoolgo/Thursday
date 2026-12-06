@@ -258,10 +258,21 @@ def test_segments_overlapping_the_robots_own_speech_are_dropped(rig):
     r = rig("써스데이 그래프 보여 줘")
     r.loop.guard.speaking_started(500.0)
     r.loop.guard.speaking_finished(502.0)
-    r.loop._handle_segment([1000] * 400, 501.0, 501.5)  # 말하는 동안 = 자기 목소리
-    assert r.loop.dropped_echo == 1 and r.texts.calls == 0
+    r.loop._handle_segment([1000] * 400, 500.0, 505.0)  # 말하는 동안 긴 조각 = 자기 목소리
+    assert r.loop.dropped_echo == 1 and r.texts.calls == 0  # 인식하지도 않는다
+    r.loop._handle_segment([1000] * 400, 501.0, 501.5)  # 짧은 조각은 정지 말인지 본다 → 아님
+    assert r.loop.dropped_echo == 2 and r.texts.calls == 1
+    assert not r.hub.estop and r.loop.heard is None  # 두뇌에 알리지 않는다
     r.loop._handle_segment([1000] * 400, 510.0, 510.5)  # 한참 뒤 = 사람 목소리
-    assert r.texts.calls == 1 and r.loop.dropped_echo == 1
+    assert r.texts.calls == 2 and r.loop.dropped_echo == 2
+
+
+def test_stop_word_spoken_over_the_robots_own_voice_still_stops(rig):
+    """[R4-F1] 말하는 동안 겹쳐도 "멈춰" 는 버리지 않는다 (PRD F8: 호출어 없이 언제나)."""
+    r = rig("멈춰")
+    r.loop.guard.speaking_started(500.0)
+    r.loop._handle_segment([1000] * 400, 501.0, 501.5)
+    assert r.hub.estop and r.loop.dropped_echo == 0
 
 
 # ---------------- 없을 때 ----------------

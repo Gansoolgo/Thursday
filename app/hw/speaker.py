@@ -101,7 +101,7 @@ class WindowsSpeaker:
         except FileNotFoundError:
             self.last_error = "PowerShell을 찾을 수 없습니다"
             return False
-        except OSError as error:
+        except (OSError, ValueError) as error:  # ValueError: 환경 변수에 넣을 수 없는 글자 (NUL 등)
             self.last_error = f"말하기 실행 오류: {error}"
             return False
         if result.returncode == _NO_VOICE_EXIT_CODE:
@@ -131,7 +131,7 @@ class WindowsSpeaker:
             return False, f"음성 확인 시간 초과 ({self.timeout_s}초)"
         except FileNotFoundError:
             return False, "PowerShell을 찾을 수 없습니다"
-        except OSError as error:
+        except (OSError, ValueError) as error:
             return False, f"음성 확인 실행 오류: {error}"
         if result.returncode != 0:
             return False, f"음성 확인 실패 (종료 코드 {result.returncode})"
