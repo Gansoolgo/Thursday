@@ -83,7 +83,7 @@ class VoiceTurn:
             return None
         text = text.strip()
         wake = self._wake.match(text)
-        addressed = text[wake.end():].lstrip(" ,!.?") if wake else text
+        addressed = text[wake.end() :].lstrip(" ,!.?") if wake else text
         if addressed.lower().rstrip(".!?").strip() in STOP:
             self.reset()
             return VoiceInput(addressed, stop=True)

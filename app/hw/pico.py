@@ -54,11 +54,16 @@ def load_link_module():
             raise OSError(f"Pico 원본 파일을 불러올 수 없음: {path}")
         module = importlib.util.module_from_spec(spec)
         # dataclass 가 문자열 타입 표기를 풀 때 sys.modules 에서 모듈을 찾는다
+        previous = sys.modules.get(_MODULE_NAME)
         sys.modules[_MODULE_NAME] = module
         try:
             spec.loader.exec_module(module)
         except Exception as error:
-            sys.modules.pop(_MODULE_NAME, None)
+            # 실패하면 이미 불러 두었던 항목은 되돌리고, 없었으면 지운다
+            if previous is not None:
+                sys.modules[_MODULE_NAME] = previous
+            else:
+                sys.modules.pop(_MODULE_NAME, None)
             raise OSError(f"Pico 원본 파일 불러오기 실패: {error}") from error
         _module_cache = module
         return module
