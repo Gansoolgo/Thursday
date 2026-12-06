@@ -51,21 +51,62 @@
   </div>
 
   <main class="stage">
-    <!-- 운영: 카메라 · 진행 막대 · 팔 카드 (작업 2.6 이 채운다) -->
+    <!-- 운영: 카메라 · 6단계 진행 막대 · 단계 목록 · 팔 카드 · 원격조작 (작업 2.6, F3) -->
     <section class="panel" role="tabpanel" id="tab-main" aria-labelledby="tab-btn-main">
       <div class="panel-head">
         <h1>운영</h1>
-        <span id="fsm-chip" class="chip" data-state="idle">대기</span>
+        <div class="actions">
+          <span id="ear-chip" class="chip" data-state="idle">귀: 대기</span>
+          <span id="fsm-chip" class="chip" data-state="idle">대기</span>
+        </div>
       </div>
-      <div class="card">
-        <h2>지금 하는 일</h2>
-        <p id="doing" class="doing">아직 아무것도 안 했어요.</p>
+      <p id="ops-msg" class="result-msg" role="status" hidden></p>
+
+      <div class="ops-grid">
+        <div class="ops-left">
+          <div id="cam-big"></div>
+          <div id="cam-small" class="grid grid-cams"></div>
+        </div>
+        <div class="ops-right">
+          <div class="card">
+            <h2>지금 하는 일</h2>
+            <p id="doing" class="doing">아직 아무것도 안 했어요.</p>
+            <p id="said" class="hint"></p>
+          </div>
+          <div id="ops-ask" class="card card-ask" hidden>
+            <h2>로봇이 묻고 있어요</h2>
+            <p id="ops-ask-text"></p>
+            <p class="hint">말로 "응" 또는 "아니" 하고 대답해 주세요. 화면에는 승인 버튼이 없어요.</p>
+          </div>
+          <div class="card">
+            <h2>진행</h2>
+            <ol id="stage-bar" class="stage-bar" aria-label="아직 시작 전"></ol>
+          </div>
+          <div class="card">
+            <h2>단계 목록</h2>
+            <ol id="step-list" class="step-list"></ol>
+          </div>
+          <div class="card">
+            <h2>아직 없는 부분</h2>
+            <ul id="missing" class="plain-list"></ul>
+          </div>
+        </div>
       </div>
-      <div class="card">
-        <h2>아직 없는 부분</h2>
-        <ul id="missing" class="plain-list"></ul>
+
+      <h2 class="group">팔 · 원격조작</h2>
+      <div id="ops-arms" class="grid"></div>
+
+      <div class="two-col">
+        <div class="card">
+          <h2>음성</h2>
+          <p class="hint">음성 파형과 자막은 작업 3.3 에서 붙어요.</p>
+        </div>
+        <div class="card">
+          <h2>손짓 안내</h2>
+          <p id="hand-line" class="dev-line"></p>
+          <p class="hint">손으로 화면을 누르는 조작은 작업 4.2 에서 붙어요.</p>
+        </div>
       </div>
-      <p class="todo">카메라 · 6단계 진행 막대 · 팔 카드는 작업 2.6 에서 붙어요.</p>
     </section>
 
     <!-- 기록 (작업 2.8) -->
@@ -151,6 +192,7 @@
 
   <script src="/static/app.js" defer></script>
   <script src="/static/settings.js" defer></script>
+  <script src="/static/ops.js" defer></script>
   <script src="/static/confirm.js" defer></script>
 </body>
 </html>

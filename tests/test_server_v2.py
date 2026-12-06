@@ -676,6 +676,9 @@ def test_screen_only_sends_known_ops_and_has_no_plan_approval():
     html = read_static("index.html")
     used = set(re.findall(r'HB\.send\("(\w+)"', js)) | set(re.findall(r'op: "(\w+)"', js))
     assert used and used <= server.OPS
+    ojs = read_static("ops.js")  # 운영 탭
+    oused = set(re.findall(r'act\(\w+, "(\w+)"', ojs))
+    assert oused == {"torque", "teleop"} and oused <= server.OPS
     cjs = read_static("confirm.js")  # 토크 끄기 확인 창
     assert set(re.findall(r'answer\("(\w+)"', cjs)) == {"confirm_app", "cancel_question"}
     sjs = read_static("settings.js")  # 설정 탭: act(버튼, "조작", ...) 과 HB.send("조작", ...)
@@ -783,3 +786,40 @@ def test_confirm_window_is_global_and_never_covers_stop():
     assert "받치고 있어요, 끄기" in html and ">취소<" in html
     # 취소가 기본 선택
     assert '$("#confirm-cancel").focus()' in cjs
+
+
+# ---------------- 운영 탭 (작업 2.6, F3) ----------------
+def test_ops_tab_structure():
+    """운영 탭: 카메라 4 · 6단계 막대 · 단계 목록 · 팔 · 원격조작. 인라인 없음, 승인 버튼 없음."""
+    import re
+
+    from app.core.brain import STAGES
+
+    html = read_static("index.html")
+    ojs = read_static("ops.js")
+    for ident in ("cam-big", "cam-small", "stage-bar", "step-list", "ops-arms", "doing", "missing",
+                  "hand-line", "ear-chip", "fsm-chip"):  # fmt: skip
+        assert f'id="{ident}"' in html, ident
+    assert "/static/ops.js" in html
+    assert re.search(r"const STAGES = \[([^\]]*)\]", ojs).group(1).replace('"', "").replace(
+        " ", ""
+    ) == ",".join(STAGES)  # 막대 이름이 두뇌의 6단계와 같다
+    assert "innerHTML" not in ojs and "eval(" not in ojs and "style=" not in ojs
+    # 위 카메라를 크게, 손목 2대 · 측면을 작게, 영상은 운영 탭이 보일 때만 받는다
+    assert 'const BIG = "top"' in ojs and 'const SMALL = ["left", "right", "side"]' in ojs
+    assert 'HB.tab === "main"' in ojs
+    # 작업 중에는 팔로워 토크를 끌 수 없다 (버튼을 잠그고 이유를 툴팁으로)
+    assert "작업 중에는 팔로워 토크를 끌 수 없어요" in ojs
+    assert not re.search(r"approve|confirm_plan|run_plan|start_job", ojs, flags=re.I)
+
+
+def test_snapshot_stage_follows_each_step_for_progress_bar(brain, hub, client):
+    """말 한 마디에 진행 막대가 단계마다 바뀐다: snapshot.stage 가 마지막 단계 번호를 따른다."""
+    seen = []
+    with connect(client) as ws:
+        call(ws, "say", {"text": "정리해 줘"})
+        snap = brain.snapshot()
+        seen.append(snap["stage"])
+    assert snap["stages"] == ["듣기", "계획", "안전", "확인", "실행", "결과"]
+    assert seen[0] is not None and 0 <= seen[0] <= 5
+    assert any(step["k"] == "hear" for step in snap["steps"])  # 첫 줄은 "듣기" 단계
