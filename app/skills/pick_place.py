@@ -264,6 +264,8 @@ class _MoveSkill:
         if obj.yaw_deg is None or self._cells(obj) is None:
             return "GRASP_FAILED"  # 자세 · 방향을 모르면 잡을 자리를 못 고른다
         free = self._free_arms(world)
+        if not free and not self._has_area_arm() and self._no_area_arms():
+            return "OUT_OF_REACH"  # 확인 범위가 있는 팔이 없고 있는 팔은 범위 없음 → 움직이지 않음
         if not free:
             return "ARM_CONFLICT"  # 쉬는 팔이 없음 (일하는 중 · 손이 가까움) → 기다렸다 다시
         if not any(self._reachable_dest(step, world, a) for a in free):
@@ -276,7 +278,10 @@ class _MoveSkill:
         t0 = self.clock()
         bad = self.check_precondition(step, world)
         if bad:
-            return self._result(self._status(bad), bad, {"stage": "precondition"}, t0)
+            obs: dict = {"stage": "precondition"}
+            if bad == "OUT_OF_REACH" and not self._has_area_arm() and self._no_area_arms():
+                obs["no_area_arms"] = self._no_area_arms()
+            return self._result(self._status(bad), bad, obs, t0)
         obj = self._object(step, world)
         assert obj is not None
         done = self._already_done(step, world, obj)
@@ -333,6 +338,7 @@ class _MoveSkill:
         처음 풀리는 계획을 돌려준다. 없으면 (None, {"code", "reasons"}).
         """
         reasons: list[str] = []
+        starts: dict[str, dict] = {}  # 출발 자세가 확인 범위 밖이라 못 간 팔 (팔 → 손끝 위치)
         code = "OUT_OF_REACH"
         cells = self._cells(obj)
         if cells is None or obj.yaw_deg is None:
@@ -359,7 +365,7 @@ class _MoveSkill:
                 reasons.append(f"{arm_id}: 잡을 자리 없음 (폭 {s.max_open_mm:.0f}mm 이하)")
                 code = "GRASP_FAILED"
                 continue
-            got = self._first_plan(arm_id, s, obj, grasps, dests, top, reasons)
+            got = self._first_plan(arm_id, s, obj, grasps, dests, top, reasons, starts)
             if got is not None:
                 return got, {}
         # 갈 수 있는 칸이 모두 안 되면: 손 때문에 뺀 칸으로는 되나 → 되면 손이 비킬 때까지 기다림
@@ -372,14 +378,46 @@ class _MoveSkill:
             if got is not None:
                 reasons.append(f"{arm_id} → {got.dest.id}: 칸 가까이 손이 있음 (비키면 됨)")
                 return None, {"code": "ARM_CONFLICT", "reasons": reasons}
-        return None, {"code": code, "reasons": reasons}
+        why: dict = {"code": code, "reasons": reasons}
+        if code == "OUT_OF_REACH":
+            # 사람이 할 일을 가르는 구조화된 이유 (두뇌가 말로 바꾼다)
+            if starts:
+                why["start_outside"] = starts
+            idle_no_area = self._no_area_arms()
+            if idle_no_area and not self._free_arms(world):
+                why["no_area_arms"] = idle_no_area
+        return None, why
 
-    def _first_plan(self, arm_id, s, obj, grasps, dests, top, reasons) -> Choice | None:
+    def _has_area_arm(self) -> bool:
+        return any(
+            arm is not None and (s := self.setups.get(a)) is not None and s.area is not None
+            for a, arm in self.arms.items()
+        )
+
+    def _no_area_arms(self) -> list[str]:
+        """연결돼 있지만 확인 범위(setup.area)가 없어 쓰지 않는 팔."""
+        return [
+            a
+            for a, arm in self.arms.items()
+            if arm is not None and (self.setups.get(a) is None or self.setups[a].area is None)
+        ]
+
+    def _first_plan(
+        self, arm_id, s, obj, grasps, dests, top, reasons, starts=None
+    ) -> Choice | None:
         """칸 · 잡는 법을 좋은 순으로 시도해 처음 풀리는 계획. 없으면 None (이유는 reasons 에)."""
         for dest in dests:
             for g in grasps:
                 try:
                     plan = self._plan(arm_id, s, obj, g, dest, top)
+                except motion.StartOutsideArea as e:  # 팔이 범위 밖에서 시작 (다음 후보도 같음)
+                    reasons.append(f"{arm_id} → {dest.id} {g.cells}: {e}")
+                    if starts is not None:
+                        starts.setdefault(
+                            arm_id,
+                            {"tip_mm": [round(v, 1) for v in e.tip_mm], "out_mm": list(e.out_mm)},
+                        )
+                    continue
                 except Exception as e:  # IK 못 풂 · 범위 밖 · 관절 읽기 실패 → 다음 후보
                     reasons.append(f"{arm_id} → {dest.id} {g.cells}: {e}")
                     continue

@@ -121,7 +121,35 @@ def _table_print(ws: dict) -> tuple:
     return objs, slots
 
 
+def _arm_name(arm_id: str) -> str:
+    return "팔 " + arm_id.rsplit("_", 1)[-1] if arm_id.startswith("follower_") else arm_id
+
+
+def _human_todo(r) -> str:
+    """팔이 움직이기 전에 막힌 이유 중 사람이 할 일이 있는 것을 말로. 없으면 ''."""
+    if r.failure_code != "OUT_OF_REACH":
+        return ""
+    obs = r.observations or {}
+    outside = obs.get("start_outside")
+    if outside:
+        names = " · ".join(_arm_name(a) for a in outside)
+        tip = next(iter(outside.values())).get("tip_mm") or []
+        where = f" (지금 손끝 {tip[0]:.0f}, {tip[1]:.0f})" if len(tip) >= 2 else ""
+        return (
+            f"{names}이 매트 확인 범위 밖에 있어요{where}. "
+            "원격조작이나 손으로 팔을 매트 위로 옮긴 뒤 다시 말해 주세요. 팔은 움직이지 않았어요."
+        )
+    no_area = obs.get("no_area_arms")
+    if no_area:
+        names = " · ".join(_arm_name(a) for a in no_area)
+        return f"{names}는 아직 확인 범위가 없어 움직이지 않아요."
+    return ""
+
+
 def _skill_why(r) -> str:
+    todo = _human_todo(r)
+    if todo:
+        return todo
     obs = r.observations or {}
     return " · ".join(str(x) for x in (r.failure_code, obs.get("reason"), obs.get("error")) if x)
 
@@ -560,6 +588,8 @@ class Brain:
             msg = (
                 "Skill 구현 전"
                 if status == "UNAVAILABLE"
+                else f"{status} (OUT_OF_REACH · 실행하지 않음: {why})"
+                if _human_todo(r)
                 else f"{status} ({why})"
                 if why
                 else status
