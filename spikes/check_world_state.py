@@ -42,6 +42,7 @@ SLOTS_PATH = ROOT / "config" / "slots_soma.yaml"
 DEVICES_PATH = ROOT / "config" / "devices.yaml"
 UNKNOWN = "(확인 필요)"
 EXIT_NO_RUN = 2  # 못 돌리는 이유를 출력하고 끝남
+EXIT_TRUTH_FAIL = 3  # 돌렸지만 --truth 파일을 못 읽거나 비교에 실패함
 
 
 # ---------------- 입력 ----------------
@@ -83,9 +84,18 @@ def top_camera_source(devices_path: Path = DEVICES_PATH) -> str | None:
 
 
 def grab_frames(
-    source: str, n: int, interval_s: float = 0.2, make_camera: Callable | None = None
+    source: str,
+    n: int,
+    interval_s: float = 0.2,
+    make_camera: Callable | None = None,
+    timeout_s: float | None = None,
 ) -> tuple[list[tuple[np.ndarray, np.ndarray | None]], str | None]:
-    """카메라에서 n 장 → ([(rgb, depth)], 실패 이유). 열지 못하면 ([], 이유)."""
+    """카메라에서 서로 다른 새 화면 n 장 → ([(rgb, depth)], 실패 이유).
+
+    프레임 순번(frame_seq)을 주는 카메라(HP60C)는 순번이 바뀐 화면만 새 화면으로 센다.
+    연결할 때 이미 있던 화면(initial_seq)이나 같은 순번을 다시 읽은 것(bridge 가 멈춤)은
+    세지 않는다. 시간 안에 n 장이 안 오면 받은 만큼만 돌려준다 (0 장이면 이유).
+    """
     try:
         if make_camera is None:
             from app.hw.hub import make_camera
@@ -96,19 +106,29 @@ def grab_frames(
     except Exception as e:  # 카메라 · 라이브러리 문제로 죽지 않는다
         return [], f"카메라 {source} 열기 실패: {type(e).__name__}: {e}"
     frames: list[tuple[np.ndarray, np.ndarray | None]] = []
+    last_seq = getattr(cam, "initial_seq", None)  # 이 순번의 화면은 새 것으로 치지 않는다
+    stale = 0
     try:
-        deadline = time.monotonic() + 3.0 + n * (interval_s + 1.0)
+        wait = timeout_s if timeout_s is not None else 3.0 + n * (interval_s + 1.0)
+        deadline = time.monotonic() + wait
         while len(frames) < n and time.monotonic() < deadline:
             rgb, depth = cam.read()
-            if rgb is not None:
-                frames.append((rgb, depth))
-                time.sleep(interval_s)
-            else:
+            if rgb is None:
                 time.sleep(0.05)
+                continue
+            seq = getattr(cam, "frame_seq", None)
+            if seq is not None and seq == last_seq:  # 같은 화면을 또 읽음
+                stale += 1
+                time.sleep(0.05)
+                continue
+            last_seq = seq if seq is not None else last_seq
+            frames.append((rgb, depth))
+            time.sleep(interval_s)
     finally:
         cam.close()
     if not frames:
-        return [], f"카메라 {source} 에서 화면이 오지 않음"
+        why = "새 화면이 오지 않음 (bridge 가 멈췄을 수 있음)" if stale else "화면이 오지 않음"
+        return [], f"카메라 {source} 에서 {why}"
     return frames, None
 
 
@@ -119,7 +139,11 @@ class Report:
 
     command: str = ""
     source: str = ""
-    n_frames: int = 0
+    n_frames: int = 0  # 처리한 횟수
+    distinct_frames: int = 0  # 그중 서로 다른 사진 (같은 사진 반복은 한 장)
+    requested_frames: int = 0  # --frames 로 요청한 장수
+    warnings: list[str] = field(default_factory=list)  # 입력 조합 경고 (깊이 등)
+    truth_error: str | None = None  # --truth 를 줬는데 비교에 실패한 이유
     result: vw.VisionResult | None = None
     valid_frames: int = 0
     frame_lines: list[str] = field(default_factory=list)
@@ -146,7 +170,8 @@ def run_check(
     depth_override: np.ndarray | None = None,
 ) -> Report:
     """사진 여러 장을 한 SlotFilter 로 차례로 처리한다 (연속 프레임 3프레임 규칙까지 본다)."""
-    rep = Report(n_frames=len(frames))
+    rep = Report(n_frames=len(frames), requested_frames=len(frames))
+    rep.distinct_frames = len({hash(np.ascontiguousarray(f[0]).tobytes()) for f in frames})
     seg = segment
     if seg is None:
         try:
@@ -181,7 +206,7 @@ def run_check(
         rep.valid_frames += bool(r.world["valid"])
         pending = [n for n in r.notes if "바뀌는 중" in n]
         rep.frame_lines.append(
-            f"사진 {i}/{len(frames)}: 조각 {len(r.world['objects'])}개, "
+            f"처리 {i}/{len(frames)}: 조각 {len(r.world['objects'])}개, "
             f"valid={r.world['valid']}" + (f" ({pending[0]})" if pending else "")
         )
     w = rep.result.world
@@ -228,7 +253,12 @@ def format_slot_map(world: dict) -> str:
 
 def format_validity(rep: Report) -> str:
     w = rep.result.world
-    lines = [f"valid = {w['valid']}  (사진 {rep.n_frames}장 중 valid {rep.valid_frames}장)"]
+    lines = [f"valid = {w['valid']}  (처리 {rep.n_frames}회 중 valid {rep.valid_frames}회)"]
+    if rep.distinct_frames < rep.n_frames:
+        lines.append(
+            f"주의: 서로 다른 사진은 {rep.distinct_frames}장뿐 (같은 사진 반복) "
+            "→ 연속 프레임을 실측한 것이 아니다"
+        )
     if not w["valid"]:
         lines += [f"  - {n}" for n in rep.result.notes] or ["  - 이유 기록 없음"]
     elif rep.result.notes:
@@ -279,7 +309,16 @@ def compare_truth(world: dict, truth: dict[str, dict]) -> tuple[list[dict], dict
                     row["yaw_err"] = angle_diff(o["yaw_deg"], float(t["yaw_deg"]), period)
             if "slot" in t:
                 want = t["slot"] or None
-                row.update(slot_truth=want, slot_got=o["slot_id"], slot_ok=o["slot_id"] == want)
+                # 이번 사진에서 조각 위치가 속한 칸. 확정 칸(slot_id)과 다르면 3프레임 규칙이 아직
+                # 못 채운 것이라 칸 비교 점수에서 뺀다 (위치 · 각도 진단값은 그대로).
+                now = next(
+                    (sid for sid, sl in world["slots"].items() if vw.in_slot(o["pose_mm"], sl)),
+                    None,
+                )
+                if now != o["slot_id"]:
+                    row.update(slot_truth=want, slot_got=o["slot_id"], slot_pending=True)
+                else:
+                    row.update(slot_truth=want, slot_got=o["slot_id"], slot_ok=now == want)
         rows.append(row)
     extra = sorted(set(objs) - set(truth))
     pos = [r["pos_err"] for r in rows if "pos_err" in r]
@@ -297,6 +336,7 @@ def compare_truth(world: dict, truth: dict[str, dict]) -> tuple[list[dict], dict
         "yaw_unknown": [r["id"] for r in rows if "yaw_err" in r and r["yaw_err"] is None],
         "slot_ok": sum(slots),
         "slot_total": len(slots),
+        "slot_pending": sum(bool(r.get("slot_pending")) for r in rows),
     }
     return rows, summary
 
@@ -314,7 +354,9 @@ def format_truth(rows: list[dict], s: dict) -> str:
             continue
         yaw = "모름" if "yaw_err" in r and r["yaw_err"] is None else _f(r.get("yaw_err"))
         slot = "-"
-        if "slot_ok" in r:
+        if r.get("slot_pending"):
+            slot = f"{r['slot_truth'] or '-'}→미확정 (3프레임 규칙 대기, 점수 제외)"
+        elif "slot_ok" in r:
             slot = f"{r['slot_truth'] or '-'}→{r['slot_got'] or '-'} " + (
                 "일치" if r["slot_ok"] else "다름"
             )
@@ -324,7 +366,9 @@ def format_truth(rows: list[dict], s: dict) -> str:
     lines.append(
         f"위치 오차: 중간값 {_f(s['pos_median'], ' mm')} · 최대 {_f(s['pos_max'], ' mm')}"
         f" / 각도 오차: 중간값 {_f(s['yaw_median'], '°')} · 최대 {_f(s['yaw_max'], '°')}"
-        f" / 칸 일치 {s['slot_ok']}/{s['slot_total']} / 찾음 {s['found']}/{s['truth_count']}"
+        f" / 칸 일치 {s['slot_ok']}/{s['slot_total']}"
+        + (f" (미확정 {s['slot_pending']}개 제외)" if s["slot_pending"] else "")
+        + f" / 찾음 {s['found']}/{s['truth_count']}"
     )
     if s["missing"]:
         lines.append(f"정답에 있는데 못 찾은 조각: {', '.join(s['missing'])}")
@@ -436,9 +480,11 @@ def draft_body(rep: Report, today: dt.date, fresh: bool) -> str:
     else:
         lines += ["", f"## {today.isoformat()} 추가 실행", ""]
     lines += [
-        "| 조건 | 시도 | valid 사진 | 사진 한 장 평균 시간 | 기준 |",
+        "| 조건 | 시도 | valid | 사진 한 장 평균 시간 | 기준 |",
         "|---|---|---|---|---|",
-        f"| {rep.source or UNKNOWN} | {rep.n_frames}장 | {rep.valid_frames}장 | "
+        f"| {rep.source or UNKNOWN} | 처리 {rep.n_frames}회 (서로 다른 사진 {rep.distinct_frames}장"
+        f"{f', 요청 {rep.requested_frames}장' if rep.requested_frames != rep.n_frames else ''}) | "
+        f"valid {rep.valid_frames}회 | "
         f"{_fmt(avg, 2) + '초' if avg is not None else UNKNOWN} | {UNKNOWN} |",
         "",
     ]
@@ -455,10 +501,17 @@ def draft_body(rep: Report, today: dt.date, fresh: bool) -> str:
             f"- 정답과 비교 (조각 {s['truth_count']}개 중 {s['found']}개 찾음): "
             f"위치 오차 중간값 {_fmt(s['pos_median'])} mm · 최대 {_fmt(s['pos_max'])} mm, "
             f"각도 오차 중간값 {_fmt(s['yaw_median'])}° · 최대 {_fmt(s['yaw_max'])}°, "
-            f"칸 일치 {s['slot_ok']}/{s['slot_total']}",
+            f"칸 일치 {s['slot_ok']}/{s['slot_total']}"
+            + (f" (미확정 {s['slot_pending']}개 제외)" if s["slot_pending"] else ""),
+        ]
+    elif rep.truth_error:
+        lines += [
+            f"- 정답과 비교: 실패 (--truth 를 줬지만 비교하지 못함): {rep.truth_error}",
+            f"  위치 · 각도 오차는 {UNKNOWN}",
         ]
     else:
         lines += [f"- 정답과 비교: 안 함 (--truth 없이 실행). 위치 · 각도 오차는 {UNKNOWN}"]
+    lines += [f"- 입력 주의: {x}" for x in rep.warnings]
     lines += [f"- 겹침 그림: {rep.image_path or UNKNOWN}", f"- 사진·영상: {UNKNOWN}", ""]
     if fresh:
         lines += [
@@ -502,9 +555,10 @@ def draft_body(rep: Report, today: dt.date, fresh: bool) -> str:
     return "\n".join(lines)
 
 
-def write_draft(rep: Report, today: dt.date | None = None, record_dir: Path = RECORD_DIR) -> Path:
+def write_draft(rep: Report, today: dt.date | None = None, record_dir: Path | None = None) -> Path:
     """초안을 만든다. 같은 이름 파일이 이미 있으면 날짜 절로 덧붙인다 (기존 내용은 안 고침)."""
     today = today or dt.date.today()
+    record_dir = record_dir or RECORD_DIR  # 호출할 때의 값 (테스트가 바꿀 수 있게)
     path = record_dir / RECORD_NAME
     record_dir.mkdir(parents=True, exist_ok=True)
     if path.exists():
@@ -530,6 +584,15 @@ def _config_info() -> tuple[str, str]:
         return UNKNOWN, UNKNOWN
 
 
+def depth_warnings(has_depth: bool, has_empty: bool) -> list[str]:
+    """깊이 입력 조합이 높이로 자세 고르기에 못 쓰이면 이유 (없으면 빈 목록)."""
+    if has_empty and not has_depth:
+        return ["--empty-depth 를 줬지만 이번 사진에 깊이가 없어 높이로 자세를 고르지 않았다"]
+    if has_depth and not has_empty:
+        return ["깊이는 있지만 --empty-depth(빈 매트 깊이)가 없어 높이로 자세를 고르지 않았다"]
+    return []
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description="위 카메라 사진 → World State 정확도 확인 (로봇은 안 움직임)"
@@ -540,8 +603,14 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument(
         "--source", help="카메라 연결을 직접 지정: hp60c:0 | usb:<번호> (--camera 와 함께)"
     )
-    ap.add_argument("--depth", type=Path, help="사진과 같은 크기의 깊이 PNG (16비트, mm)")
-    ap.add_argument("--empty-depth", type=Path, help="빈 매트의 깊이 PNG (높이로 자세를 고를 때)")
+    ap.add_argument(
+        "--depth", type=Path, help="--image 와 함께: 사진과 같은 크기의 깊이 PNG (16비트, mm)"
+    )
+    ap.add_argument(
+        "--empty-depth",
+        type=Path,
+        help="빈 매트의 깊이 PNG (높이로 자세를 고를 때. --camera 는 카메라의 깊이와 같이 쓴다)",
+    )
     ap.add_argument("--frames", type=int, default=1, help="연속 사진 장수 (3프레임 규칙 확인용)")
     ap.add_argument(
         "--truth", type=Path, help="사람이 잰 값 yaml (samples/world_truth_example.yaml)"
@@ -554,7 +623,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    if args.camera and args.depth:  # 카메라 모드는 카메라가 주는 깊이를 쓴다 (조용히 무시하지 않음)
+        ap.error("--depth 는 --image 와 함께만 쓴다 (--camera 는 카메라의 깊이를 쓴다)")
     rep = Report(
         command="python spikes/check_world_state.py "
         + " ".join(argv if argv is not None else sys.argv[1:])
@@ -582,11 +654,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             frames, bad = grab_frames(source, n)
             if bad:
                 return stop(bad)
+            if len(frames) < n:
+                print(f"주의: 새 화면 {n}장을 요청했지만 {len(frames)}장만 받았다")
         else:
             rep.source = f"저장된 사진 {args.image}"
             rgb = read_png(args.image)
             depth = read_png(args.depth, gray16=True) if args.depth else None
-            frames = [(rgb, depth)] * n
+            frames = [(rgb, depth)] * n  # 같은 사진 반복 (서로 다른 사진 수는 따로 센다)
         empty = read_png(args.empty_depth, gray16=True) if args.empty_depth else None
     except Exception as e:
         return stop(f"사진 · 깊이 읽기 실패: {type(e).__name__}: {e}")
@@ -598,6 +672,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(calib_note)
     # 3. World State
     done = run_check(frames, slots=slots, H=H, image_size=size, empty_depth_mm=empty)
+    done.requested_frames = n
+    done.warnings = depth_warnings(frames[-1][1] is not None, empty is not None)
     done.command, done.source = rep.command, rep.source
     done.model_path, done.device, done.calib_note = rep.model_path, rep.device, calib_note
     rep = done
@@ -605,6 +681,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return stop(rep.stop_reason)
     w = rep.result.world
     print("\n".join(rep.frame_lines))
+    for x in rep.warnings:
+        print(f"주의: {x}")
     print("\n[조각]\n" + format_objects(w))
     print("\n[칸 지도]\n" + format_slot_map(w))
     print("\n[valid]\n" + format_validity(rep))
@@ -617,7 +695,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             rep.truth_rows, rep.truth_summary = compare_truth(w, load_truth(args.truth))
             print("\n[정답과 비교]\n" + format_truth(rep.truth_rows, rep.truth_summary))
         except Exception as e:
-            print(f"\n정답 비교 못 함: {type(e).__name__}: {e}")
+            rep.truth_error = f"{type(e).__name__}: {e}"
+            print(f"\n정답 비교 못 함: {rep.truth_error}")
     if not args.no_overlay:
         rep.image_path = save_overlay(frames[-1][0], rep, slots)
         if rep.image_path:
@@ -626,7 +705,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"\n못 돌린 이유: {rep.stop_reason}")
     if args.record_draft:
         _draft(rep, args)
-    return EXIT_NO_RUN if rep.stop_reason else 0
+    if rep.stop_reason:
+        return EXIT_NO_RUN
+    return EXIT_TRUTH_FAIL if rep.truth_error else 0
 
 
 def _draft(rep: Report, args) -> None:
