@@ -8,22 +8,29 @@ function makeEnv() {
   let now = 1000;
   const els = {};
   const mk = () => ({
-    style: {}, textContent: "", disabled: false, hidden: true, handlers: {},
+    style: { vars: {}, setProperty(k, v) { this.vars[k] = v; } }, textContent: "", disabled: false, hidden: true, handlers: {},
     addEventListener(t, f) { this.handlers[t] = f; },
     focus() {}, setAttribute(k, v) { this[k] = v; }, removeAttribute(k) { delete this[k]; },
   });
   const el = (sel) => (els[sel] ||= mk());
   const main = mk();
+  const banners = mk();
+  const topbar = mk();
+  topbar.offsetHeight = 150; // 좁은 창에서 쌓인 맨 위 줄 높이
   const notes = [];
   const sends = [];
   let onState = null;
   let reply = async () => ({ ok: true });
   const ctx = {
     document: {
-      querySelector: el,
-      querySelectorAll: () => [main],
+      querySelector: (sel) => (sel === ".topbar" ? topbar : el(sel)),
+      querySelectorAll: (sel) => [
+        ...(sel.includes("main.stage") ? [main] : []),
+        ...(sel.includes(".banners") ? [banners] : []),
+      ],
       addEventListener: (t, f) => f(),
     },
+    window: { addEventListener() {}, removeEventListener() {} },
     performance: { now: () => now },
     setInterval: () => 1, clearInterval: () => {},
     HB: {
@@ -36,7 +43,7 @@ function makeEnv() {
   vm.createContext(ctx);
   vm.runInContext(src, ctx);
   return {
-    els, main, notes, sends, el,
+    els, main, banners, notes, sends, el,
     state: (q) => onState({ question: q }),
     advance: (ms) => { now += ms; },
     setReply: (f) => { reply = f; },
@@ -89,5 +96,17 @@ const out = {};
   out.inert_when_open = "inert" in e.main;
   e.state(null);
   out.inert_when_closed = "inert" in e.main;
+}
+{ // 정지 풀기가 든 알림 줄도 창 뒤에서는 키보드로 못 간다 (R6-F8)
+  const e = makeEnv();
+  e.state(Q(1));
+  out.banners_inert_when_open = "inert" in e.banners;
+  e.state(null);
+  out.banners_inert_when_closed = "inert" in e.banners;
+}
+{ // 창은 맨 위 줄 높이만큼 아래에서 시작한다 (R6-F9)
+  const e = makeEnv();
+  e.state(Q(1));
+  out.modal_topbar_h = e.el("#confirm-modal").style.vars["--topbar-h"] ?? null;
 }
 console.log(JSON.stringify(out));

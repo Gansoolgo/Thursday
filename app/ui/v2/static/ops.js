@@ -109,7 +109,10 @@
       v.img.hidden = true;
       syncPreview(slot);
       clearTimeout(v.retry);
-      v.retry = setTimeout(() => syncPreview(slot), 2000);
+      v.retry = setTimeout(() => {
+        v.err = false; // 오류 표시를 풀어야 syncPreview 가 영상을 다시 요청한다
+        syncPreview(slot);
+      }, 2000);
     });
     return card;
   }

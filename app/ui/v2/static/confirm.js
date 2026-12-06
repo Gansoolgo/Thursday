@@ -28,11 +28,19 @@
   const keyOf = (q) => `${q.qid}|${q.prompt}`;
 
   // 뒤 화면은 창이 떠 있는 동안 키보드로도 못 가게 한다 (■ 정지가 든 맨 위 줄과 창은 그대로).
+  // 알림 줄('정지 풀기' 가 든 곳)도 창 뒤에서는 키보드로 못 가게 한다. ■ 정지는 맨 위 줄에 그대로 있다.
   function lockBackground(on) {
-    for (const node of document.querySelectorAll("main.stage")) {
+    for (const node of document.querySelectorAll("main.stage, .banners")) {
       if (on) node.setAttribute("inert", "");
       else node.removeAttribute("inert");
     }
+  }
+
+  // 창은 맨 위 줄(■ 정지 · 좁은 창에서는 여러 줄) 바로 아래에서 시작한다 — 줄이 높아도 창을 덮지 않게.
+  function placeBelowHeader() {
+    const bar = document.querySelector(".topbar");
+    const h = bar ? bar.offsetHeight : 0;
+    $("#confirm-modal").style.setProperty("--topbar-h", `${h}px`);
   }
 
   function open(q) {
@@ -40,6 +48,7 @@
     shownKey = keyOf(q);
     openedAt = performance.now();
     lockBackground(true);
+    placeBelowHeader();
     total = Math.max(q.remaining_s || 10, 1);
     endAt = performance.now() + (q.remaining_s ?? 10) * 1000;
     $("#confirm-text").textContent = q.prompt;
@@ -50,9 +59,15 @@
     clearInterval(timer);
     timer = setInterval(paint, TICK_MS);
     $("#confirm-cancel").focus(); // 실수로 엔터를 눌러도 취소가 눌리게
+    window.addEventListener("resize", onResize);
+  }
+
+  function onResize() {
+    if (shown !== null) placeBelowHeader();
   }
 
   function close() {
+    window.removeEventListener("resize", onResize);
     shown = null;
     shownKey = null;
     lockBackground(false);

@@ -123,6 +123,53 @@ def test_background_is_inert_only_while_the_confirm_window_is_open(confirm_run):
     assert 'id="stop-btn"' in header and "<main" not in header
 
 
+def test_banners_with_the_release_button_are_inert_too_while_the_window_is_open(confirm_run):
+    """[R6-F8'] 확인 창이 떠 있으면 알림 줄의 '정지 풀기' 로 Shift+Tab 해 갈 수 없다."""
+    assert confirm_run["banners_inert_when_open"] is True
+    assert confirm_run["banners_inert_when_closed"] is False
+
+
+def test_confirm_window_starts_below_the_tall_header_so_the_cancel_button_is_reachable(
+    confirm_run,
+):
+    """[R6-F9'] 쌓인 맨 위 줄이 창을 덮지 않게 창을 그 높이만큼 아래에서 시작한다."""
+    assert confirm_run["modal_topbar_h"] == "150px"
+    text = css()
+    modal = text[text.index(".modal {") :].split("}", 1)[0]
+    assert "var(--topbar-h" in modal
+
+
+@pytest.fixture(scope="module")
+def ops_run():
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node 가 없어요")
+    out = subprocess.run(
+        [node, str(ROOT / "tests" / "js" / "ops_harness.mjs"), str(STATIC / "ops.js")],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    return json.loads(out.stdout)
+
+
+def test_camera_stream_is_requested_again_after_the_retry_timer(ops_run):
+    """[R6-F10'] 영상 오류 뒤 재시도 타이머가 지나면 같은 연결 상태에서도 다시 받는다."""
+    assert ops_run["first_src"] is True
+    assert ops_run["src_after_error"] is False
+    assert ops_run["src_after_retry"] is True
+
+
+def test_header_wraps_before_it_overflows_so_the_stop_button_stays_on_screen():
+    """[R6-F3'] 녹화 중 880px 에서도 맨 위 줄이 줄바꿈한다 (줄바꿈 기준이 880 보다 크다)."""
+    text = css()
+    topbar = text[text.index(".topbar {") :].split("}", 1)[0]
+    assert "flex-wrap: wrap" in topbar  # 모든 너비에서 넘치면 줄을 바꾼다
+    widths = [int(w) for w in re.findall(r"@media \(max-width: (\d+)px\)\s*\{\s*\.topbar", text)]
+    assert widths and max(widths) >= 1000
+
+
 # ---------------- 화면 코드 · 스타일 ----------------
 def test_narrow_screens_keep_the_stop_button_reachable_and_the_modal_scrolls():
     """[R6-F3 · F9]"""

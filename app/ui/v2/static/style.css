@@ -42,6 +42,8 @@ h2 { font-size: 0.95rem; color: var(--muted); letter-spacing: 0.02em; }
   top: 0;
   z-index: 10;
   display: flex;
+  flex-wrap: wrap; /* 넘치면 줄을 바꾼다 — ■ 정지가 화면 밖으로 밀리지 않게 */
+  row-gap: 8px;
   align-items: center;
   gap: 16px;
   min-height: 68px;
@@ -226,11 +228,11 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 /* 맨 위 줄(z-index 10)보다 아래 층이라 ■ 정지가 가려지지 않는다. 창은 맨 위 줄 밑에서 시작한다. */
 .modal {
   position: fixed;
-  inset: 0;
+  inset: var(--topbar-h, 68px) 0 0 0; /* 맨 위 줄(높이는 confirm.js 가 잰다) 아래에서 시작 */
   z-index: 5;
   display: grid;
   place-items: center;
-  padding: 88px 16px 16px;
+  padding: 20px 16px 16px;
   background: rgba(5, 8, 12, 0.72);
   overflow-y: auto; /* 낮은 창에서도 취소 버튼까지 내려갈 수 있게 */
 }
@@ -274,11 +276,21 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 .step-text { overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; flex: 1 1 12em; }
 
 /* ---------- 좁은 창 ---------- */
-@media (max-width: 860px) {
+@media (max-width: 1000px) {
   .topbar { flex-wrap: wrap; row-gap: 8px; }
   .tabs { order: 3; flex-basis: 100%; justify-content: stretch; }
   .tab { flex: 1; min-width: 0; padding: 0 8px; }
   .topbar-right { margin-left: auto; }
+}
+
+/* 아주 낮은 창: 맨 위 줄을 줄여 확인 창 · 화면이 들어갈 자리를 남긴다 (■ 정지는 그대로 크다) */
+@media (max-height: 420px) {
+  .topbar { min-height: 0; padding: 4px 8px; row-gap: 4px; gap: 8px; }
+  .brand { display: none; }
+  .modal-card { padding: 12px; }
+}
+
+@media (max-width: 860px) {
   .brand-name { display: none; }
   .ops-grid { grid-template-columns: minmax(0, 1fr); }
   .stage-bar { grid-template-columns: repeat(3, 1fr); }
