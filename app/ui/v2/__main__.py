@@ -29,13 +29,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--config", default=str(config_v2.CONFIG_PATH), help="설정 파일 경로")
     args = ap.parse_args(argv)
+    if args.config != str(config_v2.CONFIG_PATH) and not Path(args.config).is_file():
+        # 기본 위치는 파일이 없어도 기본값으로 켜지만, 사람이 직접 적은 경로가 없으면 켜지 않는다
+        print(f"설정 오류: 설정 파일을 찾을 수 없어요: {args.config}", file=sys.stderr)
+        return 2
     try:
         cfg = config_v2.load(args.config)
     except ValueError as e:  # 잘못된 안전 값으로 조용히 켜지 않는다
         print(f"설정 오류: {e}", file=sys.stderr)
         return 2
     mock_hand = None
-    if args.mock_hand:
+    if args.mock_hand is not None:  # 빈 값("")도 잘못된 값으로 막는다 (조용히 실장비로 켜지지 않게)
         try:
             mock_hand = tuple(float(v) for v in args.mock_hand.split(","))
             if len(mock_hand) != 2 or not all(0.0 <= v <= 1.0 for v in mock_hand):

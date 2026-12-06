@@ -48,6 +48,8 @@
   let data = null;
   let files = null; // 녹화 · 사진 목록
   let filesKey = "";
+  let filesErr = null; // 목록을 못 받은 이유 (받으면 null)
+  const FETCH_TIMEOUT_MS = 8000;
   let showAll = false;
   let timer = null;
   let loading = false;
@@ -65,26 +67,37 @@
   async function load() {
     if (loading) return;
     loading = true;
+    // 응답이 끝나지 않아도 8초 뒤 끊고 다음 주기에 다시 받는다 (본문을 읽는 동안도 포함)
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
     try {
-      const res = await fetch("/api/log", { cache: "no-store" });
+      const res = await fetch("/api/log", { cache: "no-store", signal: ctl.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       data = await res.json();
       failed = null;
     } catch (e) {
-      failed = `기록을 받지 못했어요: ${e.message}. 다시 받는 중이에요.`;
+      const why = e.name === "AbortError" ? "응답이 없어요" : e.message;
+      failed = `기록을 받지 못했어요: ${why}. 다시 받는 중이에요.`;
     } finally {
+      clearTimeout(timer);
       loading = false;
     }
     render();
   }
 
   async function loadFiles() {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), FETCH_TIMEOUT_MS);
     try {
-      const res = await fetch("/api/recordings", { cache: "no-store" });
+      const res = await fetch("/api/recordings", { cache: "no-store", signal: ctl.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       files = await res.json();
+      filesErr = null;
     } catch (e) {
-      files = null;
+      // 마지막으로 받은 목록은 그대로 두고 '못 받았다' 를 알린다 (빈 목록처럼 보이지 않게)
+      filesErr = e.name === "AbortError" ? "응답이 없어요" : e.message;
+    } finally {
+      clearTimeout(timer);
     }
     renderFiles();
   }
@@ -97,12 +110,31 @@
   }
 
   function renderFiles() {
-    if (!files) return;
-    const key = JSON.stringify(files);
+    if (!files && !filesErr) return;
+    const key = JSON.stringify([files, filesErr]);
     if (key === filesKey) return; // 바뀐 게 없으면 다시 그리지 않는다 (누르는 중인 링크가 바뀌지 않게)
     filesKey = key;
     const recs = $("#dl-recordings");
+    // 다시 그리는 동안 키보드 포커스가 있던 링크는 같은 주소의 새 링크로 되돌려 준다
+    const focusHref = document.activeElement?.closest?.("#dl-recordings, #dl-photos")
+      ? document.activeElement.getAttribute("href")
+      : null;
     recs.replaceChildren();
+    if (filesErr) {
+      recs.append(
+        el(
+          "li",
+          "hint",
+          files
+            ? `목록을 새로 받지 못했어요 (${filesErr}) — 아래는 마지막으로 받은 목록이에요.`
+            : `녹화·사진 목록을 받지 못했어요 (${filesErr}). 다시 받는 중이에요.`,
+        ),
+      );
+    }
+    if (!files) {
+      $("#dl-photos").replaceChildren();
+      return;
+    }
     for (const r of files.recordings) {
       const li = el("li", "dl-item");
       const frames = Object.entries(r.frames || {})
@@ -113,7 +145,8 @@
       if (!r.recording) {
         const base = `/api/recordings/${encodeURIComponent(r.name)}`;
         li.append(link("원본 zip", `${base}/original.zip`));
-        li.append(link("그림 넣은 영상", `${base}/overlay.mp4`));
+        if ((r.frames || {}).top) li.append(link("그림 넣은 영상", `${base}/overlay.mp4`));
+        else li.append(el("span", "hint", "그림 넣은 영상은 위 카메라 영상이 있어야 만들 수 있어요"));
       }
       recs.append(li);
     }
@@ -127,6 +160,12 @@
       li.append(link("인식 결과 JSON", `${base}/original.json`));
       li.append(link("그림 넣은 사진", `${base}/overlay.png`));
       photos.append(li);
+    }
+    if (focusHref) {
+      const again = [...document.querySelectorAll("#dl-recordings a, #dl-photos a")].find(
+        (a) => a.getAttribute("href") === focusHref,
+      );
+      if (again) again.focus();
     }
   }
 
@@ -331,8 +370,17 @@
       for (const p of temps[s]) {
         if (isNum(p.max)) ctx.fillRect(x(p.ago_s) - 1.5, y(p.max) - 1.5, 3, 3);
       }
-      const last = [...temps[s]].reverse().find((p) => isNum(p.max));
-      text.append(el("li", "", `${ARM_NAMES[s] || s}: 지금 가장 뜨거운 모터 ${last.max}도 (점 ${temps[s].length}개)`));
+      const byNew = [...temps[s]].sort((p, q) => p.ago_s - q.ago_s); // 가장 최근이 앞
+      const newest = byNew[0];
+      const last = byNew.find((p) => isNum(p.max));
+      const name = ARM_NAMES[s] || s;
+      if (newest === last) {
+        text.append(el("li", "", `${name}: 지금 가장 뜨거운 모터 ${last.max}도 (점 ${temps[s].length}개)`));
+      } else {
+        // 가장 최근 표본을 못 읽었다 — 예전 값을 '지금' 으로 보여 주지 않는다
+        const ago = Math.round(last.ago_s);
+        text.append(el("li", "", `${name}: 지금은 못 읽어요 (마지막 측정 ${last.max}도, ${ago}초 전)`));
+      }
     });
   }
 

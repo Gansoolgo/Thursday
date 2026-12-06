@@ -17,6 +17,8 @@
   const BIG = "top";
   const SMALL = ["left", "right", "side"];
   const MAX_STEPS = 8;
+  const SNAPSHOT_STEPS = 30; // 서버가 스냅숏에 싣는 진행 줄 수 (이만큼 차면 앞이 잘렸을 수 있다)
+  const STAGE_NO = { hear: 0, plan: 1, gate: 2, ask: 3, act: 4, say: 5 }; // 진행 줄 종류 → 단계 번호
   const IDLE_FSM = new Set(["IDLE", "DONE", "ESTOP"]);
   const LEGEND =
     "빨간 원 = 작업 구역 안의 손(팔이 멈춰요) · 하늘색 원 = 구역 밖 손 · 채운 칸 = 물건이 있음 · " +
@@ -92,7 +94,23 @@
     }
     card.append(head, box);
     if (big) card.append(el("p", "hint", LEGEND));
-    cams[slot] = { card, name, state, img, empty, box, canvas, live: false, want: false };
+    const v = { card, name, state, img, empty, box, canvas, live: false, want: false, err: false };
+    cams[slot] = v;
+    img.addEventListener("load", () => {
+      v.err = false;
+      syncPreview(slot);
+    });
+    img.addEventListener("error", () => {
+      if (!v.live) return;
+      // 영상 요청이 실패했다: 안내를 띄우고 잠시 뒤 다시 받는다 (연결 상태가 그대로여도)
+      v.err = true;
+      v.live = false;
+      v.img.removeAttribute("src");
+      v.img.hidden = true;
+      syncPreview(slot);
+      clearTimeout(v.retry);
+      v.retry = setTimeout(() => syncPreview(slot), 2000);
+    });
     return card;
   }
 
@@ -108,7 +126,7 @@
   function syncPreview(slot) {
     const v = cams[slot];
     const show = v.want && HB.tab === "main";
-    if (show && !v.live) {
+    if (show && !v.live && !v.err) {
       v.img.src = `/cam/${slot}.mjpg?t=${Date.now()}`;
       v.img.hidden = false;
       v.live = true;
@@ -117,8 +135,10 @@
       v.img.hidden = true;
       v.live = false;
     }
-    v.empty.hidden = v.want && v.live;
+    if (!show) v.err = false;
+    v.empty.hidden = v.want && v.live && !v.err;
     if (!v.want) v.empty.textContent = "연결 안 됨 · 설정 탭에서 모두 연결";
+    else if (v.err) v.empty.textContent = "영상을 받지 못했어요 — 다시 받는 중";
     else if (!v.live) v.empty.textContent = "영상은 이 탭에서만 받아요";
   }
 
@@ -239,9 +259,14 @@
   function renderStageBar(s) {
     const cur = s.stage === null || s.stage === undefined ? -1 : s.stage;
     const busy = !IDLE_FSM.has(s.fsm);
+    // 실제로 거친 단계만 '끝남' 으로 칠한다 (아무것도 안 하고 ■ 를 눌러도 앞 단계가 끝난 것처럼 안 보이게).
+    // 진행 줄이 한도(30줄)에 차서 오래된 줄이 잘렸으면 거친 것으로 본다.
+    const rows = s.steps || [];
+    const seen = new Set(rows.map((r) => STAGE_NO[r.k]).filter((n) => n !== undefined));
+    const truncated = rows.length >= SNAPSHOT_STEPS;
     stageItems.forEach((li, i) => {
       let state = "pending";
-      if (i < cur) state = "done";
+      if (i < cur) state = truncated || seen.has(i) ? "done" : "pending";
       else if (i === cur) state = s.estop ? "stop" : busy ? "current" : "done";
       li.dataset.state = state;
       if (state === "current") li.setAttribute("aria-current", "step");
@@ -258,7 +283,7 @@
   function renderSteps(s) {
     const rows = (s.steps || []).slice(-MAX_STEPS).reverse(); // 새것이 위
     const last = rows[0];
-    const key = `${(s.steps || []).length}:${last ? last.at : ""}`;
+    const key = `${(s.steps || []).length}:${last ? `${last.at}|${last.k}|${last.t}` : ""}`;
     if (key === stepKey) return; // 바뀐 게 없으면 다시 그리지 않는다
     stepKey = key;
     const ol = $("#step-list");
@@ -325,7 +350,21 @@
     const pairText = el("p", "hint dev-detail");
     const why = el("p", "dev-line why");
     const row = el("div", "actions");
-    const toggle = button("켜기", (b) => act(b, "teleop", { pair, on: toggle.dataset.on !== "1" }));
+    // 누르는 동안(마우스를 뗄 때까지) 다른 곳에서 상태가 뒤집히면 그 입력은 버린다:
+    // 끄려고 누른 것이 켜기로 바뀌어 나가지 않게.
+    let pressedOn = null;
+    const toggle = button("켜기", (b) => {
+      const was = pressedOn;
+      pressedOn = null;
+      if (was !== null && was !== toggle.dataset.on) return;
+      act(b, "teleop", { pair, on: toggle.dataset.on !== "1" });
+    });
+    toggle.addEventListener("pointerdown", () => {
+      pressedOn = toggle.dataset.on;
+    });
+    toggle.addEventListener("pointercancel", () => {
+      pressedOn = null;
+    });
     toggle.setAttribute("role", "switch");
     row.append(toggle);
     card.append(head, pairText, why, row);
