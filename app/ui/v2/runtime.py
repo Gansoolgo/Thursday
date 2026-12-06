@@ -7,7 +7,10 @@
 
 from __future__ import annotations
 
+import dataclasses
 import tempfile
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -31,6 +34,10 @@ MOCK_START_JOINTS = {"follower_1": [-42.6, 17.3, -13.6, 95.0, 56.1, 0.0]}
 # --mock 팔로워의 집게는 닫으면 이 값(%)에서 멈춘다 — 늘 조각을 쥔 것처럼 (가짜 팔은 조각이 없어
 # 끝까지 닫히면 Skill 이 GRASP_FAILED 로 본다). 닫기 5 · 열기 40 사이, 판정 여유 3 보다 넉넉히.
 MOCK_GRIP_HOLD_PCT = 15.0
+# 작업대 보기: 팔이 멈추고 이만큼 지나 찍힌 위 카메라 화면부터 쓴다 (카메라 지연 · 흔들림, R6-F2)
+WORLD_SETTLE_S = 0.5
+# 관절이 이보다 많이 바뀌면 팔이 움직인 것 (엔코더 잡음 0.1° 대보다 넉넉히)
+MOTION_TOL_DEG = 1.0
 
 
 def mock_devices() -> dict:
@@ -87,7 +94,9 @@ def build_brain(
     gesture: (두뇌) → 손짓 스레드(GestureLoop). 두뇌는 이 값을 스냅숏에 싣기만 한다.
     eyes: (두뇌) → 위 카메라 손 감지 스레드(EyesLoop). 두뇌의 eyes() 를 불러 안전 3 · 4 를 잇는다.
     world: (두뇌) → 작업대 보기(WorldLoop · SampleWorld, 작업 4.4). 없으면 World State 없음(None)
-        → 로봇 명령은 "작업대 칸 상태를 아직 몰라요" 로 멈춘다.
+        → 로봇 명령은 "작업대 칸 상태를 아직 몰라요" 로 멈춘다. Skill 실행은 첫 Skill 직전에
+        Gate 가 본 World State 를 world.check 로 다시 확인하고 (R6-F5), 놓은 뒤 확인 · 다음 단계는
+        world.observe 로 팔이 멈춘 뒤 찍힌 새 화면을 기다린다 (R6-F1).
     스레드는 화면 서버가 켜질 때 시작한다.
     """
     log = EventLog(log_dir=log_dir)
@@ -110,9 +119,26 @@ def build_brain(
         w = holder.get("world")
         return None if w is None else w.latest()
 
+    def observe() -> dict | None:  # 놓은 뒤 확인 · 다음 단계: 팔이 멈춘 뒤 새 화면을 기다린다
+        w = holder.get("world")
+        return None if w is None else w.observe()
+
+    def run_steps(steps, ws, arms, cancelled):
+        from app.core.types import SkillResult
+        from app.skills import registry
+
+        # Gate 뒤 작업 시작을 기다리는 사이 낡았을 수 있다 → 첫 Skill 직전에 다시 본다 (R6-F5)
+        w = holder.get("world")
+        why = None if w is None else w.check(ws)
+        if why is not None:
+            t = time.time()
+            return [SkillResult("HOLD", "STATE_INVALID", {"reason": why}, t, t)]
+        return registry.run_steps(steps, ws, arms, cancelled, observe=observe)
+
+    parts = dataclasses.replace(br.default_parts(cfg, world_state=world_state), run_steps=run_steps)
     brain = br.Brain(
         hub,
-        br.default_parts(cfg, world_state=world_state),
+        parts,
         config=cfg,
         eventlog=log,
         recorder=recorder,
@@ -211,11 +237,74 @@ def _top_frame(hub: hb.Hub) -> tuple:
     return None, None
 
 
-def world_extras(hub: hb.Hub, brain, H=None, calibrated: frozenset = frozenset()) -> dict:
+class ArmMotion:
+    """팔로워가 실제로 움직였는지 관절값으로 본다 (R6-F1 · F2).
+
+    작업(hub.busy) 중이어도 팔이 멈춰 있으면 움직임이 아니다 (놓은 뒤 확인 화면을 읽어야 함).
+    원격조작이 켜져 있거나 연결된 팔의 관절값을 못 읽으면 움직이는 것으로 본다 (안전한 쪽).
+    처음 보는 팔은 기준값만 잡는다 (켜자마자 첫 명령이 MOVING 으로 막히지 않게 — 그 뒤 움직이면
+    다음 물음에서 잡힌다). 기준 관절값은 움직임을 볼 때만 바꾸므로 천천히 움직여도 쌓이면 잡히고,
+    물어보는 사이에 움직였다 멈춰도 잡힌다 (화면을 찍은 때 움직였는지).
+    """
+
+    def __init__(self, hub: hb.Hub, tol_deg: float = MOTION_TOL_DEG, wall=time.time):
+        self.hub, self.tol, self.wall = hub, tol_deg, wall
+        self._ref: dict[str, list[float]] = {}  # 자리 → 기준 관절값
+        self._at: dict[str, float] = {}  # 팔(보정 id) → 마지막으로 움직임을 본 시각
+        self._lock = threading.Lock()
+
+    def poll(self) -> set[str]:
+        """지난번에 물은 뒤 움직인(또는 움직이는) 팔 (보정 id)."""
+        moved: set[str] = set()
+        with self._lock:
+            now = self.wall()
+            for slot, (_, role, default_id) in hb.ARM_SLOTS.items():
+                if role != "follower":
+                    continue
+                a = self.hub.arm(slot)
+                if a is None:
+                    self._ref.pop(slot, None)  # 다시 연결하면 처음 보는 팔
+                    continue
+                arm_id = getattr(a, "arm_id", None) or default_id
+                j = self.hub.joints(slot)
+                if j is not None and slot not in self._ref:
+                    self._ref[slot] = [float(x) for x in j]  # 처음 봄: 기준만
+                ref = self._ref.get(slot)
+                still = (
+                    not self.hub.teleop.get(slot.rsplit("_", 1)[-1])
+                    and j is not None
+                    and ref is not None
+                    and len(j) == len(ref)
+                    and max(abs(float(x) - float(y)) for x, y in zip(j, ref, strict=True))
+                    <= self.tol
+                )
+                if not still:
+                    moved.add(arm_id)
+                    self._at[arm_id] = now
+                    if j is not None:
+                        self._ref[slot] = [float(x) for x in j]
+        return moved
+
+    def recent(self, within_s: float) -> set[str]:
+        """within_s 안에 움직임을 본 팔."""
+        now = self.wall()
+        with self._lock:
+            return {a for a, t in self._at.items() if now - t <= within_s}
+
+
+def world_extras(
+    hub: hb.Hub,
+    brain,
+    H=None,
+    calibrated: frozenset = frozenset(),
+    motion: ArmMotion | None = None,
+) -> dict:
     """World State 의 비전이 모르는 값 (interfaces 1장): 팔 상태 · 손 · 비상 정지.
 
-    팔: 연결 안 됨 → DISCONNECTED, 정지 상태 → ESTOP, 작업 · 원격조작 중 → MOVING, 아니면 IDLE.
-        보정은 config/robot_calibration.yaml 에 그 팔(보정 id)이 있으면 됨. 쥔 것은 모름(None).
+    팔: 연결 안 됨 → DISCONNECTED, 정지 상태 → ESTOP, 원격조작 중이거나 관절이 움직였으면
+        (motion, 멈춘 뒤 WORLD_SETTLE_S 까지) → MOVING, 아니면 IDLE. 작업 중이어도 멈춰 있으면
+        IDLE (R6-F1). 보정은 config/robot_calibration.yaml 에 그 팔(보정 id)이 있으면 됨.
+        쥔 것은 모름(None).
     손: 두뇌의 마지막 손 감지(위 카메라 픽셀). H 로 작업대 mm 로 옮기고, 구역은 늘 robot 으로
         둔다 (어디인지 몰라도 안전한 쪽 — Skill 이 그 손 가까운 팔을 쓰지 않음).
     """
@@ -224,7 +313,7 @@ def world_extras(hub: hb.Hub, brain, H=None, calibrated: frozenset = frozenset()
     from app.core.types import ARM_IDS
 
     robots = {a: {"state": "DISCONNECTED", "calibrated": False, "holding": None} for a in ARM_IDS}
-    busy = hub.busy()
+    moved = set() if motion is None else motion.poll() | motion.recent(WORLD_SETTLE_S)
     for slot, (_, role, default_id) in hb.ARM_SLOTS.items():
         if role != "follower":
             continue
@@ -234,7 +323,8 @@ def world_extras(hub: hb.Hub, brain, H=None, calibrated: frozenset = frozenset()
             robots[arm_id] = {"state": "DISCONNECTED", "calibrated": False, "holding": None}
             continue
         pair = slot.rsplit("_", 1)[-1]
-        state = "ESTOP" if hub.estop else "MOVING" if busy or hub.teleop.get(pair) else "IDLE"
+        moving = arm_id in moved or hub.teleop.get(pair)
+        state = "ESTOP" if hub.estop else "MOVING" if moving else "IDLE"
         robots[arm_id] = {"state": state, "calibrated": arm_id in calibrated, "holding": None}
     hands = []
     for h in list(brain.hands):
@@ -298,8 +388,11 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
     if mock:
 
         def make_mock(brain) -> SampleWorld:
+            motion = ArmMotion(hub)
             return SampleWorld(
-                mock_world(), extras=lambda: world_extras(hub, brain, None, calibrated)
+                mock_world(),
+                extras=lambda: world_extras(hub, brain, None, calibrated, motion),
+                max_age_s=cfg.world_fresh_s,
             )
 
         return make_mock
@@ -330,13 +423,16 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
         )
 
     def make(brain) -> WorldLoop:
+        motion = ArmMotion(hub)
         return WorldLoop(
             frame=lambda: _top_frame(hub),
             build=build,
-            extras=lambda: world_extras(hub, brain, H, calibrated),
-            moving=lambda: hub.busy() or any(hub.teleop.values()),
+            extras=lambda: world_extras(hub, brain, H, calibrated, motion),
+            moving=lambda: bool(motion.poll()),  # 작업 중이어도 팔이 멈췄으면 본다 (R6-F1)
+            source=lambda: hub.cam("top"),  # 끊기거나 다시 연결하면 앞 결과를 안 씀 (R6-F4)
             period_s=cfg.world_period_s,
             max_age_s=cfg.world_fresh_s,
+            settle_s=WORLD_SETTLE_S,
         )
 
     return make
