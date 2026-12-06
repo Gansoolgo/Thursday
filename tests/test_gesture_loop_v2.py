@@ -117,6 +117,19 @@ def test_cursor_follows_the_hand_and_each_pinch_counts_once(started):
     assert st["on"] and st["reason"] is None and st["camera"] == "usb:0"
 
 
+def test_click_point_is_where_the_pinch_started_not_where_the_hand_went(started):
+    """Codex F4: 화면은 집기 순간의 자리로 버튼을 고른다 — 그 자리를 같이 보낸다."""
+    seq = [[gl.hand_for_cursor(0.3, 0.4)]] * 5
+    seq += [[gl.hand_for_cursor(0.3, 0.4, True)]]  # 여기서 집기 시작
+    seq += [[gl.hand_for_cursor(0.8, 0.7, True)]] * 10 + [[gl.hand_for_cursor(0.8, 0.7)]] * 10
+    lp = started(loop_of(Cam(), Hands(*seq)))
+    assert wait_until(lambda: lp.status()["click_seq"] == 1)
+    assert wait_until(lambda: lp.status()["x"] > 0.7)  # 손은 옮겨 갔다
+    st = lp.status()
+    assert st["click_seq"] == 1
+    assert (st["click_x"], st["click_y"]) == pytest.approx((0.3, 0.4), abs=0.02)
+
+
 def test_hand_leaving_clears_present_and_keeps_the_click_count(started):
     seq = [[gl.hand_for_cursor(0.5, 0.5, True)]] * 2 + [[]]
     lp = started(loop_of(Cam(), Hands(*seq)))
@@ -225,7 +238,10 @@ def test_status_is_json_friendly_and_has_the_screen_fields():
     import json
 
     st = gl.GestureLoop().status()
-    assert set(st) == {"camera", "on", "reason", "present", "x", "y", "pinch", "click_seq"}
+    assert set(st) == {
+        "camera", "on", "reason", "present", "x", "y", "pinch", "click_seq", "click_x", "click_y",
+    }  # fmt: skip
+    assert st["click_x"] is None and st["click_y"] is None  # 아직 집은 적 없음
     json.dumps(st)
 
 

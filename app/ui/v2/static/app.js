@@ -108,8 +108,17 @@
   function showStopResult(res) {
     if (!res || res.ok === false) {
       note((res && res.error) || "정지 명령을 보내지 못했어요. 멀티탭을 꺼 주세요.", 8000);
+      return;
     }
-    // 실패한 팔 목록은 다음 상태(stop_failed)로 알림 줄에 나온다.
+    // 정지 명령이 실패한 팔은 다음 상태를 기다리지 않고 바로 알린다 — WebSocket 이 끊겨
+    // HTTP 로 보낸 경우 다음 상태가 안 올 수 있다. 연결이 돌아오면 상태(stop_failed)가 이어서 그린다.
+    const f = res.failed || {};
+    const names = (Array.isArray(f) ? f : Object.keys(f)).slice().sort();
+    if (names.length) {
+      $("#banner-stopfail").hidden = false;
+      $("#stopfail-list").textContent = `(${names.join(", ")})`;
+      note(`${names.join(", ")} 정지 명령이 실패했어요. 멀티탭 스위치를 꺼 주세요`, 15000);
+    }
   }
 
   function flashStop() {

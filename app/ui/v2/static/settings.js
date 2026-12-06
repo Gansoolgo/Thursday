@@ -246,11 +246,13 @@
       box.replaceChildren(chip("확인 안 함", "idle"));
       return;
     }
-    const stop = p.state === "STOP";
-    const tag = stop ? chip("정지 중", "stop") : p.connected ? chip("연결됨", "on") : chip("끊김", "off");
+    // 끊겼으면 마지막으로 받은 STOP 은 지금 상태가 아니다 — 끊김을 먼저 보인다
+    const stop = p.connected && p.state === "STOP";
+    const tag = !p.connected ? chip("끊김", "off") : stop ? chip("정지 중", "stop") : chip("연결됨", "on");
     const lines = [];
     if (p.port) lines.push(p.port);
     if (stop && p.reasons && p.reasons.length) lines.push(`이유: ${p.reasons.join(", ")}`);
+    if (!p.connected && p.state && p.state !== "?") lines.push(`마지막으로 받은 상태: ${p.state} (지금 상태는 알 수 없어요)`);
     if (p.error) lines.push(p.error);
     box.replaceChildren(tag, ...lines.map((t) => el("p", "hint dev-detail", t)));
   }
