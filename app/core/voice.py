@@ -107,13 +107,12 @@ class VoiceTurn:
 
         if not text:
             return None
-        if self.state is Listening.ANSWER:
-            result = VoiceInput(text, self._question_id)
+        if self.state in (Listening.ANSWER, Listening.COMMAND):
+            if not addressed:
+                return None  # 호출어만 또 불렀다 — 창은 그대로 두고 다음 말을 기다린다
+            question_id = self._question_id if self.state is Listening.ANSWER else None
             self.reset()
-            return result
-        if self.state is Listening.COMMAND:
-            self.reset()
-            return VoiceInput(text)
+            return VoiceInput(addressed, question_id)  # 호출어는 떼고 넘긴다
 
         if wake is None:
             return None

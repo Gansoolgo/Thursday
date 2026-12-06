@@ -340,3 +340,70 @@ def test_gesture_thread_does_not_block_other_threads_names():
         assert any(t.name == "gesture" for t in threading.enumerate())
     finally:
         lp.stop()
+
+
+# ---------------- R5 (Codex 리뷰) 회귀 ----------------
+def test_click_point_is_pinned_briefly_after_the_hand_moves_on(started):
+    """집은 바로 뒤 손이 옮겨 가도 스냅숏은 집은 자리를 알려 엉뚱한 버튼을 누르지 않는다 (R5-F3)."""
+    now = [100.0]
+    seq = [[gl.hand_for_cursor(0.3, 0.4)]] * 2
+    seq += [[gl.hand_for_cursor(0.3, 0.4, True)]]  # 집음
+    seq += [[gl.hand_for_cursor(0.8, 0.8, True)]] * 400  # 곧바로 다른 곳으로
+    lp = started(loop_of(Cam(), Hands(*seq), clock=lambda: now[0]))
+    assert wait_until(lambda: lp.status()["click_seq"] == 1)
+    assert wait_until(lambda: lp.tracker is not None and lp.frames >= 8)
+    st = lp.status()
+    assert (st["x"], st["y"]) == pytest.approx((0.3, 0.4), abs=0.02)  # 집은 자리
+    now[0] += gl.CLICK_HOLD_S + 0.1  # 시간이 지나면 다시 손을 따라간다
+    st = lp.status()
+    assert (st["x"], st["y"]) != pytest.approx((0.3, 0.4), abs=0.02)
+
+
+def test_camera_is_reopened_after_consecutive_missing_frames(started, monkeypatch):
+    """화면이 연달아 안 오면 열려 있어도 카메라를 닫고 다시 연다 (R5-F8)."""
+    monkeypatch.setattr(gl, "MISS_REOPEN", 5)
+    cam = Cam(frames=[])  # 계속 None
+    started(loop_of(cam, Hands([])))
+    assert wait_until(lambda: cam.opens >= 2)
+    assert cam.closes >= 1
+
+
+def test_a_single_missing_frame_does_not_reopen_the_camera(started, monkeypatch):
+    monkeypatch.setattr(gl, "MISS_REOPEN", 5)
+    cam = Cam()
+    lp = started(loop_of(cam, Hands([])))
+    assert wait_until(lambda: lp.frames >= 10)
+    assert cam.opens == 1
+
+
+def test_late_result_after_stop_is_not_published_and_restart_waits(monkeypatch):
+    """멈춘 뒤 늦게 끝난 추론은 내지 않고, 옛 작업자가 살아 있으면 새로 켜지 않는다 (R5-F9)."""
+    monkeypatch.setattr(gl, "JOIN_S", 0.1)
+    gate, entered = threading.Event(), threading.Event()
+    calls = []
+
+    def slow_detect(frame):
+        calls.append(1)
+        entered.set()
+        gate.wait(5.0)
+        return [gl.hand_for_cursor(0.5, 0.5, True)]  # 늦게 나온 '집기'
+
+    cam = Cam()
+    lp = loop_of(cam, slow_detect)
+    lp.start()
+    try:
+        assert entered.wait(3.0)
+        lp.stop()  # 작업자가 detect 에 막혀 join 시간이 지나도 안 끝난다
+        n = len(calls)
+        lp.start()  # 옛 작업자가 살아 있으므로 새 작업자를 만들지 않는다
+        assert not lp.running or lp._thread is not None
+        assert cam.opens == 1
+        gate.set()  # 늦은 결과가 풀린다
+        assert wait_until(lambda: lp._thread is None or not lp._thread.is_alive())
+        time.sleep(0.05)
+        assert lp.status()["click_seq"] == 0  # 늦은 집기는 세지 않는다
+        assert len(calls) == n
+        assert cam.closes >= 1  # 카메라는 작업자가 끝나면서 닫았다
+    finally:
+        gate.set()
+        lp.stop()

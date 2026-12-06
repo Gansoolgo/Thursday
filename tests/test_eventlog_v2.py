@@ -235,3 +235,43 @@ def test_unserializable_extra_value_does_not_stop(tmp_path):
     log.step("act", "EXECUTE", "실행", extra={1, 2})
     assert log.write_error is None
     assert len(list(tmp_path.glob("*.jsonl"))) == 1
+
+
+# ---------------- 코덱스 리뷰 R5 (B2) ----------------
+def test_r5_unserializable_extras_are_made_plain_json_in_memory_and_file(tmp_path):
+    """[R5-F4] 순환 참조 · 튜플 키 · NaN 도 멈추지 않고, 메모리와 파일 모두 엄격한 JSON 이다."""
+    import json
+
+    log = EventLog(tmp_path)
+    loop: list = []
+    loop.append(loop)
+    row = log.step("k", "f", "t", ms=float("nan"), a=loop, b={(1, 2): 3}, c={5, 7})
+    assert row["ms"] is None and row["b"] == {"(1, 2)": 3}
+    json.dumps(row, allow_nan=False)  # 화면 · 기록 API 의 엄격한 직렬화도 통과
+    assert log.write_error is None
+    line = next(tmp_path.glob("*.jsonl")).read_text(encoding="utf-8").splitlines()[-1]
+    assert json.loads(line)["ms"] is None
+
+
+def test_r5_new_record_starts_on_its_own_line_after_a_truncated_last_line(tmp_path):
+    """[R5-F13] 마지막 줄이 잘려 줄바꿈이 없어도 새 기록은 독립된 줄이다."""
+    import json
+    import time
+
+    path = tmp_path / f"{time.strftime('%Y-%m-%d')}.jsonl"
+    path.write_text('{"type": "step", "k": "tru', encoding="utf-8")
+    log = EventLog(tmp_path)
+    log.step("k", "f", "새 줄")
+    log.step("k", "f", "둘째 줄")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 3 and json.loads(lines[1])["t"] == "새 줄"
+    assert json.loads(lines[2])["t"] == "둘째 줄"
+
+
+def test_r5_recent_steps_returns_only_the_tail_without_changing_results():
+    """[R5-F15] steps(last=n) 는 끝 n 줄 그대로, 0 이하는 빈 목록."""
+    log = EventLog()
+    for i in range(50):
+        log.step("k", "f", str(i))
+    assert [r["t"] for r in log.steps(last=3)] == ["47", "48", "49"]
+    assert log.steps(last=0) == [] and len(log.steps()) == 50

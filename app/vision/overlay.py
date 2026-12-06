@@ -154,7 +154,9 @@ class OverlayBuilder:
 
     # ---------- 손 ----------
     def _hand_state(self, u: float, v: float) -> str:
-        if self.h is None:
+        if (
+            self.h is None or self._table_to_pixel is None
+        ):  # 보정이 없거나 뒤집을 수 없으면 구역도 모른다
             return "unknown"
         mm = _apply(self.h, [(u, v)])
         if mm is None:

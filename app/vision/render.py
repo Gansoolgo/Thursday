@@ -7,7 +7,8 @@ OpenCV 로 원본 프레임에 다시 그린다. 원본 파일은 읽기만 하�
   칸 · 구역 보정이 위 카메라 것이고, 손 위치도 위 카메라 픽셀이다.
 - 프레임마다 녹화 때 남긴 frames.jsonl 의 그 줄(손 위치 · World State)로 도형을 다시 만든다.
   줄이 없으면 그 프레임은 그림 없이 그대로 쓴다. 그림이 든 영상의 프레임 수는 원본과 같다.
-- OpenCV 는 한글을 그리지 못해서 글 도형(`note`)은 그리지 않는다. 칸 이름(S1 ...)은 영문이라 그린다.
+- OpenCV 는 한글을 못 그려서 글 도형(`note`)은 PIL 로 그린다 (글꼴이 없으면 건너뜀).
+  칸 이름(S1 ...)은 영문이라 OpenCV 로 그린다.
 - 로봇 · 카메라 장치에는 접근하지 않는다. cv2 는 쓸 때 처음 불러온다.
 """
 
@@ -120,10 +121,77 @@ def draw_shapes(bgr: np.ndarray, shapes: Iterable[dict]) -> np.ndarray:
                     _dashed(bgr, _circle_pts(cx, cy, r), color, 3 * line, dash=4, gap=4)
                 else:
                     cv2.circle(bgr, (cx, cy), r, color, 3 * line, cv2.LINE_AA)
-            # kind == "note": 한글이라 그리지 않는다
-        except (KeyError, TypeError, ValueError, IndexError, AttributeError):
+            # kind == "note" 는 아래 _draw_notes 에서 한꺼번에 (한글은 PIL 로)
+        except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
             continue
+        except cv2.error:  # 좌표가 OpenCV 범위를 벗어난 도형 한 개 때문에 내보내기가 멈추지 않게
+            continue
+    _draw_notes(bgr, [s for s in shapes or [] if _is_note(s)])
     return bgr
+
+
+def _is_note(shape) -> bool:
+    return isinstance(shape, dict) and shape.get("kind") == "note"
+
+
+FONT_CANDIDATES = (
+    "/System/Library/Fonts/AppleSDGothicNeo.ttc",  # macOS
+    "C:/Windows/Fonts/malgun.ttf",  # Windows
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",  # Linux
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+)
+_font_cache: dict = {}
+
+
+def _load_font(size: int):
+    """한글이 나오는 글꼴을 찾는다. 없거나 PIL 이 없으면 None (그때는 글 안내를 그리지 못한다)."""
+    if size in _font_cache:
+        return _font_cache[size]
+    font = None
+    try:
+        from PIL import ImageFont
+
+        for path in FONT_CANDIDATES:
+            if Path(path).is_file():
+                try:
+                    font = ImageFont.truetype(path, size)
+                    break
+                except OSError:
+                    continue
+    except ImportError:
+        font = None
+    _font_cache[size] = font
+    return font
+
+
+def _draw_notes(bgr: np.ndarray, notes: list[dict]) -> None:
+    """화면에 있던 글 안내(보정 없음 · 칸 상태 모름)를 내보낸 그림에도 남긴다.
+
+    OpenCV 는 한글을 못 그려서 PIL 로 그린다. 글꼴 · PIL 이 없으면 건너뛴다 (도형은 그대로 나감).
+    """
+    if not notes:
+        return
+    h, w = bgr.shape[:2]
+    font = _load_font(max(12, round(w / 40)))
+    if font is None:
+        return
+    from PIL import Image, ImageDraw
+
+    img = Image.fromarray(np.ascontiguousarray(bgr[:, :, ::-1]))
+    draw = ImageDraw.Draw(img, "RGBA")
+    line_h = font.size + 6
+    for i, note in enumerate(notes):
+        try:
+            x, y = float(note["pos"][0]) * w, float(note["pos"][1]) * h + i * line_h
+            text = str(note.get("text") or "")
+            warn = note.get("state") == "warn"
+        except (KeyError, TypeError, ValueError, IndexError):
+            continue
+        left, top, right, bottom = draw.textbbox((x, y), text, font=font)
+        draw.rectangle((left - 4, top - 2, right + 4, bottom + 2), fill=(0, 0, 0, 150))
+        fill = (251, 146, 60, 255) if warn else (230, 237, 245, 255)  # RGB. 화면의 --busy · 글색
+        draw.text((x, y), text, font=font, fill=fill)
+    bgr[:] = np.asarray(img)[:, :, ::-1]
 
 
 def _circle_pts(cx: int, cy: int, r: int, n: int = 24) -> np.ndarray:
@@ -140,15 +208,15 @@ def shapes_for_line(builder, line: dict | None, targets: Iterable[str] = ()) -> 
 
 
 def read_lines(jsonl_path: Path, camera: str = "top") -> dict[int, dict]:
-    """frames.jsonl → {그 카메라의 프레임 번호: 줄}. 깨진 줄은 건너뛴다."""
+    """frames.jsonl → {그 카메라의 프레임 번호: 줄}. 깨진 줄은 그 줄만 건너뛴다."""
     out: dict[int, dict] = {}
-    for raw in Path(jsonl_path).read_text(encoding="utf-8").splitlines():
+    for raw in Path(jsonl_path).read_bytes().splitlines():
         try:
-            row = json.loads(raw)
+            row = json.loads(raw.decode("utf-8", errors="replace"))
             n = row["frames"].get(camera)
-        except (ValueError, KeyError, AttributeError):
+        except (ValueError, KeyError, AttributeError, TypeError):
             continue
-        if isinstance(n, int):
+        if isinstance(row, dict) and isinstance(n, int) and not isinstance(n, bool):
             out[n] = row
     return out
 
@@ -169,7 +237,7 @@ def render_video(
     """
     cv2 = _cv2()
     video_path, out_path = Path(video_path), Path(out_path)
-    if out_path.resolve() == video_path.resolve():
+    if out_path.resolve() in (video_path.resolve(), Path(jsonl_path).resolve()):
         raise ValueError("원본 파일에는 쓰지 않아요")
     lines = read_lines(jsonl_path, camera)
     cap = cv2.VideoCapture(str(video_path))
@@ -203,7 +271,7 @@ def render_photo(png_path: Path, json_path: Path, builder, out_path: Path) -> No
     """사진 원본 PNG 에 그림을 넣어 out_path 에 새로 쓴다 (원본은 그대로)."""
     cv2 = _cv2()
     png_path, out_path = Path(png_path), Path(out_path)
-    if out_path.resolve() == png_path.resolve():
+    if out_path.resolve() in (png_path.resolve(), Path(json_path).resolve()):
         raise ValueError("원본 파일에는 쓰지 않아요")
     img = cv2.imdecode(np.frombuffer(png_path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
     if img is None:

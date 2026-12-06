@@ -176,3 +176,11 @@ def test_overlay_module_has_no_camera_or_ui_imports():
     src = Path(ov.__file__).read_text(encoding="utf-8")
     for banned in ("import cv2", "mediapipe", "streamlit", "import torch"):
         assert banned not in src
+
+
+def test_r5_hand_is_unknown_when_the_calibration_cannot_be_inverted(slots):
+    """[R5-F11b] 보정이 있어도 뒤집을 수 없어 구역을 못 그리면 손도 safe · stop 이 아닌 unknown."""
+    b = ov.OverlayBuilder(slots, np.diag([1.0, 0.0, 1.0]), SIZE)
+    assert not b.calibrated
+    hands = [s for s in b.shapes(hands=[(600, 200)]) if s["kind"] == "hand"]
+    assert hands and hands[0]["state"] == "unknown"

@@ -491,3 +491,104 @@ def test_recognition_finishing_after_stop_does_not_reach_the_brain(rig):
     r.loop.stop()  # 인식이 끝나기 전에 귀를 끈다
     time.sleep(0.3)
     assert not r.hub.estop and r.loop.heard is None
+
+
+# ---------------- R5 (Codex 리뷰 B2) 회귀 ----------------
+def test_ear_keeps_listening_for_stop_while_the_brain_is_busy(rig):
+    """[R5-F1] 두뇌가 한 말을 처리하느라 오래 걸려도 귀는 뒤따르는 "멈춰" 를 듣는다."""
+    gate, entered = threading.Event(), threading.Event()
+    r = rig("써스데이 그래프 보여 줘", "멈춰")
+    real_hear = r.brain.hear
+
+    def slow_hear(utt):
+        if utt.text != "멈춰":
+            entered.set()
+            gate.wait(5)
+        return real_hear(utt)
+
+    r.brain.hear = slow_hear
+    try:
+        r.mic.feed_speech()
+        assert entered.wait(3)  # 첫 말을 두뇌가 처리하는 중 (막혀 있다)
+        r.mic.feed_speech()
+        assert wait_until(lambda: r.hub.estop)  # 귀가 막히지 않아 정지가 간다
+    finally:
+        gate.set()
+
+
+def test_old_command_queued_before_stop_is_dropped(rig):
+    """[R5-F1] 정지가 간 뒤에는 대기 중이던 옛 말이 두뇌에 가지 않는다."""
+    r = rig()
+    sent = []
+    r.brain.hear = lambda utt: sent.append(utt.text)
+    r.loop._stop.set()  # 넘기는 스레드를 멈춰 두고 대기열만 본다
+    r.loop._deliver(br.Utterance(text="그래프 보여 줘", source="voice"), stop=False)
+    r.loop._deliver(br.Utterance(text="멈춰", source="voice"), stop=True)
+    assert sent == ["멈춰"] and not r.loop._hearq
+
+
+def test_answer_window_opens_only_for_the_question_that_was_spoken(rig):
+    """[R5-F2] 말하는 사이 질문이 바뀌면 옛 질문의 말이 새 질문의 대답 창을 열지 않는다."""
+    r = rig()
+    r.brain.question = {"qid": 1, "prompt": "옮길까요?", "kind": "plan"}
+    r.loop.say("옮길까요?")  # 질문 1 의 말이 대기열에 묶인다
+    r.brain.question = {"qid": 2, "prompt": "옮길까요?", "kind": "plan"}  # 같은 글자의 새 질문
+    assert wait_until(lambda: not r.loop._queue)
+    time.sleep(0.05)
+    assert r.loop.turn.state is not Listening.ANSWER
+    r.loop.say("옮길까요?")  # 새 질문의 말은 대답 창을 연다
+    assert wait_until(lambda: r.loop.turn.state is Listening.ANSWER)
+
+
+def test_answer_spoken_within_the_deadline_is_not_lost_to_slow_processing(rig):
+    """[R5-F5] 기한 안에 한 대답이 처리가 늦어 기한 뒤에 끝나도 만료로 버려지지 않는다."""
+    r = rig()
+    r.loop.turn.question_started("7")
+    r.loop.turn.question_finished("7", r.clock())
+    start = r.clock() + 7.0  # 기한(8초) 안에 말을 시작해 끝낸다
+    r.mic.feed_speech()
+    r.loop._segment.blocks = 1  # 말이 이어지는 중: 지금 시각으로 만료시키지 않는다
+    r.clock.advance(9.0)  # 처리가 늦어 지금은 기한이 지났다
+    r.loop._on_block(QUIET)
+    assert r.loop.turn.state is Listening.ANSWER
+    r.loop._segment.reset()
+    assert start < r.loop.turn._deadline
+
+
+def test_new_mouth_waits_for_the_old_mouth_that_is_still_speaking():
+    """[R5-F7] 멈춘 뒤에도 말하던 옛 입이 있으면 새 입은 그 말이 끝나기를 기다린다."""
+    release, entered = threading.Event(), threading.Event()
+    said = []
+
+    class Slow:
+        last_error = ""
+
+        def check(self):
+            return True, "x"
+
+        def say(self, text):
+            said.append(text)
+            if text == "첫째":
+                entered.set()
+                release.wait(5)
+            return True
+
+    clock = Clock()
+    brain = br.Brain(runtime.build_mock_hub(CFG), parts(), config=CFG, clock=clock)
+    loop = vl.VoiceLoop(brain, speaker=Slow(), clock=clock)
+    try:
+        loop.start()
+        loop.say("첫째")
+        assert entered.wait(3)
+        loop.stop()  # 3초 join 이 지나도 옛 입은 말하는 중
+        old = loop._mouth_thread
+        assert old is not None and old.is_alive()
+        loop.start()
+        loop.say("둘째")
+        time.sleep(0.4)
+        assert said == ["첫째"]  # 옛 입이 끝나기 전에 새 입이 말하지 않는다
+        release.set()
+        assert wait_until(lambda: said == ["첫째", "둘째"])
+    finally:
+        release.set()
+        loop.stop()

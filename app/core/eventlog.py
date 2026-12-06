@@ -10,6 +10,7 @@ UI 라이브러리를 import 하지 않는다. 음성 원본 · 이미지는 받
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 from collections import deque
@@ -29,6 +30,29 @@ _RES_KIND: dict[str, tuple[str, bool]] = {
 }
 
 _STAGES = ("asr", "plan", "gate", "motion")
+_MAX_DEPTH = 12
+
+
+def _jsonable(value, _path: tuple = ()):
+    """표준 JSON 으로 쓸 수 있는 값으로 바꾼다 (메모리 · 파일 · 화면이 같은 값을 보게).
+
+    - NaN · 무한대는 None (엄격한 JSON 은 못 읽는다), 사전 키는 글자, 집합 · 튜플은 목록
+    - 순환 참조 · 너무 깊은 것 · 그 밖의 객체는 글자로
+    """
+    if value is None or isinstance(value, (str, bool)):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if id(value) in _path or len(_path) >= _MAX_DEPTH:
+        return "<순환 또는 너무 깊음>"
+    path = (*_path, id(value))
+    if isinstance(value, dict):
+        return {str(k): _jsonable(v, path) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_jsonable(v, path) for v in value]
+    return str(value)
 
 
 class EventLog:
@@ -44,6 +68,7 @@ class EventLog:
         self._events: list[dict] = []
         self._temps: dict[str, deque] = {}
         self._fsm = "IDLE"
+        self._checked: set[Path] = set()  # 이 프로세스에서 마지막 줄 끝을 확인한 파일
         self.write_error: str | None = None
 
     @property
@@ -60,7 +85,9 @@ class EventLog:
     def step(self, k: str, f: str, t: str, ms: int | float | None = None, **kw) -> dict:
         """진행 줄을 만들어 넣고 돌려준다. fsm 을 f 로 바꾼다."""
         with self._lock:
-            row = {"at": round(self._clock() - self._t0, 1), "k": k, "f": f, "t": t, "ms": ms, **kw}
+            row = _jsonable(
+                {"at": round(self._clock() - self._t0, 1), "k": k, "f": f, "t": t, "ms": ms, **kw}
+            )
             self._fsm = f
             self._steps.append(row)
             self._write({"type": "step", **row})
@@ -68,7 +95,7 @@ class EventLog:
 
     def event(self, label: str, res: str, lat: dict, asked: int = 0) -> dict:
         """사건을 만들어 넣고 돌려준다."""
-        lat = dict(lat)
+        lat = _jsonable(dict(lat))
         if lat.get("motion") is not None:
             total = sum(v for v in lat.values() if v is not None)
         else:
@@ -77,8 +104,8 @@ class EventLog:
         with self._lock:
             row = {
                 "t": time.strftime("%H:%M:%S", time.localtime(self._clock())),
-                "label": label,
-                "res": res,
+                "label": _jsonable(label),
+                "res": _jsonable(res),
                 "lat": lat,
                 "total": total,
                 "asked": asked,
@@ -92,10 +119,9 @@ class EventLog:
     def steps(self, last: int | None = None) -> list[dict]:
         """진행 줄 전체, 또는 마지막 last 개."""
         with self._lock:
-            rows = list(self._steps)
-        if last is None:
-            return rows
-        return rows[-last:] if last > 0 else []
+            if last is None:
+                return list(self._steps)
+            return self._steps[-last:] if last > 0 else []  # 끝부분만 복사한다
 
     def events(self, important_only: bool = False) -> list[dict]:
         """사건 전체, 또는 중요한 것만."""
@@ -139,8 +165,25 @@ class EventLog:
             self._log_dir.mkdir(parents=True, exist_ok=True)
             day = time.strftime("%Y-%m-%d", time.localtime(self._clock()))
             # JSON 으로 못 바꾸는 값(set · 객체)은 글자로 — 기록 때문에 두뇌가 멈추지 않게
-            line = json.dumps(record, ensure_ascii=False, default=str)
-            with (self._log_dir / f"{day}.jsonl").open("a", encoding="utf-8") as fh:
+            line = json.dumps(record, ensure_ascii=False, default=str, allow_nan=False)
+            path = self._log_dir / f"{day}.jsonl"
+            with path.open("a", encoding="utf-8") as fh:
+                if path not in self._checked and _lacks_final_newline(path):
+                    fh.write("\n")  # 앞서 잘린 마지막 줄 뒤에 붙지 않게 새 줄에서 시작한다
+                self._checked.add(path)
                 fh.write(line + "\n")
-        except OSError as exc:
+        except (OSError, ValueError, TypeError) as exc:
             self.write_error = str(exc)
+
+
+def _lacks_final_newline(path: Path) -> bool:
+    """파일이 있고 비어 있지 않은데 마지막 글자가 줄바꿈이 아니면 True (잘린 줄)."""
+    try:
+        with path.open("rb") as fh:
+            fh.seek(0, 2)
+            if fh.tell() == 0:
+                return False
+            fh.seek(-1, 2)
+            return fh.read(1) != b"\n"
+    except OSError:
+        return False

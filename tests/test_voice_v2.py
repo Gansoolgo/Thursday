@@ -272,3 +272,25 @@ def test_voice_module_does_not_import_spikes_or_streamlit():
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.add(node.module.split(".")[0])
     assert not imported & {"spikes", "streamlit"}
+
+
+def test_r5_answer_and_command_drop_the_wake_word_before_reaching_the_brain():
+    """[R5-F6] 대답·명령 자리에서 호출어가 붙어도 호출어는 떼고 넘긴다. 호출어만이면 창 유지."""
+    from app.core.voice import Listening, VoiceTurn
+
+    t = VoiceTurn()
+    t.question_started("3")
+    t.question_finished("3", 100.0)
+    vi = t.accept("써스데이, 응", 101.0, 102.0)
+    assert vi is not None and vi.text == "응" and vi.question_id == "3"
+
+    t.question_started("4")
+    t.question_finished("4", 200.0)
+    assert t.accept("써스데이", 201.0, 202.0) is None
+    assert t.state is Listening.ANSWER  # 호출어만 부른 것은 대답이 아니다
+    assert t.accept("아니", 203.0, 204.0).text == "아니"
+
+    t = VoiceTurn()
+    assert t.accept("써스데이", 1.0, 2.0) is None and t.state is Listening.COMMAND
+    vi = t.accept("써스데이 불 켜 줘", 3.0, 4.0)
+    assert vi is not None and vi.text == "불 켜 줘"

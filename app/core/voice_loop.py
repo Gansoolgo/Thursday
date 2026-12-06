@@ -121,7 +121,13 @@ class VoiceLoop:
         self._ear_off = threading.Event()  # 귀만 끈다 (모델 없음) — 입은 계속 돈다
         self._ear_thread: threading.Thread | None = None
         self._mouth_thread: threading.Thread | None = None
-        self._queue: deque[str] = deque(maxlen=8)  # 가득 차면 가장 오래된 문장부터 버린다
+        # (문장, 그 문장이 묻는 질문 번호). 가득 차면 가장 오래된 문장부터 버린다
+        self._queue: deque[tuple[str, int | None]] = deque(maxlen=8)
+        self._gen = 0  # 켜고 끌 때마다 올라간다 — 옛 스레드가 새 스레드와 같이 돌지 않게
+        # 두뇌로 넘길 말 (정지 말은 여기를 거치지 않는다)
+        self._hearq: deque[Utterance] = deque(maxlen=8)
+        self._hear_wake = threading.Event()
+        self._hear_thread: threading.Thread | None = None
         self._wake = threading.Event()
         self._levels: deque[float] = deque([0.0] * LEVEL_POINTS, maxlen=LEVEL_POINTS)
         self._level_n = 0
@@ -143,22 +149,37 @@ class VoiceLoop:
         self.running = True
         self._stop.clear()
         self._ear_off.clear()
+        self._gen += 1
+        gen = self._gen
         if self.speaker is not None:
+            old = self._mouth_thread  # 아직 말하는 옛 입이 있으면 끝나기를 기다린다
             self._mouth_thread = threading.Thread(
-                target=self._mouth, name="voice-mouth", daemon=True
+                target=self._mouth, args=(gen, old), name="voice-mouth", daemon=True
             )
             self._mouth_thread.start()
         if self._open_mic is not None:
-            self._ear_thread = threading.Thread(target=self._ear, name="voice-ear", daemon=True)
+            old = self._ear_thread
+            self._ear_thread = threading.Thread(
+                target=self._ear, args=(gen, old), name="voice-ear", daemon=True
+            )
             self._ear_thread.start()
 
     def stop(self) -> None:
         self._stop.set()
+        self._gen += 1
         self._wake.set()
+        self._hear_wake.set()
+        alive = []
         for t in (self._ear_thread, self._mouth_thread):
             if t is not None and t is not threading.current_thread():
                 t.join(timeout=3.0)
-        self._ear_thread = self._mouth_thread = None
+                if t.is_alive():
+                    alive.append(t)  # 안 끝난 스레드는 start() 때 새 스레드가 끝나기를 기다린다
+        self._ear_thread = next((t for t in alive if t.name == "voice-ear"), None)
+        self._mouth_thread = next((t for t in alive if t.name == "voice-mouth"), None)
+        self._hear_thread = None
+        with self._lock:
+            self._hearq.clear()
         self.running = False
         self.brain.ear = EAR_IDLE
 
@@ -167,11 +188,15 @@ class VoiceLoop:
         """두뇌가 부르는 말하기. 큐에 넣기만 하고 바로 돌아온다 (소리는 입 스레드가 낸다)."""
         if not text or self.speaker is None:
             return
+        q = self.brain.question  # 질문이 말이 되는 순간 번호를 묶는다 (다른 질문과 안 헷갈리게)
+        qid = q["qid"] if q is not None and q.get("prompt") == text else None
         with self._lock:
-            self._queue.append(text)
+            self._queue.append((text, qid))
         self._wake.set()
 
-    def _mouth(self) -> None:
+    def _mouth(self, gen: int = 0, old: threading.Thread | None = None) -> None:
+        while old is not None and old.is_alive() and not self._stop.is_set():
+            old.join(timeout=0.2)  # 옛 입이 말을 끝내기 전에 새 입이 같이 말하지 않는다
         try:
             ok, info = self.speaker.check()
             self.speaker_state = {
@@ -181,16 +206,16 @@ class VoiceLoop:
             }
         except Exception as e:  # 음성을 확인하지 못해도 자막은 간다
             self.speaker_state = {"ok": False, "name": None, "error": f"{type(e).__name__}: {e}"}
-        while not self._stop.is_set():
+        while not self._stop.is_set() and gen == self._gen:
             with self._lock:
-                text = self._queue.popleft() if self._queue else None
-            if text is None:
+                item = self._queue.popleft() if self._queue else None
+            if item is None:
                 self._wake.wait(0.2)
                 self._wake.clear()
                 continue
-            self._speak_one(text)
+            self._speak_one(*item)
 
-    def _speak_one(self, text: str) -> None:
+    def _speak_one(self, text: str, qid: int | None = None) -> None:
         self.guard.speaking_started(self.clock())
         self._speaking = True
         self._publish_ear()
@@ -208,15 +233,17 @@ class VoiceLoop:
         finally:
             self.guard.speaking_finished(self.clock())
             self._speaking = False
-        self._question_spoken(text)
+        self._question_spoken(text, qid)
         self._publish_ear()
 
-    def _question_spoken(self, text: str) -> None:
-        """방금 말한 것이 떠 있는 질문이면 지금부터 대답을 받는다 (소리가 안 나도 연다)."""
+    def _question_spoken(self, text: str, qid: int | None = None) -> None:
+        """방금 말한 것이 지금도 떠 있는 그 질문이면 지금부터 대답을 받는다 (소리가 안 나도 연다).
+
+        말하는 사이 다른 질문으로 바뀌었다면 옛 질문의 말이 새 질문의 대답 창을 열지 않는다.
+        """
         q = self.brain.question
-        if q is None or q.get("prompt") != text:
+        if qid is None or q is None or q["qid"] != qid or q.get("prompt") != text:
             return
-        qid = q["qid"]
         with self._lock:
             if self._seen_qid != qid:
                 self.turn.question_started(str(qid))
@@ -225,11 +252,13 @@ class VoiceLoop:
             self._spoken_q.append(qid)
 
     # ---------- 귀 ----------
-    def _ear(self) -> None:
+    def _ear(self, gen: int = 0, old: threading.Thread | None = None) -> None:
+        while old is not None and old.is_alive() and not self._stop.is_set():
+            old.join(timeout=0.2)  # 옛 귀가 마이크를 놓은 뒤에 새 귀가 연다
         try:
             with self._open_mic(self.mic_device, SAMPLE_RATE, BLOCK_SIZE) as stream:
                 self.mic_error = None
-                while not (self._stop.is_set() or self._ear_off.is_set()):
+                while not (self._stop.is_set() or self._ear_off.is_set() or gen != self._gen):
                     data, overflow = stream.read(BLOCK_SIZE)
                     if overflow:
                         self._segment.reset()
@@ -246,9 +275,12 @@ class VoiceLoop:
         if self._level_n % LEVEL_EVERY == 0:
             self._levels.append(round(level_of(data), 3))
         self._sync_question()
-        with self._lock:
-            self.turn.expire(now)
         lag = (getattr(stream, "read_available", 0) or 0) / SAMPLE_RATE
+        if self._segment.blocks == 0:
+            # 말하는 중이면 기한은 말 조각의 녹음 시각으로 따진다 (accept 가 한다).
+            # 말이 없을 때만 만료시킨다.
+            with self._lock:
+                self.turn.expire(now - lag)
         segment = self._segment.feed(data, now - lag)
         self._publish_ear()
         if segment is not None:
@@ -314,8 +346,9 @@ class VoiceLoop:
             # 그 밖의 말은 자기 목소리일 수 있어 버리고, 대화 상태는 건드리지 않는다.
             if self._is_stop_text(text):
                 self.heard = {"text": text, "accepted": True, "at": self.clock()}
-                self.brain.hear(
-                    Utterance(text=text, source="voice", asr_ms=res.get("ms"), started_at=started)
+                self._deliver(
+                    Utterance(text=text, source="voice", asr_ms=res.get("ms"), started_at=started),
+                    stop=True,
                 )
             else:
                 self.dropped_echo += 1
@@ -330,10 +363,47 @@ class VoiceLoop:
         if vi is None:
             self._publish_ear()
             return
-        self.brain.hear(
-            Utterance(text=vi.text, source="voice", asr_ms=res.get("ms"), started_at=started)
+        self._deliver(
+            Utterance(text=vi.text, source="voice", asr_ms=res.get("ms"), started_at=started),
+            stop=vi.stop,
         )
         self._publish_ear()
+
+    # ---------- 두뇌로 넘기기 ----------
+    def _deliver(self, utt: Utterance, *, stop: bool) -> None:
+        """말을 두뇌에 넘긴다. 정지 말은 바로(대기열 없이), 나머지는 따로 도는 스레드가 넘긴다.
+
+        두뇌가 오래 걸려도(앱 조작 · 계획) 귀가 막혀 뒤따르는 "멈춰" 를 못 듣는 일이 없게 한다.
+        정지를 넘길 때 대기 중인 옛 말은 버린다 (멈춘 뒤 옛 명령이 실행되지 않게).
+        """
+        if stop:
+            with self._lock:
+                self._hearq.clear()
+            self.brain.hear(utt)
+            return
+        with self._lock:
+            self._hearq.append(utt)
+            t = self._hear_thread
+            if t is None or not t.is_alive():
+                self._hear_thread = threading.Thread(
+                    target=self._hearer, args=(self._gen,), name="voice-hear", daemon=True
+                )
+                self._hear_thread.start()
+        self._hear_wake.set()
+
+    def _hearer(self, gen: int) -> None:
+        while not self._stop.is_set() and gen == self._gen:
+            with self._lock:
+                utt = self._hearq.popleft() if self._hearq else None
+            if utt is None:
+                self._hear_wake.wait(0.2)
+                self._hear_wake.clear()
+                continue
+            try:
+                self.brain.hear(utt)
+            except Exception as e:  # 한 마디가 실패해도 다음 말은 넘긴다
+                self.asr_error = f"두뇌가 말을 받지 못했어요: {type(e).__name__}: {e}"
+            self._publish_ear()
 
     # ---------- 화면 ----------
     def _publish_ear(self) -> None:

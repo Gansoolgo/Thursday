@@ -131,18 +131,17 @@ def test_hand_inside_zone_is_red_and_outside_is_sky_blue():
     assert ring[0] > ring[2]  # 하늘색: 파랑 채널이 더 세다
 
 
-def test_notes_and_broken_shapes_are_skipped_not_fatal():
+def test_broken_shapes_are_skipped_not_fatal():
     img = render.draw_shapes(
         blank(),
         [
-            {"kind": "note", "pos": [0.1, 0.1], "text": "칸 상태 모름", "state": "warn"},
             {"kind": "unknown"},
             {"kind": "hand", "center": "x"},
             {"kind": "slot", "points": None},
             None,
         ],
     )
-    assert not img.any()  # 한글 글은 그리지 않고, 깨진 도형은 건너뛴다
+    assert not img.any()  # 깨진 도형은 건너뛴다 (그릴 것이 없다)
 
 
 def test_slot_states_look_different():
@@ -391,3 +390,47 @@ def test_download_ui_is_wired_and_safe():
     assert 'id="dl-recordings"' in html and 'id="dl-photos"' in html
     assert "/api/recordings" in js and "original.zip" in js and "overlay.mp4" in js
     assert "innerHTML" not in js and "eval(" not in js
+
+
+# ---------------- 코덱스 리뷰 R5 (B2) ----------------
+def _korean_font_available() -> bool:
+    return render._load_font(16) is not None
+
+
+@pytest.mark.skipif(not _korean_font_available(), reason="한글 글꼴 또는 PIL 이 없음")
+def test_r5_notes_are_drawn_like_on_the_screen():
+    """[R5-F12] 화면에 있던 글 안내(보정 없음 · 칸 상태 모름)가 내보낸 그림에도 남는다."""
+    note = {"kind": "note", "pos": [0.02, 0.05], "text": "칸 상태 모름", "state": "warn"}
+    assert render.draw_shapes(blank(), [note]).any()
+
+
+def test_r5_out_of_range_coordinates_skip_only_that_shape():
+    """[R5-F14] 좌표가 OpenCV 범위를 벗어난 도형 하나가 내보내기 전체를 멈추지 않는다."""
+    bad = {"kind": "hand", "center": [1e10, 0.1], "radius": 0.03, "state": "safe"}
+    good = {"kind": "hand", "center": [0.5, 0.5], "radius": 0.03, "state": "safe"}
+    img = render.draw_shapes(blank(), [bad, good])
+    assert img.any()
+
+
+def test_r5_broken_jsonl_lines_only_lose_that_line(tmp_path):
+    """[R5-F11] 최상위가 null · 숫자인 줄 · 깨진 글자 줄은 그 줄만 건너뛴다."""
+    p = tmp_path / "frames.jsonl"
+    good0 = b'{"frames": {"top": 0}, "hands": []}\n'
+    good2 = b'{"frames": {"top": 2}, "hands": []}\n'
+    p.write_bytes(good0 + b"null\n7\n" + b"\xff\xfe broken\n" + good2)
+    assert sorted(render.read_lines(p)) == [0, 2]
+
+
+def test_r5_export_never_writes_over_the_json_either(tmp_path):
+    """[R5-F10] 출력 경로가 원본 사진 JSON · 영상 frames.jsonl 과 같으면 쓰기 전에 거절한다."""
+    png, js = tmp_path / "a.png", tmp_path / "a.json"
+    png.write_bytes(b"x")
+    js.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError):
+        render.render_photo(png, js, builder=None, out_path=js)
+    mp4, jl = tmp_path / "top.mp4", tmp_path / "frames.jsonl"
+    mp4.write_bytes(b"x")
+    jl.write_text("", encoding="utf-8")
+    with pytest.raises(ValueError):
+        render.render_video(mp4, jl, builder=None, out_path=jl)
+    assert js.read_text(encoding="utf-8") == "{}"
