@@ -308,3 +308,68 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 .voice-line { margin: 6px 0 0; overflow-wrap: anywhere; }
 .voice-line:empty { display: none; }
 .voice-line[data-ok="no"] { color: var(--muted); }
+
+/* ---------- 호출 장면 (작업 4.6, F11) ----------
+   data-scene: 대기 · 부름 · 듣는 중 · 생각 중 · 대답. 링의 움직임은 CSS 만으로 (자바스크립트 타이머 없음). */
+.scene {
+  --ring: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  cursor: default;
+}
+.scene[hidden] { display: none; }
+.scene-ring {
+  flex: none;
+  width: 64px;
+  height: 64px;
+  border: 6px solid var(--ring);
+  border-radius: 50%;
+}
+.scene-body { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.scene-name { margin: 0; color: var(--ring); font-size: 0.85rem; font-weight: 650; }
+.scene-text { margin: 0; font-size: 1.15rem; overflow-wrap: anywhere; }
+.scene-plan { margin: 0; color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
+.scene-text:empty, .scene-plan:empty { display: none; }
+.scene-bars { display: none; align-items: center; gap: 2px; height: 40px; margin-top: 6px; }
+.scene-bar { flex: 1; min-width: 2px; height: max(3px, var(--h, 0%)); border-radius: 2px; background: var(--accent); }
+
+/* 대기: 링 없음, 영역은 작게 */
+.scene[data-scene="대기"] { padding: 8px 16px; }
+.scene[data-scene="대기"] .scene-ring { width: 0; height: 0; border-width: 0; opacity: 0; }
+.scene[data-scene="대기"] .scene-text { color: var(--muted); font-size: 0.95rem; }
+/* 부름: 하늘색 링이 커진다 */
+.scene[data-scene="부름"] { --ring: var(--accent); border-color: var(--accent); }
+.scene[data-scene="부름"] .scene-ring { transform: scale(1.15); }
+/* 듣는 중: 하늘색 링 + 마이크 소리 막대 */
+.scene[data-scene="듣는 중"] { --ring: var(--accent); }
+.scene[data-scene="듣는 중"] .scene-bars { display: flex; }
+/* 생각 중: 보라색 링이 천천히 돈다 */
+.scene[data-scene="생각 중"] { --ring: var(--think); }
+.scene[data-scene="생각 중"] .scene-ring { border-top-color: transparent; }
+/* 대답: 주황색 링 */
+.scene[data-scene="대답"] { --ring: var(--busy); }
+
+/* 부름 때 운영 탭 나머지를 살짝 어둡게 */
+#tab-main[data-call="1"] > :not(#call-scene) { opacity: 0.45; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .scene, .scene-ring { transition: border-color 0.3s, width 0.3s, height 0.3s, border-width 0.3s, opacity 0.3s, transform 0.3s, padding 0.3s; }
+  #tab-main > * { transition: opacity 0.3s; }
+  .scene-bar { transition: height 0.08s linear; }
+  .scene[data-scene="부름"] .scene-ring { animation: scene-grow 0.45s ease-out; }
+  .scene[data-scene="생각 중"] .scene-ring { animation: scene-spin 2.4s linear infinite; }
+}
+
+/* 움직임을 줄이는 설정이면 색만 바꾼다 */
+@media (prefers-reduced-motion: reduce) {
+  .scene, .scene-ring, .scene-bar, #tab-main > * { transition: none; animation: none; }
+  .scene[data-scene="부름"] .scene-ring { transform: none; }
+}
+
+@keyframes scene-grow { from { transform: scale(0.5); } to { transform: scale(1.15); } }
+@keyframes scene-spin { to { transform: rotate(360deg); } }
