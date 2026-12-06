@@ -581,14 +581,92 @@ def test_new_mouth_waits_for_the_old_mouth_that_is_still_speaking():
         loop.say("첫째")
         assert entered.wait(3)
         loop.stop()  # 3초 join 이 지나도 옛 입은 말하는 중
-        old = loop._mouth_thread
-        assert old is not None and old.is_alive()
+        old = loop._lingering[0]
+        assert old.is_alive()
         loop.start()
         loop.say("둘째")
         time.sleep(0.4)
         assert said == ["첫째"]  # 옛 입이 끝나기 전에 새 입이 말하지 않는다
         release.set()
         assert wait_until(lambda: said == ["첫째", "둘째"])
+    finally:
+        release.set()
+        loop.stop()
+
+
+def test_stop_word_after_the_wake_word_or_in_a_command_window_still_stops(rig):
+    """[R5-F1'] "써스데이 그만" · 명령 창의 "그만" 도 대기열을 건너뛰어 바로 정지한다."""
+    from app.ui import logic
+
+    gate, entered = threading.Event(), threading.Event()
+    r = rig("써스데이 그래프 보여 줘", "써스데이 그만")
+    r.brain.parts.system_command = logic.system_command
+    real_hear = r.brain.hear
+
+    def slow_hear(utt):
+        if utt.text != "그만":
+            entered.set()
+            gate.wait(5)
+        return real_hear(utt)
+
+    r.brain.hear = slow_hear
+    try:
+        r.mic.feed_speech()
+        assert entered.wait(3)
+        r.mic.feed_speech()
+        assert wait_until(lambda: r.hub.estop)
+    finally:
+        gate.set()
+
+
+def test_screen_stop_drops_voice_commands_waiting_in_the_queue(rig):
+    """[R5-NEW] 화면 정지(Brain.stop) 뒤에는 그 전에 받아 대기 중이던 음성 명령이 나가지 않는다."""
+    r = rig()
+    sent = []
+    r.brain.hear = lambda utt: sent.append(utt.text)
+    r.loop._stop.set()  # 넘기는 스레드를 멈춰 두고 대기열만 본다
+    r.loop._deliver(br.Utterance(text="리더 토크 켜 줘", source="voice"), stop=False)
+    r.brain.stop("screen")
+    assert not r.loop._hearq and sent == []
+    r.loop._stop.clear()
+    r.loop._deliver(br.Utterance(text="그래프 보여 줘", source="voice"), stop=False)
+    assert wait_until(lambda: sent == ["그래프 보여 줘"])
+
+
+def test_second_restart_still_waits_for_the_first_mouth():
+    """[R5-F7'] 연속으로 stop · start 해도 아직 말하는 첫 입을 놓치지 않는다."""
+    release, entered = threading.Event(), threading.Event()
+    said = []
+
+    class Slow:
+        last_error = ""
+
+        def check(self):
+            return True, "x"
+
+        def say(self, text):
+            said.append(text)
+            if text == "첫째":
+                entered.set()
+                release.wait(5)
+            return True
+
+    clock = Clock()
+    brain = br.Brain(runtime.build_mock_hub(CFG), parts(), config=CFG, clock=clock)
+    loop = vl.VoiceLoop(brain, speaker=Slow(), clock=clock)
+    try:
+        loop.start()
+        loop.say("첫째")
+        assert entered.wait(3)
+        loop.stop()
+        loop.start()  # 첫 입을 기다리는 새 입
+        loop.stop()  # 기다리던 새 입도 멈춘다 — 그래도 첫 입은 아직 말하는 중
+        loop.start()
+        loop.say("셋째")
+        time.sleep(0.4)
+        assert said == ["첫째"]
+        release.set()
+        assert wait_until(lambda: said == ["첫째", "셋째"])
     finally:
         release.set()
         loop.stop()

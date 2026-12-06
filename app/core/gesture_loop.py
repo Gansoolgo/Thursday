@@ -20,6 +20,7 @@ from app.vision.gesture import GestureState, GestureTracker
 PERIOD_S = 0.07  # 카메라 한 장 읽는 주기 (약 14 fps). 추론이 더 느리면 그만큼 느려진다
 RETRY_S = 5.0  # 카메라가 안 열리면 이 간격으로 다시 시도
 MISS_REOPEN = 20  # 화면이 이만큼 연달아 안 오면 카메라를 닫고 다시 연다 (한 장 빠진 것은 봐준다)
+CLICK_MAX_S = 2.0  # 아직 한 번도 안 읽힌 집기는 이 시간까지 집은 자리를 붙들어 둔다
 CLICK_HOLD_S = 0.15  # 집은 자리를 화면 좌표로 이만큼 붙들어 둔다 (스냅숏 한 번이 놓치지 않게)
 JOIN_S = 3.0  # 멈출 때 작업자가 끝나기를 기다리는 시간
 _SCREEN_BOX = (0.15, 0.15, 0.85, 0.85)  # GestureTracker 기본 box (가짜 손 좌표 계산용)
@@ -101,6 +102,7 @@ class GestureLoop:
         self._click_at: tuple[float, float, float] | None = (
             None  # (시각, x, y) 마지막으로 집은 자리
         )
+        self._click_served = 0  # 집은 자리를 화면에 알려 준 마지막 click_seq
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
@@ -179,8 +181,10 @@ class GestureLoop:
 
     def _step(self, gen: int) -> bool:
         """한 장. 계속 돌아도 되면 True (모델이 없으면 False — 다시 시도해도 소용없다)."""
+        reading = True
         try:
             frame, _ = self.camera.read()
+            reading = False
             if frame is None:
                 self._misses += 1
                 self.reason = "손짓 카메라 화면이 오지 않아요"
@@ -193,22 +197,34 @@ class GestureLoop:
             self.frames += 1
         except FileNotFoundError as e:
             self.reason = f"손 인식 모델이 없어요: {e}"
-            self._publish(self.tracker.update([]), gen)
+            self._track([], gen)
             return False
         except Exception as e:  # 한 장이 안 읽혀도 다음 장을 본다
+            if reading:
+                self._misses += 1  # 읽기 예외도 연속 누락으로 센다 (연달아 나면 카메라를 다시 연다)
             self.reason = f"손짓 오류: {type(e).__name__}: {e}"
             hands = []
-        self._publish(self.tracker.update(hands), gen)
+        self._track(hands, gen)
         return True
+
+    def _track(self, hands, gen: int) -> None:
+        """손을 트래커에 넣고 게시한다. 멈춘 뒤 돌아온 옛 추론은 트래커에도 넣지 않는다."""
+        with self._lock:
+            if self._stop.is_set() or gen != self._gen:
+                return
+            self._publish_locked(self.tracker.update(hands))
 
     def _publish(self, state: GestureState, gen: int) -> None:
         with self._lock:
             if self._stop.is_set() or gen != self._gen:
                 return  # 멈췄거나 새 작업자로 바뀐 뒤의 늦은 결과는 화면에 내지 않는다
-            if state.click:
-                self.click_seq += 1
-                self._click_at = (self._clock(), state.x, state.y)
-            self._state = state
+            self._publish_locked(state)
+
+    def _publish_locked(self, state: GestureState) -> None:
+        if state.click:
+            self.click_seq += 1
+            self._click_at = (self._clock(), state.x, state.y)
+        self._state = state
 
     # ---------- 화면 ----------
     def status(self) -> dict:
@@ -217,10 +233,16 @@ class GestureLoop:
             s = self._state
             seq = self.click_seq
             click = self._click_at
-        x, y = s.x, s.y
-        held = click is not None and self._clock() - click[0] < CLICK_HOLD_S
-        if held:  # 집은 바로 뒤에는 손이 옮겨 가도 집은 자리를 알려 화면이 엉뚱한 버튼을 안 누르게
-            x, y = click[1], click[2]
+            x, y = s.x, s.y
+            held, age = False, None
+            if click is not None:
+                age = self._clock() - click[0]
+                # 집은 바로 뒤(또는 스냅숏이 늦어 아직 한 번도 못 알려 준 집기)에는 손이 옮겨 가도
+                # 집은 자리를 알려 화면이 엉뚱한 버튼을 안 누르게 한다
+                held = age < CLICK_HOLD_S or (age < CLICK_MAX_S and self._click_served != seq)
+                if held:
+                    x, y = click[1], click[2]
+                    self._click_served = seq
         return {
             "camera": self.label,
             "on": self.running,
@@ -230,4 +252,6 @@ class GestureLoop:
             "y": round(y, 3),
             "pinch": s.pinch,
             "click_seq": seq,
+            "click_x": None if click is None or age >= CLICK_MAX_S else round(click[1], 3),
+            "click_y": None if click is None or age >= CLICK_MAX_S else round(click[2], 3),
         }

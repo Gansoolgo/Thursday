@@ -125,9 +125,12 @@ class VoiceLoop:
         self._queue: deque[tuple[str, int | None]] = deque(maxlen=8)
         self._gen = 0  # 켜고 끌 때마다 올라간다 — 옛 스레드가 새 스레드와 같이 돌지 않게
         # 두뇌로 넘길 말 (정지 말은 여기를 거치지 않는다)
-        self._hearq: deque[Utterance] = deque(maxlen=8)
+        self._hearq: deque[tuple[Utterance, int, bool]] = deque(maxlen=8)
         self._hear_wake = threading.Event()
         self._hear_thread: threading.Thread | None = None
+        self._lingering: list[threading.Thread] = []  # stop() 뒤에도 안 끝난 귀 · 입 스레드
+        self._stop_seq = 0  # 두뇌가 정지할 때마다 올라간다 — 그 전에 받은 말은 넘기지 않는다
+        self._watch_brain_stop()
         self._wake = threading.Event()
         self._levels: deque[float] = deque([0.0] * LEVEL_POINTS, maxlen=LEVEL_POINTS)
         self._level_n = 0
@@ -152,15 +155,15 @@ class VoiceLoop:
         self._gen += 1
         gen = self._gen
         if self.speaker is not None:
-            old = self._mouth_thread  # 아직 말하는 옛 입이 있으면 끝나기를 기다린다
+            olds = self._olds("voice-mouth")  # 아직 말하는 옛 입이 있으면 끝나기를 기다린다
             self._mouth_thread = threading.Thread(
-                target=self._mouth, args=(gen, old), name="voice-mouth", daemon=True
+                target=self._mouth, args=(gen, olds), name="voice-mouth", daemon=True
             )
             self._mouth_thread.start()
         if self._open_mic is not None:
-            old = self._ear_thread
+            olds = self._olds("voice-ear")
             self._ear_thread = threading.Thread(
-                target=self._ear, args=(gen, old), name="voice-ear", daemon=True
+                target=self._ear, args=(gen, olds), name="voice-ear", daemon=True
             )
             self._ear_thread.start()
 
@@ -169,19 +172,39 @@ class VoiceLoop:
         self._gen += 1
         self._wake.set()
         self._hear_wake.set()
-        alive = []
         for t in (self._ear_thread, self._mouth_thread):
             if t is not None and t is not threading.current_thread():
                 t.join(timeout=3.0)
-                if t.is_alive():
-                    alive.append(t)  # 안 끝난 스레드는 start() 때 새 스레드가 끝나기를 기다린다
-        self._ear_thread = next((t for t in alive if t.name == "voice-ear"), None)
-        self._mouth_thread = next((t for t in alive if t.name == "voice-mouth"), None)
+                self._lingering.append(t)  # 안 끝났다면 start() 때 새 스레드가 끝나기를 기다린다
+        self._ear_thread = self._mouth_thread = None
+        self._lingering = [t for t in self._lingering if t.is_alive()]
         self._hear_thread = None
         with self._lock:
             self._hearq.clear()
         self.running = False
         self.brain.ear = EAR_IDLE
+
+    def _olds(self, name: str) -> list[threading.Thread]:
+        """아직 안 끝난 같은 종류의 옛 스레드들 (연속으로 멈췄다 켜도 하나도 놓치지 않는다)."""
+        self._lingering = [t for t in self._lingering if t.is_alive()]
+        return [t for t in self._lingering if t.name == name]
+
+    def _watch_brain_stop(self) -> None:
+        """두뇌가 정지하면(화면 ■ · 말) 대기 중이던 말을 버린다. 정지 뒤 옛 명령이 안 나가게."""
+        brain, orig = self.brain, getattr(self.brain, "stop", None)
+        if orig is None:
+            return
+
+        def stop(*args, **kwargs):
+            with self._lock:
+                self._stop_seq += 1
+                self._hearq.clear()
+            return orig(*args, **kwargs)
+
+        try:
+            brain.stop = stop
+        except AttributeError:
+            pass
 
     # ---------- 입 ----------
     def say(self, text: str) -> None:
@@ -194,9 +217,10 @@ class VoiceLoop:
             self._queue.append((text, qid))
         self._wake.set()
 
-    def _mouth(self, gen: int = 0, old: threading.Thread | None = None) -> None:
-        while old is not None and old.is_alive() and not self._stop.is_set():
-            old.join(timeout=0.2)  # 옛 입이 말을 끝내기 전에 새 입이 같이 말하지 않는다
+    def _mouth(self, gen: int = 0, olds: list[threading.Thread] | None = None) -> None:
+        for old in olds or ():
+            while old.is_alive() and not self._stop.is_set():
+                old.join(timeout=0.2)  # 옛 입이 말을 끝내기 전에 새 입이 같이 말하지 않는다
         try:
             ok, info = self.speaker.check()
             self.speaker_state = {
@@ -252,9 +276,10 @@ class VoiceLoop:
             self._spoken_q.append(qid)
 
     # ---------- 귀 ----------
-    def _ear(self, gen: int = 0, old: threading.Thread | None = None) -> None:
-        while old is not None and old.is_alive() and not self._stop.is_set():
-            old.join(timeout=0.2)  # 옛 귀가 마이크를 놓은 뒤에 새 귀가 연다
+    def _ear(self, gen: int = 0, olds: list[threading.Thread] | None = None) -> None:
+        for old in olds or ():
+            while old.is_alive() and not self._stop.is_set():
+                old.join(timeout=0.2)  # 옛 귀가 마이크를 놓은 뒤에 새 귀가 연다
         try:
             with self._open_mic(self.mic_device, SAMPLE_RATE, BLOCK_SIZE) as stream:
                 self.mic_error = None
@@ -365,7 +390,7 @@ class VoiceLoop:
             return
         self._deliver(
             Utterance(text=vi.text, source="voice", asr_ms=res.get("ms"), started_at=started),
-            stop=vi.stop,
+            stop=vi.stop or self._is_stop_text(vi.text),  # 호출어를 뗀 "그만" 도 정지 경로로
         )
         self._publish_ear()
 
@@ -382,7 +407,7 @@ class VoiceLoop:
             self.brain.hear(utt)
             return
         with self._lock:
-            self._hearq.append(utt)
+            self._hearq.append((utt, self._stop_seq, self._estop()))
             t = self._hear_thread
             if t is None or not t.is_alive():
                 self._hear_thread = threading.Thread(
@@ -391,14 +416,20 @@ class VoiceLoop:
                 self._hear_thread.start()
         self._hear_wake.set()
 
+    def _estop(self) -> bool:
+        return bool(getattr(getattr(self.brain, "hub", None), "estop", False))
+
     def _hearer(self, gen: int) -> None:
         while not self._stop.is_set() and gen == self._gen:
             with self._lock:
-                utt = self._hearq.popleft() if self._hearq else None
-            if utt is None:
+                item = self._hearq.popleft() if self._hearq else None
+            if item is None:
                 self._hear_wake.wait(0.2)
                 self._hear_wake.clear()
                 continue
+            utt, seq, was_estop = item
+            if seq != self._stop_seq or (self._estop() and not was_estop):
+                continue  # 받은 뒤에 정지했다 — 옛 명령은 버린다
             try:
                 self.brain.hear(utt)
             except Exception as e:  # 한 마디가 실패해도 다음 말은 넘긴다
