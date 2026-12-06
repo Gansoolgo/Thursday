@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from app.core import brain as br
@@ -58,12 +59,15 @@ def build_brain(
     *,
     log_dir: Path | None = LOG_DIR,
     record_dir: Path | None = None,
+    voice: Callable | None = None,
 ) -> br.Brain:
     """두뇌. 부품은 실제(계획기 · Gate · Skill). World State 는 #195 병합 전이라 없다 (None).
 
     사건 기록은 log_dir/<날짜>.jsonl 에 덧붙고 (None 이면 메모리에만), 모터 온도는 장치 모음이
     잴 때마다 사건 기록으로 간다 (기록 · 그래프 탭). 연결하기 전에 불러야 팔 일꾼이 이 길을 쓴다.
     녹화 · 사진은 record_dir (기본 logs/hanbang2) 아래 recordings · photos 에 남는다.
+    voice: (두뇌) → 귀 · 입 스레드(VoiceLoop). 주면 두뇌의 말하기가 그 입으로 간다.
+    스레드는 화면 서버가 켜질 때 시작한다.
     """
     log = EventLog(log_dir=log_dir)
     if hub.on_temps is None:
@@ -80,9 +84,55 @@ def build_brain(
         world=lambda: holder["brain"].parts.world_state(),
         hands=lambda: list(holder["brain"].hands),
     )
-    brain = br.Brain(hub, br.default_parts(cfg), config=cfg, eventlog=log, recorder=recorder)
+    brain = br.Brain(
+        hub,
+        br.default_parts(cfg),
+        config=cfg,
+        eventlog=log,
+        recorder=recorder,
+        speak=lambda text: holder["voice"].say(text) if holder.get("voice") else None,
+    )
     holder["brain"] = brain
+    if voice is not None:
+        brain.voice = holder["voice"] = voice(brain)
     return brain
+
+
+def build_voice(cfg: V2Config, *, mock: bool) -> Callable:
+    """귀 · 입 스레드를 만드는 함수 (두뇌를 받아 VoiceLoop 을 돌려준다).
+
+    실장비: 노트북 마이크 · Whisper(app.ui.ai.transcribe) · Windows 한국어 음성.
+    --mock: 마이크 없이 입만 (소리 대신 기록하는 가짜 말하기). 모델 · 마이크는 쓸 때 처음 불러온다.
+    """
+    from app.core.voice_loop import VoiceLoop
+    from app.hw import speaker as spk
+
+    def make(brain) -> VoiceLoop:
+        kw = dict(
+            wake_words=cfg.wake_words,
+            answer_timeout_s=cfg.answer_timeout_s,
+            threshold_dbfs=cfg.threshold_dbfs,
+            mic_device=cfg.mic_device,
+        )
+        if mock:
+            return VoiceLoop(brain, speaker=spk.make_speaker("mock"), **kw)
+
+        from app.hw.microphone import open_microphone
+
+        def transcribe(wav: bytes) -> dict:
+            from app.ui import ai  # 모델은 처음 말을 알아들을 때 읽는다
+
+            return ai.transcribe(wav)
+
+        return VoiceLoop(
+            brain,
+            open_mic=open_microphone,
+            transcribe=transcribe,
+            speaker=spk.make_speaker(),
+            **kw,
+        )
+
+    return make
 
 
 def build_pico(cfg: V2Config, *, mock: bool):

@@ -304,3 +304,7 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 .dl-item a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .chip[hidden] { display: none; }
 #rec-chip { font-variant-numeric: tabular-nums; }
+.wave { height: 56px; max-height: 56px; }
+.voice-line { margin: 6px 0 0; overflow-wrap: anywhere; }
+.voice-line:empty { display: none; }
+.voice-line[data-ok="no"] { color: var(--muted); }

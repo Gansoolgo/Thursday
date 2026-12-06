@@ -272,6 +272,9 @@ class ScreenServer:
             self.tick_count += 1
 
     def start(self) -> None:
+        voice = getattr(self.brain, "voice", None)
+        if voice is not None:
+            voice.start()  # 귀 · 입 스레드. 마이크 · 모델이 없으면 status 에 이유만 남는다
         if self.pico is not None:
             self.pico.start()  # 실패해도 예외 없이 status().error 에 이유가 남는다
         if self.tick_s is not None and self._tick_thread is None:
@@ -282,6 +285,9 @@ class ScreenServer:
             self._tick_thread.start()
 
     def shutdown(self) -> None:
+        voice = getattr(self.brain, "voice", None)
+        if voice is not None:
+            voice.stop()
         r = getattr(self.brain, "recorder", None)
         if r is not None:
             r.stop()  # 녹화 중이면 그때까지를 meta.json 과 함께 닫는다

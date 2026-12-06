@@ -406,9 +406,54 @@
     if (r && r.error) info.textContent += ` (오류: ${r.error})`;
   }
 
+  /* 음성 카드: 마이크 소리 크기(막대), 알아들은 말, 로봇이 한 말, 안 되는 이유 */
+  function renderVoice(s) {
+    const v = s.voice;
+    const cv = $("#wave");
+    const heard = $("#voice-heard");
+    const note = $("#voice-note");
+    const said = (s.said || []).slice(-1)[0];
+    $("#voice-said").textContent = said ? `로봇: ${said.text}` : "";
+    if (!v) {
+      heard.textContent = "";
+      note.textContent = "이 서버에는 음성 기능이 없어요";
+      return;
+    }
+    if (v.heard) {
+      heard.textContent = `들은 말: ${v.heard.text}${v.heard.accepted ? "" : " (부르지 않아서 무시했어요)"}`;
+      heard.dataset.ok = v.heard.accepted ? "yes" : "no";
+    } else {
+      heard.textContent = "";
+    }
+    const why = [];
+    if (v.mic) why.push(v.mic);
+    if (v.asr) why.push(v.asr);
+    if (v.speaker && v.speaker.ok === false) why.push(`소리가 안 나요: ${v.speaker.error}`);
+    note.textContent = why.join(" · ");
+    const dpr = window.devicePixelRatio || 1;
+    const W = cv.clientWidth;
+    const H = cv.clientHeight;
+    if (!W || !H) return;
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+      cv.width = Math.round(W * dpr);
+      cv.height = Math.round(H * dpr);
+    }
+    const ctx = cv.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    const lv = v.levels || [];
+    const step = W / Math.max(lv.length, 1);
+    ctx.fillStyle = css("--accent", "#38bdf8");
+    lv.forEach((x, i) => {
+      const h = Math.max(2, Math.min(1, x) * (H - 4));
+      ctx.fillRect(i * step + 1, (H - h) / 2, Math.max(1, step - 2), h);
+    });
+  }
+
   function render(s) {
     if (!built) build();
     renderRecord(s);
+    renderVoice(s);
     const d = s.devices || {};
     const busy = Boolean(d.busy);
     for (const slot of [BIG, ...SMALL]) if (d.cams && d.cams[slot]) renderCam(slot, d.cams[slot]);

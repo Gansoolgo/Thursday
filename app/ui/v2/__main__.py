@@ -38,6 +38,7 @@ def main(argv: list[str] | None = None) -> int:
         hub,
         log_dir=None if args.mock else runtime.LOG_DIR,
         record_dir=mock_dir if args.mock else None,
+        voice=runtime.build_voice(cfg, mock=args.mock),
     )
     kind = "가짜 장비" if args.mock else "실장비"
     print(f"한방 v2 ({kind}) http://{cfg.host}:{cfg.port} — 끄려면 Ctrl+C", flush=True)

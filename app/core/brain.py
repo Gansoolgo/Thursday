@@ -161,6 +161,7 @@ class Brain:
         self.log = eventlog or EventLog(clock=clock)
         self.clock = clock
         self.recorder = recorder  # app.core.recorder.Recorder 또는 None (녹화 · 사진, 작업 2.9)
+        self.voice = None  # app.core.voice_loop.VoiceLoop 또는 None (귀 · 입 스레드, 작업 3.3)
         self.app = app or ac.AppControl(
             hub,
             eventlog=self.log,
@@ -947,6 +948,7 @@ class Brain:
             "missing": self.missing(ws),
             "devices": self.hub.status(),
             "record": None if self.recorder is None else self.recorder.status(),
+            "voice": None if self.voice is None else self.voice.status(),
         }
 
 
