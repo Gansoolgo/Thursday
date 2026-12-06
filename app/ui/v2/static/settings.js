@@ -255,18 +255,6 @@
     box.replaceChildren(tag, ...lines.map((t) => el("p", "hint dev-detail", t)));
   }
 
-  /* ---------- 기다리는 질문 (토크 끄기 확인) ---------- */
-  function renderQuestion(q) {
-    const box = $("#pending-q");
-    // 로봇 계획 질문은 말로만 대답한다 — 여기서는 앱 조작 질문만 보인다.
-    const app = q && q.kind === "app";
-    box.hidden = !app;
-    if (app) {
-      $("#pending-q-text").textContent = q.prompt;
-      box.dataset.qid = String(q.qid);
-    }
-  }
-
   /* ---------- 그리기 ---------- */
   let built = false;
 
@@ -287,7 +275,6 @@
     renderRows(s.rows);
     renderModels(server && server.models);
     renderPico(server && server.pico);
-    renderQuestion(s.question);
     // 모두 연결 · 모두 끊기는 작업 중에는 서버가 거절한다 — 이유를 미리 보여 준다
     setEnabled($("#connect-all"), busy ? "작업 중에는 바꿀 수 없어요" : "");
     setEnabled($("#disconnect-all"), busy ? "작업 중에는 바꿀 수 없어요" : "");
@@ -298,10 +285,6 @@
     build();
     $("#connect-all").addEventListener("click", (e) => act(e.currentTarget, "connect_all", {}));
     $("#disconnect-all").addEventListener("click", (e) => act(e.currentTarget, "disconnect_all", {}));
-    $("#pending-q-cancel").addEventListener("click", (e) => {
-      const qid = Number($("#pending-q").dataset.qid);
-      act(e.currentTarget, "cancel_question", { qid });
-    });
 
     $("#text-form").addEventListener("submit", async (e) => {
       e.preventDefault();

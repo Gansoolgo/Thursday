@@ -91,12 +91,6 @@
       </div>
       <p id="settings-msg" class="result-msg" role="status" hidden></p>
 
-      <div id="pending-q" class="card card-ask" hidden>
-        <p id="pending-q-text"></p>
-        <p class="hint">토크 끄기 확인은 말로 "응" 하면 돼요. 확인 창은 작업 2.4 에서 붙어요.</p>
-        <button id="pending-q-cancel" class="btn" type="button">취소</button>
-      </div>
-
       <div class="card">
         <h2>장치별 연결 결과</h2>
         <ul id="conn-rows" class="rows"></ul>
@@ -137,7 +131,26 @@
     </section>
   </main>
 
+
+  <!-- 토크 끄기 확인 창 (작업 2.4, PRD F6): 어느 탭에서든 떠 있고, ■ 정지는 이 창 위에서도 눌린다.
+       10초 안에 답이 없으면 서버가 취소한다. 확인 없이 토크가 꺼지는 길은 ■ 정지뿐이다. -->
+  <div id="confirm-modal" class="modal" role="alertdialog" aria-labelledby="confirm-title"
+       aria-describedby="confirm-text" hidden>
+    <div class="modal-card">
+      <h2 id="confirm-title">토크를 끌까요?</h2>
+      <p id="confirm-text" class="modal-text"></p>
+      <div class="countdown" aria-hidden="true"><div id="confirm-bar" class="countdown-bar"></div></div>
+      <p id="confirm-left" class="hint" role="timer"></p>
+      <div class="modal-actions">
+        <button id="confirm-cancel" class="btn btn-big" type="button">취소</button>
+        <button id="confirm-yes" class="btn btn-big btn-warn" type="button">받치고 있어요, 끄기</button>
+      </div>
+      <p class="hint">말로 "응" 해도 돼요. 아무 대답이 없으면 저절로 취소돼요.</p>
+    </div>
+  </div>
+
   <script src="/static/app.js" defer></script>
   <script src="/static/settings.js" defer></script>
+  <script src="/static/confirm.js" defer></script>
 </body>
 </html>

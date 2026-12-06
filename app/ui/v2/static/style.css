@@ -216,6 +216,34 @@ h2 { font-size: 0.95rem; color: var(--muted); letter-spacing: 0.02em; }
 summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: center; font-weight: 650; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
+/* ---------- 토크 끄기 확인 창 (작업 2.4) ---------- */
+/* 맨 위 줄(z-index 10)보다 아래 층이라 ■ 정지가 가려지지 않는다. 창은 맨 위 줄 밑에서 시작한다. */
+.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  padding: 88px 16px 16px;
+  background: rgba(5, 8, 12, 0.72);
+}
+.modal[hidden] { display: none; }
+.modal-card {
+  width: min(520px, 100%);
+  padding: 24px;
+  border: 2px solid var(--busy);
+  border-radius: var(--radius);
+  background: var(--panel);
+  display: grid;
+  gap: 12px;
+}
+.modal-text { margin: 0; font-size: 1.15rem; overflow-wrap: anywhere; }
+.countdown { height: 8px; border-radius: 4px; background: var(--panel-2); overflow: hidden; }
+.countdown-bar { height: 100%; width: 100%; background: var(--busy); }
+.modal-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.btn-big { min-height: 64px; font-size: 1.05rem; }
+.btn-warn { border-color: var(--busy); color: var(--busy); }
+
 /* ---------- 좁은 창 ---------- */
 @media (max-width: 860px) {
   .topbar { flex-wrap: wrap; row-gap: 8px; }

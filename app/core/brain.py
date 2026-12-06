@@ -917,6 +917,10 @@ class Brain:
                 "prompt": q["prompt"],
                 "voice_only": q["kind"] == "plan",  # 로봇 계획은 말로만 대답
                 "deadline": q.get("deadline"),
+                # 남은 시간(초): 화면 시계와 맞출 필요 없다 (확인 창 카운트다운)
+                "remaining_s": None
+                if q.get("deadline") is None
+                else max(0.0, round(q["deadline"] - self.clock(), 1)),
             },
             "thinking": self.thinking is not None and self.thinking == self.gen,
             "job": None

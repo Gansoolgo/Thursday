@@ -676,6 +676,8 @@ def test_screen_only_sends_known_ops_and_has_no_plan_approval():
     html = read_static("index.html")
     used = set(re.findall(r'HB\.send\("(\w+)"', js)) | set(re.findall(r'op: "(\w+)"', js))
     assert used and used <= server.OPS
+    cjs = read_static("confirm.js")  # 토크 끄기 확인 창
+    assert set(re.findall(r'answer\("(\w+)"', cjs)) == {"confirm_app", "cancel_question"}
     sjs = read_static("settings.js")  # 설정 탭: act(버튼, "조작", ...) 과 HB.send("조작", ...)
     sused = set(re.findall(r'HB\.send\("(\w+)"', sjs))
     sused |= set(re.findall(r'act\([\w.]+, "(\w+)"', sjs))
@@ -714,3 +716,70 @@ def test_settings_tab_structure():
     for slot in ("follower_a", "leader_a", "follower_b", "leader_b", "gesture"):
         assert slot in sjs
     assert not re.search(r"approve|confirm_plan|run_plan", sjs, flags=re.I)
+
+
+# ---------------- 토크 끄기 확인 창 (작업 2.4, F6) ----------------
+def test_app_question_carries_remaining_seconds(brain, hub, client):
+    hub.connect_all()
+    follower_a(hub).torque(True)
+    with connect(client) as ws:
+        call(ws, "torque", {"slot": "follower_a", "on": False})
+    q = brain.snapshot()["question"]
+    assert q["kind"] == "app" and 0 < q["remaining_s"] <= 10.0  # 화면 시계와 무관한 남은 시간
+
+
+def test_only_stop_turns_torque_off_without_confirmation(brain, hub, client):
+    """확인 없이 토크가 꺼지는 길은 ■ 정지(리더 토크 풀기) 하나뿐이다."""
+    hub.connect_all()
+    arms = {s: hub.arm(s) for s in ("follower_a", "leader_a", "follower_b", "leader_b")}
+    for a in arms.values():
+        a.torque(True)
+    with connect(client) as ws:
+        for slot in arms:
+            call(ws, "torque", {"slot": slot, "on": False})  # 묻기만 한다
+            call(ws, "confirm_app", {"qid": 99999})  # 다른 질문 번호
+        call(ws, "cancel_question", {})
+        call(ws, "say", {"text": "팔 1 토크 꺼 줘"})
+        call(ws, "say", {"text": "응"})  # 질문이 없으면 받지 않는다
+        call(ws, "teleop", {"pair": "a", "on": True})
+        call(ws, "teleop", {"pair": "a", "on": False})
+        call(ws, "release")
+        call(ws, "beat")
+        call(ws, "connect_all")
+        assert all(a.torque_on is True for a in arms.values())  # 하나도 안 꺼졌다
+        assert call(ws, "stop")["ok"]
+    assert arms["leader_a"].torque_on is False and arms["leader_b"].torque_on is False
+    assert arms["follower_a"].torque_on is True  # 팔로워는 그 자리에 세운다 (토크 유지)
+
+
+def test_torque_confirmation_times_out_and_leaves_torque_on(brain, hub, client):
+    hub.connect_all()
+    fol = follower_a(hub)
+    fol.torque(True)
+    with connect(client) as ws:
+        call(ws, "torque", {"slot": "follower_a", "on": False})
+    assert brain.snapshot()["question"] is not None
+    real = brain.app.clock
+    brain.app.clock = lambda: real() + 11  # 10초가 지남
+    brain.tick()
+    assert brain.snapshot()["question"] is None and fol.torque_on is True
+
+
+def test_confirm_window_is_global_and_never_covers_stop():
+    import re
+
+    html = read_static("index.html")
+    css = read_static("style.css")
+    assert 'id="confirm-modal"' in html and 'role="alertdialog"' in html
+    assert "aria-modal" not in html  # ■ 정지를 보조기기에서 숨기지 않는다
+    assert html.index('id="confirm-modal"') > html.index('id="stop-btn"')
+    assert "/static/confirm.js" in html
+    # 창은 맨 위 줄(■ 정지) 아래 층이다
+    z = lambda sel: int(re.search(sel + r" \{[^}]*?z-index: (\d+)", css, re.S).group(1))  # noqa: E731
+    assert z(r"\.modal") < z(r"\.topbar")
+    cjs = read_static("confirm.js")
+    assert "innerHTML" not in cjs and "eval(" not in cjs
+    assert 'kind === "app"' in cjs  # 로봇 계획 질문은 이 창에서 대답하지 않는다
+    assert "받치고 있어요, 끄기" in html and ">취소<" in html
+    # 취소가 기본 선택
+    assert '$("#confirm-cancel").focus()' in cjs
