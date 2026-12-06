@@ -823,3 +823,57 @@ def test_snapshot_stage_follows_each_step_for_progress_bar(brain, hub, client):
     assert snap["stages"] == ["듣기", "계획", "안전", "확인", "실행", "결과"]
     assert seen[0] is not None and 0 <= seen[0] <= 5
     assert any(step["k"] == "hear" for step in snap["steps"])  # 첫 줄은 "듣기" 단계
+
+
+# ---------------- 겹쳐 그리기 (작업 2.7, F12) ----------------
+def _state_overlay(client):
+    with connect(client) as ws:
+        msg = ws.receive_json()
+        while msg.get("type") != "state":
+            msg = ws.receive_json()
+    return msg["overlay"]
+
+
+def test_state_carries_overlay_with_zone_slots_and_unknown_note(brain, hub, client):
+    shapes = _state_overlay(client)
+    kinds = [s["kind"] for s in shapes]
+    assert kinds.count("zone") == 1 and kinds.count("slot") == 9
+    assert {s["state"] for s in shapes if s["kind"] == "slot"} == {"unknown"}
+    assert any(s["kind"] == "note" and "칸 상태 모름" in s["text"] for s in shapes)
+
+
+def test_overlay_follows_brain_hands(brain, hub, client):
+    brain.eyes([(320, 240)])
+    hands = [s for s in _state_overlay(client) if s["kind"] == "hand"]
+    assert len(hands) == 1 and hands[0]["center"] == [0.5, 0.5]
+
+
+def test_overlay_uses_world_state_when_present(brain, hub, client, monkeypatch):
+    ws = {"valid": True, "slots": {"S1": {"occupied_by": "soma_v_0"}}, "objects": []}
+    monkeypatch.setattr(brain.parts, "world_state", lambda: ws, raising=False)
+    states = {s["id"]: s["state"] for s in _state_overlay(client) if s["kind"] == "slot"}
+    assert states["S1"] == "full" and states["S2"] == "unknown"
+
+
+def test_overlay_error_does_not_break_state_message(brain, hub, client):
+    class Boom:
+        def shapes(self, **kw):
+            raise RuntimeError("x")
+
+    client.app.state.server._overlay = Boom()
+    shapes = _state_overlay(client)
+    assert shapes and shapes[0]["kind"] == "note" and "오류" in shapes[0]["text"]
+
+
+def test_screen_draws_overlay_shapes_with_canvas_only():
+    """겹쳐 그리기는 canvas 로만. 서버 도형은 상태 소식(overlay)으로 받고, 승인 같은 조작은 없다."""
+    ojs = read_static("ops.js")
+    ajs = read_static("app.js")
+    assert "HB.overlay = msg.overlay" in ajs
+    assert "function drawOverlay" in ojs and 'el("canvas", "overlay")' in ojs
+    assert 'aria-hidden", "true"' in ojs  # 그림은 보조기기에 읽히지 않고, 설명은 글 줄(범례)로 있다
+    for kind in ("zone", "slot", "hand", "note"):
+        assert f's.kind === "{kind}"' in ojs
+    assert "pointer-events: none" in read_static(
+        "style.css"
+    )  # 그림이 영상 아래 클릭을 가로채지 않는다

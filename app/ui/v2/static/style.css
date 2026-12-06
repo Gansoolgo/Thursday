@@ -210,6 +210,7 @@ h2 { font-size: 0.95rem; color: var(--muted); letter-spacing: 0.02em; }
 .card-ask { border-color: var(--busy); }
 .preview { position: relative; aspect-ratio: 4 / 3; background: #05080c; border-radius: 8px; overflow: hidden; display: grid; place-items: center; }
 .preview img { width: 100%; height: 100%; object-fit: contain; }
+.preview .overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .preview-empty { color: var(--muted); font-size: 0.9rem; padding: 8px; text-align: center; }
 .text-form { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .text-form input { flex: 1; min-width: 200px; min-height: var(--tap); padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--text); font: inherit; }

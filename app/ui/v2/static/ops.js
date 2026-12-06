@@ -18,6 +18,9 @@
   const SMALL = ["left", "right", "side"];
   const MAX_STEPS = 8;
   const IDLE_FSM = new Set(["IDLE", "DONE", "ESTOP"]);
+  const LEGEND =
+    "빨간 원 = 작업 구역 안의 손(팔이 멈춰요) · 하늘색 원 = 구역 밖 손 · 채운 칸 = 물건이 있음 · " +
+    "굵은 하늘색 칸 = 목표 · 점선 칸 = 모름 또는 확실하지 않음";
 
   const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -81,8 +84,15 @@
     img.hidden = true;
     const empty = el("span", "preview-empty", "연결 안 됨 · 설정 탭에서 모두 연결");
     box.append(img, empty);
+    let canvas = null;
+    if (big) {
+      canvas = el("canvas", "overlay");
+      canvas.setAttribute("aria-hidden", "true");
+      box.append(canvas);
+    }
     card.append(head, box);
-    cams[slot] = { card, name, state, img, empty, live: false, want: false };
+    if (big) card.append(el("p", "hint", LEGEND));
+    cams[slot] = { card, name, state, img, empty, box, canvas, live: false, want: false };
     return card;
   }
 
@@ -110,6 +120,106 @@
     v.empty.hidden = v.want && v.live;
     if (!v.want) v.empty.textContent = "연결 안 됨 · 설정 탭에서 모두 연결";
     else if (!v.live) v.empty.textContent = "영상은 이 탭에서만 받아요";
+  }
+
+
+  /* ---------- 겹쳐 그리기 (작업 2.7): 서버가 준 도형을 위 카메라 영상 위에 그린다 ---------- */
+  function css(name, fallback) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fallback;
+  }
+
+  // 영상이 칸 안에 contain 으로 들어간 실제 자리 (도형은 영상 기준 0~1 비율)
+  function imageRect(v) {
+    const W = v.box.clientWidth;
+    const H = v.box.clientHeight;
+    const nw = v.img.naturalWidth || W;
+    const nh = v.img.naturalHeight || H;
+    const k = Math.min(W / nw, H / nh);
+    return { x: (W - nw * k) / 2, y: (H - nh * k) / 2, w: nw * k, h: nh * k };
+  }
+
+  function drawOverlay(shapes) {
+    const v = cams[BIG];
+    const cv = v.canvas;
+    if (!cv) return;
+    const dpr = window.devicePixelRatio || 1;
+    const W = v.box.clientWidth;
+    const H = v.box.clientHeight;
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) {
+      cv.width = Math.round(W * dpr);
+      cv.height = Math.round(H * dpr);
+    }
+    const ctx = cv.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    if (!v.live) return; // 영상이 없으면 그림도 없다
+    const r = imageRect(v);
+    const C = {
+      accent: css("--accent", "#38bdf8"),
+      busy: css("--busy", "#fb923c"),
+      stop: css("--stop", "#ef4444"),
+      muted: css("--muted", "#94a3b8"),
+    };
+    const px = (p) => [r.x + p[0] * r.w, r.y + p[1] * r.h];
+    const poly = (points) => {
+      ctx.beginPath();
+      points.forEach((p, i) => {
+        const [x, y] = px(p);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.closePath();
+    };
+    ctx.font = "13px system-ui, sans-serif";
+    ctx.textBaseline = "middle";
+    for (const s of shapes || []) {
+      if (s.kind === "zone") {
+        ctx.setLineDash([8, 6]);
+        ctx.strokeStyle = C.accent;
+        ctx.lineWidth = 2;
+        poly(s.points);
+        ctx.stroke();
+      } else if (s.kind === "slot") {
+        const st = s.state;
+        ctx.setLineDash(st === "unknown" || st === "unsure" ? [4, 4] : []);
+        ctx.lineWidth = st === "target" ? 3 : 1.5;
+        ctx.strokeStyle = st === "target" ? C.accent : st === "unsure" ? C.busy : C.muted;
+        poly(s.points);
+        if (st === "full" || st === "target") {
+          ctx.globalAlpha = 0.35;
+          ctx.fillStyle = st === "target" ? C.accent : C.busy;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+        ctx.stroke();
+        const [lx, ly] = px(s.points[0]);
+        ctx.fillStyle = "#e6edf5";
+        ctx.fillText(s.label || s.id, lx + 3, ly + 9);
+      } else if (s.kind === "hand") {
+        const [x, y] = px(s.center);
+        ctx.setLineDash(s.state === "unknown" ? [4, 4] : []);
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = s.state === "stop" ? C.stop : s.state === "safe" ? C.accent : C.busy;
+        ctx.beginPath();
+        ctx.arc(x, y, s.radius * r.w, 0, Math.PI * 2);
+        if (s.state === "stop") {
+          ctx.globalAlpha = 0.25;
+          ctx.fillStyle = C.stop;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+        ctx.stroke();
+      } else if (s.kind === "note") {
+        const [x, y] = px(s.pos);
+        const w = ctx.measureText(s.text).width + 12;
+        ctx.setLineDash([]);
+        ctx.fillStyle = "rgba(5, 8, 12, 0.78)";
+        ctx.fillRect(x, y - 11, w, 22);
+        ctx.fillStyle = s.state === "warn" ? C.busy : "#e6edf5";
+        ctx.fillText(s.text, x + 6, y);
+      }
+    }
+    ctx.setLineDash([]);
   }
 
   /* ---------- 진행 막대 · 단계 목록 ---------- */
@@ -254,6 +364,7 @@
     const d = s.devices || {};
     const busy = Boolean(d.busy);
     for (const slot of [BIG, ...SMALL]) if (d.cams && d.cams[slot]) renderCam(slot, d.cams[slot]);
+    drawOverlay(HB.overlay);
     renderStageBar(s);
     renderSteps(s);
     for (const slot of FOLLOWERS) if (d.arms && d.arms[slot]) renderArm(slot, d.arms[slot], busy);
@@ -275,6 +386,7 @@
     build();
     document.addEventListener("hb:tab", () => {
       for (const slot of [BIG, ...SMALL]) syncPreview(slot);
+      drawOverlay(HB.overlay);
     });
     HB.onState((s) => render(s));
   });

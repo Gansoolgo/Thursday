@@ -250,6 +250,7 @@
       if (msg.type === "state") {
         HB.state = msg.snapshot;
         HB.server = msg.server;
+        HB.overlay = msg.overlay || []; // 위 카메라에 겹쳐 그릴 도형 (작업 2.7)
         render(HB.state, HB.server);
         emit();
       } else if (msg.type === "ack") {

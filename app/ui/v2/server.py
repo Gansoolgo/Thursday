@@ -219,9 +219,13 @@ class ScreenServer:
         mjpeg_max_frames: int | None = None,
         pico=None,
         model_status: Callable[[], dict] = read_model_status,
+        overlay_builder=None,
     ):
         self.brain = brain
         self.hub = brain.hub
+        self._overlay = (
+            overlay_builder  # None 이면 처음 쓸 때 설정 파일로 만든다 (app.vision.overlay)
+        )
         self.pico = pico  # start() · close() · status() 가 있는 것 (Pico 비상 정지 상태, 읽기만)
         self._model_status = model_status
         self._models: dict = {}
@@ -284,7 +288,31 @@ class ScreenServer:
             "models": self.models(),
             "pico": self.pico_status(),
         }
+        msg["overlay"] = self.overlay_shapes()
         return dumps(msg)
+
+    def overlay_shapes(self) -> list[dict]:
+        """위 카메라 화면에 겹쳐 그릴 도형 (손 · 구역 · 칸). 실패해도 상태 소식은 계속 간다."""
+        try:
+            if self._overlay is None:
+                from app.vision import overlay
+
+                self._overlay = overlay.default_builder()
+            try:
+                world = self.brain.parts.world_state()  # World State 병합 전에는 None
+            except Exception:
+                world = None
+            return self._overlay.shapes(hands=list(self.brain.hands), world=world)
+        except Exception as e:
+            return [
+                {
+                    "kind": "note",
+                    "shape": "text",
+                    "pos": [0.02, 0.05],
+                    "text": f"겹쳐 그리기 오류: {type(e).__name__}",
+                    "state": "warn",
+                }
+            ]
 
     def models(self) -> dict:
         """AI 모델 준비 상태. 파일 확인이라 10초마다만 다시 본다."""
@@ -484,6 +512,7 @@ def create_app(
     mjpeg_max_frames: int | None = None,
     pico=None,
     model_status: Callable[[], dict] = read_model_status,
+    overlay_builder=None,
 ) -> Starlette:
     """화면 서버 앱. `app.state.server` 로 ScreenServer 를 꺼낼 수 있다 (시험용).
 
@@ -497,6 +526,7 @@ def create_app(
         mjpeg_max_frames=mjpeg_max_frames,
         pico=pico,
         model_status=model_status,
+        overlay_builder=overlay_builder,
     )
 
     from contextlib import asynccontextmanager
