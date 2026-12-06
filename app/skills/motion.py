@@ -764,6 +764,8 @@ def plan_pick_taught(
                 continue
         try:
             return build(t_up, t_rel, float(droll))
+        except StartOutsideArea:
+            raise  # 출발 자세 문제는 손목 후보와 상관없다 — 이유를 그대로 올려 보낸다
         except ValueError as e:
             errors.append(f"손목 {droll:+.0f}°: {e}" if droll else str(e))
     raise ValueError(" / ".join(errors))
@@ -772,7 +774,7 @@ def plan_pick_taught(
 class StartOutsideArea(ValueError):
     """출발 자세(지금 팔 위치)가 확인한 범위 밖 — 계획 자체는 맞고, 팔을 먼저 옮겨야 하는 경우.
 
-    tip_mm: 출발 손끝 (x, y, z), out_mm: 범위 밖으로 나가는 첫 점 (x, y).
+    tip_mm: 출발 손끝 (x, y, z) — 시작점 자체가 범위 밖일 때만 던진다. out_mm 은 같은 점 (x, y).
     """
 
     def __init__(self, message: str, tip_mm, out_mm):
@@ -782,11 +784,12 @@ class StartOutsideArea(ValueError):
 
 
 def _start_area_problem(name: str, pts, area) -> None:
-    """출발→A 길이 확인 범위 밖이면 StartOutsideArea, 아니면 아무 일 없음."""
+    """출발 손끝이 확인 범위 밖이면 StartOutsideArea, 아니면 아무 일 없음."""
     bad = area_problem(pts, area)
-    if bad:
-        out = next(p for p in pts if not inside(area, p[0], p[1], AREA_MARGIN_MM))
-        raise StartOutsideArea(f"{name}: {bad}", pts[0], out)
+    # 시작점 자체가 밖일 때만 "팔을 옮기라"는 안내가 맞다. 시작점이 안이고 지나는 길 중간만
+    # 밖이면 길 거절 (일반 ValueError, 뒤의 검사) 로 둔다.
+    if bad and not inside(area, pts[0][0], pts[0][1], AREA_MARGIN_MM):
+        raise StartOutsideArea(f"{name}: {bad}", pts[0], pts[0])
 
 
 def area_problem(pts, area) -> str:
