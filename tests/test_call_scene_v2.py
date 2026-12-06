@@ -118,7 +118,7 @@ def test_ops_js_does_not_add_new_ops_or_touch_existing_chip_text():
 
 
 def test_listening_scene_has_no_repeating_ring_animation():
-    """듣는 중은 하늘색 링 + 소리 막대. 링이 반복해서 커졌다 작아지지 않는다 (상태 전환만 부드럽게)."""
+    """듣는 중은 하늘색 링 + 소리 막대. 링이 반복해서 커졌다 작아지지 않는다."""
     css = read_static("style.css")
     assert "scene-pulse" not in css
     for rule in re.findall(r"[^{}]*\{[^{}]*animation:[^{}]*\}", css):
