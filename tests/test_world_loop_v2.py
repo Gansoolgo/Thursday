@@ -68,6 +68,7 @@ class Seg:
 
     def __init__(self, dets=(T_ON_S3,)):
         self.dets, self.calls, self.error, self.slow = list(dets), 0, None, None
+        self.pick = None  # 주면 부를 때마다 검출을 이 함수로 정한다
 
     def __call__(self, rgb):
         self.calls += 1
@@ -75,7 +76,7 @@ class Seg:
             raise self.error
         if self.slow:
             self.slow()
-        return list(self.dets)
+        return list(self.pick() if self.pick else self.dets)
 
 
 def make_build(seg, Hm=H):
@@ -245,7 +246,10 @@ def test_arm_moving_hides_result_until_new_frame_after_moving():
     assert loop.latest() is None
     moving[0] = False
     assert loop.latest() is None  # 움직이기 전 화면
-    feed.new()
+    feed.new(dt=0.4)
+    loop.step()
+    assert loop.latest() is None  # 멈춘 뒤 settle_s(0.5초) 안에 찍힌 화면도 쓰지 않는다
+    feed.new(dt=0.4)
     loop.step()
     assert loop.latest() is not None
 
@@ -322,6 +326,7 @@ def test_build_world_real_without_model_stops_and_brain_holds(hub, monkeypatch, 
     monkeypatch.setattr(vw, "load_top_h", lambda cfg=None: (None, None, "카메라 보정 파일 없음"))
     feed = Feed(now=time.time())
     monkeypatch.setattr(runtime, "_top_frame", lambda h: feed())
+    assert hub.connect_cam("top", "usb:4").ok  # 결과는 그 연결에 묶인다 (R6-F4)
     b = runtime.build_brain(
         load(), hub, log_dir=None, record_dir=tmp_path,
         world=runtime.build_world(load(), hub, mock=False),
@@ -474,3 +479,222 @@ def test_mock_hand_over_t_runs_to_the_end():
         assert (r.status, r.failure_code, obs["verified"]) == ("HOLD", "STATE_INVALID", False)
     finally:
         h.close()
+
+
+# ---------------- R6 리뷰 지적 (Codex) ----------------
+T_ON_H1 = ("soma_t_0", 0.9, piece_mask("soma_t", 0.0, (60.0, 130.0)))
+
+
+def step_until(loop, cond, timeout=4.0):
+    """스레드 없이 step() 을 되풀이해 cond 가 참이 되기를 기다린다 (가짜 카메라 화면은 계속 옴)."""
+    end = time.time() + timeout
+    while time.time() < end:
+        loop.step()
+        if cond():
+            return True
+        time.sleep(0.03)
+    return cond()
+
+
+@pytest.fixture
+def cam_rig(monkeypatch, tmp_path):
+    """가짜 장비: 팔로워 1 · 위 카메라 (둘 다 mock, 빈 화면) · 실제 build_world (분할은 가짜)."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(runtime, "WORLD_SETTLE_S", 0.1, raising=False)  # 시험을 짧게
+    seg = Seg()
+    monkeypatch.setattr(vw, "load_top_h", lambda cfg=None: (H, SIZE, "시험 보정"))
+    monkeypatch.setattr(vw, "default_segmenter", lambda confidence=0.5: seg)
+    cfg = from_dict({"safety": {"world_period_s": 0.2}})
+    h = runtime.build_mock_hub(cfg)
+    assert h.connect_arm("follower_a", "MOCK-follower_a").ok
+    assert h.connect_cam("top", "usb:4").ok
+    h.cams["top"].set_frame(RGB)
+    b = runtime.build_brain(
+        cfg, h, log_dir=None, record_dir=tmp_path,
+        world=runtime.build_world(cfg, h, mock=False),
+    )  # fmt: skip
+    assert wait_until(lambda: h.joints("follower_a") is not None)
+    yield SimpleNamespace(hub=h, brain=b, loop=b.world_loop, seg=seg, cfg=cfg)
+    b.world_loop.stop()
+    h.close()
+
+
+def test_r6_f1_job_reads_new_frames_after_arm_stops_and_runs_step_two(cam_rig):
+    """R6-F1: 작업(hub.busy) 중이어도 팔이 멈췄으면 새 화면을 읽는다.
+
+    hub.start_job 으로 두 단계 계획을 돌리면, 1단계 건네기는 놓은 뒤 새 화면으로 확인(verified)하고
+    2단계도 새 World State 로 시작한다 (예전: 작업 내내 None → 1단계 HOLD STATE_INVALID).
+    가짜 분할은 작업 중 화면이면 T 를 H1 에 둔다 (놓은 뒤 모습). 2단계(H1 → S3)는 새로 본 H1
+    자리에서 집으려다 확인 범위 밖이라 계획 단계에서 멈춘다 (팔은 움직이지 않음).
+    """
+    r = cam_rig
+    r.seg.pick = lambda: [T_ON_H1] if r.hub.busy() else [T_ON_S3]
+    r.loop.start()
+    assert wait_until(lambda: (r.loop.latest() or {}).get("valid") is True, timeout=5)
+    ws = r.brain.parts.world_state()
+    assert ws["slots"]["S3"]["occupied_by"] == "soma_t_0"
+    give = {"skill": "hand_over", "object_id": "soma_t_0", "slot_id": None}
+    steps = [give, {"skill": "pick_place", "object_id": "soma_t_0", "slot_id": "S3"}]
+    started, m = r.hub.start_job(
+        "시험",
+        lambda cancelled, arms: r.brain.parts.run_steps(steps, ws, arms, cancelled),
+        pick=r.hub.skill_arms,
+        heartbeat_s=None,
+    )
+    assert started == "STARTED"
+    assert wait_until(lambda: m["done"], timeout=30)
+    out = m["out"]
+    assert out[0].status == "SUCCESS", out[0]
+    assert out[0].observations["verified"] is True
+    assert len(out) == 2, out  # 2단계도 새 World State 로 시작함
+    assert (out[1].failure_code, out[1].observations.get("stage")) == ("OUT_OF_REACH", "plan")
+
+
+def test_r6_f2_frame_after_arm_moved_between_polls_is_not_used(cam_rig):
+    """R6-F2: 팔이 움직였다 멈춘 뒤(작업 · 원격조작 표시는 꺼짐) 바로 본 화면은 쓰지 않는다.
+
+    움직임을 폴링 순간의 표시가 아니라 관절값 변화로 본다 (화면을 찍은 때 움직였는지).
+    """
+    r = cam_rig
+    assert step_until(r.loop, lambda: r.loop.latest() is not None)
+    a = r.hub.arms["follower_a"]
+    q = a.read_joints()
+    assert a.move_joints([q[0] + 5.0] + q[1:], 100) == "SUCCESS"  # 가짜 팔 (원격조작 흉내)
+    assert wait_until(lambda: abs(r.hub.joints("follower_a")[0] - q[0]) > 4.0)
+    assert not r.hub.busy() and not any(r.hub.teleop.values())
+    time.sleep(0.05)  # 새 화면이 들어온다
+    r.loop.step()
+    assert r.loop.latest() is None
+    assert "움직" in r.loop.status()["reason"]
+    assert step_until(r.loop, lambda: r.loop.latest() is not None)  # 멈춘 뒤 새 화면은 쓴다
+
+
+def test_r6_f3_dropped_frame_does_not_confirm_slot_change():
+    """R6-F3: 버린 화면(느린 추론)은 칸 상태 필터에 남지 않고, 연속을 끊는다."""
+    feed, seg = Feed(), Seg()
+    loop = loop_of(feed, seg, max_age_s=5.0)
+    loop.step()
+    seg.dets = [T_ON_H1]
+    for _ in range(2):  # 바뀐 모습 2장 (아직 안 바꿈)
+        feed.new()
+        loop.step()
+    feed.new()
+    seg.slow = lambda: setattr(feed, "now", feed.now + 6.0)  # 3장째는 느려서 버림
+    loop.step()
+    assert loop.latest() is None and "느려서" in loop.status()["reason"]
+    seg.slow = None
+    feed.new()
+    loop.step()
+    ws = loop.latest()
+    assert ws["valid"] is False and ws["slots"]["S3"]["occupied_by"] == "soma_t_0"
+    for _ in range(2):  # 끊긴 뒤 다시 3장 연속이면 바뀐다
+        feed.new()
+        loop.step()
+    ws = loop.latest()
+    assert ws["valid"] is True and ws["slots"]["H1"]["occupied_by"] == "soma_t_0"
+
+
+def test_r6_f4_top_camera_disconnect_invalidates_result_at_once(cam_rig):
+    """R6-F4: 위 카메라가 끊기면 다음 step() 전에도 결과를 내지 않는다.
+
+    다시 연결해도 앞 연결의 결과는 쓰지 않고, 계산하는 사이 끊긴 화면의 결과도 내지 않는다.
+    """
+    r = cam_rig
+    assert step_until(r.loop, lambda: r.loop.latest() is not None)
+    r.hub.disconnect_cam("top")
+    assert r.loop.latest() is None
+    assert r.hub.connect_cam("top", "usb:4").ok
+    r.hub.cams["top"].set_frame(RGB)
+    assert r.loop.latest() is None  # 새 연결로 아직 안 봄
+    assert step_until(r.loop, lambda: r.loop.latest() is not None)
+    r.seg.slow = lambda: r.hub.disconnect_cam("top")  # 계산하는 사이 끊김
+    time.sleep(0.05)
+    r.loop.step()
+    r.seg.slow = None
+    assert r.loop.latest() is None
+
+
+def test_r6_f5_first_skill_rechecks_world_state_age(hub, monkeypatch, tmp_path):
+    """R6-F5: Gate 뒤 작업 시작을 기다리는 사이 World State 가 낡으면 첫 Skill 을 시작하지 않는다.
+
+    world_fresh_s=1, 작업 시작 직전 2초가 지남(화면 시각 기준). 손 감지는 계속 신선하다.
+    """
+    from app.skills import registry
+
+    ran = []
+    monkeypatch.setattr(registry, "run_steps", lambda *a, **k: ran.append(a) or [])
+    feed, seg = Feed(now=time.time()), Seg()
+    cfg = from_dict({"safety": {"world_fresh_s": 1}})
+    said = []
+
+    def world(b):
+        return wl.WorldLoop(
+            frame=feed,
+            build=make_build(seg),
+            extras=lambda: runtime.world_extras(hub, b, H, frozenset({"follower_1"})),
+            wall=lambda: feed.now,
+            max_age_s=cfg.world_fresh_s,
+        )
+
+    b = runtime.build_brain(cfg, hub, log_dir=None, record_dir=tmp_path, world=world)
+    b.speak, b.spawn = said.append, (lambda fn: fn())
+    assert b.world_loop.step() is True and b.world_loop.latest()["valid"] is True
+    orig = hub.start_job
+
+    def late_start(*a, **k):  # 잠금을 기다리는 사이 2초 지남
+        feed.now += 2.0
+        return orig(*a, **k)
+
+    monkeypatch.setattr(hub, "start_job", late_start)
+
+    def say(text):
+        b.eyes([], t=time.time())  # 손 감지는 계속 신선
+        return b.hear(br.Utterance(text, "voice", started_at=time.time()))
+
+    assert say("T 조각 줘") == "robot"
+    assert b.question is not None and b.question["kind"] == "plan", said
+    assert say("응") == "answer"
+    assert wait_until(lambda: hub.motion is not None and hub.motion["done"])
+    assert ran == []  # 낡은 World State 로 Skill 을 시작하지 않음
+    (res,) = hub.motion["out"]
+    assert (res.status, res.failure_code) == ("HOLD", "STATE_INVALID")
+
+
+def test_r6_f6_restart_waits_until_old_thread_ends():
+    """R6-F6: 멈출 때 계산이 길어 스레드가 남으면, 그 스레드가 끝날 때까지 다시 켜지 않는다."""
+    import threading
+
+    gate, entered = threading.Event(), threading.Event()
+    active, peak = [0], [0]
+    inner = make_build(Seg())
+
+    def build(rgb, *, timestamp, slot_filter):
+        active[0] += 1
+        peak[0] = max(peak[0], active[0])
+        entered.set()
+        gate.wait(5)
+        active[0] -= 1
+        return inner(rgb, timestamp=timestamp, slot_filter=slot_filter)
+
+    loop = wl.WorldLoop(
+        frame=lambda: (RGB, time.time()),
+        build=build,
+        extras=lambda: ARMS_OK,
+        period_s=0.01,
+    )
+    loop.join_s = 0.05
+    loop.start()
+    assert entered.wait(2)
+    old = loop._thread
+    loop.stop()  # 계산이 막혀 있어 스레드가 남는다
+    loop.start()
+    time.sleep(0.1)
+    gate.set()
+    assert wait_until(lambda: not old.is_alive(), timeout=2)  # 앞 스레드는 끝난다
+    assert peak[0] == 1  # 두 스레드가 같이 계산하지 않음
+    assert loop.latest() is None  # 멈춘 뒤 앞 스레드가 결과를 내지 않음
+    loop.start()  # 앞 스레드가 끝났으니 다시 켜진다
+    assert wait_until(lambda: loop.latest() is not None)
+    loop.stop()
+    assert not loop.running and loop.latest() is None
