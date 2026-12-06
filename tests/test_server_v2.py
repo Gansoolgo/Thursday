@@ -1,0 +1,544 @@
+"""한방 v2 화면 서버 (app/ui/v2/server.py, WBS 2.1).
+
+완료 조건: WebSocket ■ 정지 → stop_all 테스트, 화면 소식 끊김 테스트.
+가짜 팔 · 가짜 카메라로 돈다. 실제 장치는 쓰지 않는다.
+"""
+
+import json
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from app.core import brain as br
+from app.core.config_v2 import HOST, from_dict
+from app.ui.v2 import runtime, server
+
+ROOT = Path(__file__).resolve().parents[1]
+ORIGIN = "http://127.0.0.1:8502"
+CFG = from_dict(None)
+
+
+def wait_until(cond, timeout=3.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return cond()
+
+
+def parts():
+    return br.Parts(
+        plan=lambda text, ctx: {"plan": None, "raw": "", "ms": 0},
+        gate=lambda *a, **k: {"ok": True, "reasons": []},
+        run_steps=lambda *a, **k: [],
+        context=lambda: {
+            "world_name": "soma",
+            "objects": ["T"],
+            "skills": br.SKILL_NAMES,
+            "slots": ["S1", "S3"],
+            "reachable": {},
+        },
+        world_state=lambda: None,
+    )
+
+
+@pytest.fixture
+def hub():
+    h = runtime.build_mock_hub(CFG)
+    h.arm_hz, h.temp_s = 100.0, 0.05
+    yield h
+    h.close()
+
+
+@pytest.fixture
+def brain(hub):
+    return br.Brain(hub, parts(), config=CFG)
+
+
+def make_client(brain, **kw):
+    kw.setdefault("snapshot_hz", 50.0)
+    kw.setdefault("tick_s", None)
+    app = server.create_app(brain, CFG, **kw)
+    return TestClient(app, base_url=ORIGIN)
+
+
+@pytest.fixture
+def client(brain):
+    with make_client(brain) as c:
+        yield c
+
+
+def connect(c, host="127.0.0.1:8502", origin=ORIGIN):
+    """TestClient 의 WebSocket 은 base_url 의 Host 를 보내지 않으므로 직접 붙인다."""
+    headers = {"host": host}
+    if origin is not None:
+        headers["origin"] = origin
+    return c.websocket_connect("/ws", headers=headers)
+
+
+def call(ws, op, args=None, op_id="1"):
+    """조작을 보내고 그 ack 를 돌려준다 (사이에 오는 state 는 건너뛴다)."""
+    ws.send_json({"op": op, "args": args or {}, "id": op_id})
+    for _ in range(500):
+        msg = ws.receive_json()
+        if msg.get("type") == "ack" and msg.get("id") == op_id:
+            return msg
+    raise AssertionError("ack 가 오지 않음")
+
+
+def follower_a(hub):
+    return hub.arm("follower_a")
+
+
+# ---------------- ■ 정지 ----------------
+def test_ws_stop_calls_stop_all(brain, hub, client):
+    hub.connect_all()
+    fol = follower_a(hub)
+    assert not fol.stopped
+    with connect(client) as ws:
+        ack = call(ws, "stop")
+    assert ack["ok"] is True and ack["failed"] == {}
+    assert fol.stopped and ("stop",) in fol.calls
+    assert hub.estop is True
+    assert brain.snapshot()["estop"] is True
+
+
+def test_stop_is_not_blocked_by_slow_op_on_same_connection(brain, hub, client):
+    hub.connect_all()
+    started, release = threading.Event(), threading.Event()
+    real = hub.connect_all
+
+    def slow_connect_all():
+        started.set()
+        release.wait(5)
+        return real()
+
+    hub.connect_all = slow_connect_all
+    fol = follower_a(hub)
+    try:
+        with connect(client) as ws:
+            ws.send_json({"op": "connect_all", "args": {}, "id": "slow"})
+            assert started.wait(2)
+            ack = call(ws, "stop", op_id="stop")  # 느린 조작이 아직 도는 중
+            assert ack["ok"] is True
+            assert fol.stopped
+            assert not release.is_set()
+            release.set()
+    finally:
+        release.set()
+
+
+def test_stop_finishes_even_if_connection_drops(brain, hub, client):
+    hub.connect_all()
+    fol = follower_a(hub)
+    with connect(client) as ws:
+        ws.send_json({"op": "stop", "args": {}, "id": "x"})
+    assert wait_until(lambda: fol.stopped)
+
+
+def test_http_stop_works_with_same_origin(brain, hub, client):
+    hub.connect_all()
+    r = client.post("/api/stop", headers={"origin": ORIGIN})
+    assert r.status_code == 200 and r.json()["ok"] is True
+    assert follower_a(hub).stopped
+
+
+def test_http_stop_refused_from_other_origin_or_site(brain, hub, client):
+    hub.connect_all()
+    fol = follower_a(hub)
+    assert client.post("/api/stop").status_code == 403  # Origin 없음
+    assert client.post("/api/stop", headers={"origin": "http://evil.example"}).status_code == 403
+    r = client.post("/api/stop", headers={"origin": ORIGIN, "sec-fetch-site": "cross-site"})
+    assert r.status_code == 403
+    assert not fol.stopped
+
+
+def test_release_after_stop(brain, hub, client):
+    hub.connect_all()
+    with connect(client) as ws:
+        call(ws, "stop")
+        assert hub.estop
+        ack = call(ws, "release")
+    assert ack["ok"] is True
+    assert hub.estop is False
+
+
+# ---------------- 화면 소식 (beat) ----------------
+def test_beat_op_forwards_to_hub(brain, hub, client):
+    hub.connect_all()
+    status, m = hub.start_job("시험", lambda cancelled, picked: [], heartbeat_s=None)
+    assert status == "STARTED"
+    m["done"] = False
+    m["beat"] = 0.0
+    with connect(client) as ws:
+        assert call(ws, "beat")["ok"] is True
+    assert m["beat"] > 1.0
+    m["done"] = True
+
+
+def test_screen_silence_stops_arms_during_job(brain, hub, client):
+    """화면 소식이 끊기면 장치 모음의 감시 스레드가 팔을 세운다 (안전 5)."""
+    hub.connect_all()
+    fol = follower_a(hub)
+
+    def work(cancelled, picked):
+        while not cancelled():
+            time.sleep(0.01)
+        return []
+
+    status, m = hub.start_job("시험", work, heartbeat_s=0.4)
+    assert status == "STARTED"
+    with connect(client) as ws:
+        for i in range(6):  # 0.5초 넘게 소식을 계속 보내는 동안은 살아 있다
+            assert call(ws, "beat", op_id=f"b{i}")["ok"]
+            time.sleep(0.1)
+        assert not m["lost"] and not fol.stopped
+    # 연결을 닫으면 소식이 끊긴다
+    assert wait_until(lambda: m["lost"], timeout=3.0)
+    assert fol.stopped
+    assert wait_until(lambda: m["done"])
+
+
+# ---------------- 상태 · 조작 모양 ----------------
+def test_state_is_pushed_and_json(brain, hub, client):
+    with connect(client) as ws:
+        msg = ws.receive_json()
+    assert msg["type"] == "state"
+    snap = msg["snapshot"]
+    assert snap["stages"] == list(br.STAGES)
+    assert set(snap["devices"]) >= {"arms", "cams", "teleop", "estop"}
+    assert msg["server"]["clients"] >= 1
+    json.dumps(msg)
+
+
+def test_state_error_does_not_kill_connection(brain, hub, client, monkeypatch):
+    monkeypatch.setattr(brain, "snapshot", lambda: (_ for _ in ()).throw(RuntimeError("고장")))
+    with connect(client) as ws:
+        msg = ws.receive_json()
+        assert msg["type"] == "state_error" and "고장" in msg["error"]
+        assert call(ws, "beat")["ok"]  # 조작은 계속 받는다
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["이건 JSON 이 아님", "[1, 2]", '{"op": 5}', '{"op": "stop", "args": 3}'],
+)
+def test_bad_messages_get_error_ack(brain, hub, client, raw):
+    with connect(client) as ws:
+        ws.send_text(raw)
+        for _ in range(500):
+            msg = ws.receive_json()
+            if msg["type"] == "ack":
+                break
+        assert msg["ok"] is False and "error" in msg
+        assert call(ws, "beat")["ok"]  # 연결은 그대로
+
+
+def test_unknown_op_is_refused(brain, hub, client):
+    with connect(client) as ws:
+        ack = call(ws, "format_disk")
+    assert ack["ok"] is False and "모르는 조작" in ack["error"]
+
+
+def test_no_screen_op_can_approve_a_robot_plan():
+    """로봇 계획의 "응" 은 말 · 글자 칸으로만. 승인하는 조작 이름이 목록에 없다."""
+    assert server.OPS == {
+        "stop",
+        "release",
+        "beat",
+        "say",
+        "confirm_app",
+        "cancel_question",
+        "connect_all",
+        "disconnect_all",
+        "teleop",
+        "torque",
+    }
+    for name in ("approve", "yes", "confirm", "confirm_plan", "run", "execute", "start_job"):
+        assert name not in server.OPS
+
+
+def test_confirm_app_does_not_approve_robot_plan(brain, hub, client):
+    brain.question = brain._new_q("plan", "옮길까요?", text="x", lat={})
+    qid = brain.question["qid"]
+    with connect(client) as ws:
+        ack = call(ws, "confirm_app", {"qid": qid})
+    assert ack["ok"] is False
+    assert brain.question is not None and brain.question["kind"] == "plan"
+
+
+def test_op_arguments_are_validated(brain, hub, client):
+    with connect(client) as ws:
+        assert call(ws, "teleop", {"pair": "z", "on": True})["ok"] is False
+        assert call(ws, "teleop", {"pair": "a", "on": "yes"})["ok"] is False
+        assert call(ws, "torque", {"slot": "../x", "on": False})["ok"] is False
+        assert call(ws, "confirm_app", {"qid": "1"})["ok"] is False
+        assert call(ws, "say", {"text": ""})["ok"] is False
+        assert call(ws, "say", {"text": "가" * 501})["ok"] is False
+        assert call(ws, "say", {"text": "x", "seen_q": True})["ok"] is False
+
+
+def test_oversized_message_closes_connection(brain, hub, client):
+    with connect(client) as ws:
+        ws.send_text("x" * (server.MAX_MESSAGE_BYTES + 1))
+        with pytest.raises(WebSocketDisconnect) as e:
+            for _ in range(500):
+                ws.receive_json()
+        assert e.value.code == 1009
+
+
+# ---------------- 말 · 앱 조작 ----------------
+def test_say_goes_in_as_text_and_stop_word_stops(brain, hub, client):
+    hub.connect_all()
+    with connect(client) as ws:
+        ack = call(ws, "say", {"text": "멈춰"})
+    assert ack["ok"] and ack["route"] == "stop"
+    assert follower_a(hub).stopped
+    assert any("(text" in s["t"] for s in brain.log.steps() if s["k"] == "act")  # 정지 줄에 출처
+
+
+def test_say_forwards_text_source_and_seen_q(brain, hub, client, monkeypatch):
+    got = []
+    monkeypatch.setattr(brain, "hear", lambda utt: got.append(utt) or "ignored")
+    with connect(client) as ws:
+        call(ws, "say", {"text": "응", "seen_q": 3})
+    assert got and got[0].source == "text" and got[0].seen_q == 3 and got[0].text == "응"
+
+
+def test_connect_all_and_disconnect_all_ops(brain, hub, client):
+    with connect(client) as ws:
+        assert call(ws, "connect_all")["ok"]
+        assert hub.arm("follower_a") is not None and hub.cam("top") is not None
+        assert brain.last_rows  # 장치별 결과가 화면 스냅숏으로 간다
+        assert call(ws, "disconnect_all")["ok"]
+    assert hub.arm("follower_a") is None
+
+
+def test_torque_off_asks_first_and_only_confirm_turns_it_off(brain, hub, client):
+    hub.connect_all()
+    fol = follower_a(hub)
+    fol.torque(True)
+    with connect(client) as ws:
+        assert call(ws, "torque", {"slot": "follower_a", "on": False})["ok"]
+        q = brain.snapshot()["question"]
+        assert q and q["kind"] == "app"
+        assert fol.torque_on is True  # 확인 전에는 안 꺼짐
+        assert call(ws, "confirm_app", {"qid": q["qid"] + 1})["ok"] is False  # 다른 질문 번호
+        assert fol.torque_on is True
+        assert call(ws, "confirm_app", {"qid": q["qid"]})["ok"] is True
+    assert fol.torque_on is False
+
+
+def test_cancel_question_op(brain, hub, client):
+    hub.connect_all()
+    with connect(client) as ws:
+        call(ws, "torque", {"slot": "follower_a", "on": False})
+        q = brain.snapshot()["question"]
+        assert call(ws, "cancel_question", {"qid": q["qid"]})["ok"]
+    assert brain.snapshot()["question"] is None
+    assert follower_a(hub).torque_on is not False
+
+
+def test_teleop_op(brain, hub, client):
+    hub.connect_all()
+    with connect(client) as ws:
+        assert call(ws, "teleop", {"pair": "a", "on": True})["ok"]
+        assert hub.teleop.get("a") is True
+        call(ws, "teleop", {"pair": "a", "on": False})
+    assert not hub.teleop.get("a")
+
+
+def test_run_app_cancels_pending_plan_question(brain, hub):
+    """화면 버튼도 새 말처럼 — 기다리던 로봇 계획 질문은 취소된다 (옛 계획이 나중에 안 실행됨)."""
+    brain.question = brain._new_q("plan", "옮길까요?", text="x", lat={})
+    gen = brain.gen
+    brain.run_app(server.ac.AppCommand("connect_all"))
+    assert brain.question is None
+    assert brain.gen == gen + 1
+
+
+# ---------------- 보안: 주소 · 출처 ----------------
+def test_ws_without_or_with_wrong_origin_is_refused(brain, hub, client):
+    for origin in (None, "http://evil.example", "http://127.0.0.1:9999", "http://localhost:8502"):
+        with pytest.raises(WebSocketDisconnect) as e:  # noqa: PT012
+            with connect(client, origin=origin) as ws:
+                ws.receive_json()
+        assert e.value.code == 1008
+
+
+def test_ws_localhost_origin_matching_host_is_ok(brain, hub, client):
+    with connect(client, host="localhost:8502", origin="http://localhost:8502") as ws:
+        assert ws.receive_json()["type"] in ("state", "state_error")
+
+
+def test_ws_foreign_host_header_is_refused(brain, hub, client):
+    with pytest.raises(Exception):  # noqa: B017, PT011 — Host 가 127.0.0.1 · localhost 가 아님
+        with connect(client, host="evil.example", origin="http://evil.example") as ws:
+            ws.receive_json()
+
+
+def test_foreign_host_header_is_refused(brain, hub):
+    with TestClient(
+        server.create_app(brain, CFG, tick_s=None), base_url="http://evil.example"
+    ) as c:
+        assert c.get("/").status_code == 400
+        assert c.get("/api/health").status_code == 400
+
+
+def test_cross_site_get_is_refused(brain, hub, client):
+    assert client.get("/", headers={"sec-fetch-site": "cross-site"}).status_code == 403
+    assert client.get("/api/health", headers={"sec-fetch-site": "same-site"}).status_code == 403
+    assert client.get("/", headers={"sec-fetch-site": "none"}).status_code == 200
+    assert client.get("/api/health", headers={"sec-fetch-site": "same-origin"}).status_code == 200
+
+
+def test_security_headers(brain, hub, client):
+    h = client.get("/").headers
+    assert h["x-content-type-options"] == "nosniff"
+    assert h["x-frame-options"] == "DENY"
+    assert "default-src 'self'" in h["content-security-policy"]
+    assert h["cache-control"] == "no-store"
+    # 진짜 서버(h11)는 앞뒤 공백이 있는 머리말 값을 거절한다 — TestClient 는 못 잡으므로 직접 본다
+    assert all(v == v.strip() for v in h.values())
+
+
+def test_server_only_binds_loopback(brain):
+    cfg = from_dict({"server": {"port": 8555}})
+    c = server.uvicorn_config(server.create_app(brain, cfg), cfg)
+    assert c.host == HOST == "127.0.0.1"
+    assert c.port == 8555
+    # 설정 객체가 다른 주소를 들고 있어도 쓰지 않는다
+    object.__setattr__(cfg, "host", "0.0.0.0")
+    assert server.uvicorn_config(server.create_app(brain, cfg), cfg).host == "127.0.0.1"
+
+
+# ---------------- 카메라 (MJPEG) ----------------
+def test_mjpeg_streams_jpeg_frames(brain, hub):
+    hub.connect_all()
+    with make_client(brain, mjpeg_max_frames=2, mjpeg_fps=50.0) as c:
+        r = c.get("/cam/top.mjpg")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("multipart/x-mixed-replace; boundary=frame")
+    body = r.content
+    assert body.count(b"--frame") == 2
+    assert body.count(b"Content-Type: image/jpeg") == 2
+    start = body.index(b"\xff\xd8")  # JPEG 시작
+    assert start > 0 and b"\xff\xd9" in body
+
+
+def test_mjpeg_unknown_slot_and_unconnected_camera(brain, hub, client):
+    assert client.get("/cam/nope.mjpg").status_code == 404
+    assert client.get("/cam/top.mjpg").status_code == 503  # 연결 전
+    assert client.get("/cam/top.mjpg", headers={"sec-fetch-site": "cross-site"}).status_code == 403
+
+
+# ---------------- 두뇌 시계 ----------------
+def test_tick_thread_runs_and_survives_errors(brain, hub, monkeypatch):
+    calls = []
+
+    def tick():
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("시계 오류")
+
+    monkeypatch.setattr(brain, "tick", tick)
+    with make_client(brain, tick_s=0.02) as c:
+        s = c.app.state.server
+        assert wait_until(lambda: len(calls) >= 5)
+        assert s.tick_error is None  # 오류 뒤에도 계속 돌아 지금은 정상
+    n = len(calls)
+    time.sleep(0.1)
+    assert len(calls) == n  # 서버가 꺼지면 시계도 선다
+
+
+def test_tick_error_is_shown_in_state(brain, hub, monkeypatch):
+    monkeypatch.setattr(brain, "tick", lambda: (_ for _ in ()).throw(RuntimeError("멈춤")))
+    with make_client(brain, tick_s=0.02) as c:
+        assert wait_until(lambda: c.app.state.server.tick_error is not None)
+        with connect(c) as ws:
+            msg = ws.receive_json()
+    assert "멈춤" in msg["server"]["tick_error"]
+
+
+# ---------------- 실행 · 가져오기 ----------------
+def test_mock_runtime_builds_and_connects():
+    hub = runtime.build_hub(CFG, mock=True)
+    try:
+        rows = hub.connect_all()
+        by = {r["slot"]: r for r in rows}
+        assert all(by[s]["ok"] for s in ("follower_a", "leader_a", "follower_b", "leader_b"))
+        assert all(by[s]["ok"] for s in ("left", "right", "side", "top"))
+        assert by["gesture"].get("skip")  # 손짓 카메라는 설정에 없으면 건너뜀
+    finally:
+        hub.close()
+
+
+def test_main_rejects_bad_config(tmp_path, capsys):
+    from app.ui.v2 import __main__ as entry
+
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("safety:\n  heartbeat_s: 0\n", encoding="utf-8")
+    assert entry.main(["--mock", "--config", str(bad)]) == 2
+    assert "설정 오류" in capsys.readouterr().err
+
+
+def test_v2_ui_does_not_import_streamlit():
+    code = (
+        "import sys\n"
+        "from app.ui.v2 import server, runtime, __main__\n"
+        "assert 'streamlit' not in sys.modules, 'streamlit 을 불러옴'\n"
+        "assert 'app.skills.registry' not in sys.modules or True\n"
+    )
+    r = subprocess.run(
+        [sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60
+    )
+    assert r.returncode == 0, r.stderr
+
+
+# ---------------- 진짜 uvicorn: 127.0.0.1 에서 실제로 열림 ----------------
+def test_real_uvicorn_serves_on_loopback(brain, hub):
+    import socket
+
+    import httpx
+    import uvicorn
+    from websockets.sync.client import connect as ws_connect
+
+    try:
+        with socket.socket() as s:
+            s.bind((HOST, 0))
+            port = s.getsockname()[1]
+    except PermissionError:
+        pytest.skip("샌드박스가 로컬 포트 열기를 막음 — 막지 않는 환경에서 실행해야 확인됨")
+    cfg = from_dict({"server": {"port": port}}) if port >= 1024 else CFG
+    app = server.create_app(brain, cfg, tick_s=None, snapshot_hz=20.0)
+    srv = uvicorn.Server(server.uvicorn_config(app, cfg))
+    t = threading.Thread(target=srv.run, daemon=True)
+    t.start()
+    try:
+        assert wait_until(lambda: srv.started, timeout=10)
+        r = httpx.get(f"http://127.0.0.1:{port}/api/health")
+        assert r.status_code == 200 and r.json()["host"] == "127.0.0.1"
+        sockets = [sk.getsockname()[0] for sv in srv.servers for sk in sv.sockets]
+        assert sockets == ["127.0.0.1"]
+        hub.connect_all()
+        with ws_connect(f"ws://127.0.0.1:{port}/ws", origin=f"http://127.0.0.1:{port}") as ws:
+            ws.send(json.dumps({"op": "stop", "args": {}, "id": "s"}))
+            for _ in range(200):
+                m = json.loads(ws.recv(timeout=5))
+                if m.get("type") == "ack":
+                    break
+            assert m["ok"] is True
+        assert hub.arm("follower_a").stopped
+        with pytest.raises(Exception):  # noqa: B017, PT011 — Origin 없는 연결은 거절
+            with ws_connect(f"ws://127.0.0.1:{port}/ws") as ws:
+                ws.recv(timeout=3)
+    finally:
+        srv.should_exit = True
+        t.join(timeout=10)

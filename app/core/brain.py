@@ -305,6 +305,21 @@ class Brain:
         self._say(f"앞의 제안({q['text']})은 취소했어요.")
         self._event(q["text"], "CANCEL", q["lat"], 0)  # 사람이 답한 게 아니라 새 말로 대신함
 
+    def run_app(self, cmd: ac.AppCommand) -> None:
+        """화면 설정 탭 버튼: 앱 조작 하나를 말과 같은 길로 실행한다 (같은 기록 · 같은 확인).
+
+        새 말이 오는 것과 같게 다룬다 — 기다리던 질문은 취소하고 생각 중이던 계획은 버린다
+        (옛 계획이 나중에 "응" 으로 실행되지 않게). 팔을 움직이는 일은 하지 않는다.
+        토크 끄기는 확인 질문이 되고, 확인은 confirm_app 으로만 받는다.
+        """
+        with self._lock:
+            self.t_active = self.clock()
+            if self.question is not None:
+                self._drop_question()
+            self.gen += 1
+            self.thinking = None
+            self._run_app(cmd)
+
     def _run_app(self, cmd: ac.AppCommand) -> None:
         r = self.app.run(cmd)
         if r.tab:

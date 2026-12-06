@@ -1,0 +1,42 @@
+"""한방 v2 화면 실행.
+
+    python -m app.ui.v2          # 실장비
+    python -m app.ui.v2 --mock   # 가짜 장비 (맥 개발 · 확인용)
+
+주소는 http://127.0.0.1:<server.port> (config/hanbang_v2.yaml, 기본 8502).
+같은 노트북 밖에서는 열리지 않는다.
+v1(Streamlit)과 동시에 켜지 않는다 — 같은 COM 포트 · 카메라 · 마이크를 잡는다.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from app.core import config_v2
+from app.ui.v2 import runtime, server
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m app.ui.v2", description="한방 v2 화면 서버")
+    ap.add_argument("--mock", action="store_true", help="가짜 팔 · 카메라로 실행 (맥 개발용)")
+    ap.add_argument("--config", default=str(config_v2.CONFIG_PATH), help="설정 파일 경로")
+    args = ap.parse_args(argv)
+    try:
+        cfg = config_v2.load(args.config)
+    except ValueError as e:  # 잘못된 안전 값으로 조용히 켜지 않는다
+        print(f"설정 오류: {e}", file=sys.stderr)
+        return 2
+    hub = runtime.build_hub(cfg, mock=args.mock)
+    brain = runtime.build_brain(cfg, hub)
+    kind = "가짜 장비" if args.mock else "실장비"
+    print(f"한방 v2 ({kind}) http://{cfg.host}:{cfg.port} — 끄려면 Ctrl+C", flush=True)
+    try:
+        server.serve(brain, cfg)
+    finally:
+        hub.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

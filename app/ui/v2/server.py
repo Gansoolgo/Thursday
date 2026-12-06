@@ -1,0 +1,478 @@
+"""한방 v2 화면 서버 (작업 2.1, 설계 3 · 4 · 6절).
+
+Starlette 앱 하나를 uvicorn 으로 띄운다. 두뇌(brain)를 부르기만 한다 — 팔을 움직이는 함수는 모른다.
+
+- 주소는 127.0.0.1 에만 연다 (config_v2.HOST, 바꿀 수 없음). 같은 노트북 밖에서는 조작할 수 없다.
+- 둘러싼 방어: Host 가 127.0.0.1 · localhost 가 아니면 거절(DNS 되돌림 공격),
+  WebSocket 은 Origin 이 Host 와 같을 때만 받음,
+  HTTP 는 다른 사이트에서 온 요청(Sec-Fetch-Site)을 거절.
+- WebSocket `/ws`: 서버 → 화면은 상태(snapshot)를 초당 snapshot_hz 번,
+  화면 → 서버는 `{"op": ..., "args": {...}, "id": 아무 값}` 하나의 모양.
+  서버는 `{"type": "ack", "id", "ok", ...}` 로 답한다.
+- 로봇 계획을 승인하는 조작은 만들지 않는다 ("응" 은 말 · 글자 칸으로만, 두뇌 약속).
+  OPS 목록이 전부다.
+- ■ 정지(`stop`)는 전용 스레드에서 바로 부른다.
+  다른 조작이 오래 걸려도, 연결이 끊겨도 정지는 끝까지 간다.
+- 화면은 0.5초마다 `beat` 를 보낸다. 끊기면 장치 모음의 감시 스레드가 3초 뒤 팔을 세운다.
+- 두뇌 시계(`brain.tick`)는 서버가 켜져 있는 동안 이 모듈의 스레드가 0.2초쯤마다 부른다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.requests import Request
+from starlette.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket, WebSocketDisconnect
+
+from app.core import app_control as ac
+from app.core.brain import Brain, Utterance
+from app.core.config_v2 import HOST, V2Config
+from app.hw import hub as hb
+
+ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
+MAX_MESSAGE_BYTES = 8 * 1024  # 화면이 보내는 조작은 작다. 큰 것은 받지 않는다
+MAX_TEXT_CHARS = 500  # 글자 칸 한 번에
+MJPEG_BOUNDARY = "frame"
+PLACEHOLDER_PAGE = (
+    "<!doctype html><html lang='ko'><meta charset='utf-8'><title>한방 v2</title>"
+    "<body><h1>한방 v2 화면 서버</h1><p>화면(HTML)은 작업 2.2 에서 붙습니다.</p></body></html>"
+)
+
+# 화면이 보낼 수 있는 조작 전부. 로봇 계획을 승인하는 조작은 일부러 없다.
+OPS = frozenset(
+    {
+        "stop",  # ■ 정지
+        "release",  # 정지 풀기 (사람이 화면에서만)
+        "beat",  # 화면이 살아 있다
+        "say",  # 설정 탭 글자 칸 (source="text")
+        "confirm_app",  # 토크 끄기 확인 창의 확인
+        "cancel_question",  # 기다리는 질문 취소
+        "connect_all",
+        "disconnect_all",
+        "teleop",  # {"pair": "a" | "b", "on": bool}
+        "torque",  # {"slot": 팔 자리, "on": bool} — 끄기는 확인 질문이 된다
+    }
+)
+
+
+class OpError(ValueError):
+    """화면이 보낸 조작이 모양이 틀렸다 (알 수 없는 조작 · 틀린 값). ack 로 이유를 돌려준다."""
+
+
+def _need_bool(args: dict, key: str) -> bool:
+    v = args.get(key)
+    if not isinstance(v, bool):
+        raise OpError(f"{key} 는 true 또는 false 여야 합니다")
+    return v
+
+
+def _need_int(args: dict, key: str, *, optional: bool = False) -> int | None:
+    v = args.get(key)
+    if v is None and optional:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise OpError(f"{key} 는 정수여야 합니다")
+    return v
+
+
+def _json_default(o: Any) -> Any:
+    """snapshot 에 JSON 으로 못 바꾸는 값이 섞여도 서버가 죽지 않게 글자로 바꾼다."""
+    if hasattr(o, "item"):  # numpy 숫자
+        try:
+            return o.item()
+        except Exception:
+            pass
+    return str(o)
+
+
+def dumps(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, default=_json_default, allow_nan=False)
+
+
+def run_op(brain: Brain, op: str, args: dict) -> dict:
+    """조작 하나를 두뇌 · 장치 모음에 넘긴다 (동기 — 서버가 스레드에서 부른다).
+
+    돌려주는 dict 는 ack 에 합쳐진다. 모양이 틀리면 OpError.
+    """
+    if op not in OPS:
+        raise OpError(f"모르는 조작: {op!r}")
+    if op == "stop":
+        failed = brain.stop("screen")
+        return {"ok": True, "failed": failed}
+    if op == "release":
+        r = brain.release()
+        return {"ok": bool(r.ok), "msg": r.msg}
+    if op == "beat":
+        brain.beat()
+        return {"ok": True}
+    if op == "say":
+        text = args.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise OpError("text 는 비어 있지 않은 글자여야 합니다")
+        if len(text) > MAX_TEXT_CHARS:
+            raise OpError(f"text 는 {MAX_TEXT_CHARS}자까지입니다")
+        seen_q = _need_int(args, "seen_q", optional=True)
+        route = brain.hear(Utterance(text=text, source="text", seen_q=seen_q))
+        return {"ok": True, "route": route}
+    if op == "confirm_app":
+        qid = _need_int(args, "qid")
+        return {"ok": bool(brain.confirm_app(qid))}
+    if op == "cancel_question":
+        qid = _need_int(args, "qid", optional=True)
+        return {"ok": bool(brain.cancel_question(qid))}
+    if op in ("connect_all", "disconnect_all"):
+        brain.run_app(ac.AppCommand(op))
+        return {"ok": True}
+    if op == "teleop":
+        pair = args.get("pair")
+        if pair not in hb.PAIRS:
+            raise OpError(f"pair 는 {sorted(hb.PAIRS)} 중 하나여야 합니다")
+        brain.run_app(ac.AppCommand("teleop", target=pair, on=_need_bool(args, "on")))
+        return {"ok": True}
+    # torque
+    slot = args.get("slot")
+    if slot not in hb.ARM_SLOTS:
+        raise OpError(f"slot 은 {sorted(hb.ARM_SLOTS)} 중 하나여야 합니다")
+    brain.run_app(ac.AppCommand("torque", target=slot, on=_need_bool(args, "on")))
+    return {"ok": True}
+
+
+def _same_origin_ws(websocket: WebSocket) -> bool:
+    """브라우저가 보낸 Origin 이 이 서버 주소(Host)와 같은가. Origin 이 없으면 거절."""
+    origin = websocket.headers.get("origin")
+    host = websocket.headers.get("host")
+    return bool(origin and host and origin == f"http://{host}")
+
+
+def _cross_site(request: Request) -> bool:
+    """다른 사이트가 보낸 요청인가. 브라우저는 Sec-Fetch-Site 를 붙여 준다."""
+    site = request.headers.get("sec-fetch-site")
+    return site not in (None, "same-origin", "none")
+
+
+def _bad_post_origin(request: Request) -> bool:
+    """POST 는 Origin 이 있어야 하고 이 서버 주소와 같아야 한다."""
+    origin = request.headers.get("origin")
+    host = request.headers.get("host")
+    return not (origin and host and origin == f"http://{host}")
+
+
+def encode_jpeg(rgb, quality: int = 70) -> bytes | None:
+    """RGB 그림 → JPEG 바이트. 실패하면 None."""
+    import cv2
+
+    ok, buf = cv2.imencode(
+        ".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), quality]
+    )
+    return buf.tobytes() if ok else None
+
+
+class ScreenServer:
+    """화면 서버 한 대의 상태 (두뇌 · 스레드 · 연결 수). create_app 이 만든다."""
+
+    def __init__(
+        self,
+        brain: Brain,
+        *,
+        snapshot_hz: float = 10.0,
+        tick_s: float | None = 0.2,
+        mjpeg_fps: float = 10.0,
+        mjpeg_max_frames: int | None = None,
+    ):
+        self.brain = brain
+        self.hub = brain.hub
+        self.snapshot_hz = snapshot_hz
+        self.tick_s = tick_s
+        self.mjpeg_fps = mjpeg_fps
+        self.mjpeg_max_frames = mjpeg_max_frames  # 시험용 (None = 끝없이)
+        # 정지 · 풀기는 전용 스레드. 다른 조작이 스레드를 다 써도 정지는 바로 간다.
+        self.stop_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="screen-stop")
+        self.op_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="screen-op")
+        self.clients = 0
+        self.tick_error: str | None = None
+        self.tick_count = 0
+        self._tick_stop = threading.Event()
+        self._tick_thread: threading.Thread | None = None
+
+    # ---------- 두뇌 시계 ----------
+    def _tick_loop(self) -> None:
+        assert self.tick_s is not None
+        while not self._tick_stop.wait(self.tick_s):
+            try:
+                self.brain.tick()
+                self.tick_error = None
+            except Exception as e:  # 시계가 죽으면 손 감지 정지 · 확인 시간이 멈춘다 — 계속 돈다
+                self.tick_error = f"{type(e).__name__}: {e}"
+            self.tick_count += 1
+
+    def start(self) -> None:
+        if self.tick_s is not None and self._tick_thread is None:
+            self._tick_stop.clear()
+            self._tick_thread = threading.Thread(
+                target=self._tick_loop, name="brain-tick", daemon=True
+            )
+            self._tick_thread.start()
+
+    def shutdown(self) -> None:
+        self._tick_stop.set()
+        t, self._tick_thread = self._tick_thread, None
+        if t is not None:
+            t.join(timeout=2.0)
+        self.stop_pool.shutdown(wait=False)
+        self.op_pool.shutdown(wait=False)
+
+    # ---------- 상태 ----------
+    def state_message(self) -> str:
+        try:
+            snap = self.brain.snapshot()
+            msg = {"type": "state", "snapshot": snap}
+        except Exception as e:
+            msg = {"type": "state_error", "error": f"{type(e).__name__}: {e}"}
+        msg["server"] = {"clients": self.clients, "tick_error": self.tick_error}
+        return dumps(msg)
+
+    # ---------- 조작 ----------
+    async def run_op(self, op: str, args: dict) -> dict:
+        pool = self.stop_pool if op in ("stop", "release") else self.op_pool
+        loop = asyncio.get_running_loop()
+        try:
+            res = await loop.run_in_executor(pool, run_op, self.brain, op, args)
+        except OpError as e:
+            return {"ok": False, "error": str(e)}
+        except Exception as e:  # 장치 · 두뇌 오류 — 서버는 계속 돈다
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        return res
+
+    # ---------- HTTP ----------
+    async def index(self, request: Request) -> Response:
+        if _cross_site(request):
+            return Response("다른 사이트에서는 열 수 없어요", status_code=403)
+        return HTMLResponse(PLACEHOLDER_PAGE)
+
+    async def health(self, request: Request) -> Response:
+        if _cross_site(request):
+            return Response("다른 사이트에서는 열 수 없어요", status_code=403)
+        return JSONResponse({"ok": True, "host": HOST})
+
+    async def post_stop(self, request: Request) -> Response:
+        """■ 정지의 HTTP 길 — WebSocket 이 안 될 때도 정지는 된다."""
+        if _cross_site(request) or _bad_post_origin(request):
+            return JSONResponse({"ok": False, "error": "같은 화면에서만 보낼 수 있어요"}, 403)
+        return JSONResponse(await self.run_op("stop", {}))
+
+    async def camera(self, request: Request) -> Response:
+        if _cross_site(request):
+            return Response("다른 사이트에서는 열 수 없어요", status_code=403)
+        slot = request.path_params["slot"]
+        if slot not in hb.CAM_SLOTS:
+            return Response("없는 카메라 자리예요", status_code=404)
+        if self.hub.cam(slot) is None:
+            return Response("카메라가 연결돼 있지 않아요", status_code=503)
+        return StreamingResponse(
+            self._mjpeg(slot),
+            media_type=f"multipart/x-mixed-replace; boundary={MJPEG_BOUNDARY}",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def _mjpeg(self, slot: str):
+        loop = asyncio.get_running_loop()
+        period = 1.0 / self.mjpeg_fps
+        last_t = None
+        sent = 0
+        while self.hub.cam(slot) is not None:
+            rgb, _ = self.hub.frame(slot)
+            t = self.hub.frame_time(slot)
+            if rgb is not None and t != last_t:
+                last_t = t
+                jpg = await loop.run_in_executor(self.op_pool, encode_jpeg, rgb)
+                if jpg:
+                    yield (
+                        (
+                            f"--{MJPEG_BOUNDARY}\r\nContent-Type: image/jpeg\r\n"
+                            f"Content-Length: {len(jpg)}\r\n\r\n"
+                        ).encode()
+                        + jpg
+                        + b"\r\n"
+                    )
+                    sent += 1
+                    if self.mjpeg_max_frames is not None and sent >= self.mjpeg_max_frames:
+                        return
+            await asyncio.sleep(period)
+
+    # ---------- WebSocket ----------
+    async def ws(self, websocket: WebSocket) -> None:
+        if not _same_origin_ws(websocket):
+            await websocket.close(code=1008)  # 정책 위반: 같은 화면에서 온 연결만
+            return
+        await websocket.accept()
+        send_lock = asyncio.Lock()
+        pending: set[asyncio.Task] = set()
+        self.clients += 1
+
+        async def send(text: str) -> None:
+            async with send_lock:
+                await websocket.send_text(text)
+
+        async def push_state() -> None:
+            loop = asyncio.get_running_loop()
+            period = 1.0 / self.snapshot_hz
+            while True:
+                text = await loop.run_in_executor(self.op_pool, self.state_message)
+                await send(text)
+                await asyncio.sleep(period)
+
+        async def handle(raw: str) -> None:
+            op_id = op = None
+            try:
+                msg = json.loads(raw)
+                if not isinstance(msg, dict):
+                    raise OpError("조작은 {op, args, id} 모양이어야 합니다")
+                op_id = msg.get("id")
+                op = msg.get("op")
+                args = msg.get("args") or {}
+                if not isinstance(op, str) or not isinstance(args, dict):
+                    op = None
+                    raise OpError("op 는 글자, args 는 묶음이어야 합니다")
+                res = await self.run_op(op, args)
+            except (json.JSONDecodeError, OpError) as e:
+                res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+            try:
+                await send(dumps({"type": "ack", "id": op_id, "op": op, **res}))
+            except Exception:  # 화면이 이미 떠났다 — 조작은 이미 실행됐다
+                pass
+
+        pusher = asyncio.create_task(push_state())
+        try:
+            while True:
+                raw = await websocket.receive_text()
+                if len(raw.encode("utf-8")) > MAX_MESSAGE_BYTES:
+                    await websocket.close(code=1009)  # 메시지가 너무 큼
+                    break
+                # 오래 걸리는 조작이 뒤에 오는 ■ 정지를 막지 않게, 조작마다 따로 돌린다
+                task = asyncio.create_task(handle(raw))
+                pending.add(task)
+                task.add_done_callback(pending.discard)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            self.clients -= 1
+            pusher.cancel()
+            # 이미 시작한 조작(특히 정지)은 연결이 끊겨도 끝까지 간다 — 취소하지 않는다
+
+
+class _SecurityHeaders:
+    """모든 응답에 붙이는 머리말: 저장 금지 · 형식 추측 금지 · 액자 금지 · 같은 곳 연결만."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers") or [])
+                existing = {k.lower() for k, _ in headers}
+                extra = {
+                    b"x-content-type-options": b"nosniff",
+                    b"x-frame-options": b"DENY",
+                    b"content-security-policy": (
+                        b"default-src 'self'; img-src 'self' data: blob:; "
+                        b"style-src 'self' 'unsafe-inline'; connect-src 'self' ws:"
+                    ),
+                }
+                if b"cache-control" not in existing:
+                    extra[b"cache-control"] = b"no-store"
+                headers += [(k, v) for k, v in extra.items() if k not in existing]
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
+def create_app(
+    brain: Brain,
+    cfg: V2Config | None = None,
+    *,
+    snapshot_hz: float = 10.0,
+    tick_s: float | None = 0.2,
+    mjpeg_fps: float = 10.0,
+    mjpeg_max_frames: int | None = None,
+) -> Starlette:
+    """화면 서버 앱. `app.state.server` 로 ScreenServer 를 꺼낼 수 있다 (시험용).
+
+    tick_s: 두뇌 시계 주기. None 이면 시계 스레드를 만들지 않는다 (시험이 직접 부름).
+    """
+    server = ScreenServer(
+        brain,
+        snapshot_hz=snapshot_hz,
+        tick_s=tick_s,
+        mjpeg_fps=mjpeg_fps,
+        mjpeg_max_frames=mjpeg_max_frames,
+    )
+
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        server.start()
+        try:
+            yield
+        finally:
+            server.shutdown()
+
+    app = Starlette(
+        routes=[
+            Route("/", server.index),
+            Route("/api/health", server.health),
+            Route("/api/stop", server.post_stop, methods=["POST"]),
+            Route("/cam/{slot}.mjpg", server.camera),
+            WebSocketRoute("/ws", server.ws),
+        ],
+        middleware=[
+            Middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS),
+            Middleware(_SecurityHeaders),
+        ],
+        lifespan=lifespan,
+    )
+    app.state.server = server
+    app.state.cfg = cfg
+    return app
+
+
+def uvicorn_config(app: Starlette, cfg: V2Config):
+    """uvicorn 설정. 주소는 늘 127.0.0.1 이다 (cfg.host 가 달라도 쓰지 않는다)."""
+    import uvicorn
+
+    return uvicorn.Config(app, host=HOST, port=cfg.port, log_level="warning", ws_max_size=65536)
+
+
+def serve(brain: Brain, cfg: V2Config, **kw: Any) -> None:
+    """화면 서버를 띄운다 (끝날 때까지 돌아오지 않는다)."""
+    import uvicorn
+
+    uvicorn.Server(uvicorn_config(create_app(brain, cfg, **kw), cfg)).run()
+
+
+__all__ = [
+    "ALLOWED_HOSTS",
+    "OPS",
+    "OpError",
+    "ScreenServer",
+    "create_app",
+    "encode_jpeg",
+    "run_op",
+    "serve",
+    "uvicorn_config",
+]
