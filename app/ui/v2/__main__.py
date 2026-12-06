@@ -57,6 +57,7 @@ def main(argv: list[str] | None = None) -> int:
         record_dir=mock_dir if args.mock else None,
         voice=runtime.build_voice(cfg, mock=args.mock),
         gesture=runtime.build_gesture(cfg, mock=args.mock, mock_hand=mock_hand),
+        eyes=runtime.build_eyes(cfg, hub, mock=args.mock),
     )
     kind = "가짜 장비" if args.mock else "실장비"
     print(f"한방 v2 ({kind}) http://{cfg.host}:{cfg.port} — 끄려면 Ctrl+C", flush=True)

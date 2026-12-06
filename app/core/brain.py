@@ -163,6 +163,7 @@ class Brain:
         self.recorder = recorder  # app.core.recorder.Recorder 또는 None (녹화 · 사진, 작업 2.9)
         self.voice = None  # app.core.voice_loop.VoiceLoop 또는 None (귀 · 입 스레드, 작업 3.3)
         self.gesture = None  # app.core.gesture_loop.GestureLoop 또는 None (손짓 스레드, 작업 4.2)
+        self.eyes_loop = None  # app.core.eyes_loop.EyesLoop 또는 None (위 카메라 손 감지, 작업 4.8)
         self.app = app or ac.AppControl(
             hub,
             eventlog=self.log,
@@ -951,6 +952,7 @@ class Brain:
             "record": None if self.recorder is None else self.recorder.status(),
             "voice": None if self.voice is None else self.voice.status(),
             "gesture": None if self.gesture is None else self.gesture.status(),
+            "eyes": None if self.eyes_loop is None else self.eyes_loop.status(),
         }
 
 

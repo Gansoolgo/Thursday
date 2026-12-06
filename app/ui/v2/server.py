@@ -275,6 +275,9 @@ class ScreenServer:
         voice = getattr(self.brain, "voice", None)
         if voice is not None:
             voice.start()  # 귀 · 입 스레드. 마이크 · 모델이 없으면 status 에 이유만 남는다
+        eyes = getattr(self.brain, "eyes_loop", None)
+        if eyes is not None:
+            eyes.start()  # 위 카메라 손 감지. 못 하면 두뇌가 안전 쪽(작업 막기 · 정지)으로 간다
         gesture = getattr(self.brain, "gesture", None)
         if gesture is not None:
             gesture.start()  # 손짓 스레드. 카메라 · 모델이 없으면 status 에 이유만 남는다
@@ -291,6 +294,9 @@ class ScreenServer:
         voice = getattr(self.brain, "voice", None)
         if voice is not None:
             voice.stop()
+        eyes = getattr(self.brain, "eyes_loop", None)
+        if eyes is not None:
+            eyes.stop()
         gesture = getattr(self.brain, "gesture", None)
         if gesture is not None:
             gesture.stop()

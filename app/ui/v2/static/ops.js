@@ -551,9 +551,10 @@
     $("#said").textContent = said ? `마지막으로 한 말: ${said.text}` : "";
     setChip($("#ear-chip"), `귀: ${s.ear || "대기"}`, s.ear && s.ear !== "대기" ? "busy" : "idle");
     renderGesture(s);
+    const why = s.eyes && s.eyes.reason ? ` — ${s.eyes.reason}` : "";
     $("#hand-line").textContent = s.hand_fresh
       ? `손 ${s.hands || 0}개 감지 중`
-      : "손 감지가 돌지 않아요 (로봇 명령은 보류돼요)";
+      : `손 감지가 돌지 않아요 (로봇 명령은 보류돼요)${why}`;
   }
 
   document.addEventListener("DOMContentLoaded", () => {

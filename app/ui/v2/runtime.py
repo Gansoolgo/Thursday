@@ -61,6 +61,7 @@ def build_brain(
     record_dir: Path | None = None,
     voice: Callable | None = None,
     gesture: Callable | None = None,
+    eyes: Callable | None = None,
 ) -> br.Brain:
     """두뇌. 부품은 실제(계획기 · Gate · Skill). World State 는 #195 병합 전이라 없다 (None).
 
@@ -69,6 +70,7 @@ def build_brain(
     녹화 · 사진은 record_dir (기본 logs/hanbang2) 아래 recordings · photos 에 남는다.
     voice: (두뇌) → 귀 · 입 스레드(VoiceLoop). 주면 두뇌의 말하기가 그 입으로 간다.
     gesture: (두뇌) → 손짓 스레드(GestureLoop). 두뇌는 이 값을 스냅숏에 싣기만 한다.
+    eyes: (두뇌) → 위 카메라 손 감지 스레드(EyesLoop). 두뇌의 eyes() 를 불러 안전 3 · 4 를 잇는다.
     스레드는 화면 서버가 켜질 때 시작한다.
     """
     log = EventLog(log_dir=log_dir)
@@ -99,6 +101,8 @@ def build_brain(
         brain.voice = holder["voice"] = voice(brain)
     if gesture is not None:
         brain.gesture = gesture(brain)
+    if eyes is not None:
+        brain.eyes_loop = eyes(brain)
     return brain
 
 
@@ -134,6 +138,40 @@ def build_voice(cfg: V2Config, *, mock: bool) -> Callable:
             transcribe=transcribe,
             speaker=spk.make_speaker(),
             **kw,
+        )
+
+    return make
+
+
+def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
+    """위 카메라 손 감지 스레드를 만드는 함수 (두뇌를 받아 EyesLoop 을 돌려준다, 작업 4.8).
+
+    화면은 허브의 위 카메라("top")가 들고 있는 마지막 장, 모델은 app/vision 의 추론 백엔드 한 곳
+    (손 모델 위치는 v1 과 같다). --mock: 모델 없이 손이 없는 것으로 알린다 (가짜 카메라 화면 기준).
+    카메라 · 모델은 쓸 때 처음 불러온다.
+    """
+    from app.core.eyes_loop import EyesLoop
+
+    def frame() -> tuple:
+        rgb, _ = hub.frame("top")
+        return rgb, (hub.frame_time("top") or None)
+
+    def detect(rgb):
+        from app.ui import ai
+        from app.vision import backend
+
+        path = ai.model_path("hand")
+        if path is None:
+            raise FileNotFoundError("hand_landmarker.task")
+        return backend.hand_centers(path, rgb)
+
+    def make(brain) -> EyesLoop:
+        return EyesLoop(
+            brain,
+            frame=frame,
+            detect=(lambda _rgb: []) if mock else detect,
+            period_s=cfg.eyes_period_s,
+            max_age_s=max(cfg.hand_fresh_s / 2, cfg.eyes_period_s * 2),
         )
 
     return make
