@@ -76,3 +76,39 @@ def test_arm2_only_says_no_checked_area():
     assert r.failure_code == "OUT_OF_REACH" and arm2.sent == []
     assert r.observations["no_area_arms"] == ["follower_2"]
     assert br._skill_why(r) == "팔 2는 아직 확인 범위가 없어 움직이지 않아요."
+
+
+# ---------- Codex R6 반영 ----------
+def test_taught_hand_over_keeps_start_outside_reason():
+    """R6-F7: 가르친 전달 자세 경로에서도 출발 범위 밖 이유가 사라지지 않는다."""
+    from test_pick_place_skill import CHECKED, GIVE, piece, taught_skill, world
+    from test_pick_place_skill import OPEN as OP
+
+    sk = taught_skill()
+    sk.arms["follower_1"] = MockJointArm([0.0, 0.0, 80.0, 0.0, 0.0, OP])  # 확인 범위 밖 출발
+    assert motion.inside(CHECKED, 175.0, 320.0)
+    r = sk.execute(GIVE, world(objs=[piece(cls="soma_t", x=175.0, y=320.0)]))
+    assert r.failure_code == "OUT_OF_REACH" and sk.arms["follower_1"].sent == []
+    assert list(r.observations["start_outside"]) == ["follower_1"]
+    assert "팔 1" in br._skill_why(r)
+
+
+def test_only_a_start_point_outside_counts_as_start_outside():
+    """R6-F8: 시작점은 안이고 지나는 길 중간만 밖이면 '팔을 옮기라'는 안내가 아니다."""
+    area = ((0.0, 100.0), (0.0, 100.0))
+    mid_out = [(50.0, 50.0, 80.0), (50.0, 300.0, 80.0), (60.0, 60.0, 80.0)]
+    try:
+        motion._start_area_problem("출발→A 위", mid_out, area)
+    except motion.StartOutsideArea:
+        raise AssertionError("시작점이 안인데 시작 자세 안내가 됨") from None
+    except ValueError:
+        pass  # 길 거절은 그대로 (일반 ValueError)
+    else:  # 이 함수는 시작점이 밖일 때만 던지고, 길 거절은 뒤의 일반 검사가 맡는다
+        assert motion.area_problem(mid_out, area)
+    start_out = [(500.0, 500.0, 80.0), (50.0, 50.0, 80.0)]
+    try:
+        motion._start_area_problem("출발→A 위", start_out, area)
+    except motion.StartOutsideArea as e:
+        assert e.tip_mm == (500.0, 500.0, 80.0)
+    else:
+        raise AssertionError("시작점이 밖인데 안 던짐")
