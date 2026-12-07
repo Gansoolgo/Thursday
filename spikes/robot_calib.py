@@ -454,8 +454,11 @@ class CalibWindow:
                 u0, v0 = _cal_apply(inv, x, y)
                 x, y = floor_point(cc, m[0], m[1], m[2])
                 u, v = _cal_apply(inv, x, y)
-                cv2.line(img, (u0, v0), (u, v), (200, 200, 200), 1)
-                cv2.circle(img, (u0, v0), 2, (200, 200, 200), -1)
+                # 바닥 점 = 누른 매트 위치 (하늘색 X) — 팔은 이 점 바로 위 높이 m[2] 로 간다
+                cv2.line(img, (u0, v0), (u, v), (0, 0, 0), 3)
+                cv2.line(img, (u0, v0), (u, v), (255, 255, 0), 1)
+                cv2.drawMarker(img, (u0, v0), (0, 0, 0), cv2.MARKER_TILTED_CROSS, 14, 4)
+                cv2.drawMarker(img, (u0, v0), (255, 255, 0), cv2.MARKER_TILTED_CROSS, 14, 2)
             u, v = _cal_apply(inv, x, y)
             if i == highlight:
                 cv2.circle(img, (u, v), 14, (0, 0, 255), 3)
