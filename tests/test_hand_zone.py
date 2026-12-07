@@ -100,3 +100,51 @@ def test_bad_config_stops(data, msg):
 def test_missing_file_raises(tmp_path):
     with pytest.raises(FileNotFoundError):
         hz.load(tmp_path / "없음.yaml")
+
+
+# ---------------- 건넴 띠 쪽 팔 · 멈춘 손 (D-20 · interfaces 1장 still) ----------------
+@pytest.mark.parametrize(
+    ("x", "arm"),
+    [(0.0, "follower_1"), (300.0, "follower_1"), (300.1, "follower_2"), (600.0, "follower_2")],
+)
+def test_band_side_splits_at_300(x, arm):
+    assert hz.side_arm(x, 300.0, "follower_1", "follower_2") == arm
+
+
+@pytest.mark.parametrize("x", [math.nan, math.inf, None, "왼쪽"])
+def test_band_side_of_an_unreadable_x_is_unknown(x):
+    assert hz.side_arm(x, 300.0, "follower_1", "follower_2") is None
+
+
+def test_still_needs_half_a_second_within_20mm():
+    st = hz.StillTracker(window_s=0.5, tol_mm=20.0)
+    flags = [st.update(t / 10, [(100.0 + t, 187.0)])[0] for t in range(7)]  # 0.1초에 1mm
+    assert flags == [False] * 5 + [True, True]
+
+
+def test_moving_hand_is_not_still():
+    st = hz.StillTracker()
+    flags = [st.update(t / 10, [(100.0 + 10 * t, 187.0)])[0] for t in range(8)]  # 0.5초에 50mm
+    assert not any(flags)
+
+
+def test_still_is_per_hand_and_a_new_hand_starts_moving():
+    st = hz.StillTracker()
+    for t in range(6):
+        st.update(t / 10, [(100.0, 187.0)])
+    assert st.update(0.6, [(100.0, 187.0), (400.0, 190.0)]) == [True, False]
+
+
+@pytest.mark.parametrize("gap", [2.5, -1.0])
+def test_a_gap_or_a_clock_going_back_starts_over(gap):
+    st = hz.StillTracker(gap_s=2.0)
+    for t in range(6):
+        st.update(t / 10, [(100.0, 187.0)])
+    assert st.update(0.5 + gap, [(100.0, 187.0)]) == [False]
+
+
+def test_unreadable_hand_is_not_still():
+    st = hz.StillTracker()
+    for t in range(6):
+        st.update(t / 10, [(100.0, 187.0)])
+    assert st.update(0.6, [None, (math.nan, 1.0), (100.0, 187.0)]) == [False, False, True]

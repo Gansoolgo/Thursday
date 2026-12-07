@@ -1,0 +1,773 @@
+# ruff: noqa: F811, F401  (test_brain_v2 의 fixture 를 가져다 쓴다)
+"""한방 v2 조립 흐름 (app/core/assembly.py, D-14 1단계 · D-20 1-3) — 가짜 Skill · mock 팔.
+
+팔은 움직이지 않는다 (Skill 은 가짜, 허브는 mock 팔).
+"""
+
+import threading
+import time
+
+import pytest
+from test_brain_v2 import PLAN, ROBOT, Clock, World, clock, hub, make, said, voice, wait_until
+from test_brain_v2 import world as world_fixture  # noqa: F401
+
+from app.core import assembly as asm
+from app.core import brain as br
+from app.core.types import SkillResult
+from app.skills import band_handover as bh
+from app.ui.v2 import runtime
+
+world = world_fixture
+STORAGE = {f"S{i}": "follower_1" if i <= 3 else "follower_2" for i in range(1, 8)}
+COUNTS = {"soma_l": 9, "soma_p": 8, "soma_t": 7, "soma_v": 6, "soma_z": 5, "soma_a": 4, "soma_b": 3}
+SETTINGS = bh.settings_from_dict(
+    {
+        "split_x_mm": 300,
+        "arms": {"left": "follower_1", "right": "follower_2"},
+        "still": {"window_s": 0.5, "tol_mm": 20},
+        "release_frames": 3,
+        "hand_z_mm": 130,
+        "release_near_mm": 40,
+        "wait_mm": {"follower_1": [150, 235, 150], "follower_2": [450, 235, 150]},
+        "path_y_mm": [150, 270],
+    }
+)
+LEFT_HAND = {"x_mm": 120.0, "y_mm": 187.0, "zone": "handover_band", "arm": "follower_1",
+             "handover_arm": None, "still": True}  # fmt: skip
+
+
+def next_pieces(seq):
+    """가짜 다음 조각: 남은 조각을 정한 점수로 (soma 계산 대신, 늘 같은 답)."""
+    return {p: n for p, n in COUNTS.items() if p not in seq}
+
+
+def ws(*pieces):
+    """조각 (종류, 칸) 들이 보이는 World State (interfaces 1장 dict, 빠진 칸 없이)."""
+    objs = [
+        {
+            "id": f"{c}_0",
+            "cls": c,
+            "confidence": 0.9,
+            "pose_mm": [150.0, 330.0, 12.5],
+            "yaw_deg": 0.0,
+            "slot_id": s,
+        }  # fmt: skip
+        for c, s in pieces
+    ]
+    safety = {"estop": False, "human_in_zone": False}
+    return {"scene_id": "t", "timestamp": 1.0, "objects": objs, "slots": {}, "robots": {},
+            "hands": [], "safety": safety, "valid": True}  # fmt: skip
+
+
+class Skills:
+    """가짜 건넴 띠 Skill: 부른 기록을 남기고 정한 결과를 돌려준다 (팔을 안 움직임)."""
+
+    def __init__(self, ok_arms=("follower_1", "follower_2")):
+        self.ok_arms = set(ok_arms)
+        self.calls: list[tuple] = []
+        self.go = threading.Event()
+        self.go.set()  # clear() 하면 작업이 set() 까지 기다린다 (동시에 도는 것을 보려고)
+        self.pick = lambda arm, obj: "SUCCESS"
+        self.give = lambda arm, hand, hand_ok: ("SUCCESS", None, {})
+
+    def make(self, arms):
+        box = self
+
+        class Fake:
+            def usable(self, arm):
+                if arm not in box.ok_arms:
+                    return f"{arm} 는 아직 집기를 확인한 범위가 없음"
+                return None if arms.get(arm) is not None else f"{arm} 가 연결되지 않음"
+
+            def pick_hold(self, arm, obj):
+                box.calls.append(("pick", arm, obj.cls, sorted(arms)))
+                box.go.wait(3)
+                t = time.time()
+                res = box.pick(arm, obj)  # 상태 또는 (상태, 실패 코드, 더할 관찰)
+                if isinstance(res, tuple):
+                    st, code, extra = res
+                else:
+                    st, code, extra = res, None if res == "SUCCESS" else "GRASP_FAILED", {}
+                obs = {"arm": arm, "object": obj.id, "reason": "못 쥠", **extra}
+                return SkillResult(st, code, obs, t, t)
+
+            def hand_over(self, arm, hand, hand_ok=None):
+                box.calls.append(("give", arm, tuple(hand), sorted(arms)))
+                box.go.wait(3)
+                t = time.time()
+                st, code, obs = box.give(arm, hand, hand_ok)
+                return SkillResult(st, code, obs, t, t)
+
+        return Fake()
+
+
+@pytest.fixture
+def two(hub):
+    hub.connect_arm("follower_b", "P3")  # 팔 2 (follower_2)
+    return hub
+
+
+def flow(hub, skills, world_state, views=None, gate=lambda oid, ws: None, clock=time.time):
+    seen = {"views": [] if views is None else views}
+    a = asm.Assembly(
+        hub,
+        skills.make,
+        SETTINGS,
+        world_state=world_state,
+        storage_arm=STORAGE,
+        gate=gate,
+        hands=lambda: seen["views"],
+        clock=clock,
+        heartbeat_s=None,
+        next_pieces=next_pieces,
+    )
+    a.seen = seen
+    return a
+
+
+def settle(a, hub):
+    assert wait_until(lambda: not hub.busy())
+    return a.tick(True, set())
+
+
+# ---------------- 말 ----------------
+@pytest.mark.parametrize(
+    ("text", "yes"),
+    [("조립 시작", True), ("조립 시작해 줘", True), ("조립해 줘", True), ("조립하자", True),
+     ("조립을 시작해 주세요.", True), ("조립 그만", False), ("정리해 줘", False),
+     ("조립 시작하지 마", False), ("조립 시작했어?", False), ("조립해 줘 말고 정리", False)],
+)  # fmt: skip
+def test_start_words(text, yes):
+    assert asm.is_start(text) is yes
+
+
+# ---------------- 미리 집어 들고 기다리기 → 멈춘 손 위에 놓기 ----------------
+def test_picks_the_next_piece_holds_it_and_hands_it_to_a_still_band_hand(two):
+    sk = Skills(ok_arms=("follower_1",))
+    w = ws(("soma_l", "S4"), ("soma_p", "S1"), ("soma_t", "S2"))
+    a = flow(two, sk, lambda: w)
+    a.start()
+    a.tick(True, set())
+    # L 이 점수가 가장 높지만 팔 2 쪽(S4) → 팔 1 쪽에서 가장 높은 P 를 팔 1 로
+    assert sk.calls == [("pick", "follower_1", "soma_p", ["follower_1"])]
+    said = settle(a, two)
+    assert a.holding == {"follower_1": ("soma_p", "soma_p_0")}
+    assert "P 조각을 들고 기다릴게요" in said[0] and "왼쪽" in said[0]
+    a.tick(True, set())
+    assert len(sk.calls) == 1  # 쥐고 기다림 — 손이 없으면 아무것도 안 함
+    a.seen["views"] = [dict(LEFT_HAND, still=False)]
+    a.tick(True, set())
+    assert len(sk.calls) == 1  # 움직이는 손에는 놓지 않는다
+    a.seen["views"] = [dict(LEFT_HAND)]
+    a.tick(True, set())
+    assert sk.calls[-1] == ("give", "follower_1", (120.0, 187.0), ["follower_1"])
+    said = settle(a, two)
+    assert a.placed == ["soma_p"] and a.holding == {} and "놓았어요" in said[0]
+    assert sk.calls[-1] == ("pick", "follower_1", "soma_t", ["follower_1"])  # 바로 다음 조각
+
+
+def test_a_still_hand_on_the_other_side_of_the_band_is_not_used(two):
+    sk = Skills(ok_arms=("follower_1",))
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    a.seen["views"] = [dict(LEFT_HAND, x_mm=420.0, arm="follower_2")]  # x 300 너머 = 팔 2 쪽
+    a.tick(True, set())
+    assert [c[0] for c in sk.calls] == ["pick"]
+
+
+def test_both_arms_work_at_once_each_with_its_own_arm(two):
+    """D-20 D: 한 팔이 건네는 동안 다른 팔은 다음 조각을 집는다 (팔별 작업)."""
+    sk = Skills()
+    a = flow(two, sk, lambda: ws(("soma_p", "S1"), ("soma_l", "S4"), ("soma_t", "S2")))
+    a.start()
+    sk.go.clear()
+    a.tick(True, set())
+    assert two.busy_arms() == {"follower_1", "follower_2"}
+    assert sorted(c[1:4] for c in sk.calls) == [
+        ("follower_1", "soma_p", ["follower_1"]),
+        ("follower_2", "soma_l", ["follower_2"]),
+    ]
+    sk.go.set()
+    settle(a, two)
+    assert set(a.holding) == {"follower_1", "follower_2"}
+    # 팔 1 이 건네는 중에 팔 2 는 그대로 (쥐고 기다림) — 서로 막지 않는다
+    sk.go.clear()
+    a.seen["views"] = [dict(LEFT_HAND)]
+    a.tick(True, set())
+    assert two.busy_arms() == {"follower_1"} and sk.calls[-1][0] == "give"
+    sk.go.set()
+    settle(a, two)
+    assert a.placed == ["soma_p"]
+
+
+def test_waits_and_says_why_when_only_an_unchecked_arm_can_reach(two):
+    sk = Skills(ok_arms=("follower_1",))
+    a = flow(two, sk, lambda: ws(("soma_l", "S4")))
+    a.start()
+    said = a.tick(True, set())
+    assert sk.calls == [] and "팔 2 확인 전이라 L 조각을 못 집어요" in said[0]
+    assert a.tick(True, set()) == []  # 같은 말을 되풀이하지 않는다
+
+
+def test_start_names_pieces_it_cannot_see(two):
+    a = flow(two, Skills(), lambda: ws(("soma_p", "S1")))
+    words = a.start()
+    assert "조립을 시작할게요" in words and "L 조각" in words and "P 조각" not in words
+
+
+def test_a_piece_that_fails_twice_is_left_out(two):
+    sk = Skills(ok_arms=("follower_1",))
+    sk.pick = lambda arm, obj: "FAILED" if obj.cls == "soma_p" else "SUCCESS"
+    a = flow(two, sk, lambda: ws(("soma_p", "S1"), ("soma_t", "S2")))
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    assert "한 번 더" in said[0]
+    said = settle(a, two)
+    assert "두 번 못 집어서 뺄게요" in said[0] and a.excluded == {"soma_p"}
+    assert [c[2] for c in sk.calls] == ["soma_p", "soma_p", "soma_t"]
+
+
+def test_gate_rejection_means_no_pick(two):
+    sk = Skills(ok_arms=("follower_1",))
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")), gate=lambda oid, ws: "전달 칸이 찼어요")
+    a.start()
+    said = a.tick(True, set())
+    assert sk.calls == [] and "전달 칸이 찼어요" in said[0]
+
+
+@pytest.mark.parametrize("danger", [{"follower_1"}, {None}])
+def test_no_new_motion_near_a_robot_zone_hand_or_without_hand_detection(two, danger):
+    sk = Skills(ok_arms=("follower_1",))
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.start()
+    a.tick(True, danger)
+    a.tick(False, set())  # 손 감지가 안 돎
+    assert sk.calls == [] and not two.busy()
+
+
+def test_a_global_stop_ends_the_flow(two):
+    sk = Skills(ok_arms=("follower_1",))
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.start()
+    two.stop_all()
+    said = a.tick(True, set())
+    assert not a.active and "조립을 멈췄어요" in said[0] and sk.calls == []
+
+
+def test_hand_leaving_the_band_stops_that_arm_and_it_retries_after_release(two):
+    sk = Skills(ok_arms=("follower_1",))
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    sk.give = lambda arm, hand, hand_ok: ("HOLD", "ESTOP", {"hand_gone": "받을 손이 빠짐"})
+    a.seen["views"] = [dict(LEFT_HAND)]
+    a.tick(True, set())
+    said = settle(a, two)
+    assert "손이 놓을 곳에서 벗어나서 팔 1을 세웠어요" in said[0]
+    assert "follower_1" in two.arm_stops and a.holding  # 쥔 채
+    a.tick(True, set())
+    assert sk.calls[-1][0] == "give" and len(sk.calls) == 2  # 세운 팔로는 안 감
+    assert two.release_arm("follower_1").ok
+    sk.give = lambda arm, hand, hand_ok: ("SUCCESS", None, {})
+    a.tick(True, set())
+    assert len(sk.calls) == 3 and sk.calls[-1][0] == "give"
+
+
+def test_a_failed_hand_over_waits_for_the_hand_to_leave_first(two):
+    sk = Skills(ok_arms=("follower_1",))
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    sk.give = lambda arm, hand, hand_ok: ("FAILED", "OUT_OF_REACH", {"reason": "IK"})
+    a.seen["views"] = [dict(LEFT_HAND)]
+    a.tick(True, set())
+    said = settle(a, two)
+    assert "손 위로 가지 못했어요" in said[0] and len(sk.calls) == 2
+    a.tick(True, set())
+    assert len(sk.calls) == 2  # 같은 손에 바로 다시 가지 않는다
+    a.seen["views"] = []
+    a.tick(True, set())
+    a.seen["views"] = [dict(LEFT_HAND)]
+    a.tick(True, set())
+    assert len(sk.calls) == 3
+
+
+def test_hand_ok_follows_the_band_hand_on_that_side():
+    a = flow(None, Skills(), lambda: None)
+    a.seen["views"] = [dict(LEFT_HAND, still=False)]
+    assert a.hand_ok("follower_1") == ""  # 받는 중에 손이 조금 움직여도 된다
+    assert a.hand_ok("follower_2") != ""
+    a.seen["views"] = None
+    assert a.hand_ok("follower_1") == "손 위치를 모름"
+
+
+def test_hand_ok_needs_the_hand_near_the_release_point():
+    """Codex F2: 같은 쪽 띠라도 놓을 곳에서 release_near_mm(40) 넘게 벗어나면 놓지 않는다."""
+    a = flow(None, Skills(), lambda: None)
+    a.seen["views"] = [dict(LEFT_HAND, x_mm=150.0, still=False)]  # 놓을 곳 (120, 187) 에서 30mm
+    assert a.hand_ok("follower_1", (120.0, 187.0)) == ""
+    a.seen["views"] = [dict(LEFT_HAND, x_mm=250.0, still=False)]  # 130mm — 띠 왼쪽이지만 멂
+    assert a.hand_ok("follower_1", (120.0, 187.0)) == "받을 손이 놓을 곳에서 벗어남"
+
+
+def test_give_passes_a_hand_check_tied_to_the_release_point(two):
+    sk = Skills(ok_arms=("follower_1",))
+    got = {}
+    sk.give = lambda arm, hand, hand_ok: (got.setdefault("ok", hand_ok), ("SUCCESS", None, {}))[1]
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    a.seen["views"] = [dict(LEFT_HAND)]
+    a.tick(True, set())
+    settle(a, two)
+    a.seen["views"] = [dict(LEFT_HAND, x_mm=250.0)]  # 손이 놓을 곳에서 멀어짐
+    assert got["ok"]() == "받을 손이 놓을 곳에서 벗어남"
+
+
+def test_hand_gone_and_a_failed_single_arm_stop_stops_everything(two, monkeypatch):
+    """Codex F3: 받을 손이 벗어나 팔 하나만 세우려다 실패하면 모두 세운다."""
+    sk = Skills(ok_arms=("follower_1",))
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    sk.give = lambda arm, hand, hand_ok: ("HOLD", "ESTOP", {"hand_gone": "받을 손이 빠짐"})
+    a.seen["views"] = [dict(LEFT_HAND)]
+    a.tick(True, set())
+    assert wait_until(lambda: not two.busy())
+    monkeypatch.setattr(two, "stop_arm", lambda arm, why="": False)
+    said = a.tick(True, set())
+    assert two.estop and not a.active and "모든 팔을 세우고 조립을 멈출게요" in said[0]
+
+
+def test_a_missed_grasp_parks_the_arm_and_retries_after_release(two):
+    """Codex F5: 못 쥐면 Skill 이 팔을 세운 채 끝난다 → 팔 하나 정지로 알리고, 풀린 뒤 다시."""
+    sk = Skills(ok_arms=("follower_1",))
+    n = {"i": 0}
+
+    def pick(arm, obj):
+        n["i"] += 1
+        return ("FAILED", "GRASP_FAILED", {"run_status": "MISSED"}) if n["i"] == 1 else "SUCCESS"
+
+    sk.pick = pick
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    assert "한 번 더" in said[0] and "follower_1" in two.arm_stops and not two.estop
+    a.tick(True, set())
+    assert len(sk.calls) == 1  # 세운 팔로는 다시 집지 않는다
+    assert two.release_arm("follower_1").ok
+    a.tick(True, set())
+    assert len(sk.calls) == 2 and sk.calls[-1][0] == "pick"
+
+
+@pytest.mark.parametrize(
+    "obs", [{"run_status": "ESTOP"}, {"run_status": "FAILED"}, {"error": "통신"}]
+)
+def test_a_pick_the_skill_stopped_for_another_reason_stops_everything(two, obs):
+    """Codex F5: 모터 · 범위 · 통신 때문에 Skill 이 팔을 세웠으면 모두 세우고 조립을 멈춘다."""
+    sk = Skills(ok_arms=("follower_1",))
+    sk.pick = lambda arm, obj: ("HOLD", "ESTOP", dict(obs, reason="과부하"))
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    assert two.estop and not a.active and "모든 팔을 세우고 조립을 멈출게요" in said[0]
+    assert a.fails == {} and len(sk.calls) == 1
+
+
+def test_a_released_piece_counts_even_if_backing_off_stops(two):
+    """Codex F6: 집게를 연 뒤(released) 물러나다 멈춰도 조각은 건넨 것이다."""
+    sk = Skills(ok_arms=("follower_1",))
+    a = flow(two, sk, lambda: ws(("soma_p", "S1"), ("soma_t", "S2")))
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    sk.give = lambda arm, hand, hand_ok: (
+        "HOLD",
+        "ESTOP",
+        {"released": True, "run_status": "ESTOP"},
+    )
+    a.seen["views"] = [dict(LEFT_HAND)]
+    a.tick(True, set())
+    said = settle(a, two)
+    assert a.placed == ["soma_p"] and a.holding == {} and "P 조각을 놓았어요" in said[0]
+    assert two.estop and "물러나다가" in said[1]  # 모터 등 — 모두 세움
+
+
+def test_a_released_piece_stopped_by_a_hand_counts_without_stopping_everything(two):
+    sk = Skills(ok_arms=("follower_1",))
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    sk.go.clear()
+    sk.give = lambda arm, hand, hand_ok: (
+        "HOLD",
+        "ESTOP",
+        {"released": True, "run_status": "ESTOP"},
+    )
+    a.seen["views"] = [dict(LEFT_HAND)]
+    a.tick(True, set())
+    assert two.stop_arm("follower_1", "로봇 구역 손")  # 물러나는 중에 두뇌가 세움
+    sk.go.set()
+    said = settle(a, two)
+    assert a.placed == ["soma_p"] and "P 조각을 놓았어요" in said[0] and not two.estop
+
+
+def test_a_finished_pick_keeps_its_arm_reserved_until_tick_sees_it(two):
+    """Codex F9: 집기가 끝났지만 tick 전 — 쥔 팔을 음성 작업에 주지 않는다."""
+    sk = Skills(ok_arms=("follower_1",))
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.start()
+    a.tick(True, set())
+    assert wait_until(lambda: not two.busy())
+    assert a.holding == {} and "follower_1" in a.holding_arms()
+    a.tick(True, set())
+    assert a.holding_arms() == {"follower_1"}
+
+
+def test_gives_only_the_piece_that_comes_next(two):
+    """Codex F10: 두 팔이 쥔 조각 중 순서상 다음인 조각만 건넨다."""
+    sk = Skills()
+    a = flow(two, sk, lambda: ws())
+    order = {(): {"soma_l": 1}, ("soma_l",): {"soma_p": 1}}
+    a.next_pieces = lambda seq: order.get(tuple(seq), {})
+    a.active = True
+    a.holding = {"follower_1": ("soma_p", "soma_p_0"), "follower_2": ("soma_l", "soma_l_0")}
+    a.order = ["soma_l", "soma_p"]  # L 을 먼저 집었다
+    a.seen["views"] = [dict(LEFT_HAND)]  # 팔 1 쪽 (P) 에 손
+    said = a.tick(True, set())
+    assert sk.calls == [] and "L 조각부터 받아 주세요" in said[0] and "오른쪽" in said[0]
+    assert a.tick(True, set()) == []  # 되풀이하지 않는다
+    a.seen["views"] = [dict(LEFT_HAND, x_mm=450.0, arm="follower_2")]
+    a.tick(True, set())
+    assert sk.calls[-1][:2] == ("give", "follower_2")
+
+
+def test_only_one_give_at_a_time_in_pick_order(two):
+    """Codex F10 재검토: 양쪽에 멈춘 손이 있어도 먼저 집은 조각부터 하나씩 건넨다."""
+    sk = Skills()
+    a = flow(two, sk, lambda: ws())
+    a.active = True
+    a.holding = {"follower_1": ("soma_p", "soma_p_0"), "follower_2": ("soma_l", "soma_l_0")}
+    a.order = ["soma_l", "soma_p"]
+    right = dict(LEFT_HAND, x_mm=450.0, arm="follower_2")
+    a.seen["views"] = [dict(LEFT_HAND), right]  # 두 쪽 다 멈춘 손 (둘 다 next_pieces 후보)
+    sk.go.clear()
+    a.tick(True, set())
+    assert [c[:2] for c in sk.calls] == [("give", "follower_2")]  # L 먼저, 하나만
+    a.tick(True, set())
+    assert len(sk.calls) == 1  # 건네는 중에는 다른 쪽을 시작하지 않는다
+    sk.go.set()
+    settle(a, two)
+    assert a.placed == ["soma_l"] and sk.calls[-1][:2] == ("give", "follower_1")
+
+
+def test_a_global_stop_released_before_tick_still_ends_the_flow(two):
+    """Codex 재검토 NEW: 모두 정지 뒤 tick 전에 화면에서 풀어도 "조립 시작" 전에는 안 움직인다."""
+    sk = Skills(ok_arms=("follower_1",))
+    sk.pick = lambda arm, obj: ("HOLD", "ESTOP", {}) if len(sk.calls) == 1 else "SUCCESS"
+    a = flow(two, sk, lambda: ws(("soma_p", "S1"), ("soma_t", "S2")))
+    a.start()
+    sk.go.clear()
+    a.tick(True, set())
+    two.stop_all()
+    sk.go.set()
+    assert wait_until(lambda: not two.busy())
+    assert two.release_all().ok and not two.estop
+    said = a.tick(True, set())
+    assert not a.active and "조립을 멈췄어요" in said[-1] and len(sk.calls) == 1
+    a.start()
+    a.tick(True, set())
+    assert len(sk.calls) == 2  # 다시 시작하면 움직인다
+
+
+def test_a_stop_and_release_between_tick_and_job_start_does_not_start_a_job(two):
+    """Codex 3차 NEW-A: tick 이 본 뒤 작업 등록 전에 모두 정지 · 풀기가 끝나도 시작하지 않는다."""
+    sk = Skills(ok_arms=("follower_1",))
+    flip = {}
+
+    def world_state():
+        if flip.pop("once", False):  # 다음 조각을 고르는 동안 정지 → 화면에서 풂
+            two.stop_all()
+            assert two.release_all().ok
+        return ws(("soma_p", "S1"))
+
+    a = flow(two, sk, world_state)
+    a.start()
+    flip["once"] = True
+    a.tick(True, set())  # tick 첫 정지 검사는 지난 뒤 — 작업 등록 직전 검사가 막아야 한다
+    assert sk.calls == [] and not two.busy() and two.stop_seq != a.stop_seq
+    said = a.tick(True, set())
+    assert not a.active and "조립을 멈췄어요" in said[-1]
+
+
+def test_released_while_the_hand_left_counts_and_parks_only_that_arm(two):
+    sk = Skills(ok_arms=("follower_1",))
+    a = flow(two, sk, lambda: ws(("soma_p", "S1"), ("soma_t", "S2")))
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    sk.give = lambda arm, hand, hand_ok: (
+        "HOLD",
+        "ESTOP",
+        {"released": True, "hand_gone": "받을 손이 빠짐", "run_status": "ESTOP"},
+    )
+    a.seen["views"] = [dict(LEFT_HAND)]
+    a.tick(True, set())
+    said = settle(a, two)
+    assert a.placed == ["soma_p"] and "조각을 확인해 주세요" in said[0]
+    assert "follower_1" in two.arm_stops and not two.estop
+
+
+def test_restart_forgets_left_out_pieces(two):
+    """Codex F11: 다시 시작하면 뺀 조각 · 실패 횟수를 잊는다 (사람이 다시 놓았을 수 있다)."""
+    a = flow(two, Skills(), lambda: ws(("soma_p", "S1")))
+    a.excluded, a.fails = {"soma_p"}, {"soma_p": 2}
+    a.start()
+    assert a.excluded == set() and a.fails == {}
+
+
+def test_says_done_after_the_seventh_piece(two):
+    sk = Skills(ok_arms=("follower_1",))
+    a = flow(two, sk, lambda: ws())
+    a.placed = [p for p in COUNTS if p != "soma_b"]
+    a.holding = {"follower_1": ("soma_b", "soma_b_0")}
+    a.active = True
+    a.seen["views"] = [dict(LEFT_HAND)]
+    a.tick(True, set())
+    said = settle(a, two)
+    assert a.placed[-1] == "soma_b" and said[-1] == "조각을 다 건넸어요. 조립 끝!"
+    assert not a.active
+
+
+# ---------------- 두뇌 연결 ----------------
+@pytest.fixture
+def b2(two, world, clock, said):
+    b = make(two, world, clock, said)
+    sk = Skills(ok_arms=("follower_1",))
+    a = b.attach_assembly(sk.make, SETTINGS, STORAGE)
+    a.next_pieces = next_pieces
+    world.ws = ws(("soma_p", "S1"), ("soma_t", "S2"))
+    b.skills = sk
+    return b
+
+
+def test_start_assembly_by_voice_without_a_question(b2, two, clock, said):
+    assert voice(b2, "조립 시작", clock) == "assembly"
+    assert b2.question is None and b2.assembly.active and "조립을 시작할게요" in said[-1]
+    assert b2.log.events()[-1]["res"] == "OK"
+    b2.tick()
+    assert wait_until(lambda: b2.skills.calls)
+    assert any("조립 soma_p_0 건네기" in s["t"] for s in b2.log.steps() if s["k"] == "gate")
+
+
+def test_start_assembly_refused_without_hand_detection(b2, clock, said):
+    clock.t += 4.5
+    assert voice(b2, "조립 시작", clock) == "assembly"
+    assert not b2.assembly.active and "손 감지" in said[-1]
+
+
+def test_screen_stop_ends_assembly(b2, two, clock):
+    voice(b2, "조립 시작", clock)
+    b2.stop()
+    assert not b2.assembly.active and two.estop
+
+
+def test_voice_job_leaves_out_the_arm_holding_a_piece(b2, two, world, clock):
+    b2.assembly.holding = {"follower_1": ("soma_p", "soma_p_0")}
+    world.plan = dict(PLAN)
+    voice(b2, ROBOT, clock)
+    voice(b2, "응", clock)
+    assert two.motion["arms"] == {"follower_2"}
+
+
+def test_hand_detection_stopping_stops_assembly_jobs_too(b2, two, clock, said):
+    b2.skills.go.clear()
+    voice(b2, "조립 시작", clock)
+    b2.tick()
+    assert two.busy_arms() == {"follower_1"}
+    clock.t += 4.5
+    b2.tick()
+    assert two.estop and "손 감지가 멈춰서" in said[-2]
+    assert not b2.assembly.active and "조립을 멈췄어요" in said[-1]
+    b2.skills.go.set()
+
+
+def test_assembly_arm_ignores_the_handover_slot_mark_but_not_a_robot_hand(b2, two, clock):
+    b2.skills.go.clear()
+    voice(b2, "조립 시작", clock)
+    b2.tick()
+    clock.t += br.HAND_START_S + 0.1
+    b2.moving_arms = lambda: {"follower_1"}
+    near_h1 = {"x_mm": 80.0, "y_mm": 187.0, "zone": "handover_band", "arm": "follower_1",
+               "handover_arm": "follower_1"}  # fmt: skip
+    b2.judge_hands = lambda hands: [dict(near_h1)]
+    b2.eyes([{"u": 1, "v": 1}], t=clock.t)
+    assert two.arm_stops == {} and not two.estop  # 띠 위 손 (전달 칸 H1 근처) → 계속
+    robot = dict(near_h1, y_mm=300.0, zone="robot", handover_arm=None)
+    b2.judge_hands = lambda hands: [dict(robot)]
+    b2.eyes([{"u": 1, "v": 1}], t=clock.t)
+    assert "follower_1" in two.arm_stops and not two.estop
+    b2.skills.go.set()
+
+
+# ---------------- 두뇌: 팔 하나 정지 · 멈춘 손 ----------------
+def test_right_after_start_only_the_near_reserved_arm_stops(two, world, clock, said):
+    b = make(two, world, clock, said)
+    b.judge_hands = lambda hands: [
+        {"x_mm": 500.0, "y_mm": 300.0, "zone": "robot", "arm": "follower_2", "handover_arm": None}
+    ]
+    b.moving_arms = lambda: set()
+    world.wait_cancel = True
+    voice(b, ROBOT, clock)
+    voice(b, "응", clock)  # 쉬는 두 팔을 다 잡은 작업이 막 시작함
+    b.eyes([{"u": 1, "v": 1}], t=clock.t)
+    assert two.arm_stops.keys() == {"follower_2"} and not two.estop
+    assert two.arms["follower_b"].stopped and not two.arms["follower_a"].stopped
+    assert any("막 시작" in s["t"] for s in b.log.steps() if s["k"] == "see")
+    b.stop()
+
+
+def test_a_failed_single_arm_stop_stops_everything(b2, two, world, clock, monkeypatch):
+    monkeypatch.setattr(two, "stop_arm", lambda arm, why="": False)
+    world.wait_cancel = True
+    voice(b2, ROBOT, clock)
+    voice(b2, "응", clock)
+    clock.t += br.HAND_START_S + 0.1
+    b2.moving_arms = lambda: {"follower_1"}
+    b2.judge_hands = lambda hands: [
+        {"x_mm": 100.0, "y_mm": 300.0, "zone": "robot", "arm": "follower_1", "handover_arm": None}
+    ]
+    b2.eyes([{"u": 1, "v": 1}], t=clock.t)
+    assert two.estop
+
+
+def test_unknown_hand_positions_do_not_count_toward_release(two, clock, said, world):
+    b = make(two, world, clock, said)
+    assert two.stop_arm("follower_1", "시험")
+    b.eyes([], t=clock.t)
+    b.eyes([], t=clock.t)
+    b.judge_hands = lambda hands: None
+    b.eyes([{"u": 1, "v": 1}], t=clock.t)  # 손 위치를 모름 → 처음부터 다시 센다
+    b.eyes([], t=clock.t)
+    b.eyes([], t=clock.t)
+    assert "follower_1" in two.arm_stops
+    b.eyes([], t=clock.t)
+    assert "follower_1" not in two.arm_stops
+    assert any("정지 풀림" in s["t"] for s in b.log.steps() if s["k"] == "see")
+    assert not any("정지를 풀었어요" in x for x in said)  # 두뇌가 세운 팔이 아니면 말하지 않음
+
+
+def test_still_hand_after_half_a_second(b2, clock):
+    view = {"x_mm": 120.0, "y_mm": 187.0, "zone": "handover_band", "arm": "follower_1",
+            "handover_arm": None}  # fmt: skip
+    b2.judge_hands = lambda hands: [dict(view)]
+    flags = []
+    for _ in range(7):
+        b2.eyes([{"u": 1, "v": 1}], t=clock.t)
+        flags.append(b2.hand_seen[1][0]["still"])
+        clock.t += 0.1
+    assert flags == [False] * 5 + [True] * 2  # 0.5초를 덮은 뒤부터 멈춘 손
+
+
+def test_world_extras_shows_still_hands_stopped_arms_and_held_pieces(b2, two, clock):
+    b2.judge_hands = lambda hands: [dict(LEFT_HAND)]
+    for _ in range(7):
+        b2.eyes([{"u": 1, "v": 1}], t=clock.t)
+        clock.t += 0.1
+    b2.assembly.holding = {"follower_1": ("soma_p", "soma_p_0")}
+    assert two.stop_arm("follower_2", "시험")
+    ex = runtime.world_extras(two, b2)
+    assert ex["hands"][0]["still"] is True and ex["hands"][0]["zone"] == "handover_band"
+    assert ex["robots"]["follower_1"]["holding"] == "soma_p_0"
+    # 팔 하나 정지는 HOLD — ESTOP 이면 Gate 가 다른 팔 계획까지 막는다 (Codex F7)
+    assert ex["robots"]["follower_2"]["state"] == "HOLD" and ex["estop"] is False
+
+
+def test_runtime_attaches_the_assembly_from_repo_configs(two, world, clock, said):
+    b = make(two, world, clock, said)
+    runtime.attach_assembly(b)
+    assert b.assembly is not None and b.assembly_error is None
+    assert b.release_frames == 3 and b.still.window_s == 0.5
+    # 조각 자세는 기본 자세 약속 — 7조각 모두 (flat_posture 는 V · T 만, Codex 재검토)
+    from app.skills import pick_place as pk
+
+    assert b.assembly.make_skill({}).posture is pk.canonical_posture
+
+
+# ---------------- 두뇌: 명령 직전 손 확인 · Gate ----------------
+def _arm1_job(two):
+    out = {}
+
+    def work(cancelled, arms):
+        out["move"] = arms["follower_1"].move_joints([0.0] * 6, 10)
+        t = time.time()
+        return SkillResult("SUCCESS", None, {}, t, t)
+
+    st, m = two.start_job("시험", work, pick=two.skill_arms, heartbeat_s=None, arms={"follower_1"})
+    assert st == "STARTED"
+    assert wait_until(lambda: m["done"])
+    return out
+
+
+def test_a_hand_seen_before_the_first_command_stops_that_arm_first(b2, two, clock, said):
+    """Codex F4: 손 감지 사이에 나가는 첫 명령도 — 그 팔 가까이 로봇 구역 손이 이미 보였으면
+    명령을 보내기 전에 그 팔만 세운다."""
+    b2.moving_arms = lambda: set()
+    b2.judge_hands = lambda hands: [
+        {"x_mm": 100.0, "y_mm": 300.0, "zone": "robot", "arm": "follower_1", "handover_arm": None}
+    ]
+    b2.eyes([{"u": 1, "v": 1}], t=clock.t)  # 작업이 없을 때 본 손 — 아직 세울 팔 없음
+    assert two.arm_stops == {}
+    out = _arm1_job(two)
+    assert out["move"] == "ESTOP" and "follower_1" in two.arm_stops and not two.estop
+    assert two.arms["follower_a"].calls.count(("move_joints",)) == 1
+    b2.tick()
+    assert "손이 가까워서 팔 1을 멈췄어요" in " ".join(said)
+
+
+def test_command_time_check_stops_everything_when_zones_are_unknown(b2, two, clock):
+    b2.judge_hands = lambda hands: None  # 손은 보이는데 구역 판단이 없음
+    b2.eyes([{"u": 1, "v": 1}], t=clock.t)
+    out = _arm1_job(two)
+    assert out["move"] == "ESTOP" and two.estop
+
+
+def test_command_time_check_lets_a_far_hand_be(b2, two, clock):
+    b2.moving_arms = lambda: set()
+    b2.judge_hands = lambda hands: [
+        {"x_mm": 500.0, "y_mm": 300.0, "zone": "robot", "arm": "follower_2", "handover_arm": None}
+    ]
+    b2.eyes([{"u": 1, "v": 1}], t=clock.t)
+    assert _arm1_job(two)["move"] == "SUCCESS" and two.arm_stops == {} and not two.estop
+
+
+def test_assembly_gate_ignores_what_sits_in_the_handover_slots(b2, world):
+    """Codex F8: 건넴 띠 건네기는 전달 칸에 놓지 않는다 → 칸에 물건이 있어도 막지 않는다."""
+    h1 = {"id": "H1", "zone": "handover", "center_mm": [60.0, 130.0, 0.0],
+          "size_mm": [44.0, 44.0], "occupied_by": "soma_t_0"}  # fmt: skip
+    world.ws = dict(ws(("soma_p", "S1")), slots={"H1": h1})
+    world.reject_if = lambda w: w["slots"]["H1"]["occupied_by"] is not None
+    assert b2._assembly_gate("soma_p_0", world.ws) is None
+    assert world.ws["slots"]["H1"]["occupied_by"] == "soma_t_0"  # 원래 상태는 그대로
+
+
+def test_a_single_arm_hold_does_not_make_the_gate_reject_other_plans():
+    """Codex F7: 팔 하나 정지(HOLD)는 ESTOP 처럼 모든 계획을 막지 않는다."""
+    from test_safety_gate import GIVE_BLUE, check
+    from test_safety_gate import world as gate_world
+
+    w = gate_world()
+    w.robots["follower_2"].state = "HOLD"
+    assert check(GIVE_BLUE, w).verdict == "OK"
+    w.robots["follower_2"].state = "ESTOP"
+    assert check(GIVE_BLUE, w).reason_code == "ESTOP"

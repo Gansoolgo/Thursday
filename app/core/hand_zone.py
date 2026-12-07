@@ -95,6 +95,53 @@ def zone_of(x_mm: float, y_mm: float, zones: Zones) -> str:
     return BAND if y <= y_hi else ROBOT
 
 
+def side_arm(x_mm: float, split_x_mm: float, left: str, right: str) -> str | None:
+    """건넴 띠에서 손이 어느 팔 쪽인가 (D-20: x 300 기준, 왼쪽 팔 1 · 오른쪽 팔 2). 모르면 None.
+
+    기준 x 위의 손은 왼쪽 팔 쪽으로 본다 (늘 같은 답).
+    """
+    p = _finite(x_mm, 0.0)
+    if p is None:
+        return None
+    return left if p[0] <= split_x_mm else right
+
+
+class StillTracker:
+    """멈춘 손(`HandInfo.still`, interfaces 1장): window_s 동안 tol_mm 이내로만 움직인 손.
+
+    손 감지는 손마다 번호를 주지 않는다. 그래서 지금 손 하나가 멈췄다고 보려면 window_s 를 덮는
+    지난 손 감지마다 그 손에서 tol_mm 안에 손이 하나 있어야 한다. 지난 기록이 window_s 를 덮지
+    못하면(막 보이기 시작함 · 손 감지가 끊겼다 다시 돎) 멈추지 않은 것으로 본다.
+    """
+
+    def __init__(self, window_s: float = 0.5, tol_mm: float = 20.0, gap_s: float = 2.0):
+        self.window_s, self.tol_mm, self.gap_s = float(window_s), float(tol_mm), float(gap_s)
+        self._hist: list[tuple[float, list[tuple[float, float]]]] = []
+
+    def update(self, t: float, points: list[tuple[float, float] | None]) -> list[bool]:
+        """이번 손 감지 (시각, 손마다 매트 x · y, 모르면 None) → 손마다 멈춤 여부."""
+        if self._hist and (t < self._hist[-1][0] or t - self._hist[-1][0] > self.gap_s):
+            self._hist = []  # 시계가 거꾸로 가거나 손 감지가 오래 끊김 → 처음부터
+        pts = [p for p in (_finite(*q) if q is not None else None for q in points) if p]
+        old = [(ht, hp) for ht, hp in self._hist if t - ht <= self.window_s + 1e-9]
+        # window_s 를 덮으려면 window_s 보다 오래된 기록이 하나는 남아 있어야 한다
+        before = [h for h in self._hist if t - h[0] > self.window_s + 1e-9]
+        covered = bool(before) or (bool(old) and t - old[0][0] >= self.window_s - 1e-9)
+        ref = (before[-1:] if before else []) + old
+        out = []
+        for q in points:
+            p = None if q is None else _finite(*q)
+            ok = p is not None and covered
+            if ok:
+                for _, hp in ref:
+                    if not any(math.hypot(p[0] - h[0], p[1] - h[1]) <= self.tol_mm for h in hp):
+                        ok = False
+                        break
+            out.append(ok)
+        self._hist = (before[-1:] if before else []) + old + [(t, pts)]
+        return out
+
+
 def nearest_arm(x_mm: float, y_mm: float, arms: Mapping[str, tuple[float, float]]) -> str | None:
     """손에서 가장 가까운 팔 (arms = {팔 id: 받침 회전축 매트 좌표}). 모르면 None.
 

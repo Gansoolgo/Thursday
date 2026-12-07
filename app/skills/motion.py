@@ -566,6 +566,45 @@ def lift_pose(
     return tuple(float(v) for v in x)
 
 
+def reach_pose(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    q: Sequence[float],
+    goal_mm: Sequence[float],
+    limits=JOINT_LIMITS,
+    tol_mm: float = 1.0,
+    iters: int = 300,
+) -> tuple[float, ...]:
+    """손끝을 매트 위 goal_mm (x, y, z) 로 — 관절 1~4 만 바꾸고 집게 기울기는 따지지 않는다.
+
+    건넴 띠 위처럼 집게를 수직으로 세우면 닿지 않는 곳에 쓴다 (D-20: 건넬 때는 기울여도 된다).
+    q 에서 출발해 관절 변화가 작은 해를 찾는다 (감쇠 최소제곱, 관절 범위 안으로 자름).
+    손목 돌리기(관절 5)는 q 그대로. 못 맞추면 ValueError.
+    """
+    x = np.array([float(v) for v in q[:5]])
+    goal = np.asarray([float(v) for v in goal_mm[:3]])
+    lo = None if limits is None else np.asarray(limits[0], float)
+    hi = None if limits is None else np.asarray(limits[1], float)
+    for _ in range(iters):
+        f = np.asarray(tip(x), float) - goal
+        if np.linalg.norm(f) < tol_mm / 10:
+            break
+        jac = np.zeros((3, 4))
+        for k in range(4):
+            d = np.zeros(5)
+            d[k] = 1e-3
+            jac[:, k] = (np.asarray(tip(x + d), float) - np.asarray(tip(x), float)) / 1e-3
+        x[:4] += np.linalg.solve(jac.T @ jac + 0.5 * np.eye(4), -jac.T @ f)
+        if lo is not None:
+            x = np.clip(x, lo, hi)
+    err = float(np.linalg.norm(np.asarray(tip(x), float) - goal))
+    if not math.isfinite(err) or err > tol_mm:
+        raise ValueError(
+            f"손끝을 ({goal[0]:.0f}, {goal[1]:.0f}, 높이 {goal[2]:.0f}) 로 보낼 수 없습니다 "
+            f"(남는 거리 {err:.0f}mm)"
+        )
+    return tuple(float(v) for v in x)
+
+
 def cover_area(*boxes):
     """네모들 ((x0, x1), (y0, y1)) 을 함께 덮는 네모. 하나라도 None 이면 None (범위 검사 없음)."""
     if any(b is None for b in boxes):

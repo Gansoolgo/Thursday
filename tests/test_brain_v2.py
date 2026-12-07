@@ -770,15 +770,22 @@ def test_d20_human_and_band_hands_do_not_stop_a_moving_arm(b, hub, world, clock,
     finish(b, hub)
 
 
-def test_d20_robot_zone_hand_stops_when_its_near_arm_moves(b, hub, world, clock, said):
+def test_d20_robot_zone_hand_stops_only_its_near_arm_and_releases_it(b, hub, world, clock, said):
+    """로봇 구역 손 → 가까운 팔만 세우고 (모두 정지 아님), 손이 3번 연속 안 보이면 푼다."""
     _zones(b, _view("robot", "follower_1"), moving=("follower_1",))
     _running_job(b, hub, world, clock)
     b.eyes([HAND], t=clock.t)
-    assert hub.estop and hub.arms["follower_a"].stopped
-    assert "손이 보여서" in said[-1]
+    assert not hub.estop and "follower_1" in hub.arm_stops and hub.arms["follower_a"].stopped
+    assert "팔 1을 멈췄어요" in said[-1]
     assert any("팔 1" in s["t"] for s in b.log.steps() if s["k"] == "see")
     finish(b, hub)
-    assert results(b)[-1] == "ESTOP"
+    assert results(b)[-1] == "ESTOP" and "손이 비키면" in said[-1]
+    for i in range(3):
+        assert "follower_1" in hub.arm_stops, i
+        b.eyes([], t=clock.t)  # 손이 안 보임
+    assert "follower_1" not in hub.arm_stops and not hub.arms["follower_a"].stopped
+    assert "정지를 풀었어요" in said[-1]
+    assert not hub.estop
 
 
 def test_d20_robot_zone_hand_near_the_idle_arm_lets_the_far_arm_work(b, hub, world, clock, said):
@@ -820,7 +827,7 @@ def test_d20_one_robot_hand_among_safe_ones_still_stops(b, hub, world, clock, sa
     _zones(b, _view("human"), _view("robot", "follower_1"), moving=("follower_1",))
     _running_job(b, hub, world, clock)
     b.eyes([HAND, HAND], t=clock.t)
-    assert hub.estop
+    assert "follower_1" in hub.arm_stops and hub.arms["follower_a"].stopped
     finish(b, hub)
 
 
@@ -865,7 +872,7 @@ def test_d20_teleop_keeps_going_with_a_human_zone_hand(b, hub, clock, said):
     assert hub.teleop.get("a") and not hub.estop
     _zones(b, _view("robot", "follower_1"))
     b.eyes([HAND], t=clock.t)
-    assert hub.estop and not hub.teleop.get("a")
+    assert "follower_1" in hub.arm_stops and not hub.teleop.get("a") and not hub.estop
 
 
 # ---------------- Codex 리뷰 (12/07) 뒤 고친 것 ----------------
@@ -877,7 +884,7 @@ def test_hand_at_a_handover_slot_stops_the_arm_placing_there(
     _zones(b, _view("human", "follower_1", handover_arm="follower_1"), moving=moving)
     _running_job(b, hub, world, clock)
     b.eyes([HAND], t=clock.t)
-    assert hub.estop is stops
+    assert ("follower_1" in hub.arm_stops) is stops and not hub.estop
     if not stops:
         b.stop()
     finish(b, hub)
