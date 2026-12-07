@@ -4,7 +4,9 @@ import math
 
 import numpy as np
 import pytest
+import yaml
 
+from app.core.layout import SLOTS_SOMA
 from app.core.types import (
     HandInfo,
     ObjectInfo,
@@ -95,6 +97,7 @@ def skill(cls=pk.PickPlaceSkill, arms=None, setups=None, observe=None, **kw):
 
 PICK = PlanStep("pick_place", "L0", "2")
 GIVE = PlanStep("hand_over", "L0", None)
+GIVE_P = PlanStep("hand_over", "P", None)
 
 
 def test_pick_place_success_moves_piece_center_to_slot():
@@ -447,9 +450,153 @@ def test_hand_over_full_or_missing_handover():
     assert skill(pk.HandOverSkill).check_precondition(GIVE, no_h) == "STATE_INVALID"
 
 
-def test_default_setups_use_only_checked_arm():
+def test_default_setups_use_only_checked_values():
     assert pk.DEFAULT_SETUPS["follower_1"].area == motion.CHECKED_AREA["follower_1"]
-    assert pk.DEFAULT_SETUPS["follower_2"].area is None
+    assert pk.DEFAULT_SETUPS["follower_1"].slot_grips is None
+    s = pk.DEFAULT_SETUPS["follower_2"]  # 12/04 "제안 값" 표
+    assert s.area == ((380.0, 480.0), (280.0, 375.0))
+    assert (s.open_pct, s.close_pct, s.squeeze_pct) == (90.0, 5.0, 5.0)
+    assert s.mat_bias == (0.0, 0.0) and s.grasp_shift == (0.0, 0.0) and s.min_grasp_z is None
+    front, side = pk.SlotGrip(90.0, -8.0, 9.0), pk.SlotGrip(0.0, -2.0, 11.0)
+    assert s.slot_grips == {"S4": (front,), "S5": (front, side), "S6": (side,)}
+
+
+# ---------------- 팔 2 칸별 확인 값 (12/04) ----------------
+def _soma_slots():
+    """저장소의 칸 설정 그대로 (칸 ID · 가운데가 바뀌면 이 테스트가 알려 준다)."""
+    cfg = yaml.safe_load(SLOTS_SOMA.read_text(encoding="utf-8"))
+    size = tuple(float(v) for v in cfg["slot_mm"])
+    return {
+        sid: Slot(sid, zone, (*map(float, v["center_mm"]), 0.0), size, None)
+        for zone in ("storage", "handover")
+        for sid, v in cfg[zone].items()
+    }
+
+
+CUBE_ONLY = lambda o: [(0, 0, 0)]  # noqa: E731 — 한 칸: 두 방향 모두 잡을 수 있다
+BAR = lambda o: [(0, 0, 0), (1, 0, 0)]  # noqa: E731 — 두 칸 막대: yaw 0 이면 앞뒤로만 잡힌다
+
+
+def _arm2(obj_xy, dst=None, yaw=0.0, posture=CUBE_ONLY, z=12.5, kinematics=fake_kin):
+    """팔 2 기본 설정으로 계획만 → (choice, why)."""
+    slots = _soma_slots()
+    obj = ObjectInfo("P", "soma_v", 0.9, (*obj_xy, z), yaw, None)
+    if kinematics is fake_kin:  # 출발 자세도 확인 범위 위 (가짜 IK: 관절 = 매트 좌표)
+        a = MockJointArm([430.0, 330.0, 80.0, 0.0, 0.0, 90.0])
+    else:
+        q = ik.mat_to_joints("follower_2", 435.0, 320.0, 70.0, 0.0)
+        assert q is not None
+        a = MockJointArm([*q.q_deg, 90.0])
+    sk = pk.PickPlaceSkill(
+        {"follower_2": a},
+        {"follower_2": pk.DEFAULT_SETUPS["follower_2"]},
+        posture=posture,
+        kinematics=kinematics,
+    )
+    w = world(objs=[obj], slots=slots)
+    return sk.choose(PlanStep("pick_place", "P", dst or "S5"), w, obj)
+
+
+def _center(slot_id):
+    return _soma_slots()[slot_id].center_mm[:2]
+
+
+@pytest.mark.parametrize(
+    ("src", "dst", "close_yaw", "shift", "gz"),
+    [
+        ("S4", "S5", 90.0, -8.0, 9.0),
+        ("S5", "S4", 90.0, -8.0, 9.0),
+        ("S5", "S6", 0.0, -2.0, 11.0),
+        ("S6", "S5", 0.0, -2.0, 11.0),
+    ],
+)
+def test_arm2_uses_the_measured_shift_and_height(src, dst, close_yaw, shift, gz):
+    """가짜 IK (관절 = 매트 좌표, 집게 y = 매트 y) 로 보정 · 높이 · 집게 값이 그대로 가는지."""
+    choice, why = _arm2(_center(src), dst)
+    assert choice is not None, why
+    assert (choice.grasp.yaw_deg - close_yaw) % 180.0 == pytest.approx(0.0)
+    down_a, down_b = choice.plan.steps[1].joints, choice.plan.steps[5].joints
+    for down, slot_id, z in ((down_a, src, gz), (down_b, dst, gz + motion.PLACE_LIFT_MM)):
+        x, y = _center(slot_id)
+        assert down[:3] == pytest.approx((x, y - shift, z))  # 손끝 = 쥐는 점 − 보정
+    assert down_a[5] == 90.0 and choice.plan.steps[2].joints[5] == 5.0
+
+
+@pytest.mark.parametrize(
+    ("src", "dst", "close_yaw", "fixed"),
+    [
+        ("S4", "S5", 90.0, "사용자 쪽(-y)"),
+        ("S5", "S4", 90.0, "사용자 쪽(-y)"),
+        ("S5", "S6", 0.0, "오른쪽(+x)"),
+        ("S6", "S5", 0.0, "오른쪽(+x)"),
+    ],
+)
+def test_arm2_real_ik_plans_between_measured_slots(src, dst, close_yaw, fixed):
+    """실제 IK · 저장소 칸 좌표로 계획이 서고, 고정 손가락 쪽이 12/04 명령 (90° · 0°) 과 같다."""
+    choice, why = _arm2(_center(src), dst, kinematics=None)
+    assert choice is not None, why
+    assert choice.arm_id == "follower_2" and len(choice.plan.steps) == 8
+    solve = motion.mat_solver("follower_2")
+    axes = lambda q: motion.grip_axes("follower_2", q)  # noqa: E731
+    for yaw in (choice.grasp.yaw_deg, close_yaw):
+        aim = motion.aim_grasp(solve, axes, motion.Spot(*_center(src), yaw), 50.0, None)
+        assert motion.side_word(aim.fixed_side) == fixed
+
+
+@pytest.mark.parametrize(
+    ("obj_xy", "dst", "kw", "reason"),
+    [
+        # 옛 칸 7 = S6: 앞뒤로 쥐면 고정 손가락이 걸린다
+        ((385.0, 295.0), "S5", {"posture": BAR}, "집는 곳 S6: 닫는 방향"),
+        ((465.0, 365.0), "S6", {"posture": BAR}, "놓는 곳 S6: 닫는 방향"),
+        # S7 은 가 본 적 없음 (확인 범위 네모 안이어도)
+        ((465.0, 295.0), "S5", {}, "집는 곳 S7: 이 팔로 집어 본 적 없음 (실물 확인 필요"),
+        ((465.0, 365.0), "S7", {}, "놓는 곳 S7: 이 팔로 집어 본 적 없음 (실물 확인 필요"),
+        ((425.0, 330.0), "S5", {}, "집는 곳 (425, 330) 는 칸 밖"),  # 칸 사이
+        ((365.0, 365.0), "S5", {}, "확인한 범위 밖"),  # S4 칸 안이지만 범위 밖
+        ((465.0, 365.0), "S4", {"yaw": 45.0}, "닫는 방향"),
+        ((465.0, 365.0), "S4", {"yaw": 12.0}, "닫는 방향"),
+        # 2층 칸은 잡는 높이를 확인한 적이 없다
+        (
+            (465.0, 365.0),
+            "S4",
+            {"posture": lambda o: [(0, 0, 0), (0, 0, 1)], "z": 25.0},
+            "바닥층이 아닌 칸",
+        ),
+    ],
+)
+def test_arm2_refuses_what_was_not_measured(obj_xy, dst, kw, reason):
+    choice, why = _arm2(obj_xy, dst, **kw)
+    assert choice is None and why["code"] == "OUT_OF_REACH"
+    assert any(reason in r for r in why["reasons"]), why["reasons"]
+
+
+def test_arm2_allows_small_yaw_error():
+    choice, why = _arm2(_center("S5"), "S4", yaw=8.0)
+    assert choice is not None, why
+    assert choice.grasp.yaw_deg == pytest.approx(-82.0)
+
+
+def test_arm2_hand_over_from_measured_slot_only():
+    """전달 칸 (가르친 자세) 은 집는 점만 칸별 값을 본다 — S6 앞뒤 잡기는 여기서도 거절."""
+    slots = _soma_slots()
+
+    def choose(slot_id, posture):
+        obj = ObjectInfo("P", "soma_v", 0.9, (*_center(slot_id), 12.5), 0.0, slot_id)
+        q = ik.mat_to_joints("follower_2", 435.0, 320.0, 70.0, 0.0)
+        sk = pk.HandOverSkill(
+            {"follower_2": MockJointArm([*q.q_deg, 90.0])},
+            {"follower_2": pk.DEFAULT_SETUPS["follower_2"]},
+            posture=posture,
+        )  # 실제 IK · 저장소의 가르친 자세
+        return sk.choose(GIVE_P, world(objs=[obj], slots=slots), obj)
+
+    choice, why = choose("S4", CUBE_ONLY)
+    assert choice is not None, why
+    assert choice.dest.id == "H2"
+    choice, why = choose("S6", BAR)
+    assert choice is None
+    assert any("집는 곳 S6: 닫는 방향" in r for r in why["reasons"]), why["reasons"]
 
 
 def _real_choose(cls, yaw, src, dst):
@@ -1209,7 +1356,7 @@ def test_leader_mode_moves_follower_into_range_before_teleop_even_if_close():
 
 
 def test_try_handover_arm2_paths_are_area_limited():
-    """확인 범위가 없는 팔 2 도 시험용 범위 밖으로 가는 길은 거절한다 (Codex R8)."""
+    """팔 2 도 확인 범위 · 칸을 덮는 네모 밖으로 가는 길은 거절한다 (Codex R8)."""
     from spikes import try_handover as tr
 
     far, *_rest = tr.legs("follower_2", "H2", (435.0, 320.0, 70.0))
@@ -1413,7 +1560,7 @@ def test_ik_pick_place_to_slot_rejects_options_it_would_ignore(monkeypatch):
 
 
 def test_ik_pick_place_to_slot_unchecked_arm_needs_opt_in(monkeypatch):
-    """확인 범위가 없는 팔 (팔 2) 은 --allow-outside 없이는 연결하지 않는다 (Codex R9)."""
+    """아무 자리에서나 확인하지는 않은 팔 2 는 --allow-outside 없이 연결하지 않는다 (R9)."""
     from spikes import ik_pick_place as ipp
 
     monkeypatch.setattr(ipp, "connect", lambda *_a: pytest.fail("연결 전에 거부해야 함"))
