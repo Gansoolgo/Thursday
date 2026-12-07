@@ -48,5 +48,5 @@ jobs:
         working-directory: firmware/pico_estop/test
         run: |
           gcc --version | head -1
-          gcc -std=c11 -Wall -Wextra -Werror -I../src test_logic.c ../src/feetech.c ../src/estop_logic.c -o test_logic
+          gcc -std=c11 -Wall -Wextra -Werror -I../src test_logic.c ../src/feetech.c ../src/estop_logic.c ../src/bench.c -o test_logic
           ./test_logic
