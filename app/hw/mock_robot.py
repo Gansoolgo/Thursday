@@ -97,3 +97,63 @@ class MockRobotArm:
 def make_mock_arms() -> dict[str, MockRobotArm]:
     """팔 ID → 가짜 팔 (팔로워 2대)."""
     return {arm_id: MockRobotArm() for arm_id in ARM_IDS}
+
+
+# ---------------- 관절 단위 가짜 팔 (app.hw.robot.SO101Arm 과 같은 모양) ----------------
+GRIPPER = 5  # 관절 순서에서 집게 자리 (robot.JOINTS)
+
+
+class MockJointArm:
+    """IK Skill(app/skills/pick_place.py) 을 로봇 없이 시험하는 가짜 팔.
+
+    SO101Arm 에서 Skill 이 쓰는 것만: read_joints · move_joints · read_motors · stop ·
+    release_stop · error · stopped. 명령은 바로 목표에 도착한 것으로 본다.
+
+    piece_grip: 조각을 쥐고 있을 때 집게가 더 닫히지 못하는 값 (%). None 이면 빈 집게
+        (닫기값까지 닫힘 → Skill 은 "못 쥠" 으로 본다).
+    """
+
+    def __init__(self, joints=None, piece_grip: float | None = 15.0, connected: bool = True):
+        self.joints = list(joints or [0.0, 0.0, 0.0, 70.0, 0.0, 40.0])
+        self.piece_grip = piece_grip
+        self.connected = connected
+        self.stopped = False
+        self.error = ""
+        self.sent: list[list[float]] = []
+        self.stops = 0
+
+    def read_joints(self) -> list[float] | None:
+        if not self.connected:
+            return None
+        j = list(self.joints)
+        if self.piece_grip is not None and j[GRIPPER] < self.piece_grip:
+            j[GRIPPER] = self.piece_grip
+        return j
+
+    def read_motors(self) -> list:
+        """부하 · 온도 문제 없음 (빈 목록 = 볼 모터 없음)."""
+        return [] if self.connected else None
+
+    def move_joints(self, target, speed_pct: float = 20, should_stop=None) -> str:
+        if not self.connected:
+            return "UNAVAILABLE"
+        if self.stopped:
+            return "ESTOP"
+        if should_stop is not None and should_stop():
+            self.stop()
+            return "ESTOP"
+        self.sent.append(list(target))
+        self.joints = list(target)
+        return "SUCCESS"
+
+    def stop(self) -> None:
+        self.stops += 1
+        self.stopped = True
+
+    def release_stop(self) -> None:
+        self.stopped = False
+
+
+def make_mock_joint_arms() -> dict[str, MockJointArm]:
+    """팔 ID → 관절 단위 가짜 팔 (팔로워 2대)."""
+    return {arm_id: MockJointArm() for arm_id in ARM_IDS}

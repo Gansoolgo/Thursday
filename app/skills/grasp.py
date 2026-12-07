@@ -95,6 +95,28 @@ def grasp_cells(cells: Iterable[Cell], max_cells: int = 2):
     return out
 
 
+def piece_corners(
+    cells: Iterable[Cell], pose_mm: tuple[float, float], yaw_deg: float, cube_mm: float
+) -> list[tuple[float, float, float]]:
+    """조각의 칸 모서리 (작업대 좌표 mm). plan_grasps 와 같은 기준 (위에서 본 무게중심 · 각도)."""
+    cs = _check_cells(cells)
+    cx = sum(c[0] for c in cs) / len(cs)
+    cy = sum(c[1] for c in cs) / len(cs)
+    rad = math.radians(yaw_deg)
+    cos, sin = math.cos(rad), math.sin(rad)
+    out = []
+    for c in cs:
+        for du in (-0.5, 0.5):
+            for dv in (-0.5, 0.5):
+                u = (c[0] + du - cx) * cube_mm
+                v = (c[1] + dv - cy) * cube_mm
+                x = pose_mm[0] + u * cos - v * sin
+                y = pose_mm[1] + u * sin + v * cos
+                for dz in (0.0, 1.0):
+                    out.append((x, y, (c[2] + dz) * cube_mm))
+    return out
+
+
 def plan_grasps(
     cells: Iterable[Cell],
     pose_mm: tuple[float, float],
