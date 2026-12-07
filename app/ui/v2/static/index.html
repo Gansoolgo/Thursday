@@ -88,7 +88,18 @@
           <div id="ops-ask" class="card card-ask" hidden>
             <h2>로봇이 묻고 있어요</h2>
             <p id="ops-ask-text"></p>
-            <p class="hint">말로 "응" 또는 "아니" 하고 대답해 주세요. 화면에는 승인 버튼이 없어요.</p>
+            <p class="hint">말로 "응" 또는 "아니" 하고 대답해 주세요 (아래 글자 칸에 넣어도 돼요). 화면에는 승인 버튼이 없어요.</p>
+          </div>
+          <!-- 말 대신 글자 넣기: 운영 탭에서 바로 쓰게 펼쳐 둔다 (12/07 통합 시험, 설정 탭에서 옮김) -->
+          <div id="text-box" class="card">
+            <h2>말 대신 글자 넣기</h2>
+            <form id="text-form" class="text-form" autocomplete="off">
+              <label class="sr-only" for="text-input">말 대신 넣을 글자</label>
+              <input id="text-input" type="text" maxlength="500" placeholder="예: T 조각 줘 / 응 / 아니">
+              <button class="btn btn-primary" type="submit" data-no-hand>보내기</button>
+            </form>
+            <p class="hint">넣은 글자는 들은 말과 똑같이 처리돼요. 로봇이 물으면 여기에 "응" 이라고 넣어 대답해요.</p>
+            <p id="text-result" class="result-msg" role="status" hidden></p>
           </div>
           <div class="card">
             <h2>녹화 · 사진</h2>
@@ -221,17 +232,6 @@
           <p class="hint">상태를 보기만 해요. 정지 · 풀기 명령은 보내지 않아요.</p>
         </div>
       </div>
-
-      <details id="text-box" class="card">
-        <summary>말 대신 글자 넣기</summary>
-        <form id="text-form" class="text-form" autocomplete="off">
-          <label class="sr-only" for="text-input">말 대신 넣을 글자</label>
-          <input id="text-input" type="text" maxlength="500" placeholder="예: 팔 1 토크 켜 줘 / 정리해 줘">
-          <button class="btn btn-primary" type="submit" data-no-hand>보내기</button>
-        </form>
-        <p class="hint">넣은 글자는 들은 말과 똑같이 처리돼요. 로봇이 물으면 여기에 "응" 이라고 넣어 대답해요.</p>
-        <p id="text-result" class="result-msg" role="status" hidden></p>
-      </details>
     </section>
   </main>
 
