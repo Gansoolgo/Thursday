@@ -120,7 +120,7 @@ def test_confirm_only_enter_starts(monkeypatch):
 def test_in_area():
     assert pp.in_area("follower_1", A)
     assert not pp.in_area("follower_1", pp.Spot(300, 330, 0))
-    assert not pp.in_area("follower_2", A)  # 팔 2 는 아직 확인한 범위 없음
+    assert not pp.in_area("follower_2", A)  # 팔 1 쪽 자리는 팔 2 확인 범위 밖
 
 
 class FakeArm:
@@ -805,12 +805,14 @@ def test_probe_logs_height_reading(monkeypatch, tmp_path):
     assert row["mat_read"] == [150.0, 330.0] and row["z_read"] == 38.5
 
 
-def test_arm2_area_only_for_probe(monkeypatch):
-    # 팔 2 범위는 재기에만. 집어 옮기기는 매트 가까이 확인 전이라 --allow-outside 가 있어야 한다
-    assert pp.in_area("follower_2", pp.Spot(430, 300, 0), pp.PROBE_AREA)
+def test_arm2_tool_keeps_low_height_opt_in(monkeypatch):
+    # 팔 2 재기 범위는 집어 옮기기 확인 범위보다 넓다. 확인 범위 안이라도 이 도구에서 매트 가까이
+    # (30mm 아래) 는 --allow-outside 가 있어야 한다 (확인한 칸 · 방향 제한이 도구에는 없음)
+    assert pp.in_area("follower_2", pp.Spot(360, 250, 0), pp.PROBE_AREA)
     assert not pp.in_area("follower_2", pp.Spot(150, 330, 0), pp.PROBE_AREA)
-    assert not pp.in_area("follower_2", pp.Spot(430, 300, 0))
-    with pytest.raises(SystemExit):
+    assert pp.in_area("follower_2", pp.Spot(430, 300, 0))
+    assert not pp.in_area("follower_2", pp.Spot(360, 250, 0))
+    with pytest.raises(SystemExit, match="--grasp-z 30"):
         pp.main(
             "--arm follower_2 --from 430 300 90 --to 480 340 0 --open 90 --close 5 "
             "--plan-only".split()

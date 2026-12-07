@@ -19,14 +19,19 @@ import numpy as np
 from app.skills import ik
 
 # 집어 옮기기를 실제 팔로 확인한 매트 범위 (IK 좌표). 이 밖은 --allow-outside 가 있어야 한다.
-CHECKED_AREA = {"follower_1": ((95.0, 255.0), (260.0, 375.0))}
+# follower_2 는 12/04 에 조각 가운데 (390, 370) · (470, 370) · (390, 290) 사이를 옮긴 범위 ± 10mm
+# (docs/records/experiments/2026-12-03_4_ik-pick-place.md 12/04 절). 이 네모 안이라도 칸마다 확인한
+# 값이 따로 있다 → Skill 은 pick_place.FOLLOWER_2_GRIPS 에 있는 칸 · 방향만 쓴다.
+CHECKED_AREA = {
+    "follower_1": ((95.0, 255.0), (260.0, 375.0)),
+    "follower_2": ((380.0, 480.0), (280.0, 375.0)),
+}
 # 재기(--probe · --probe-grasp)만 해도 되는 범위. follower_2 는 12/03 경윤 님이 IK 명령으로 보낸
-# 10점의 범위 (PR 158). 팔 2 는 매트 가까이 (잡는 · 놓는 높이) 를 아직 확인하지 않았다
-# (12/03 높이 50mm 재기에서 한 곳이 10mm 낮게 감) → 집어 옮기기는 --allow-outside 로만.
+# 10점의 범위 (PR 158) 로, 집어 옮기기 확인 범위보다 넓다.
 PROBE_AREA = {**CHECKED_AREA, "follower_2": ((345.0, 525.0), (235.0, 375.0))}
-# 매트 가까이를 아직 확인하지 않은 팔: 이보다 낮게 내려가려면 (--grasp-z) --allow-outside 가 있어야
-# 한다. follower_2 는 12/03 새 값으로 50mm 에 보낸 3곳 중 한 곳이 10mm 낮게 감 → 30mm 면 그만큼
-# 낮아져도 손끝이 매트에서 20mm 떨어진다.
+# 시험 도구에서 매트 가까이 내려가려면 (--grasp-z) --allow-outside 가 있어야 하는 팔과 그 높이.
+# follower_2 는 12/04 에 확인한 칸 · 방향에서만 잡는 높이 9~11mm 로 옮겼다. 시험 도구는 아무 자리 ·
+# 방향 · 보정이나 받으므로 그대로 막고, Skill 은 확인한 칸 · 방향의 높이만 낮게 쓴다.
 LOW_Z_UNCHECKED_MM = {"follower_2": 30.0}
 SPEED_PCT, SPEED_MAX = 10.0, 20.0
 GRASP_Z_MM = 12.5  # 손가락 끝 사이 점 높이 = 바닥에 놓인 25mm 칸의 가운데
