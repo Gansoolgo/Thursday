@@ -448,3 +448,58 @@ def test_f7_swap_override_is_only_for_the_connection_that_warned(view, hub, moni
     connect_top(hub)  # 다른 카메라로 바뀜
     assert monitor.fit("top", force=True)["swap"] and not paths["local"].exists()
     assert monitor.fit("top", force=True)["ok"]
+
+
+# ---------------- Codex 재검토(8659f97) 회귀 ----------------
+def test_f3_camera_cannot_change_while_applying(view, hub, paths):
+    hub.connect_all()
+    assert wait_until(lambda: hub.frame_time("top") > 0)
+    cam = hub.cam("top")
+    seen = {}
+
+    def apply(slot):
+        seen["connect"] = hub.connect_cam("top", "usb:9").ok
+        seen["disconnect"] = hub.disconnect_cam("top").ok
+        seen["all"] = [r["ok"] for r in hub.disconnect_all()]
+        seen["same"] = hub.cam("top") is cam
+        hub.stop_all()
+        seen["estop"] = hub.estop
+
+    monitor = cal.CalibMonitor(hub, on_change=apply, grab_s=1.0, **paths)
+    assert monitor.fit("top")["ok"]
+    assert seen == {
+        "connect": False,
+        "disconnect": False,
+        "all": [False],
+        "same": True,
+        "estop": True,
+    }
+    assert hub.disconnect_cam("top").ok  # 끝나면 다시 바꿀 수 있다
+
+
+def test_f3_camera_replaced_just_before_applying_is_refused(view, hub, monitor, paths, monkeypatch):
+    connect_top(hub)
+
+    def replace_camera(*_a):
+        connect_top(hub)  # 마지막 연결 확인 뒤, 저장하기 전에 카메라가 바뀜
+
+    monkeypatch.setattr(tc, "swap_check", replace_camera)
+    ack = monitor.fit("top")
+    assert ack["ok"] is False and "연결" in ack["msg"] and not paths["local"].exists()
+
+
+def test_f4_old_no_hand_result_is_not_fresh_after_calibration_change(hub, monkeypatch):
+    """옛 '손 없음'을 신선한 것으로 믿고 움직이지 않는다. 새 손 감지가 오면 다시 신선해진다."""
+    from test_server_v2 import parts
+
+    from app.core import brain as br
+
+    monkeypatch.setattr(vw, "load_top_h", lambda: (np.eye(3), (640, 480), "시험"))
+    brain = br.Brain(hub, parts(), config=CFG)
+    brain.eyes_loop = runtime.build_eyes(CFG, hub, mock=False)(brain)
+    brain.eyes([])
+    assert brain._hand_fresh() and brain._hand_block() is None
+    brain.reload_hand_judge()
+    assert not brain._hand_fresh() and brain._hand_block() is not None
+    brain.eyes([])
+    assert brain._hand_fresh() and brain._hand_block() is None

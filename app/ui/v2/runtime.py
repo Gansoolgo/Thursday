@@ -257,11 +257,14 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
         def reload_judge() -> None:
             """위 카메라를 다시 맞춘 뒤: 판단기를 바꾸고 옛 H 로 한 판단은 버린다.
 
-            보이던 손의 구역은 '모름'(다음 손 감지까지 움직임을 막는 쪽), 멈춘 손 기록은 처음부터.
+            손 감지는 '아직 안 돎'으로 되돌린다 — 옛 '손 없음'도 믿지 않고, 새 손 감지
+            (brain.eyes)가 올 때까지 움직임을 막는다. 보이던 손의 구역은 '모름',
+            멈춘 손 기록은 처음부터.
             """
             judge = new_judge()  # 파일 읽기는 잠금 밖에서 (손 감지를 오래 막지 않게)
             with loop.report_lock:
                 brain.judge_hands = judge
+                brain.hand_at = float("-inf")
                 hands, _ = brain.hand_seen
                 if hands:
                     brain.hand_seen = (hands, None)

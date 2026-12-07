@@ -688,8 +688,9 @@ class Hub:
 
     @contextlib.contextmanager
     def hold_motion(self, why: str):
-        """작업 · 원격조작이 없을 때만 잡는다 (잡았으면 True). 잡은 동안은 새로 시작하지 못한다.
+        """작업 · 원격조작이 없을 때만 잡는다 (잡았으면 True).
 
+        잡은 동안은 작업 · 원격조작을 새로 시작하지 못하고, 카메라도 연결 · 해제하지 못한다.
         잠금을 쥔 채로 있지 않고 표시만 하므로 ■ 정지 · 정지 풀기는 막지 않는다.
         """
         with self.lock:
@@ -842,6 +843,8 @@ class Hub:
         if slot not in CAM_SLOTS:
             return Done(False, f"모르는 카메라 자리: {slot}")
         with self.lock:
+            if self.motion_hold and slot != "gesture":
+                return Done(False, self.motion_hold)
             self._drop_cam(slot)
             if source == "none":
                 return Done(True, "연결 안 함")
@@ -871,6 +874,8 @@ class Hub:
 
     def disconnect_cam(self, slot: str) -> Done:
         with self.lock:
+            if self.motion_hold and slot != "gesture":
+                return Done(False, self.motion_hold)
             self._drop_cam(slot)
         return Done(True, "끊음")
 
@@ -983,8 +988,9 @@ class Hub:
         토크는 유지한다 (팔이 떨어지지 않게). 작업 중이면 하지 않는다.
         """
         with self.lock:
-            if self._busy():
-                return [{"slot": "-", "name": "모두 끊기", "ok": False, "msg": "작업 중입니다"}]
+            why = "작업 중입니다" if self._busy() else self.motion_hold
+            if why:
+                return [{"slot": "-", "name": "모두 끊기", "ok": False, "msg": why}]
             out = []
             for slot in list(self.arms):
                 self._drop_arm(slot)

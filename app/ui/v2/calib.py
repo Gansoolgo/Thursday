@@ -258,6 +258,9 @@ class CalibMonitor:
             with self.hub.hold_motion("카메라 보정을 바꾸는 중입니다") as free:
                 if not free:  # 화면을 읽는 사이 시작됨
                     return refuse("작업 · 원격조작이 시작됐어요")
+                # 잡은 뒤에는 카메라가 바뀌지 않는다. 그 전에 바뀌었으면 옛 화면의 값이다
+                if self.hub.cam(slot) is not cam:
+                    return refuse("카메라 연결이 바뀌었어요")
                 try:
                     tc.save_local(slot, res, local=self.local)
                 except OSError as e:
