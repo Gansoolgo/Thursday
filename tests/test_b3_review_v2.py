@@ -84,6 +84,8 @@ def confirm_run():
         [node, str(ROOT / "tests" / "js" / "confirm_harness.mjs"), str(STATIC / "confirm.js")],
         capture_output=True,
         text=True,
+        # node 출력은 UTF-8. Windows 기본(cp949 등)으로 풀면 stdout 이 None 이 된다
+        encoding="utf-8",
         check=True,
         timeout=30,
     )
@@ -148,6 +150,8 @@ def ops_run():
         [node, str(ROOT / "tests" / "js" / "ops_harness.mjs"), str(STATIC / "ops.js")],
         capture_output=True,
         text=True,
+        # node 출력은 UTF-8. Windows 기본(cp949 등)으로 풀면 stdout 이 None 이 된다
+        encoding="utf-8",
         check=True,
         timeout=30,
     )

@@ -30,7 +30,14 @@ def run_js(body: str) -> dict:
         "const out = (v) => { process.stdout.write(JSON.stringify(v)); process.exit(0); };\n"
         f"(async () => {{\n{body}\n}})().catch((e) => {{ console.error(e); process.exit(1); }});\n"
     )
-    r = subprocess.run([NODE, "-e", src], capture_output=True, text=True, timeout=30)
+    r = subprocess.run(
+        [NODE, "-e", src],
+        capture_output=True,
+        text=True,
+        # node 출력은 UTF-8. Windows 기본(cp949 등)으로 풀면 stdout 이 None 이 된다
+        encoding="utf-8",
+        timeout=30,
+    )
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
 
