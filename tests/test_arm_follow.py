@@ -85,3 +85,28 @@ def test_model_path_from_devices_yaml(tmp_path):
     assert af.model_path(y) == af.ROOT / "models/soma_seg/yolo26n-seg/best_openvino_model"
     assert af.model_path(tmp_path / "none.yaml") == af.OLD_MODEL
     assert af.MODEL.exists()  # 저장소 config 값이 실제 모델 폴더를 가리킴
+
+
+def test_camera_center_and_parallax_roundtrip():
+    # 높이 1000mm, 매트 (300, 900) 위에서 비스듬히 보는 카메라를 만들어 H 를 구하고 되찾는다
+    f, cx, cy = 800.0, 320.0, 240.0
+    c = np.array([300.0, 900.0, 1000.0])
+    look = np.array([290.0, 210.0, 0.0]) - c
+    z = look / np.linalg.norm(look)
+    x = np.cross(z, [0, 0, 1.0])
+    x /= np.linalg.norm(x)
+    y = np.cross(z, x)
+    r = np.vstack([x, y, z])
+    k = np.array([[f, 0, cx], [0, f, cy], [0, 0, 1]])
+    t = -r @ c
+    g = k @ np.c_[r[:, 0], r[:, 1], t]  # 작업대 (x, y, 1) → 픽셀
+    h = np.linalg.inv(g)
+    got = af.camera_center(h)
+    assert np.allclose(got, c, atol=1.0)
+    # 높이 25mm 점을 찍은 픽셀 → 바닥 가정 좌표 → 보정하면 원래 점
+    p = np.array([400.0, 200.0, 25.0])
+    uv = k @ (r @ p + t)
+    floor = af.pixel_to_table(h, uv[0] / uv[2], uv[1] / uv[2])
+    assert np.hypot(floor[0] - 400, floor[1] - 200) > 10  # 보정 없으면 크게 어긋남
+    fixed = af.at_height(got, floor, 25.0)
+    assert np.allclose(fixed, (400, 200), atol=0.5)
