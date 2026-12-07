@@ -437,6 +437,72 @@ def test_7_object_outside_slots_rejects():
     assert check(GIVE_BLUE, w).reason_code == "OUT_OF_REACH"
 
 
+# ---------------- 7. 칸 밖에 놓인 물건: checked_area_mm (D-01 · D-02, 12/07) ----------------
+def _loose_blue(x: float, y: float) -> WorldState:
+    """파랑을 S1 에서 꺼내 칸 밖 (x, y) 에 둠."""
+    w = world()
+    w.objects[0].slot_id = None
+    w.objects[0].pose_mm = (x, y, 20.0)
+    w.slots["S1"].occupied_by = None
+    return w
+
+
+def test_checked_area_in_rules_matches_motion():
+    """safety.yaml checked_area_mm = motion.py CHECKED_AREA (어긋나지 않게)."""
+    from app.skills import motion
+
+    area = {
+        arm: tuple(tuple(float(v) for v in r) for r in box)
+        for arm, box in CONFIG["checked_area_mm"].items()
+    }
+    assert area == motion.CHECKED_AREA
+
+
+@pytest.mark.parametrize("xy", [(175.0, 300.0), (95.0, 260.0), (255.0, 375.0), (430.0, 330.0)])
+def test_7_loose_object_inside_checked_area_passes(xy):
+    # 팔 1 범위 안 (경계 포함) · 팔 2 범위 안 → 두 팔 모두 H 에 닿으므로 OK
+    d = check(GIVE_BLUE, _loose_blue(*xy))
+    assert (d.verdict, d.reason_code) == ("OK", None), d.message
+
+
+def test_7_loose_object_can_be_put_in_slot():
+    p = plan(("pick_place", "block_blue_0", "S1"))
+    assert check(p, _loose_blue(175.0, 300.0)).verdict == "OK"
+
+
+@pytest.mark.parametrize("xy", [(300.0, 200.0), (94.9, 300.0), (175.0, 375.1), (330.0, 330.0)])
+def test_7_loose_object_outside_checked_area_rejects(xy):
+    d = check(GIVE_BLUE, _loose_blue(*xy))
+    assert (d.verdict, d.reason_code) == ("REJECT", "OUT_OF_REACH")
+    assert "팔이 닿지 않는 곳" in d.message and d.message.startswith("파랑 블록이")
+
+
+def test_7_loose_object_arm_must_also_reach_target():
+    # (430, 330) 은 팔 2 범위 → 목표 H 에 팔 1 만 닿으면 한 팔로 옮길 수 없다
+    rules = {**RULES, "reach": {**RULES["reach"], "H": ["follower_1"]}}
+    assert check(GIVE_BLUE, _loose_blue(430.0, 330.0), rules=rules).reason_code == "OUT_OF_REACH"
+    assert check(GIVE_BLUE, _loose_blue(175.0, 300.0), rules=rules).verdict == "OK"
+
+
+def test_7_loose_object_arm_must_be_usable():
+    w = _loose_blue(175.0, 300.0)
+    w.robots["follower_1"].calibrated = False  # 범위의 팔(팔 1)이 미보정 → 팔 2 는 범위 밖
+    d = check(GIVE_BLUE, w)
+    assert d.reason_code == "OUT_OF_REACH" and "팔이 닿지 않는 곳" in d.message
+
+
+def test_7_loose_object_without_checked_area_rejects():
+    # 범위가 없으면 어느 팔이 닿는지 모른다 → 거절 (모르면 안 움직임)
+    rules = {k: v for k, v in RULES.items() if k != "checked_area_mm"}
+    assert check(GIVE_BLUE, _loose_blue(175.0, 300.0), rules=rules).reason_code == "OUT_OF_REACH"
+
+
+def test_7_checked_area_cannot_come_from_plan():
+    # 계획에 범위를 넣어 Gate 를 바꿀 길이 없다 (Plan 키가 다르면 형식 오류)
+    bad = {**GIVE_BLUE, "checked_area_mm": {"follower_1": [[0, 999], [0, 999]]}}
+    assert check(bad, _loose_blue(300.0, 200.0)).reason_code == "PLAN_SCHEMA"
+
+
 def test_7_held_object_needs_holding_arm_to_reach():
     w = world()
     w.objects = [o for o in w.objects if o.id != "block_blue_0"]
@@ -477,6 +543,17 @@ def test_7_disconnected_arm_does_not_count_as_reaching():
         {"no_target_skills": ["fly"]},
         {"reach": {"S1": ["follower_1", 7]}},
         {"reach": {"": ["follower_1"]}},
+        {"checked_area_mm": [[95, 255], [260, 375]]},
+        {"checked_area_mm": {"follower_1": [[255, 95], [260, 375]]}},  # 작은 값이 뒤
+        {"checked_area_mm": {"follower_1": [[95, 255]]}},
+        {"checked_area_mm": {"follower_1": [[True, 255], [260, 375]]}},
+        {"checked_area_mm": {"follower_1": [["95", 255], [260, 375]]}},
+        {"checked_area_mm": {"": [[95, 255], [260, 375]]}},
+        # 무한대 · NaN 경계는 확인한 범위가 아니다 (Codex F5)
+        {"checked_area_mm": {"follower_1": [[95, float("inf")], [260, 375]]}},
+        {"checked_area_mm": {"follower_1": [[float("-inf"), 255], [260, 375]]}},
+        {"checked_area_mm": {"follower_1": [[float("-inf"), float("inf")], [260, 375]]}},
+        {"checked_area_mm": {"follower_1": [[95, 255], [260, float("nan")]]}},
     ],
 )
 def test_broken_rules_hold_instead_of_raising(change):
@@ -506,6 +583,24 @@ def test_broken_rules_file_raises(tmp_path):
     bad.write_text("skills: [pick_place]\n", encoding="utf-8")
     with pytest.raises(ValueError):
         sg.load_rules(bad)
+
+
+@pytest.mark.parametrize("box", ["[[95, .inf], [260, 375]]", "[[-.inf, .inf], [-.inf, .inf]]"])
+def test_infinite_checked_area_in_file_holds(monkeypatch, tmp_path, box):
+    """safety.yaml 에 .inf 경계를 적으면 형식 오류 → 칸 밖 물건을 범위 밖까지 허용하지 않음 (F5)."""
+    text = sg.RULES_PATH.read_text(encoding="utf-8").replace(
+        "follower_1: [[95, 255], [260, 375]]", f"follower_1: {box}"
+    )
+    assert f"follower_1: {box}" in text  # 바꿔 넣었는지 (설정 줄이 바뀌면 여기서 알려 줌)
+    path = tmp_path / "safety.yaml"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="checked_area_mm"):
+        sg.load_rules(path)
+    real = sg.load_rules
+    monkeypatch.setattr(sg, "load_rules", lambda: real(path))
+    # 어느 범위에도 없는 (300, 200) — 무한대 범위였다면 통과했을 자리
+    d = sg.validate(plan(("pick_place", "block_blue_0", "S1")), _loose_blue(300.0, 200.0))
+    assert (d.verdict, d.reason_code) == ("REJECT", "STATE_INVALID")
 
 
 @pytest.mark.parametrize("said", ["block_blue_00 줘", "S1x 파랑 블록 줘"])
