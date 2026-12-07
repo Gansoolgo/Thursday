@@ -127,3 +127,31 @@ def test_slot_marks_for_each_arm():
     assert set(m2) == {"S4", "S5", "S6", "S7", "H2"}
     assert m2["S4"] == (385.0, 365.0)
     assert set(tool.slot_marks("follower_1")) == {"S1", "S2", "S3", "H1"}
+
+
+def test_next_height_cycles_and_skips_low_in_object_mode():
+    assert af.next_height(50, "click", 25) == 75
+    assert af.next_height(75, "click", 25) == 25
+    assert af.next_height(25, "click", 25) == 50
+    assert af.next_height(75, "object", 25) == 50  # 25 는 블록에 닿으니 건너뜀
+    assert af.next_height(25, "object", 25) == 50
+    assert af.next_height(50, "object", 80) == 75  # 다 낮으면 가장 높은 것
+
+
+def test_parse_measured_cm():
+    assert af.parse_measured_cm("4.6") == 46.0
+    assert af.parse_measured_cm("7.5") == 75.0
+    for bad in ("", ".", "0", "41", "abc"):
+        assert af.parse_measured_cm(bad) is None
+
+
+def test_height_row_has_diff_and_joints():
+    row = af.height_row(
+        1.0, "follower_2", (489.0, 271.0), 50.0, (488.0, 273.0, 48.0), 46.0, [1, 2, 3, 4, 5, 6]
+    )
+    cols = row.strip().split(",")
+    assert len(cols) == len(af.HEIGHT_LOG_HEADER.strip().split(","))
+    assert cols[7:10] == ["48.0", "46.0", "-2.0"]
+    assert cols[10] == "1.00 2.00 3.00 4.00 5.00"
+    empty = af.height_row(1.0, "follower_2", None, 50.0, None, 46.0, None).strip().split(",")
+    assert empty[2] == "" and empty[9] == ""
