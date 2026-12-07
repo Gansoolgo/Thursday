@@ -11,6 +11,7 @@ Starlette 앱 하나를 uvicorn 으로 띄운다. 두뇌(brain)를 부르기만 
   서버는 `{"type": "ack", "id", "ok", ...}` 로 답한다.
 - 로봇 계획을 승인하는 조작은 만들지 않는다 ("응" 은 말 · 글자 칸으로만, 두뇌 약속).
   OPS 목록이 전부다.
+- 카메라 보정 검사 · 다시 맞추기(`calib.py`)는 값 파일만 바꾼다. 팔은 움직이지 않는다.
 - ■ 정지(`stop`)는 전용 스레드에서 바로 부른다.
   다른 조작이 오래 걸려도, 연결이 끊겨도 정지는 끝까지 간다.
 - 화면은 0.5초마다 `beat` 를 보낸다. 끊기면 장치 모음의 감시 스레드가 3초 뒤 팔을 세운다.
@@ -42,6 +43,7 @@ from app.core import recorder as rec
 from app.core.brain import Brain, Utterance
 from app.core.config_v2 import HOST, V2Config
 from app.hw import hub as hb
+from app.ui.v2 import calib as cal
 from app.ui.v2.downloads import DownloadError, Downloads
 
 ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
@@ -69,6 +71,8 @@ OPS = frozenset(
         "record_start",  # 녹화 시작 (말 "녹화 시작해 줘" 와 같은 길)
         "record_stop",  # 녹화 끝 ("녹화 멈춰" 는 정지 말이라 쓰지 않는다)
         "photo",  # 위 카메라 사진
+        "calib_check",  # {"camera": "top" | "side"} 코너 마커로 보정 다시 검사
+        "calib_fit",  # {"camera", "force": bool} 보정 다시 맞추기 (이 PC 값 저장)
     }
 )
 
@@ -107,7 +111,7 @@ def dumps(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, default=_json_default, allow_nan=False)
 
 
-def run_op(brain: Brain, op: str, args: dict, *, stop_seen: int | None = None) -> dict:
+def run_op(brain: Brain, op: str, args: dict, *, stop_seen: int | None = None, calib=None) -> dict:
     """조작 하나를 두뇌 · 장치 모음에 넘긴다 (동기 — 서버가 스레드에서 부른다).
 
     돌려주는 dict 는 ack 에 합쳐진다. 모양이 틀리면 OpError.
@@ -141,6 +145,18 @@ def run_op(brain: Brain, op: str, args: dict, *, stop_seen: int | None = None) -
         return {"ok": bool(brain.cancel_question(qid))}
     if op in ("connect_all", "disconnect_all", "record_start", "record_stop", "photo"):
         return _app_result(brain.run_app(ac.AppCommand(op)))
+    if op in ("calib_check", "calib_fit"):
+        camera = args.get("camera")
+        if camera not in cal.SLOTS:
+            raise OpError(f"camera 는 {list(cal.SLOTS)} 중 하나여야 합니다")
+        if calib is None:
+            raise OpError("이 서버는 카메라 보정 검사를 켜지 않았어요")
+        if op == "calib_check":
+            return calib.check(camera)
+        force = args.get("force", False)
+        if not isinstance(force, bool):
+            raise OpError("force 는 true 또는 false 여야 합니다")
+        return calib.fit(camera, force=force)
     if op == "teleop":
         pair = args.get("pair")
         if pair not in hb.PAIRS:
@@ -243,6 +259,7 @@ class ScreenServer:
         recordings_dir: Path | None = None,
         photos_dir: Path | None = None,
         exports_dir: Path | None = None,
+        calib: cal.CalibMonitor | None = None,
     ):
         self.brain = brain
         self.hub = brain.hub
@@ -255,6 +272,9 @@ class ScreenServer:
         photos_dir = photos_dir or (r.photos_dir if r else rec.PHOTOS_DIR)
         exports_dir = exports_dir or (r.root.parent / "exports" if r else rec.EXPORTS_DIR)
         self.downloads = Downloads(recordings_dir, photos_dir, exports_dir, self.overlay_builder)
+        self.calib = calib  # 카메라 보정 검사 (None = 안 함)
+        if calib is not None:
+            calib.on_change = self.apply_calibration
         self.pico = pico  # start() · close() · status() 가 있는 것 (Pico 비상 정지 상태, 읽기만)
         self._model_status = model_status
         self._models: dict = {}
@@ -307,6 +327,8 @@ class ScreenServer:
             gesture.start()  # 손짓 스레드. 카메라 · 모델이 없으면 status 에 이유만 남는다
         if self.pico is not None:
             self.pico.start()  # 실패해도 예외 없이 status().error 에 이유가 남는다
+        if self.calib is not None:
+            self.calib.start()  # 카메라가 연결되고 첫 화면이 오면 한 번 검사
         if self.tick_s is not None and self._tick_thread is None:
             self._tick_stop.clear()
             self._tick_thread = threading.Thread(
@@ -329,6 +351,8 @@ class ScreenServer:
         waiter = threading.Thread(target=self._drain_ops, daemon=True, name="screen-drain")
         waiter.start()
         waiter.join(timeout=self.SHUTDOWN_JOIN_S)
+        if self.calib is not None:
+            self.calib.stop()
         voice = getattr(self.brain, "voice", None)
         if voice is not None:
             voice.stop()
@@ -372,6 +396,7 @@ class ScreenServer:
             "models": self.models(),
             "pico": self.pico_status(),
         }
+        msg["calib"] = None if self.calib is None else self.calib.status()
         msg["overlay"] = self.overlay_shapes()
         try:
             return dumps(msg)
@@ -384,12 +409,33 @@ class ScreenServer:
             }
             return dumps(fallback)
 
+    def apply_calibration(self, slot: str) -> None:
+        """다시 맞춘 값을 앱이 바로 쓰게 한다 (재시작 없이). 측면 H 를 쓰는 곳은 아직 없다."""
+        if slot != "top":
+            return
+        # 손 구역 판단 (안전) → 작업대 보기 → 화면 도형
+        reload_judge = getattr(self.brain, "reload_hand_judge", None)
+        if reload_judge is not None:
+            reload_judge()
+        reload_world = getattr(getattr(self.brain, "world_loop", None), "reload_calib", None)
+        if reload_world is not None:
+            reload_world()
+        H, size = self.calib.top_h()
+        if H is not None and size is not None:
+            from app.vision import overlay
+
+            self._overlay = overlay.default_builder((H, size))
+
     def overlay_builder(self):
         """도형 만드는 것. 처음 쓸 때 설정 파일로 만든다 (보정이 없으면 안내 글만 그리는 빌더)."""
         if self._overlay is None:
             from app.vision import overlay
 
-            self._overlay = overlay.default_builder()
+            cal_h = None
+            if self.calib is not None:  # 이 PC 에서 다시 맞춘 값이 있으면 그 값으로
+                H, size = self.calib.top_h()
+                cal_h = None if H is None or size is None else (H, size)
+            self._overlay = overlay.default_builder(cal_h)
         return self._overlay
 
     def overlay_shapes(self) -> list[dict]:
@@ -468,7 +514,7 @@ class ScreenServer:
                 return {"ok": False, "error": "연결이 끊겼어요"}
             if self.closing.is_set() and op not in self.SAFE_WHILE_CLOSING:
                 return {"ok": False, "error": "서버를 끄는 중이에요"}
-            return run_op(self.brain, op, args, stop_seen=stop_seen)
+            return run_op(self.brain, op, args, stop_seen=stop_seen, calib=self.calib)
 
         loop = asyncio.get_running_loop()
         try:
@@ -527,6 +573,19 @@ class ScreenServer:
             text = await loop.run_in_executor(self.op_pool, lambda: dumps(self.log_data()))
             return Response(text, media_type="application/json")
         except Exception as e:  # 기록 때문에 서버가 죽지 않게
+            return JSONResponse({"error": f"{type(e).__name__}: {e}"}, status_code=500)
+
+    async def api_calibration(self, request: Request) -> Response:
+        """보정 기록 (최근 20줄, 새 것 위)."""
+        if _cross_site(request):
+            return Response("다른 사이트에서는 열 수 없어요", status_code=403)
+        if self.calib is None:
+            return JSONResponse({"rows": []})
+        loop = asyncio.get_running_loop()
+        try:
+            rows = await loop.run_in_executor(self.op_pool, self.calib.history)
+            return Response(dumps({"rows": rows}), media_type="application/json")
+        except Exception as e:
             return JSONResponse({"error": f"{type(e).__name__}: {e}"}, status_code=500)
 
     # ---------- 녹화 · 사진 내려받기 (작업 2.10) ----------
@@ -728,6 +787,7 @@ def create_app(
     recordings_dir: Path | None = None,
     photos_dir: Path | None = None,
     exports_dir: Path | None = None,
+    calib: cal.CalibMonitor | None = None,
 ) -> Starlette:
     """화면 서버 앱. `app.state.server` 로 ScreenServer 를 꺼낼 수 있다 (시험용).
 
@@ -745,6 +805,7 @@ def create_app(
         recordings_dir=recordings_dir,
         photos_dir=photos_dir,
         exports_dir=exports_dir,
+        calib=calib,
     )
 
     from contextlib import asynccontextmanager
@@ -764,6 +825,7 @@ def create_app(
             Route("/api/stop", server.post_stop, methods=["POST"]),
             Route("/api/log", server.api_log),
             Route("/api/recordings", server.api_recordings),
+            Route("/api/calibration", server.api_calibration),
             Route("/api/recordings/{name}/original.zip", server.dl_recording_zip),
             Route("/api/recordings/{name}/overlay.mp4", server.dl_recording_overlay),
             Route("/api/photos/{name}/{kind}", server.dl_photo),

@@ -1,0 +1,319 @@
+"""한방 v2 카메라 보정 검사 · 다시 맞추기 · 기록 (app/ui/v2/calib.py).
+
+가짜 카메라 + 가짜 마커 검출(table_calib.detect 를 바꿈). 계산은 table_calib 그대로.
+파일은 모두 임시 폴더 — 이 PC 의 logs/ 와 팀 config/ 는 쓰지 않는다.
+"""
+
+import shutil
+import time
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import yaml
+
+from app.core.config_v2 import from_dict
+from app.core.world_loop import WorldLoop
+from app.ui.v2 import calib as cal
+from app.ui.v2 import runtime, server
+from app.vision import table_calib as tc
+from app.vision import world_state as vw
+
+CFG = from_dict(None)
+TEAM = yaml.safe_load(tc.TEAM_PATH.read_text(encoding="utf-8"))
+MARKERS = TEAM["markers"]
+TOP_H = np.asarray(TEAM["cameras"]["front"]["H"], float)
+
+
+def fake_markers(h=TOP_H, shift_px=(0.0, 0.0), ids=(0, 1, 2, 3)):
+    """H 로 보는 카메라가 shift_px 만큼 밀렸을 때 보이는 마커 모서리 픽셀."""
+    inv = np.linalg.inv(h)
+    out = {}
+    for i in ids:
+        mm = tc.ideal_corners(MARKERS["centers_mm"][i], MARKERS["size_mm"])
+        out[i] = tc.apply_h(inv, mm) + np.asarray(shift_px, float)
+    return out
+
+
+def wait_until(cond, timeout=3.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return cond()
+
+
+@pytest.fixture
+def view(monkeypatch):
+    """지금 카메라에 보이는 마커 (view["markers"] 를 바꾼다)."""
+    state = {"markers": fake_markers()}
+    monkeypatch.setattr(tc, "detect", lambda rgb, *a, **k: state["markers"])
+    return state
+
+
+@pytest.fixture
+def hub():
+    h = runtime.build_mock_hub(CFG)
+    yield h
+    h.close()
+
+
+def connect_top(hub):
+    assert hub.connect_cam("top", "usb:4").ok
+    assert wait_until(lambda: hub.frame_time("top") > 0)
+
+
+@pytest.fixture
+def paths(tmp_path):
+    team = tmp_path / "team.yaml"
+    shutil.copy(tc.TEAM_PATH, team)
+    return {
+        "team": team,
+        "local": tmp_path / "logs" / "camera_calibration.yaml",
+        "history": tmp_path / "logs" / cal.HISTORY_NAME,
+    }
+
+
+@pytest.fixture
+def changed():
+    return []
+
+
+@pytest.fixture
+def monitor(hub, paths, changed):
+    return cal.CalibMonitor(hub, on_change=changed.append, settle_s=0.0, grab_s=1.0, **paths)
+
+
+def result(monitor, slot="top"):
+    return monitor.status()["cameras"][slot]["result"]
+
+
+# ---------------- 시작 검사 ----------------
+@pytest.mark.parametrize(
+    "markers, status",
+    [
+        (fake_markers(), "ok"),
+        (fake_markers(shift_px=(20, 0)), "warn"),
+        (fake_markers(ids=(0,)), "unknown"),
+    ],
+)
+def test_startup_check_runs_once_per_connection(view, hub, monitor, markers, status):
+    view["markers"] = markers
+    monitor.poll()
+    assert result(monitor) is None  # 카메라가 없으면 검사하지 않는다
+    connect_top(hub)
+    monitor.poll()
+    monitor.poll()
+    r = result(monitor)
+    assert r["status"] == status
+    if status == "warn":
+        assert sorted(r["err_mm"]) == [0, 1, 2, 3] and r["max_mm"] > tc.WARN_MM
+    rows = monitor.history()
+    assert len(rows) == 1 and rows[0]["kind"] == "check" and rows[0]["result"] == status
+    assert rows[0]["source"] == "팀" and rows[0]["date"] == TEAM["cameras"]["front"]["date"]
+
+    connect_top(hub)  # 다시 연결하면 앞 결과는 지우고 다시 검사
+    assert result(monitor) is None
+    monitor.poll()
+    assert len(monitor.history()) == 2
+
+
+def test_check_button_and_disconnected_camera(view, hub, monitor):
+    assert monitor.check("side")["ok"] is False
+    connect_top(hub)
+    ack = monitor.check("top")
+    assert ack["ok"] and ack["status"] == "ok"
+    assert monitor.history()[0]["err_mm"]["0"] < 1.0
+
+
+# ---------------- 다시 맞추기 ----------------
+def test_fit_saves_local_value_and_app_accepts_it(view, hub, monitor, paths, changed):
+    connect_top(hub)
+    view["markers"] = fake_markers(shift_px=(20, 0))
+    team_before = paths["team"].read_bytes()
+    ack = monitor.fit("top")
+    assert ack["ok"], ack
+    assert changed == ["top"]
+    assert paths["team"].read_bytes() == team_before  # 팀 값은 그대로
+    saved = yaml.safe_load(paths["local"].read_text(encoding="utf-8"))["cameras"]["front"]
+    assert saved["image_size"] == [640, 480] and len(saved["markers_mm"]) == 4
+    H, size = monitor.top_h()  # 작업대 보기가 쓰는 판단(load_top_h)이 이 PC 값을 받는다
+    assert size == (640, 480) and not np.allclose(H, TOP_H)
+    assert result(monitor)["status"] == "ok" and result(monitor)["source"] == "이 PC"
+    row = monitor.history()[0]
+    assert (row["kind"], row["result"], row["source"]) == ("recalibrate", "saved", "팀")
+    assert max(row["err_mm"].values()) > tc.WARN_MM  # 다시 맞추기 전 어긋남
+    assert len(row["moved_mm"]) == 4 and min(row["moved_mm"]) > tc.WARN_MM
+
+
+def test_local_value_without_marker_record_is_still_refused():
+    """어느 좌표 · 화면 크기로 맞췄는지 없는 옛 '이 PC' 값은 계속 받지 않는다."""
+    cam = {"H": TOP_H.tolist(), "source": "이 PC"}
+    cfg = {"markers": MARKERS, "cameras": {"front": cam}}
+    assert "이 PC" in vw.calibration_problem(cfg)
+    cam["image_size"] = [640, 480]
+    cam["markers_mm"] = {0: [0, 0], 1: [530, 0], 2: [530, 380], 3: [0, 380]}  # 11/30 옛 좌표
+    assert "이 PC" in vw.calibration_problem(cfg)
+    cam["markers_mm"] = MARKERS["centers_mm"]
+    assert vw.calibration_problem(cfg) is None
+
+
+def test_fit_with_missing_marker_saves_nothing(view, hub, monitor, paths, changed):
+    connect_top(hub)
+    view["markers"] = fake_markers(ids=(0, 1, 2))
+    ack = monitor.fit("top")
+    assert ack["ok"] is False and "안 보임: [3]" in ack["msg"]
+    assert not paths["local"].exists() and changed == []
+    row = monitor.history()[0]
+    assert (row["kind"], row["result"]) == ("recalibrate", "refused") and "3" in row["reason"]
+
+
+def test_fit_refuses_swapped_cameras_until_forced(view, hub, monitor, paths):
+    connect_top(hub)  # 위 자리에 측면 카메라 화면이 잡힌 경우 (12/07 번호 바뀜)
+    view["markers"] = fake_markers(h=np.asarray(TEAM["cameras"]["side"]["H"], float))
+    ack = monitor.fit("top")
+    assert ack["ok"] is False and ack["swap"] and not paths["local"].exists()
+    assert monitor.fit("top", force=True)["ok"] and paths["local"].exists()
+
+
+def test_fit_refuses_while_job_is_running(view, hub, monitor, paths, monkeypatch):
+    connect_top(hub)
+    monkeypatch.setattr(hub, "busy", lambda: True)
+    assert monitor.fit("top")["ok"] is False and not paths["local"].exists()
+
+
+def test_history_returns_newest_twenty_and_skips_broken_lines(view, hub, monitor, paths):
+    connect_top(hub)
+    monitor.check("top")
+    with paths["history"].open("a", encoding="utf-8") as f:
+        f.write("깨진 줄\n")
+        for i in range(30):
+            f.write(f'{{"time": "{i:02d}"}}\n')
+    rows = monitor.history()
+    assert len(rows) == 20 and rows[0]["time"] == "29" and rows[-1]["time"] == "10"
+
+
+# ---------------- 앱이 쓰는 H 교체 ----------------
+def test_world_loop_uses_new_h_after_fit_without_restart(view, hub, paths, monkeypatch):
+    original = vw.load_top_h
+    monkeypatch.setattr(
+        vw,
+        "load_top_h",
+        lambda cfg=None: original(cfg or tc.load(paths["team"], paths["local"])),
+    )
+    used = []
+
+    def build_world_state(rgb, *, H, timestamp, **kw):
+        used.append(np.array(H))
+        world = {"valid": True, "timestamp": timestamp, "objects": [], "slots": {}}
+        return SimpleNamespace(world=world, notes=[])
+
+    monkeypatch.setattr(vw, "build_world_state", build_world_state)
+    monkeypatch.setattr(vw, "default_segmenter", lambda: None)
+    brain = SimpleNamespace(hands=[], hand_seen=([], []))
+    loop = runtime.build_world(CFG, hub, mock=False)(brain)
+    brain.world_loop = loop
+    connect_top(hub)
+    assert loop.step()
+    assert np.allclose(used[-1], TOP_H) and loop.latest() is not None
+
+    judged = []
+    brain.reload_hand_judge = lambda: judged.append(True)
+    monitor = cal.CalibMonitor(hub, grab_s=1.0, **paths)
+    screen = server.ScreenServer.__new__(server.ScreenServer)  # 적용 부분만 (서버는 안 켠다)
+    screen.brain, screen.calib, screen._overlay = brain, monitor, None
+    monitor.on_change = screen.apply_calibration
+    view["markers"] = fake_markers(shift_px=(20, 0))
+    assert monitor.fit("top")["ok"]
+
+    assert judged == [True]  # 손 구역 판단도 새로 읽는다
+    assert screen._overlay is not None and not np.allclose(screen._overlay.h, TOP_H)
+    assert loop.latest() is None  # 옛 H 로 만든 결과는 내지 않는다
+    time.sleep(0.05)
+    assert loop.step()
+    assert not np.allclose(used[-1], TOP_H) and loop.latest() is not None
+
+
+def test_world_loop_drops_result_computed_while_calibration_changed():
+    t = [100.0]
+
+    def build(rgb, *, timestamp, slot_filter):
+        loop.invalidate("바뀜")  # 계산하는 사이 다시 맞춤
+        return SimpleNamespace(world={"valid": True}, notes=[])
+
+    loop = WorldLoop(frame=lambda: ("rgb", t[0]), build=build, wall=lambda: t[0])
+    assert loop.step()
+    assert loop.latest() is None and loop.count == 0
+
+
+def test_world_loop_that_stopped_for_missing_calibration_restarts(hub, paths, monkeypatch):
+    now = {"h": (None, None, "보정 없음")}
+    monkeypatch.setattr(vw, "load_top_h", lambda: now["h"])
+    monkeypatch.setattr(vw, "default_segmenter", lambda: None)
+    monkeypatch.setattr(
+        vw,
+        "build_world_state",
+        lambda rgb, **kw: SimpleNamespace(world={"valid": True}, notes=[]),
+    )
+    loop = runtime.build_world(CFG, hub, mock=False)(SimpleNamespace(hands=[]))
+    loop.period_s = 0.05
+    connect_top(hub)
+    loop.start()
+    try:
+        assert wait_until(lambda: not loop.running)
+        now["h"] = (TOP_H, (640, 480), "새 값")
+        loop.reload_calib()
+        assert wait_until(lambda: loop.count > 0)
+    finally:
+        loop.stop()
+
+
+# ---------------- 서버 ----------------
+def test_server_ops_and_history_route(view, hub, paths):
+    from test_server_v2 import call, connect, make_client, parts
+
+    from app.core import brain as br
+
+    brain = br.Brain(hub, parts(), config=CFG)
+    monitor = cal.CalibMonitor(hub, settle_s=0.0, grab_s=1.0, poll_s=0.05, **paths)
+    connect_top(hub)
+    with make_client(brain, calib=monitor) as client:
+        assert wait_until(lambda: monitor.history())  # 켜지면 저절로 검사
+        with connect(client) as ws:
+            assert call(ws, "calib_check", {"camera": "top"})["status"] == "ok"
+            assert call(ws, "calib_fit", {"camera": "top", "force": False})["ok"]
+            assert call(ws, "calib_check", {"camera": "left"})["ok"] is False
+            assert call(ws, "calib_fit", {"camera": "top", "force": "yes"})["ok"] is False
+            msg = ws.receive_json()
+            while msg.get("type") != "state":
+                msg = ws.receive_json()
+        assert msg["calib"]["cameras"]["top"]["result"]["source"] == "이 PC"
+        rows = client.get("/api/calibration", headers={"host": "127.0.0.1:8502"}).json()["rows"]
+    assert [r["kind"] for r in rows] == ["recalibrate", "check", "check"]
+
+
+def test_server_without_monitor_refuses_calib_ops(hub):
+    from app.core import brain as br
+
+    with pytest.raises(server.OpError):
+        server.run_op(br.Brain.__new__(br.Brain), "calib_check", {"camera": "top"})
+
+
+def test_world_state_seen_before_calibration_change_is_not_executed():
+    """옛 보정으로 Gate 를 통과한 World State 는 새 결과가 나온 뒤에도 실행에 쓰지 않는다."""
+    t = [100.0]
+
+    def build(rgb, *, timestamp, slot_filter):
+        return SimpleNamespace(world={"valid": True, "timestamp": timestamp}, notes=[])
+
+    loop = WorldLoop(frame=lambda: ("rgb", t[0]), build=build, wall=lambda: t[0])
+    assert loop.step()
+    before = loop.latest()
+    assert loop.check(before) is None
+    t[0] = 101.0
+    loop.invalidate("바뀜")
+    t[0] = 102.0
+    assert loop.step()
+    assert "보정" in loop.check(before)
+    assert loop.check(loop.latest()) is None

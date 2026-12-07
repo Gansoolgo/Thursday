@@ -232,7 +232,12 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
         motion = ArmMotion(hub)
         if brain is not None:  # (두뇌 없이 손 감지 스레드만 만드는 시험)
             if not mock:
-                brain.judge_hands = load_hand_judge(frame_size=lambda: seen.get("size"))
+
+                def reload_judge() -> None:  # 켤 때 · 위 카메라를 다시 맞춘 뒤
+                    brain.judge_hands = load_hand_judge(frame_size=lambda: seen.get("size"))
+
+                reload_judge()
+                brain.reload_hand_judge = reload_judge
             brain.moving_arms = lambda: motion.poll() | motion.recent(HAND_MOVING_S)
         find = (lambda _rgb: []) if mock else detect
 
@@ -559,14 +564,18 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
     from app.ui import slots as sl
     from app.vision import world_state as vw
 
-    try:
-        H, size, why = vw.load_top_h()
-    except Exception as e:  # 보정 파일을 못 읽음 → 작업대 보기 끔 (이유만 남김)
-        H, size, why = None, None, f"보정 파일을 못 읽음: {type(e).__name__}: {e}"
+    def read_h() -> tuple:
+        try:
+            return vw.load_top_h()
+        except Exception as e:  # 보정 파일을 못 읽음 → 작업대 보기 끔 (이유만 남김)
+            return None, None, f"보정 파일을 못 읽음: {type(e).__name__}: {e}"
+
+    calib = {"top": read_h()}  # (H, 화면 크기, 이유) — 다시 맞추면 통째로 바꾼다
     slots = sl.soma_slots()
     seg: dict = {}
 
     def build(rgb, *, timestamp, slot_filter):
+        H, size, why = calib["top"]
         if H is None:
             raise Unavailable(why)
         if "run" not in seg:
@@ -583,16 +592,26 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
 
     def make(brain) -> WorldLoop:
         motion = ArmMotion(hub)
-        return WorldLoop(
+        loop = WorldLoop(
             frame=lambda: _top_frame(hub),
             build=build,
-            extras=lambda: world_extras(hub, brain, H, calibrated, motion),
+            extras=lambda: world_extras(hub, brain, calib["top"][0], calibrated, motion),
             moving=lambda: bool(motion.poll()),  # 작업 중이어도 팔이 멈췄으면 본다 (R6-F1)
             source=lambda: hub.cam("top"),  # 끊기거나 다시 연결하면 앞 결과를 안 씀 (R6-F4)
             period_s=cfg.world_period_s,
             max_age_s=cfg.world_fresh_s,
             settle_s=WORLD_SETTLE_S,
         )
+
+        def reload_calib() -> None:
+            """위 카메라를 다시 맞춘 뒤: 새 H 를 읽고 옛 결과를 버린다. 멈춰 있었으면 다시 켠다."""
+            calib["top"] = read_h()
+            loop.invalidate("카메라 보정이 바뀌어 새 화면을 기다려요")
+            if loop._thread is not None:  # 서버가 켠 적이 있을 때만
+                loop.start()  # 돌고 있으면 아무것도 안 한다
+
+        loop.reload_calib = reload_calib
+        return loop
 
     return make
 
