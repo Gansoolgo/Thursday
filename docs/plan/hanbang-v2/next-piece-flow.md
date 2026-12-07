@@ -34,7 +34,7 @@
 - 쥐고 기다리는 자리: `config/handover_band.yaml` `wait_mm` (건넴 띠 근처 그 팔 쪽, 로봇 구역 y 235). 손을 가리지 않는 자리라 바꾸지 않는다.
 - 전달 칸 = 팔 1 → H1, 팔 2 → H2 (`config/slots_soma.yaml` handover). 놓는 자세는 손으로 가르친 `config/handover_poses.yaml` 를 쓴다 (12/04 실기 각 1회 성공한 값).
 - 전달 칸에서 다시 집지 않는다 (의도 1절). 그래서 전달 칸에 놓을지는 칸이 빈 것을 World State 로 볼 때만 정한다.
-  - 믿을 수 없는 World State(`valid=False`)는 칸 상태를 모르는 것으로 본다. 비어 보여도 놓지 않는다.
+  - `valid=True` 가 적힌 World State 만 믿는다 (`docs/interfaces.md` 1장 규칙). `valid` 가 없거나 False 면 칸 상태를 모르는 것으로 보고, 비어 보여도 놓지 않는다.
   - 놓은 칸은 카메라가 찬 칸으로 한 번 본 뒤 빈 칸으로 다시 볼 때까지 찬 칸으로 둔다 (카메라가 늦어 놓자마자 빈 칸으로 보는 것을 막음).
   - 카메라가 찬 칸을 한 번도 못 봤는데 사람이 이미 가져갔으면 칸이 계속 찬 것으로 남는다. 이때는 "이미 가져가셨으면 조립 시작이라고 다시 말해 주세요" 라고 말한다. "조립 시작" 뒤에는 믿을 수 있는 빈 칸을 한 번 보면 잊는다.
 
@@ -48,8 +48,10 @@
   - 계획에서 거절하면 팔은 안 움직인다. 쥔 조각 모양 때문이면(`piece_refused`) 그 조각만 전달 칸에 놓지 않고, 가르친 자세가 없는 등 팔 때문이면 그 조립 동안 그 팔은 전달 칸에 놓지 않는다. 집게가 이미 열려 있으면(쥔 조각 없음) 놓친 것으로 보고 "수납칸에 다시 놓아 주세요" 라고 말한다.
 - `go_wait(arm, hand_ok, slot_id, held)`: 지금 자리에서 대기 자리로 돌아온다 (쥔 조각이 있으면 쥔 채). 전달 칸 쪽에서 손 때문에 멈춘 팔을 되돌릴 때 쓴다.
   - 쥔 조각 최저점이 옮기는 높이(27.5mm)보다 낮으면 먼저 그 칸 위 가르친 자세로 칸 네모 안에서 올라간 뒤 옆으로 간다. 칸 위 자세가 없으면 거절한다 (낮게 옆으로 쓸지 않는다).
+  - 옆으로 가는 걸음은 움직일 때도 27.5mm 절대 하한을 본다. 칸 위로 덜 올라가 낮게 남았으면 옆으로 가지 않고 선다.
   - 쥔 조각 모양을 모르면 거절한다 (빈 집게로 보지 않는다).
   - 거절했는데 손끝이 그 팔의 전달 칸들에서 모두 100mm 넘게 멀면 `away_from_slot` 을 붙인다 (사람이 옮겨 둔 팔).
+- 두 동작 모두 끝난 뒤 관절을 다시 읽어 손끝이 대기 자리 15mm 안일 때만 성공으로 본다 (명령이 끝났다 ≠ 도착했다). 아니면 HOLD 로 끝나고, 조립 흐름은 그 팔을 전달 칸 쪽에 선 팔로 두고 모두 세운다.
 - 두 동작 모두 `hand_ok()` 를 명령 직전마다 본다. 전달 칸 가까이 손(위 카메라 판단의 `handover_arm`)이 보이거나 손 위치를 모르면 그 자리에 선다.
 
 ### 2-2. 정지 (쥐고 기다리는 동안 포함)
@@ -109,39 +111,26 @@
 | `app/core/workbench.py` (새것) | 작업대 모듈 · `chain` · `skipped` |
 | `app/core/assembly.py` | 전달 칸 놓기 · 돌아오기 작업, `used()` 얇은 층, 다시 판단 · 질문 |
 | `app/skills/band_handover.py` | `pick_hold` 결과에 쥔 조각 모양, `place_held` · `go_wait` |
-| `app/core/brain.py` | `attach_assembly` 에 전달 칸 · `used` 연결, 손 정지 예외를 `band_arms()` 로, 질문 종류 `assembly` |
+| `app/core/brain.py` | `attach_assembly` 에 전달 칸 · `used` 연결, `_note_assembly` 가 `given` 을 봄 (5장), 손 정지 예외를 `band_arms()` 로, 질문 종류 `assembly` |
 | `app/ui/v2/runtime.py` | `BandHandover` 에 전달 칸 · 가르친 자세 넘기기 |
 
 - Safety Gate · Plan 스키마 · `config/safety.yaml` 은 바꾸지 않는다. 조립 흐름은 LLM 계획을 거치지 않고, 조각마다 집기 전에 공통 Gate 로 "그 조각 hand_over" 를 검사한다 (지금 그대로). 그래서 새 Skill 이름을 Registry 에 넣지 않는다.
 - `docs/interfaces.md` 는 고치지 않는다. 1장 98~99줄 옛 문구는 의도 문서에 적힌 대로 따로 고친다.
 
-## 5. v2-nudge-fix(7e27c42)와 합칠 때
+## 5. 두뇌의 쓴 조각 기록과 맞물리기 (v2-nudge-fix 7e27c42)
 
-7e27c42 의 `Brain._note_assembly` 는 `assembly.placed` 를 모두 "손에 건넴 = 쓴 조각" 으로 적는다. 이 설계 뒤로 `placed` 에는 전달 칸에 놓은 조각도 들어간다. 그대로 합치면 전달 칸에 놓자마자 쓴 조각이 되어 다음 조각 고르기 · 빈 칸 판단이 틀린다. 합치는 커밋에서 `placed` 대신 `given` 을 본다.
+두뇌(`Brain._note_assembly`)는 조립 흐름의 `given` 을 보고 쓴 조각을 적는다. `placed` 에는 전달 칸에 놓은 조각도 들어가므로 보지 않는다.
 
-```python
-def _note_assembly(self) -> None:
-    """조립 흐름: 다시 집어 쥔 조각은 목록에서 빼고, 손에 건넨 조각은 쓴 것으로 적는다.
-    전달 칸에 놓은 조각은 사라지기를 기다린다 (_watch_handover)."""
-    for piece, _oid in self.assembly.holding.values():
-        self._forget_piece(piece)
-    given = self.assembly.given
-    if len(given) < self._assembly_given:  # 조립을 새로 시작함
-        self._assembly_given = 0
-    for piece, where, _n in given[self._assembly_given :]:
-        if where == "hand":
-            self._mark_used(piece, None, "hand")
-        else:
-            self._forget_piece(piece)
-            # 한 번 본 뒤부터 사라짐을 센다 (카메라가 늦어 놓자마자 "사라짐" 으로 세지 않게)
-            self._on_handover[piece] = {
-                "object_id": None, "slot": where, "seen": False, "misses": 0, "ts": None,
-            }
-    self._assembly_given = len(given)
-```
+| 건넨 곳 | 두뇌가 하는 일 |
+|---|---|
+| 손 (`"hand"`) | 바로 쓴 조각으로 적는다 |
+| 전달 칸 (H1 · H2) | 그 칸에서 조각을 한 번 본 뒤, `USED_MISSES`(3) 번 연속 안 보이면 쓴 조각으로 적는다 (`_watch_handover`) |
 
+- 카메라가 찬 칸을 한 번도 못 봤어도, 조립 흐름이 그 칸을 비었다고 확인하면(`slot_wait` 에서 빠짐) 그때부터 사라짐을 센다. 사람이 "조립 시작" 으로 확인한 경우다 (2장).
+- 로봇이 그 조각을 다시 집으면 쓴 조각 목록에서 뺀다.
 - `given` 은 다 건넨 뒤 "조립 시작" 할 때만 줄어든다. "응" 해도 줄지 않는다 (`aside`).
-- 합친 뒤 "전달 칸에 놓기 → 사람이 가져감 → `used` 에 들어감 → 다음 조각" 을 한 번에 보는 두뇌 테스트는 아직 없다.
+- 두뇌는 쓴 조각을 적은 뒤 조립 질문을 올린다. 그래서 그새 쓴 조각은 묻지 않는다.
+- 시험: `tests/test_next_piece.py::test_brain_slot_drop_taken_by_the_person_is_used_and_frees_the_slot` (전달 칸에 놓기 → 사람이 가져감 → 쓴 조각 → 그 칸에 다음 조각).
 
 ## 6. 확인 필요 (팀이 정할 것)
 
@@ -151,4 +140,5 @@ def _note_assembly(self) -> None:
 - 2단계 두 번째 조각 확인 질문(D-20 1-2)은 이번에 넣지 않았다. 사람이 놓은 첫 조각을 "쓴 조각" 으로 받는 길이 정해진 뒤 넣는다.
 - 전달 칸에 놓다가 손 때문에 선 팔은 손이 빠지면 대기 자리로 돌아온다 (`go_wait`, 낮으면 칸 위를 거쳐). 실물로 확인하지 않았다.
 - `away_from_slot` 거리 100mm 는 정한 값이다. 실물 전달 칸 크기로 확인하지 않았다.
+- 도착 확인 15mm 는 대기 자세 이동(efcd3b5, `ARRIVE_TOL_MM`)과 같은 값으로 두었다. 실물로 확인하지 않았다.
 - `place_held` · `go_wait` 는 실제 팔로 움직여 보지 않았다 (AGENTS.md 4번: 사람이 실행).

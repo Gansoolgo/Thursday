@@ -270,9 +270,12 @@ def _note(text: str, state: str = "info") -> dict:
     return {"kind": "note", "shape": "text", "pos": [0.02, 0.05], "text": text, "state": state}
 
 
-def default_builder() -> OverlayBuilder:
-    """설정 파일로 만든 기본 빌더. 보정 파일이 없으면 보정 없는 빌더(안내 글만 그림)."""
-    cal = load_pixel_to_table()
+def default_builder(cal: tuple | None = None) -> OverlayBuilder:
+    """설정 파일로 만든 기본 빌더. 보정 파일이 없으면 보정 없는 빌더(안내 글만 그림).
+
+    cal: (H, 화면 크기). 안 주면 팀 config 값 (다시 맞춘 값은 부른 쪽이 준다).
+    """
+    cal = cal or load_pixel_to_table()
     slots = load_slot_specs()
     if cal is None:
         return OverlayBuilder(slots, None, (640, 480))

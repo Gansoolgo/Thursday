@@ -13,6 +13,7 @@ from test_brain_v2 import Clock, clock, hub, make, said, voice, wait_until
 from test_brain_v2 import world as world_fixture
 
 from app.core import assembly as asm
+from app.core import brain as br
 from app.core import soma
 from app.core import workbench as wb
 from app.core.types import SkillResult
@@ -488,6 +489,47 @@ def test_brain_new_words_drop_the_assembly_question(two, world, clock, said):
     assert a.asking is None and b.question is None and "그대로 둘게요" in said[-1]
 
 
+def test_brain_slot_drop_taken_by_the_person_is_used_and_frees_the_slot(two, world, clock, said):
+    """합친 뒤 한 번에 (next-piece-flow.md 5장): 전달 칸에 놓기 → 사람이 가져감 → 두뇌가 쓴
+    조각으로 적음 → 조립 흐름이 그 칸에 다음 조각을 놓음."""
+    b = make(two, world, clock, said)
+    sk = DropSkills(ok_arms=("follower_1",))
+    a = b.attach_assembly(sk.make, SETTINGS, STORAGE, {"follower_1": "H1"})
+    a.next_pieces = next_pieces
+    stamp = {"t": 1.0}
+
+    def look(ws=None):
+        if ws is not None:
+            stamp["t"] += 1.0
+            world.ws = dict(ws, timestamp=stamp["t"])
+        b.eyes([], t=clock.t)  # 손 없음 (손 감지는 방금 돎)
+        b.tick()
+
+    def done():
+        assert wait_until(lambda: not two.busy())
+        look()
+
+    look(wsh(("soma_p", "S1"), ("soma_t", "S2")))
+    assert voice(b, "조립 시작", clock) == "assembly"
+    look()
+    done()  # P 집음
+    assert a.holding == {"follower_1": ("soma_p", "soma_p_0")}
+    clock.t += asm.DROP_WAIT_S
+    look()
+    done()  # P → H1, 이어서 T 집기
+    done()
+    assert a.given == [("soma_p", "H1", 0)] and b.used == []  # 놓자마자 쓴 것이 아니다
+    assert a.holding == {"follower_1": ("soma_t", "soma_t_0")}
+    clock.t += asm.DROP_WAIT_S
+    look(wsh(("soma_t", "S2"), h1="soma_p_0"))  # 카메라가 H1 의 P 를 봄 → T 는 쥔 채
+    assert [c[0] for c in sk.calls].count("drop") == 1 and b.used == []
+    for _ in range(br.USED_MISSES):  # 사람이 P 를 가져감
+        look(wsh(("soma_t", "S2")))
+    assert b.used_pieces() == ["soma_p"] and b.used[0]["via"] == "H1"
+    look(wsh(("soma_t", "S2")))
+    assert sk.calls[-1][:3] == ("drop", "follower_1", "H1")  # 빈 H1 에 T 를 놓음
+
+
 # ---------------- place_held · go_wait 계산 (가짜 IK) ----------------
 def tip(q):
     """가짜 손끝: 관절 자리에 매트 좌표 (x, y, z) 를 그대로 쓴다."""
@@ -534,7 +576,8 @@ def test_plan_go_wait_moves_only_the_tip_back_and_keeps_the_grip():
     wide = motion.cover_area(BOX, SLOT)
     plan = bh.plan_go_wait(tip, (60.0, 160.0, 80.0, 0.0, 0.0, 20.0), (150, 235, 150), wide, None)
     (st,) = plan.steps
-    assert st.joints[5] == 20.0 and st.guard_floor_rel
+    assert st.joints[5] == 20.0 and not st.guard_floor_rel  # 옆 이동은 절대 높이 하한 (P1-3)
+    assert st.guard_floor_mm == pytest.approx(27.5)
     assert np.allclose(tip(st.joints), (150, 235, 150), atol=1.0)
     with pytest.raises(ValueError, match="네모 밖"):
         bh.plan_go_wait(tip, (60.0, 160.0, 80.0, 0, 0, 20.0), (700, 235, 150), wide, None)

@@ -62,6 +62,8 @@
         </div>
       </div>
       <p id="ops-msg" class="result-msg" role="status" hidden></p>
+      <!-- 카메라 보정 경고: 알림만 (작업을 막지 않는다) -->
+      <ul id="calib-warn-main" class="calib-warn" role="status" hidden></ul>
 
       <!-- 호출 장면 (작업 4.6, F11): 귀 상태를 링 · 색 · 글자로 보여 준다. 읽기 전용 — 누르는 곳이 없다. -->
       <div id="call-scene" class="scene" data-scene="대기" role="group" aria-label="호출 장면" hidden>
@@ -205,6 +207,7 @@
         </div>
       </div>
       <p id="settings-msg" class="result-msg" role="status" hidden></p>
+      <ul id="calib-warn-settings" class="calib-warn" role="status" hidden></ul>
 
       <div class="card">
         <h2>장치별 연결 결과</h2>
@@ -220,6 +223,25 @@
 
       <h2 class="group">카메라 미리보기</h2>
       <div id="cam-cards" class="grid grid-cams"></div>
+
+      <h2 class="group">카메라 보정</h2>
+      <div id="calib-cards" class="grid"></div>
+      <p class="hint">매트 네 모서리 마커(0~3번)로 검사해요. "다시 맞추기"는 마커 4개가 다 보일 때만 이 PC 값에
+        저장하고 바로 적용해요. 팀 값은 바꾸지 않아요. 팔 · 손 · 물건을 마커에서 치우고 눌러 주세요.</p>
+      <p id="calib-msg" class="result-msg" role="status" hidden></p>
+      <div class="card">
+        <h2>보정 기록</h2>
+        <p class="hint">최근 20줄, 새 것이 위예요. 어긋남은 검사 · 다시 맞추기 직전 값 기준이에요.</p>
+        <div class="table-scroll">
+          <table class="calib-table">
+            <thead>
+              <tr><th>시각</th><th>카메라</th><th>한 일</th><th>결과</th><th>마커별 어긋남 (mm)</th>
+                <th>쓴 값</th><th>매트 모서리 이동 (mm)</th></tr>
+            </thead>
+            <tbody id="calib-history"></tbody>
+          </table>
+        </div>
+      </div>
 
       <div class="two-col">
         <div class="card">
@@ -258,6 +280,7 @@
   <script src="/static/ops.js" defer></script>
   <script src="/static/confirm.js" defer></script>
   <script src="/static/log.js" defer></script>
+  <script src="/static/calib.js" defer></script>
   <script src="/static/hand.js" defer></script>
 </body>
 </html>

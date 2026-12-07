@@ -117,6 +117,81 @@ def test_p1_3_go_wait_reports_an_arm_that_is_already_away_from_the_slot():
     assert r3.status == "FAILED" and r3.observations.get("away_from_slot") is True  # 갇히지 않게
 
 
+# ---------------- P1 재검토 (8437ca4, depth low) ----------------
+class LagArm(MockJointArm):
+    """명령은 SUCCESS 인데 어떤 목표에서는 덜 가서 서는 팔 (실제 move_joints 처럼)."""
+
+    def __init__(self, joints, short):
+        super().__init__(joints)
+        self.short = short  # 목표 → 실제로 선 관절값 (그대로면 None)
+
+    def move_joints(self, target, speed_pct: float = 20, should_stop=None) -> str:
+        st = super().move_joints(target, speed_pct, should_stop)
+        got = self.short(list(target))
+        if st == "SUCCESS" and got is not None:
+            self.joints = got
+        return st
+
+
+def test_p1_1_recheck_a_world_state_without_valid_is_not_trusted(two):
+    clock = Clock()
+    sk = DropSkills(ok_arms=("follower_1",))
+    a = holding_left(two, sk, clock)
+    ws = wsh()
+    del ws["valid"]  # valid 가 빠진 스냅숏 (계약: valid=True 가 적힌 것만 믿음)
+    a.seen["ws"] = ws
+    clock.t += 10
+    a.tick(True, set())
+    assert "drop" not in [c[0] for c in sk.calls]
+    a.slot_wait = {"H1": "seen"}
+    a.tick(True, set())
+    assert a.slot_wait == {"H1": "seen"}
+
+
+def test_p1_2_recheck_go_wait_checks_that_the_arm_really_arrived():
+    def stuck(t):  # 대기 자리 명령을 받고도 전달 칸 쪽 (60, 160, 80) 에 남음
+        return [60.0, 160.0, 80.0, *t[3:]] if t[2] > 140.0 else None
+
+    arm = LagArm([60.0, 160.0, 80.0, 0.0, 0.0, 40.0], stuck)
+    r = drop_skill(arm).go_wait("follower_1", slot_id="H1")
+    assert r.status == "HOLD" and r.failure_code == "STATE_INVALID"
+    assert "떨어져 멈췄어요" in r.observations["reason"] and r.observations["stage"] == "run"
+    ok = drop_skill(MockJointArm([60.0, 160.0, 80.0, 0.0, 0.0, 40.0])).go_wait("follower_1")
+    assert ok.status == "SUCCESS"  # 도착하면 그대로 성공
+
+
+def test_p1_2_recheck_place_held_checks_that_the_arm_came_back():
+    def stuck(t):
+        return [60.0, 130.0, 80.0, *t[3:]] if t[2] > 140.0 else None
+
+    arm = LagArm([150.0, 235.0, 150.0, 0.0, 0.0, 15.0], stuck)
+    r = drop_skill(arm).place_held("follower_1", "H1", HELD)
+    assert r.status == "HOLD" and r.observations.get("released") is True  # 놓기는 했다
+    assert "떨어져 멈췄어요" in r.observations["reason"]
+
+
+def test_p1_2_recheck_assembly_keeps_the_away_mark_when_the_arm_did_not_arrive(two):
+    clock = Clock()
+    sk = DropSkills(ok_arms=("follower_1",))
+    short = {"stage": "run", "reason": "대기 자리에서 90mm 떨어져 멈췄어요"}
+    sk.back = lambda arm, hand_ok: ("HOLD", "STATE_INVALID", short)
+    a = flow(two, sk, wsh(("soma_p", "S1")), clock)
+    a.active, a.astray = True, {"follower_1"}
+    a.tick(True, set())
+    settle(a, two)
+    assert a.astray == {"follower_1"} and two.estop and not a.active
+
+
+def test_p1_3_recheck_the_side_move_keeps_an_absolute_floor_when_the_lift_falls_short():
+    def sag(t):  # 칸 위 자세(z 80)로 올라가다 z 38 에서 섬 (쥔 조각 바닥 25.5 < 27.5)
+        return [*t[:2], 38.0, *t[3:]] if abs(t[2] - 80.0) < 1e-6 else None
+
+    arm = LagArm([60.0, 130.0, 35.0, 0.0, 0.0, 15.0], sag)
+    r = drop_skill(arm).go_wait("follower_1", slot_id="H1", held=HELD)
+    assert r.status != "SUCCESS"
+    assert arm.sent[-1][:3] == pytest.approx([60.0, 130.0, 80.0])  # 옆으로 가지 않음
+
+
 # ---------------- P1-4 조립 질문이 열린 채 정지 ----------------
 def test_p1_4_screen_stop_with_an_open_assembly_question_finishes(two, world, clock, said):
     b = make(two, world, clock, said)

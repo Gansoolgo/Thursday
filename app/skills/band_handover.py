@@ -406,6 +406,7 @@ def plan_place_held(
     raise ValueError(" / ".join(errors))
 
 
+ARRIVE_TOL_MM = 15.0  # 끝난 뒤 다시 읽은 손끝이 대기 자리에서 이만큼 안이면 도착
 AWAY_MM = 100.0  # 손끝이 전달 칸 가운데에서 이보다 멀면 "전달 칸 쪽에 선 팔" 이 아니다
 
 
@@ -463,7 +464,9 @@ def plan_go_wait(
     bad = motion.area_problem(pts, box) or motion.floor_problem(pts, carry_z)
     if bad:
         raise ValueError(f"대기 자리로 돌아가기: {bad}")
-    g = {"guard_area": box, "guard_floor_mm": carry_z, "guard_tip": held, "guard_floor_rel": True}
+    # 옆으로 가는 걸음은 절대 높이 하한 (carry_z). 칸 위로 덜 올라가 낮게 남았으면 움직일 때
+    # 막는다 — 처진 높이를 기준으로 낮춰 주면 안전 높이 전에 칸 밖으로 옆 이동한다 (P1-3 재검토)
+    g = {"guard_area": box, "guard_floor_mm": carry_z, "guard_tip": held}
     steps.append(motion.Step("대기 자리로 돌아가기", (*q_w, grip), **g))
     notes.append(f"대기 자리로: 가장 낮은 곳 {min(p[2] for p in pts):.0f}mm")
     return motion.Plan(steps, notes)
@@ -855,7 +858,7 @@ class BandHandover:
                     obs["released"] = True  # 여는 중에 멈춤 — 전달 칸에 놓았거나 떨어졌다
             return r
         obs["released"] = True
-        return self._run(arm_id, back, obs, t0, wide, hand_ok)
+        return self._arrived(arm_id, self._run(arm_id, back, obs, t0, wide, hand_ok), obs, t0)
 
     def go_wait(
         self,
@@ -914,7 +917,31 @@ class BandHandover:
             obs["away_from_slot"] = self._away(arm_id, kin, start)
             return self._result("FAILED", "OUT_OF_REACH", {**obs, "reason": str(e)}, t0)
         obs.update(stage="run", notes=plan.notes)
-        return self._run(arm_id, plan, obs, t0, wide, hand_ok)
+        return self._arrived(arm_id, self._run(arm_id, plan, obs, t0, wide, hand_ok), obs, t0)
+
+    def _arrived(self, arm_id: str, r: SkillResult, obs: dict, t0: float) -> SkillResult:
+        """명령이 끝났다 ≠ 도착했다: 관절을 다시 읽어 손끝이 대기 자리 ARRIVE_TOL_MM 안일 때만
+        성공 (실제 move_joints 는 명령을 보내면 SUCCESS). 아니면 HOLD · STATE_INVALID.
+
+        Codex 8437ca4 재검토 P1-2.
+        """
+        if r.status != "SUCCESS":
+            return r
+        try:
+            now = self.arms[arm_id].read_joints()
+        except Exception:
+            now = None
+        if now is None:
+            why = "끝난 뒤 관절 읽기 실패 — 도착 확인 못 함"
+            return self._result("HOLD", "STATE_INVALID", {**obs, "reason": why}, t0)
+        got = np.asarray(self.kinematics(arm_id).tip([float(v) for v in now[:5]]), float)
+        goal = [float(v) for v in self.settings.wait_mm[arm_id][:3]]
+        off = math.dist(got[:3], goal)
+        obs["arrived_mm"] = [round(float(v), 1) for v in got[:3]]
+        if not off <= ARRIVE_TOL_MM:
+            why = f"대기 자리에서 {off:.0f}mm 떨어져 멈췄어요 (기준 {ARRIVE_TOL_MM:.0f}mm)"
+            return self._result("HOLD", "STATE_INVALID", {**obs, "reason": why}, t0)
+        return r
 
     def _away(self, arm_id: str, kin, start) -> bool:
         """손끝이 그 팔의 전달 칸들에서 모두 AWAY_MM 넘게 먼가 (사람이 옮겨 둔 팔)."""

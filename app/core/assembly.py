@@ -974,8 +974,9 @@ class Assembly:
 
 
 def _valid(ws) -> bool:
-    """믿을 수 있는 World State 인가 (없거나 valid=False 면 아니다)."""
-    return isinstance(ws, dict) and ws.get("valid", True) is True
+    """믿을 수 있는 World State 인가. valid=True 가 적힌 것만 믿는다 (interfaces 1장 규칙:
+    계획 · 결과 확인에는 valid=True 만). 없거나 valid 가 빠졌거나 False 면 아니다."""
+    return isinstance(ws, dict) and ws.get("valid") is True
 
 
 def _pose(obj: dict) -> tuple[float, float, float | None] | None:

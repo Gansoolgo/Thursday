@@ -230,9 +230,13 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
     def make(brain) -> EyesLoop:
         # 구역 판단 (D-20). --mock 은 위 카메라 보정이 없어 판단하지 않는다 (손이 보이면 다 멈춤).
         motion = ArmMotion(hub)
+
+        def new_judge() -> Callable:
+            return load_hand_judge(frame_size=lambda: seen.get("size"))
+
         if brain is not None:  # (두뇌 없이 손 감지 스레드만 만드는 시험)
             if not mock:
-                brain.judge_hands = load_hand_judge(frame_size=lambda: seen.get("size"))
+                brain.judge_hands = new_judge()
             brain.moving_arms = lambda: motion.poll() | motion.recent(HAND_MOVING_S)
         find = (lambda _rgb: []) if mock else detect
 
@@ -242,13 +246,34 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
             motion.poll()
             return find(rgb)
 
-        return EyesLoop(
+        loop = EyesLoop(
             brain,
             frame=frame,
             detect=detect_and_track,
             period_s=cfg.eyes_period_s,
             max_age_s=max(cfg.hand_fresh_s / 2, cfg.eyes_period_s * 2),
         )
+
+        def reload_judge() -> None:
+            """위 카메라를 다시 맞춘 뒤: 판단기를 바꾸고 옛 H 로 한 판단은 버린다.
+
+            손 감지는 '아직 안 돎'으로 되돌린다 — 옛 '손 없음'도 믿지 않고, 새 손 감지
+            (brain.eyes)가 올 때까지 움직임을 막는다. 보이던 손의 구역은 '모름',
+            멈춘 손 기록은 처음부터.
+            """
+            judge = new_judge()  # 파일 읽기는 잠금 밖에서 (손 감지를 오래 막지 않게)
+            with loop.report_lock:
+                brain.judge_hands = judge
+                brain.hand_at = float("-inf")
+                hands, _ = brain.hand_seen
+                if hands:
+                    brain.hand_seen = (hands, None)
+                old = brain.still
+                brain.still = type(old)(old.window_s, old.tol_mm, old.gap_s)
+
+        if brain is not None and not mock:
+            brain.reload_hand_judge = reload_judge
+        return loop
 
     return make
 
@@ -575,14 +600,18 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
     from app.ui import slots as sl
     from app.vision import world_state as vw
 
-    try:
-        H, size, why = vw.load_top_h()
-    except Exception as e:  # 보정 파일을 못 읽음 → 작업대 보기 끔 (이유만 남김)
-        H, size, why = None, None, f"보정 파일을 못 읽음: {type(e).__name__}: {e}"
+    def read_h() -> tuple:
+        try:
+            return vw.load_top_h()
+        except Exception as e:  # 보정 파일을 못 읽음 → 작업대 보기 끔 (이유만 남김)
+            return None, None, f"보정 파일을 못 읽음: {type(e).__name__}: {e}"
+
+    calib = {"top": read_h()}  # (H, 화면 크기, 이유) — 다시 맞추면 통째로 바꾼다
     slots = sl.soma_slots()
     seg: dict = {}
 
     def build(rgb, *, timestamp, slot_filter):
+        H, size, why = calib["top"]
         if H is None:
             raise Unavailable(why)
         if "run" not in seg:
@@ -599,16 +628,26 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
 
     def make(brain) -> WorldLoop:
         motion = ArmMotion(hub)
-        return WorldLoop(
+        loop = WorldLoop(
             frame=lambda: _top_frame(hub),
             build=build,
-            extras=lambda: world_extras(hub, brain, H, calibrated, motion),
+            extras=lambda: world_extras(hub, brain, calib["top"][0], calibrated, motion),
             moving=lambda: bool(motion.poll()),  # 작업 중이어도 팔이 멈췄으면 본다 (R6-F1)
             source=lambda: hub.cam("top"),  # 끊기거나 다시 연결하면 앞 결과를 안 씀 (R6-F4)
             period_s=cfg.world_period_s,
             max_age_s=cfg.world_fresh_s,
             settle_s=WORLD_SETTLE_S,
         )
+
+        def reload_calib() -> None:
+            """위 카메라를 다시 맞춘 뒤: 새 H 를 읽고 옛 결과를 버린다. 멈춰 있었으면 다시 켠다."""
+            calib["top"] = read_h()
+            loop.invalidate("카메라 보정이 바뀌어 새 화면을 기다려요")
+            if loop._thread is not None:  # 서버가 켠 적이 있을 때만
+                loop.start()  # 돌고 있으면 아무것도 안 한다
+
+        loop.reload_calib = reload_calib
+        return loop
 
     return make
 

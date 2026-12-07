@@ -144,6 +144,8 @@ def recalibrate(detected: dict, markers: dict) -> dict:
     return {
         "ok": True,
         "H": np.round(h, 10).tolist(),
+        # 어느 마커 좌표로 맞췄는지 (World State 가 이 PC 값을 받을지 판단, world_state)
+        "markers_mm": {int(i): [float(v) for v in centers[i]] for i in seen},
         "markers_used": seen,
         "points": len(px),
         "fit_err_mean_mm": round(float(err.mean()), 2),
@@ -250,6 +252,8 @@ def save_local(
         "fit_err_max_mm",
         "holdout_err_mean_mm",
         "holdout_err_max_mm",
+        "markers_mm",
+        "image_size",  # 부른 쪽이 넣었을 때만 (보정한 화면 크기)
     )
     index = HP60C_INDEX[slot]
     cams[CAM_KEY[slot]] = {

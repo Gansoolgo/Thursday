@@ -111,6 +111,9 @@ class WorldLoop:
         self.running = False
         self.count = 0  # 결과를 만든 횟수
         self.last_ms: int | None = None
+        self._gen = 0  # invalidate() 횟수 — 바뀌기 전 값으로 계산한 결과는 버린다
+        self._filter_gen = 0
+        self._changed_at = float("-inf")  # 마지막 invalidate() 벽시계 시각
 
     # ---------- 켜고 끄기 ----------
     def start(self) -> None:
@@ -137,6 +140,15 @@ class WorldLoop:
         else:
             self._thread = None
         self.running = False
+
+    def invalidate(self, reason: str) -> None:
+        """카메라 보정이 바뀜: 지금 결과 · 계산 중인 결과 · 칸 상태 연속을 모두 버린다."""
+        with self._lock:
+            self._gen += 1
+            self._changed_at = self.wall()
+            self._result = None
+            self._last_t = None
+            self.reason = reason
 
     # ---------- 스레드 ----------
     def _run(self, ev: threading.Event) -> None:
@@ -196,6 +208,9 @@ class WorldLoop:
         return self._step(None)
 
     def _step(self, ev: threading.Event | None) -> bool:
+        gen = self._gen
+        if self._filter_gen != gen:  # 옛 보정으로 확정한 칸 상태는 남기지 않는다
+            self.slot_filter, self._filter_gen = SlotFilter(self.slot_filter.frames), gen
         src = self.source()  # 화면보다 먼저: 그 사이 다시 연결하면 결과를 버리게
         rgb, t = self.frame()
         if rgb is None or t is None or src is None:
@@ -203,6 +218,9 @@ class WorldLoop:
             return True
         if self.wall() - t > self.max_age_s:
             self._drop("위 카메라 화면이 멈췄어요 (오래된 화면은 쓰지 않아요)")
+            return True
+        if t <= self._changed_at:  # 보정이 바뀌기 전 화면은 새 값으로도 내지 않는다
+            self._drop("카메라 보정이 바뀌어 새 화면을 기다려요")
             return True
         if t == self._last_t:
             return True  # 같은 화면은 다시 보지 않는다 (결과는 화면 시각으로 낡아 간다)
@@ -221,6 +239,8 @@ class WorldLoop:
             return True
         finally:
             del rgb  # 화면은 저장하지 않는다
+        if gen != self._gen:
+            return True  # 계산하는 사이 보정이 바뀜 (다음 화면부터 새 값)
         self._last_t = t
         ms = round((time.perf_counter() - t0) * 1000)
         if self.wall() - t > self.max_age_s:
@@ -235,6 +255,8 @@ class WorldLoop:
         with self._lock:
             if ev is not None and ev.is_set():
                 return False  # 멈춘 뒤 끝난 계산은 내지 않는다 (R6-F6)
+            if gen != self._gen:
+                return True
             self._result = {"world": world, "notes": notes, "t": t, "src": src}
             self.slot_filter = f
             self.count += 1
@@ -290,6 +312,8 @@ class WorldLoop:
         if r is None:
             return self.reason or "작업대 결과가 없어요"
         t = float(ws.get("timestamp") or 0.0)
+        if t <= self._changed_at:
+            return "Gate 가 작업대를 본 뒤 카메라 보정이 바뀌었어요. 다시 말해 주세요"
         age = self.wall() - t
         if age > self.max_age_s:
             return f"Gate 가 본 작업대 화면이 {age:.1f}초 지나 낡았어요"
