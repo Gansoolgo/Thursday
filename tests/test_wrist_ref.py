@@ -269,3 +269,15 @@ def test_ruler_report_reference_only(monkeypatch):
     masks = [render(cells, target, -x, -y, 0) for _, x, y in wc.RULER_PLAN]
     _, s = wc.ruler_report(masks, wc.RULER_PLAN, official=False)
     assert s["pass"] is None and "참고" in wc.verdict(s)
+
+
+def test_model_device_from_config(monkeypatch):
+    """추론 장치는 config 의 inference.soma_seg, 없으면 CPU (코드에 고정하지 않음, D-17)."""
+    from spikes import wrist_align_check as wc
+
+    monkeypatch.setattr(wc, "_devices", lambda: {"inference": {"soma_seg": "NPU"}})
+    assert wc.model_device() == "NPU"
+    monkeypatch.setattr(wc, "_devices", lambda: {"inference": {"asr": "GPU"}})
+    assert wc.model_device() == "CPU"
+    monkeypatch.setattr(wc, "_devices", lambda: {})
+    assert wc.model_device() == "CPU"

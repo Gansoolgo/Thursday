@@ -62,11 +62,19 @@ def load_calib(arm: str) -> wa.WristCalib | None:
     return wa.WristCalib(H=np.array(d["H"], float), held_box_px=box)
 
 
-def model_path() -> Path:
+def _devices() -> dict:
     import yaml
 
-    cfg = yaml.safe_load((ROOT / "config/devices.yaml").read_text(encoding="utf-8"))
-    return ROOT / cfg["models"]["soma_seg"] / "best.xml"
+    return yaml.safe_load((ROOT / "config/devices.yaml").read_text(encoding="utf-8")) or {}
+
+
+def model_path() -> Path:
+    return ROOT / _devices()["models"]["soma_seg"] / "best.xml"
+
+
+def model_device() -> str:
+    """추론 장치: config/devices.yaml 의 inference.soma_seg (없으면 CPU, World State 와 같음)."""
+    return (_devices().get("inference") or {}).get("soma_seg", "CPU")
 
 
 def piece_mask(rgb: np.ndarray, piece: str) -> np.ndarray | None:
@@ -236,7 +244,7 @@ def all_masks(rgb: np.ndarray) -> list[tuple[str, float, np.ndarray]]:
     """손목 사진의 조각 마스크. 상자를 넓혀 자르고, 넓혀서 섞인 배경 조각은 버린다."""
     from app.vision.backend import soma_segmentation
 
-    hits = soma_segmentation(model_path(), "CPU", rgb, box_grow=BOX_GROW)
+    hits = soma_segmentation(model_path(), model_device(), rgb, box_grow=BOX_GROW)
     return [(pid, s, largest_blob(m)) for pid, s, m in hits]
 
 
