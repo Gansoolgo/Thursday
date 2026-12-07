@@ -13,7 +13,9 @@ v1 파일은 고치지 않는다 (같은 로직이 두 벌, 설계 7절 위험 2
 지키는 v1 안전 동작 (#180, PRD F1 — tests/test_brain_v2.py 에 하나씩):
   1. 실행 직전 지금 World State 로 다시 안전 검사한다.
   2. 손 감지가 hand_fresh_s(4초) 넘게 안 돌았으면 팔을 움직이지 않는다.
-  3. 팔이 움직이는 중 작업 구역에 손이 보이면 모든 팔을 세운다.
+  3. 팔이 움직이는 중 위험한 손이 보이면 팔을 세운다 (D-20 · eyes()):
+     사람 구역 · 건넴 띠 손은 두고, 로봇 구역 손은 그 손에서 가까운 팔이 움직일 때만 세운다.
+     구역 · 가까운 팔 · 움직이는 팔을 모르면 손이 보이는 것만으로 세운다 (대비책).
   4. 실행 중 손 감지가 멈추면 팔을 세운다.
   5. 화면 소식이 heartbeat_s(3초) 넘게 끊기면 팔을 세운다 (hub.start_job 의 감시 스레드).
   6. 질문이 나오기 전에 한 대답은 대답으로 받지 않는다.
@@ -35,6 +37,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from app.core import app_control as ac
+from app.core import hand_zone as hz
 from app.core.config_v2 import V2Config, from_dict
 from app.core.estop import is_stop_command
 from app.core.eventlog import EventLog
@@ -52,6 +55,9 @@ NO = {"아니", "아니야", "아니요", "아뇨", "싫어", "하지마", "됐�
 NUDGE_IDLE_S = 20.0  # 마지막 말 · 동작 뒤 이만큼 조용해야 먼저 말을 건다
 NUDGE_STABLE = 3  # 새 World State 판단이 몇 번 연속 같은 작업대여야
 NUDGE_GAP_S = 60.0  # 먼저 물은 뒤 다음에 먼저 묻기까지 최소 간격
+# 작업을 시작한 뒤 이만큼은 작업에 잡힌 팔이 다 움직이는 것으로 본다 — 명령한 팔이 아직
+# 관절값에 안 잡혔을 수 있다 (D-20 · Codex F3 선택 A, runtime.HAND_MOVING_S 와 같은 값)
+HAND_START_S = 1.0
 
 SKILL_NAMES = [  # v1 pages_think.SKILL_NAMES 와 같다 (그 파일은 Streamlit 을 import 해서 복사)
     "detect_objects",
@@ -119,6 +125,30 @@ def _table_print(ws: dict) -> tuple:
     objs = tuple(sorted((o["id"], o.get("slot_id")) for o in ws.get("objects") or []))
     slots = tuple(sorted((k, v.get("occupied_by")) for k, v in (ws.get("slots") or {}).items()))
     return objs, slots
+
+
+def _robot_side(views: list[dict]) -> list[dict]:
+    """멈춤을 생각해야 하는 손: 사람 구역 · 건넴 띠가 아닌 손 (모르는 구역 값도 여기, D-20)."""
+    return [v for v in views if v.get("zone") not in hz.SAFE_ZONES]
+
+
+def _danger_marks(views: list[dict]) -> set[tuple[str, str | None]]:
+    """손 때문에 움직이면 안 되는 팔과 그 까닭 {("robot" | "handover", 팔 id)} (팔 None = 모름).
+
+    - "robot": 로봇 구역 손(모르는 구역 값 포함) → 그 손에서 가까운 팔 (D-20).
+    - "handover": 전달 칸 가까이 손 → 그 칸에 놓는 팔, 구역 상관없이 (D-01: 놓으려는데 전달 칸에
+      손이 있으면 놓지 않는다. 전달 칸 H1 · H2 는 사람 구역 안이라 구역만 보면 놓친다).
+    까닭을 같이 적는 것은 Skill 이 둘을 다르게 피하기 때문 (로봇 구역 손 → 팔을 빼고 고름,
+    전달 칸 손 → 그 칸을 빼고 고름).
+    """
+    out = {("robot", v.get("arm")) for v in _robot_side(views)}
+    out |= {("handover", v["handover_arm"]) for v in views if v.get("handover_arm") is not None}
+    return out
+
+
+def _danger_arms(views: list[dict]) -> set[str | None]:
+    """손 때문에 움직이면 안 되는 팔 (None = 어느 팔인지 모름)."""
+    return {arm for _, arm in _danger_marks(views)}
 
 
 def _arm_name(arm_id: str) -> str:
@@ -248,6 +278,12 @@ class Brain:
             "-inf"
         )  # 두뇌가 마지막으로 정지한 시각 (그 전에 말하기 시작한 명령은 버림)
         self.hands: list = []
+        # 손 목록과 손마다 구역 판단 [{"x_mm", "y_mm", "zone", "arm"}] (같은 순서) 을 한 번에 바꾼다
+        # (다른 스레드가 짝이 안 맞는 두 값을 읽지 않게). 판단이 None = 구역 모름 → 대비책 (D-20).
+        self.hand_seen: tuple[list, list[dict] | None] = ([], [])
+        # 아래 둘은 runtime 이 채운다. 없으면 구역 · 움직이는 팔을 모르는 것으로 본다 (대비책).
+        self.judge_hands: Callable[[list], list[dict] | None] | None = None  # 손 → 구역 판단
+        self.moving_arms: Callable[[], set[str]] | None = None  # 지금 움직이는 팔 (보정 id)
         self.t_active = clock()
         self.said: list[dict] = []
         self.tab = "main"
@@ -448,17 +484,90 @@ class Brain:
             self.thinking = None
             return self._run_app(cmd)
 
-    def _hand_block(self) -> str | None:
-        """팔을 움직이는 일을 시작하면 안 되는 이유 (손 감지가 안 돎 · 손이 보임)."""
+    def _hand_block(self, teleop: bool = False) -> str | None:
+        """팔을 움직이는 일을 시작하면 안 되는 이유 (손 감지가 안 돎 · 위험한 손이 보임).
+
+        - 구역을 모르는 손이 보이면 막는다 (대비책, D-20).
+        - 작업 시작: 로봇 구역 손은 막지 않는다. Skill 이 World State 의 손을 보고 그 손에서
+          가까운 팔을 빼고 고른다 (pick_place._free_arms). 사람 구역 · 건넴 띠 손도 막지 않는다.
+        - 원격조작 켜기(teleop): 로봇 구역 손이 있으면 막는다 (어느 팔을 움직일지 사람이 정함).
+        """
         if not self._hand_fresh():
             return "손 감지가 안 돌아요. 위 카메라와 손 모델을 확인해 주세요."
-        if self.hands:
+        hands, views = self.hand_seen
+        if not hands:
+            return None
+        if views is None:
             return "작업 구역에 손이 보여요. 손을 빼고 다시 말해 주세요."
+        if teleop and _danger_arms(views):
+            return "로봇 구역이나 전달 칸에 손이 보여요. 손을 빼고 다시 말해 주세요."
         return None
+
+    def _judge(self, hands: list) -> list[dict] | None:
+        """손마다 구역 · 가까운 팔. 판단할 수 없으면 None (→ 손이 보이면 다 멈춤, D-20)."""
+        if not hands:
+            return []
+        if self.judge_hands is None:
+            return None
+        try:
+            views = self.judge_hands(list(hands))
+        except Exception:  # 판단이 깨져도 손 감지는 계속 — 모르는 것으로
+            return None
+        if views is None or len(views) != len(hands):
+            return None
+        return [dict(v) for v in views]
+
+    def _moving(self) -> set[str] | None:
+        """지금 움직이는(방금 움직인) 팔. 모르면 None."""
+        if self.moving_arms is None:
+            return None
+        try:
+            return set(self.moving_arms())
+        except Exception:
+            return None
+
+    def _known_danger(self) -> set[tuple[str, str | None]]:
+        """마지막 손 감지에서 손 때문에 움직이면 안 되는 팔과 까닭. 구역을 모르면 {("?", None)}."""
+        hands, views = self.hand_seen
+        if not hands:
+            return set()
+        return {("?", None)} if views is None else _danger_marks(views)
+
+    def _just_started(self) -> bool:
+        """작업을 막 시작해 명령한 팔이 아직 관절값에 안 잡혔을 수 있나 (Codex F3, 선택 A).
+
+        두뇌가 아직 적지 않은 작업(시작 직후 · 두뇌가 시작하지 않은 작업)도 그렇게 본다.
+        """
+        m = self.hub.motion
+        if m is None or not self.hub.busy():
+            return False  # 원격조작만 도는 중 — 관절값으로 본다
+        job = self.job
+        if job is None or job.get("m") is not m:
+            return True
+        return self.clock() - job["t0"] < HAND_START_S
+
+    def _hand_stop(self, views: list[dict] | None) -> str | None:
+        """팔이 움직이는 중 본 손 때문에 세워야 하는 이유. 세우지 않아도 되면 None (D-20)."""
+        if views is None:
+            return "손 위치를 몰라 모든 팔"
+        near = _danger_arms(views)
+        if not near:
+            return None  # 사람 구역 · 건넴 띠 손만 (전달 칸에서 먼 손) → 계속 (12/07)
+        if None in near:
+            return "가까운 팔을 몰라 모든 팔"
+        if self._just_started():
+            return "작업을 막 시작해 움직일 팔을 몰라 모든 팔"
+        moving = self._moving()
+        if moving is None:
+            return "움직이는 팔을 몰라 모든 팔"
+        hit = sorted(a for a in near if a in moving)
+        if hit:
+            return f"로봇 구역 손 가까이 있는 {' · '.join(_arm_name(a) for a in hit)}"
+        return None  # 손에서 먼 팔만 움직임 → 계속
 
     def _run_app(self, cmd: ac.AppCommand) -> ac.AppResult:
         if cmd.kind == "teleop" and cmd.on:  # 원격조작도 손 감지 없이는 켜지 않는다 (안전 2 · 3)
-            why = self._hand_block()
+            why = self._hand_block(teleop=True)
             if why:
                 return self._app_done(ac.AppResult(cmd, False, f"원격조작을 켜지 않았어요. {why}"))
         return self._app_done(self.app.run(cmd))
@@ -639,12 +748,14 @@ class Brain:
             self._event(p["text"], "ESTOP", dict(p["lat"], motion=None), asked)
             self._say("정지 상태라 움직이지 않아요. 화면에서 정지를 풀어 주세요.", "ESTOP")
             return
-        if not self._hand_fresh():  # 손 감지 없이 팔을 움직이지 않는다 (안전 2)
-            self._hold(p, asked, "손 감지가 안 돌아요. 위 카메라와 손 모델을 확인해 주세요.")
+        # 손 감지 없이 · 마지막 손 감지에 위험한 손이 있으면 시작하지 않는다 (안전 2 · 3, D-20)
+        why = self._hand_block()
+        if why is not None:
+            self._hold(p, asked, why)
             return
-        if self.hands:  # 마지막 손 감지에 손이 있으면 시작하지 않는다 (안전 3)
-            self._hold(p, asked, "작업 구역에 손이 보여요. 손을 빼고 다시 말해 주세요.")
-            return
+        # World State 를 읽기 전에 막힌 팔을 적어 둔다. 읽은 뒤 들어온 손은 Skill 이 모르므로
+        # 시작 직전(guard)에 새로 막힌 팔이 생겼으면 시작하지 않는다 (Codex F2)
+        known = self._known_danger()
         ws = self.parts.world_state()
         if ws is None:
             self._hold(p, asked, "작업대 칸 상태를 아직 몰라요.")
@@ -673,6 +784,8 @@ class Brain:
                 blocked.append("질문한 뒤 정지가 눌렸어요. 필요하면 다시 말해 주세요.")
             elif (why := self._hand_block()) is not None:
                 blocked.append(why)
+            elif not self._known_danger() <= known:
+                blocked.append("작업대를 읽은 뒤 손이 들어왔어요. 다시 말해 주세요.")
             return blocked[-1] if blocked else None
 
         started, m = self.hub.start_job(
@@ -689,7 +802,7 @@ class Brain:
             why = "정지 상태예요." if started == "ESTOP" else "다른 동작이 도는 중이에요."
             self._hold(p, asked, why)
             return
-        self.job = {"m": m, "p": p, "asked": asked, "steps": steps}
+        self.job = {"m": m, "p": p, "asked": asked, "steps": steps, "t0": self.clock()}
         self._step("act", "EXECUTE", f"실행 시작: 단계 {len(steps)}개 (■ 정지로 언제든 멈춤)")
 
     def _finish_skills(self) -> None:
@@ -932,11 +1045,25 @@ class Brain:
 
     # ---------- 눈 · 시계 ----------
     def eyes(self, hands: list, t: float | None = None) -> None:
-        """위 카메라 손 감지가 한 번 돌았다. 팔이 움직이는 중 손이 보이면 모든 팔 정지 (안전 3)."""
+        """위 카메라 손 감지가 한 번 돌았다. 팔이 움직이는 중 위험한 손이 보이면 정지 (안전 3).
+
+        D-20 (12/07): 사람 구역 · 건넴 띠 손은 세우지 않는다. 로봇 구역 손은 그 손에서 가까운 팔이
+        움직이는 중일 때만 세우고, 먼 팔만 움직이면 계속한다. 구역 · 가까운 팔 · 움직이는 팔 중
+        하나라도 모르면 손이 보이는 것만으로 세운다 (손 인식이 불안정할 때의 대비책).
+        세울 때는 hub.stop_all() — 허브에는 팔 하나만 세우는 길이 없다. 작업은 한 번에 팔
+        하나만 움직이므로 보통 가까운 팔만 서는 것과 같고, 원격조작이 같이 돌면 그 팔도 선다.
+        """
         self.hand_at = self.clock() if t is None else t
-        self.hands = list(hands or [])
+        hands = list(hands or [])
+        views = self._judge(hands)
+        # 손을 먼저 적고 busy() 를 본다 (start_job 의 guard 와 틈 없음)
+        self.hand_seen = (hands, views)
+        self.hands = hands
         teleop = any(self.hub.teleop.values())  # 원격조작으로 움직이는 팔도 (안전 3)
-        if not self.hands or not (self.hub.busy() or teleop):
+        if not hands or not (self.hub.busy() or teleop):
+            return
+        why = self._hand_stop(views)
+        if why is None:
             return
         failed = self.hub.stop_all()  # 브레인 잠금 없이 먼저 세운다
         with self._lock:
@@ -951,7 +1078,7 @@ class Brain:
                 self._step(
                     "see",
                     "HOLD",
-                    f"봄: 작업 구역에 사람 손 → {what} 정지 (사람이 확인 후 '정지 풀기')",
+                    f"봄: 작업 구역에 사람 손 ({why}) → {what} 정지 (사람이 확인 후 '정지 풀기')",
                 )
                 self._talk(self._stopped_words("손이 보여서 팔을 멈췄어요.", failed))
 

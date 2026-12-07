@@ -38,6 +38,8 @@ MOCK_GRIP_HOLD_PCT = 15.0
 WORLD_SETTLE_S = 0.5
 # 관절이 이보다 많이 바뀌면 팔이 움직인 것 (엔코더 잡음 0.1° 대보다 넉넉히)
 MOTION_TOL_DEG = 1.0
+# 손 정지 판단: 이 시간 안에 움직임을 본 팔은 아직 움직이는 것으로 본다 (D-20, 손 감지 0.5초의 2배)
+HAND_MOVING_S = 1.0
 
 
 def mock_devices() -> dict:
@@ -211,6 +213,8 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
         rgb, _ = hub.frame("top")
         return rgb, (t or None)
 
+    seen: dict = {}  # 마지막으로 손을 찾은 화면 크기 (너비, 높이) — 구역 판단이 H 를 믿을지
+
     def detect(rgb):
         from app.ui import ai
         from app.vision import backend
@@ -218,18 +222,120 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
         path = ai.model_path("hand")
         if path is None:
             raise FileNotFoundError("hand_landmarker.task")
+        shape = getattr(rgb, "shape", None)  # 크기를 모르면 구역 판단이 H 를 믿지 않는다
+        seen["size"] = (int(shape[1]), int(shape[0])) if shape is not None else None
         return backend.hand_centers(path, rgb)
 
     def make(brain) -> EyesLoop:
+        # 구역 판단 (D-20). --mock 은 위 카메라 보정이 없어 판단하지 않는다 (손이 보이면 다 멈춤).
+        motion = ArmMotion(hub)
+        if brain is not None:  # (두뇌 없이 손 감지 스레드만 만드는 시험)
+            if not mock:
+                brain.judge_hands = load_hand_judge(frame_size=lambda: seen.get("size"))
+            brain.moving_arms = lambda: motion.poll() | motion.recent(HAND_MOVING_S)
+        find = (lambda _rgb: []) if mock else detect
+
+        def detect_and_track(rgb):
+            # 손 감지마다 관절 기준값을 새로 잡는다 — 정지 판단 때 처음 보는 팔이 되어
+            # 움직임을 놓치지 않게 (ArmMotion 은 처음 본 팔을 움직이지 않은 것으로 본다)
+            motion.poll()
+            return find(rgb)
+
         return EyesLoop(
             brain,
             frame=frame,
-            detect=(lambda _rgb: []) if mock else detect,
+            detect=detect_and_track,
             period_s=cfg.eyes_period_s,
             max_age_s=max(cfg.hand_fresh_s / 2, cfg.eyes_period_s * 2),
         )
 
     return make
+
+
+def hand_judge(
+    H,
+    zones,
+    arms: dict,
+    size: tuple[int, int] | None = None,
+    frame_size: Callable | None = None,
+    handover: dict | None = None,
+    clear_mm: float = 100.0,
+) -> Callable[[list], list[dict] | None]:
+    """손 목록(위 카메라 픽셀) → 손마다 {x_mm, y_mm, zone, arm, handover_arm} 를 돌려주는 함수.
+
+    H: 위 카메라 픽셀 → 매트 mm, size: 보정한 화면 크기, zones: hand_zone.Zones,
+    arms: {팔 id: 받침 회전축 매트 좌표}, handover: {전달 칸 id: ((x, y), 그 칸에 놓는 팔)}.
+    handover_arm: 손이 전달 칸 가운데에서 clear_mm 안이면 그 칸 팔 (D-01, 가장 가까운 칸),
+    아니면 None.
+    하나라도 없거나, 지금 화면 크기(frame_size())가 보정 크기와 다르거나, 손 하나라도 mm 로
+    못 옮기면(숫자가 아닌 좌표 포함) None (→ 두뇌는 손이 보이면 다 멈춤, D-20).
+    """
+    import math
+
+    import numpy as np
+
+    from app.core import hand_zone as hz
+
+    def near_slot(x: float, y: float) -> str | None:
+        d = {
+            arm: math.hypot(x - c[0], y - c[1])
+            for c, arm in (handover or {}).values()
+            if math.hypot(x - c[0], y - c[1]) < clear_mm
+        }
+        return min(sorted(d), key=d.get) if d else None
+
+    def judge(hands: list) -> list[dict] | None:
+        if H is None or zones is None or not arms or not handover:
+            return None
+        if not all(math.isfinite(float(x)) for c, _ in handover.values() for x in c):
+            return None  # 전달 칸 위치를 믿을 수 없음 (Codex 재검토 F1)
+        if size is not None and frame_size is not None and frame_size() != tuple(size):
+            return None
+        h3 = np.asarray(H, float)
+        out = []
+        for h in hands:
+            u, v = (h["u"], h["v"]) if isinstance(h, dict) else (h[0], h[1])
+            p = h3 @ np.array([float(u), float(v), 1.0])
+            if not (np.all(np.isfinite(p)) and abs(p[2]) > 1e-12):  # 나누기 전에 (F4)
+                return None
+            x, y = float(p[0] / p[2]), float(p[1] / p[2])
+            if not (math.isfinite(x) and math.isfinite(y)):  # 보정 행렬이 이상함 (Codex F4)
+                return None
+            zone, arm = hz.zone_of(x, y, zones), hz.nearest_arm(x, y, arms)
+            out.append(
+                {"x_mm": x, "y_mm": y, "zone": zone, "arm": arm, "handover_arm": near_slot(x, y)}
+            )
+        return out
+
+    return judge
+
+
+def load_hand_judge(frame_size: Callable | None = None) -> Callable[[list], list[dict] | None]:
+    """실장비용 hand_judge: 위 카메라 보정 · config/zones.yaml · 팔 받침 위치 ·
+    config/slots_soma.yaml 전달 칸(HAND_CLEAR_MM 안 손, Skill 의 _hand_near 와 같은 거리)을 읽는다.
+
+    "가까운 팔"은 Skill 과 같은 계산(pick_place._pan_xy, 받침 회전축)을 쓴다 — 두뇌와 Skill 이
+    같은 손을 두고 다른 팔을 가까운 팔로 보지 않게. 하나라도 못 읽으면 늘 None 을 돌려준다.
+    """
+    try:
+        from app.core import hand_zone as hz
+        from app.core.layout import load_soma_slots
+        from app.skills import ik
+        from app.skills.pick_place import HAND_CLEAR_MM, _pan_xy
+        from app.vision import world_state as vw
+
+        H, size, _ = vw.load_top_h()
+        zones = hz.load()
+        arms = {a: _pan_xy(a) for a in ik.CALIB_MAT}
+        handover = {
+            str(k): ((float(h["center_mm"][0]), float(h["center_mm"][1])), str(h["arm"]))
+            for k, h in load_soma_slots()[2]["handover"].items()
+        }
+    except Exception:  # 보정 · 구역 · 칸 파일이 없거나 틀림 → 구역 모름 (대비책)
+        return hand_judge(None, None, {})
+    return hand_judge(
+        H, zones, arms, size=size, frame_size=frame_size, handover=handover, clear_mm=HAND_CLEAR_MM
+    )
 
 
 def _top_frame(hub: hb.Hub) -> tuple:
@@ -310,8 +416,9 @@ def world_extras(
         (motion, 멈춘 뒤 WORLD_SETTLE_S 까지) → MOVING, 아니면 IDLE. 작업 중이어도 멈춰 있으면
         IDLE (R6-F1). 보정은 config/robot_calibration.yaml 에 그 팔(보정 id)이 있으면 됨.
         쥔 것은 모름(None).
-    손: 두뇌의 마지막 손 감지(위 카메라 픽셀). H 로 작업대 mm 로 옮기고, 구역은 늘 robot 으로
-        둔다 (어디인지 몰라도 안전한 쪽 — Skill 이 그 손 가까운 팔을 쓰지 않음).
+    손: 두뇌의 마지막 손 감지(위 카메라 픽셀). 두뇌가 구역을 판단했으면(brain.hand_seen, D-20)
+        그 위치 · 구역을 쓴다. 판단이 없으면 H 로 작업대 mm 로 옮기고 구역은 robot 으로 둔다
+        (어디인지 몰라도 안전한 쪽 — Skill 이 그 손 가까운 팔을 쓰지 않음).
     """
     import numpy as np
 
@@ -332,7 +439,13 @@ def world_extras(
         state = "ESTOP" if hub.estop else "MOVING" if moving else "IDLE"
         robots[arm_id] = {"state": state, "calibrated": arm_id in calibrated, "holding": None}
     hands = []
-    for h in list(brain.hands):
+    seen, views = getattr(brain, "hand_seen", (list(brain.hands), None))
+    if views is not None and len(views) == len(seen):
+        for vw in views:
+            pose = [float(vw["x_mm"]), float(vw["y_mm"]), 0.0]
+            hands.append({"pose_mm": pose, "still": False, "zone": vw["zone"]})
+        return {"robots": robots, "hands": hands, "estop": bool(hub.estop)}
+    for h in list(seen):
         u, v = (h["u"], h["v"]) if isinstance(h, dict) else (h[0], h[1])
         x = y = 0.0
         if H is not None:

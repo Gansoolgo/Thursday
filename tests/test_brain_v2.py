@@ -734,3 +734,220 @@ def test_hand_seen_while_arms_are_picked_stops_the_job(b, hub, world, clock, sai
     assert hub.estop and hub.arms["follower_a"].stopped
     finish(b, hub)
     assert results(b)[-1] == "ESTOP"
+
+
+# ---------------- D-20 (12/07): 구역별 손 정지 ----------------
+HAND = {"u": 1, "v": 1, "depth_mm": None}
+
+
+def _view(zone, arm="follower_1", handover_arm=None):
+    return {"x_mm": 100.0, "y_mm": 300.0, "zone": zone, "arm": arm, "handover_arm": handover_arm}
+
+
+def _zones(b, *views, moving=("follower_1",)):
+    """구역 판단기 · 움직이는 팔을 가짜로 끼운다 (runtime 이 하는 일)."""
+    b.judge_hands = lambda hands: [dict(v) for v in views][: len(hands)]
+    b.moving_arms = lambda: set(moving)
+
+
+def _running_job(b, hub, world, clock, settle=True):
+    world.wait_cancel = True
+    voice(b, ROBOT, clock)
+    voice(b, "응", clock)
+    assert hub.busy()
+    if settle:  # 시작 직후(명령한 팔이 관절값에 안 잡혔을 수 있는 때)를 지난 뒤
+        clock.t += br.HAND_START_S + 0.1
+
+
+@pytest.mark.parametrize("zone", ["human", "handover_band"])
+def test_d20_human_and_band_hands_do_not_stop_a_moving_arm(b, hub, world, clock, said, zone):
+    _zones(b, _view(zone))
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    assert not hub.estop and not hub.arms["follower_a"].stopped and hub.busy()
+    assert b.hand_seen[1][0]["zone"] == zone
+    b.stop()
+    finish(b, hub)
+
+
+def test_d20_robot_zone_hand_stops_when_its_near_arm_moves(b, hub, world, clock, said):
+    _zones(b, _view("robot", "follower_1"), moving=("follower_1",))
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    assert hub.estop and hub.arms["follower_a"].stopped
+    assert "손이 보여서" in said[-1]
+    assert any("팔 1" in s["t"] for s in b.log.steps() if s["k"] == "see")
+    finish(b, hub)
+    assert results(b)[-1] == "ESTOP"
+
+
+def test_d20_robot_zone_hand_near_the_idle_arm_lets_the_far_arm_work(b, hub, world, clock, said):
+    _zones(b, _view("robot", "follower_2"), moving=("follower_1",))
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    assert not hub.estop and hub.busy()
+    b.stop()
+    finish(b, hub)
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        lambda b: setattr(b, "judge_hands", None),  # 판단기 없음
+        lambda b: setattr(b, "judge_hands", lambda hands: None),  # 판단 못 함 (보정 없음 등)
+        lambda b: setattr(b, "judge_hands", lambda hands: 1 / 0),  # 판단 오류
+        lambda b: setattr(b, "judge_hands", lambda hands: []),  # 손 수와 판단 수가 다름
+        lambda b: setattr(b, "moving_arms", None),  # 움직이는 팔을 모름
+        lambda b: setattr(b, "moving_arms", lambda: 1 / 0),
+        lambda b: setattr(b, "judge_hands", lambda hands: [_view("robot", None)]),  # 팔 모름
+        lambda b: setattr(b, "judge_hands", lambda hands: [_view("?", "follower_1")]),  # 구역 값
+    ],
+)
+def test_d20_unknown_falls_back_to_stopping_all(b, hub, world, clock, said, setup):
+    """손 인식이 불안정할 때의 대비책: 구역 · 가까운 팔 · 움직이는 팔 중 하나라도 모르면 다 멈춤.
+
+    바탕: 쉬는 팔 2 가까이 로봇 구역 손 (이것만으로는 안 섬) — 모르는 것이 생기면 선다.
+    """
+    _zones(b, _view("robot", "follower_2"), moving=("follower_1",))
+    setup(b)
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    assert hub.estop and hub.arms["follower_a"].stopped
+    finish(b, hub)
+
+
+def test_d20_one_robot_hand_among_safe_ones_still_stops(b, hub, world, clock, said):
+    _zones(b, _view("human"), _view("robot", "follower_1"), moving=("follower_1",))
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND, HAND], t=clock.t)
+    assert hub.estop
+    finish(b, hub)
+
+
+@pytest.mark.parametrize("zone", ["human", "handover_band", "robot"])
+def test_d20_job_starts_with_a_known_zone_hand(b, hub, world, clock, said, zone):
+    """로봇 구역 손도 시작은 막지 않는다 — Skill 이 그 손에서 가까운 팔을 빼고 고른다."""
+    _zones(b, _view(zone))
+    voice(b, ROBOT, clock)
+    b.eyes([HAND], t=clock.t)
+    voice(b, "응", clock)
+    finish(b, hub)
+    assert world.run_calls == [PLAN["steps"]]
+
+
+def test_d20_unknown_zone_hand_still_blocks_the_start(b, hub, world, clock, said):
+    _zones(b, _view("human"))
+    b.judge_hands = lambda hands: None
+    voice(b, ROBOT, clock)
+    b.eyes([HAND], t=clock.t)
+    voice(b, "응", clock)
+    assert hub.motion is None and "손이 보여요" in said[-1]
+
+
+def test_d20_teleop_is_not_turned_on_with_a_robot_zone_hand(b, hub, clock):
+    from app.core import app_control as ac
+
+    hub.connect_arm("leader_a", "P2")
+    _zones(b, _view("robot"))
+    b.eyes([HAND], t=clock.t)
+    r = b.run_app(ac.AppCommand("teleop", target="a", on=True))
+    assert not r.ok and "로봇 구역" in r.say and not hub.teleop.get("a")
+    _zones(b, _view("human"))
+    b.eyes([HAND], t=clock.t)
+    assert b.run_app(ac.AppCommand("teleop", target="a", on=True)).ok
+
+
+def test_d20_teleop_keeps_going_with_a_human_zone_hand(b, hub, clock, said):
+    hub.connect_arm("leader_a", "P2")
+    assert hub.teleop_set("a", True).ok
+    _zones(b, _view("human"))
+    b.eyes([HAND], t=clock.t)
+    assert hub.teleop.get("a") and not hub.estop
+    _zones(b, _view("robot", "follower_1"))
+    b.eyes([HAND], t=clock.t)
+    assert hub.estop and not hub.teleop.get("a")
+
+
+# ---------------- Codex 리뷰 (12/07) 뒤 고친 것 ----------------
+@pytest.mark.parametrize(("moving", "stops"), [(("follower_1",), True), (("follower_2",), False)])
+def test_hand_at_a_handover_slot_stops_the_arm_placing_there(
+    b, hub, world, clock, said, moving, stops
+):
+    """F1: 전달 칸(사람 구역 안) 손 → 그 칸 팔이 움직이면 세운다 (D-01)."""
+    _zones(b, _view("human", "follower_1", handover_arm="follower_1"), moving=moving)
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    assert hub.estop is stops
+    if not stops:
+        b.stop()
+    finish(b, hub)
+
+
+def test_right_after_start_a_robot_hand_stops_even_near_the_idle_arm(b, hub, world, clock, said):
+    """F3 (선택 A): 시작 직후에는 명령한 팔이 관절값에 아직 안 잡혔을 수 있다 → 다 멈춤."""
+    _zones(b, _view("robot", "follower_2"), moving=())
+    _running_job(b, hub, world, clock, settle=False)
+    b.eyes([HAND], t=clock.t)
+    assert hub.estop
+    assert any("막 시작" in s["t"] for s in b.log.steps() if s["k"] == "see")
+    finish(b, hub)
+
+
+def test_a_hand_that_came_after_the_world_state_read_blocks_the_start(b, hub, world, clock, said):
+    """F2: World State 를 읽은 뒤 로봇 구역 손이 들어오면 Skill 이 모르므로 시작하지 않는다."""
+    _zones(b, _view("human"))
+    voice(b, ROBOT, clock)
+    b.eyes([HAND], t=clock.t)
+    read = b.parts.world_state
+
+    def read_then_hand():
+        ws = read()
+        _zones(b, _view("robot", "follower_2"))
+        b.eyes([HAND], t=clock.t)  # 읽은 뒤 들어온 손
+        return ws
+
+    b.parts.world_state = read_then_hand
+    voice(b, "응", clock)
+    assert hub.motion is None and world.run_calls == []
+    assert "손이 들어왔어요" in said[-1]
+
+
+def test_a_robot_hand_already_in_the_world_state_still_lets_the_job_start(b, hub, world, clock):
+    """F2 의 반대: 읽기 전에 있던 로봇 구역 손은 Skill 이 보고 팔을 고르므로 시작한다."""
+    _zones(b, _view("robot", "follower_2"))
+    voice(b, ROBOT, clock)
+    b.eyes([HAND], t=clock.t)
+    voice(b, "응", clock)
+    finish(b, hub)
+    assert world.run_calls == [PLAN["steps"]]
+
+
+def test_a_hand_that_moved_from_a_handover_slot_into_the_robot_zone_blocks_the_start(
+    b, hub, world, clock, said
+):
+    """재검토 F2: 같은 팔이 막혀도 까닭이 바뀌면(전달 칸 → 로봇 구역) Skill 이 모르므로 막는다."""
+    _zones(b, _view("human", "follower_1", handover_arm="follower_1"))
+    voice(b, ROBOT, clock)
+    b.eyes([HAND], t=clock.t)
+    read = b.parts.world_state
+
+    def read_then_move():
+        ws = read()
+        _zones(b, _view("robot", "follower_1"))
+        b.eyes([HAND], t=clock.t)
+        return ws
+
+    b.parts.world_state = read_then_move
+    voice(b, "응", clock)
+    assert hub.motion is None and world.run_calls == []
+
+
+def test_teleop_is_not_turned_on_with_a_hand_at_a_handover_slot(b, hub, clock):
+    """재검토 NEW: 전달 칸 손도 원격조작 켜기를 막는다."""
+    from app.core import app_control as ac
+
+    hub.connect_arm("leader_a", "P2")
+    _zones(b, _view("human", "follower_1", handover_arm="follower_1"))
+    b.eyes([HAND], t=clock.t)
+    r = b.run_app(ac.AppCommand("teleop", target="a", on=True))
+    assert not r.ok and "전달 칸" in r.say and not hub.teleop.get("a")
