@@ -4,6 +4,7 @@
 - Gate 는 계획을 고치지 않는다. OK 면 받은 계획을 그대로 `checked_plan` 에 담는다.
 - 규칙은 이 파일과 `config/safety.yaml` 에만 있다.
   LLM 은 규칙을 읽거나 바꾸지 않는다 (AGENTS.md 1번).
+- 칸 밖에 놓인 물건을 집어도 되는 범위(`checked_area_mm`)도 `config/safety.yaml` 값만 쓴다.
 - 검사 9번(다른 팔이 예약한 공유 구역, ARM_CONFLICT)은 단계마다 실행 직전에 보므로
   ActionManager 몫이다.
 - 로봇을 움직이지 않는다. World State 를 읽기만 한다.
@@ -12,6 +13,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import re
 from functools import cache
 from pathlib import Path
@@ -50,6 +52,9 @@ MESSAGES = {
     "AMBIGUOUS": "{obj_gwa} 같은 물건이 여러 개 있어요. 어느 칸에 있는 것인지 알려 주세요.",
     "SLOT_OCCUPIED": "{slot} 칸이 없거나 이미 차 있어요. 다른 칸을 말씀해 주세요.",
     "OUT_OF_REACH": "{slot}에 닿는 로봇팔이 없어요. 다른 칸을 말씀해 주세요.",
+    # 7번: 칸 밖에 놓인 물건이 checked_area_mm 밖 (D-01 · D-02)
+    "OUT_OF_AREA": "{obj_i} 로봇팔이 닿지 않는 곳에 있어요. "
+    "수납칸 가까이 팔이 닿는 곳에 놓아 주세요.",
     "BUDGET_EXCEEDED": "단계나 다시 시도한 횟수가 너무 많아요. 나눠서 말씀해 주세요.",
 }
 
@@ -84,6 +89,11 @@ def check_rules(rules: Any, where: str = "rules") -> None:
         isinstance(reach, dict) and all(_filled(k) and _str_list(v) for k, v in reach.items())
     ):
         problems.append("reach (칸 ID: [팔 키] 목록)")
+    area = rules.get("checked_area_mm")
+    if area is not None and not (
+        isinstance(area, dict) and all(_filled(k) and _box(v) for k, v in area.items())
+    ):
+        problems.append("checked_area_mm (팔 키: [[x_min, x_max], [y_min, y_max]] mm)")
     if problems:
         raise ValueError(f"Safety 규칙 형식이 맞지 않아요 ({where}): " + ", ".join(problems))
 
@@ -91,6 +101,43 @@ def check_rules(rules: Any, where: str = "rules") -> None:
 def _str_list(value: Any) -> bool:
     """빈 칸 없는 문자열만 든 list 인가."""
     return isinstance(value, list) and all(_filled(v) for v in value)
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _box(value: Any) -> bool:
+    """[[x_min, x_max], [y_min, y_max]] (유한한 숫자, 작은 값이 앞) 인가.
+
+    YAML 의 .inf · -.inf · .nan 은 숫자로 읽히지만 확인한 범위가 아니다 → 거절 (Codex F5).
+    """
+    return (
+        isinstance(value, list)
+        and len(value) == 2
+        and all(
+            isinstance(r, list)
+            and len(r) == 2
+            and all(_number(v) and math.isfinite(v) for v in r)
+            and r[0] <= r[1]
+            for r in value
+        )
+    )
+
+
+def _in_box(box: list, x: float, y: float) -> bool:
+    """경계 포함 (app/skills/motion.inside 와 같은 규칙)."""
+    (x0, x1), (y0, y1) = box
+    return x0 <= x <= x1 and y0 <= y <= y1
+
+
+def area_arms(rules: dict, x: float, y: float) -> set[str]:
+    """(x, y) mm 가 checked_area_mm 안에 드는 팔.
+
+    규칙 파일 값만 본다. 팔을 지금 쓸 수 있는지는 따로 본다.
+    """
+    areas = rules.get("checked_area_mm") or {}
+    return {arm for arm, box in areas.items() if _in_box(box, x, y)}
 
 
 def _fail(verdict: str, code: str | None, message: str) -> GateDecision:
@@ -383,12 +430,31 @@ def validate(
     where = dict(here)
     held_by = {r.holding: arm_id for arm_id, r in world.robots.items() if r.holding}
     reach = {sid: set(arms) for sid, arms in (rules.get("reach") or {}).items()}
+    # 칸 밖에 놓인 물건 → 그 자리(pose_mm x, y)가 checked_area_mm 안인 팔
+    # (규칙 파일 값만)
+    conf_min = float(rules["confidence_min"])
+    loose = {
+        o.id: area_arms(rules, float(o.pose_mm[0]), float(o.pose_mm[1]))
+        for o in world.objects
+        if o.confidence >= conf_min and o.slot_id is None and o.id not in held_by
+    }
 
-    def _can_reach(dst: str, src: str | None, holder: str | None) -> bool:
-        arms = reach.get(dst, set()) & arms_ok
-        return bool(arms & (reach.get(src, set()) if src is not None else {holder} - {None}))
+    def _src_arms(obj: str, src: str | None, holder: str | None) -> set[str]:
+        """물건을 집을 수 있는 팔.
 
-    moves: list[tuple[str, str | None, str | None]] = []  # (목표 칸, 지금 칸, 쥐고 있는 팔)
+        칸이면 그 칸에 닿는 팔, 쥐었으면 그 팔, 칸 밖이면 범위의 팔.
+        """
+        if src is not None:
+            return reach.get(src, set())
+        if holder is not None:
+            return {holder}
+        return loose.get(obj, set())
+
+    def _can_reach(dst: str, obj: str, src: str | None, holder: str | None) -> bool:
+        return bool(reach.get(dst, set()) & arms_ok & _src_arms(obj, src, holder))
+
+    # (목표 칸, 물건, 지금 칸, 쥐고 있는 팔)
+    moves: list[tuple[str, str, str | None, str | None]] = []
     for s in steps:
         skill, obj, slot = s["skill"], s["object_id"], s["slot_id"]
         if skill in ("pick_place", "hand_over") and obj in not_seen:
@@ -406,14 +472,16 @@ def validate(
                 slot = _handover_slot(
                     world,
                     occ,
-                    (lambda h, s=src0, k=holder0: _can_reach(h, s, k)) if reach else None,
+                    (lambda h, o=obj, s=src0, k=holder0: _can_reach(h, o, s, k))
+                    if reach
+                    else None,
                 )
             if slot is None or slot not in occ or occ[slot] not in (None, obj):
                 return _fail("REJECT", "SLOT_OCCUPIED", _msg("SLOT_OCCUPIED", slot=slot or "전달"))
             src = where[obj]
             if src in occ and occ[src] == obj:
                 occ[src] = None
-            moves.append((slot, src, held_by.pop(obj, None) if src is None else None))
+            moves.append((slot, obj, src, held_by.pop(obj, None) if src is None else None))
             if skill == "pick_place":
                 occ[slot], where[obj] = obj, slot
             else:
@@ -426,16 +494,20 @@ def validate(
     # 7. 집을 곳과 놓을 곳에 모두 닿는, 쓸 수 있는 팔이 하나라도 있는가
     #    - 칸에 있는 물건: 그 칸과 목표 칸에 모두 닿는 팔
     #    - 팔이 쥐고 있는 물건: 그 팔이 목표 칸에 닿아야 함
-    #    - 칸 밖에 놓인 물건: 어느 팔이 닿는지 모르므로 거절 (모르면 안 움직임)
-    for dst, src, holder in moves:
+    #    - 칸 밖에 놓인 물건: 그 자리(pose_mm x, y)가 팔의 checked_area_mm 안이고
+    #      그 팔이 목표 칸에도 닿아야 함.
+    #      범위는 config/safety.yaml 값만 쓴다 (LLM 이 못 바꿈).
+    #      범위 밖 · 범위가 없으면 거절 (모르면 안 움직임, D-01 · D-02)
+    for dst, obj, src, holder in moves:
         arms = reach.get(dst, set()) & arms_ok
         if not arms:
             return _fail("REJECT", "OUT_OF_REACH", _msg("OUT_OF_REACH", slot=f"{dst} 칸"))
-        if src is not None:
-            arms &= reach.get(src, set())
-        else:
-            arms &= {holder} if holder else set()
+        arms &= _src_arms(obj, src, holder)
         if not arms:
+            if src is None and holder is None:  # 칸 밖에 놓인 물건
+                return _fail(
+                    "REJECT", "OUT_OF_REACH", _msg("OUT_OF_AREA", **_obj_words(obj, world))
+                )
             here_name = f"{src} 칸" if src else "지금 물건이 있는 곳"
             return _fail("REJECT", "OUT_OF_REACH", _msg("OUT_OF_REACH", slot=here_name))
 
