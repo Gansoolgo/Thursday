@@ -520,40 +520,92 @@ def test_robot_moving_the_piece_again_is_not_use(b, hub, world, clock, said):
     assert b.used == []
 
 
+class Gives:
+    """조립 흐름 가짜: 건넨 기록(given)만 바꿔 끼운다 (next-piece-flow.md 5장)."""
+
+    given: list = []  # (조각, "hand" 또는 전달 칸 id, 그때 쓴 조각 수)
+    holding: dict = {}
+    slot_wait: dict = {}
+    asking = None
+    active = False
+
+    def tick(self, fresh, danger):
+        return []
+
+    def holding_arms(self):
+        return set()
+
+    def arms_in_jobs(self):
+        return set()
+
+    def job_starts(self):
+        return {}
+
+    def status(self):
+        return {}
+
+
 def test_assembly_hand_gives_are_recorded_as_used(b, hub, world, clock, said):
-    class Gives:
-        placed: list = []
-        holding: dict = {}
-
-        def tick(self, fresh, danger):
-            return []
-
-        def holding_arms(self):
-            return set()
-
-        def arms_in_jobs(self):
-            return set()
-
-        def job_starts(self):
-            return {}
-
-        def status(self):
-            return {}
-
     b.assembly = Gives()
-    b.assembly.placed = ["soma_t"]
+    b.assembly.given = [("soma_t", "hand", 0)]
     b.tick()
     b.tick()
     assert b.used_pieces() == ["soma_t"]
-    b.assembly.placed = []  # 조립 새로 시작
+    b.assembly.given = []  # 조립 새로 시작
     b.tick()
-    b.assembly.placed = ["soma_l"]
+    b.assembly.given = [("soma_l", "hand", 0)]
     b.tick()
     assert b.used_pieces() == ["soma_t", "soma_l"]
     # 사람이 도로 둔 조각을 조립이 다시 집어 쥐면 더는 쓴 조각이 아니다
     b.assembly.holding = {"follower_1": ("soma_t", "soma_t_0")}
     b.tick()
     assert b.used_pieces() == ["soma_l"]
+
+
+def _soma_table(ts, on_h1=None, valid=True):
+    oid = f"{on_h1}_0" if on_h1 else None
+    return {
+        "objects": [{"id": oid, "slot_id": "H1"}] if oid else [],
+        "slots": {"H1": {"zone": "handover", "occupied_by": oid, "center_mm": [100, 100, 0]}},
+        "hands": [],
+        "valid": valid,
+        "timestamp": ts,
+    }
+
+
+def test_assembly_slot_drop_is_used_only_after_it_is_seen_and_gone(b, hub, world, clock, said):
+    """전달 칸에 놓은 조각은 놓자마자 쓴 것이 아니다 — 칸에서 본 뒤 사라져야 쓴 것."""
+    b.assembly = Gives()
+    b.assembly.given = [("soma_t", "H1", 0)]
+    b.assembly.slot_wait = {"H1": "placed"}
+    for ts in range(1, 1 + br.USED_MISSES):  # 카메라가 늦어 아직 빈 칸으로 봄
+        world.ws = _soma_table(ts)
+        b.tick()
+    assert b.used == []
+    world.ws = _soma_table(10, on_h1="soma_t")
+    b.tick()
+    for ts in range(11, 11 + br.USED_MISSES):  # 사람이 가져감
+        world.ws = _soma_table(ts)
+        b.tick()
+    assert b.used_pieces() == ["soma_t"] and b.used[0]["via"] == "H1"
+
+
+def test_assembly_slot_the_camera_never_saw_counts_once_the_flow_clears_it(
+    b, hub, world, clock, said
+):
+    """카메라가 못 본 사이 가져간 조각: 조립 흐름이 칸을 비었다고 확인한 뒤부터 센다."""
+    b.assembly = Gives()
+    b.assembly.given = [("soma_t", "H1", 0)]
+    b.assembly.slot_wait = {"H1": "placed"}
+    for ts in range(1, 6):
+        world.ws = _soma_table(ts)
+        b.tick()
+    assert b.used == []
+    b.assembly.slot_wait = {}  # "조립 시작" 뒤 믿을 수 있는 빈 칸을 봄
+    for ts in range(6, 6 + br.USED_MISSES):
+        world.ws = _soma_table(ts)
+        b.tick()
+    assert b.used_pieces() == ["soma_t"]
 
 
 # ---------------- 말 나누기 네 갈래 (1.8) ----------------
