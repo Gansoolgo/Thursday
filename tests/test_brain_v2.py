@@ -393,21 +393,167 @@ def test_layout_mixed_with_other_steps_is_refused(b, hub, world, clock, said):
     assert b.question is None and "따로 말해" in said[-1]
 
 
-def test_nudge_offers_tidy_after_quiet_and_stable_table(b, hub, world, clock, said):
-    world.ws = {
-        "objects": [{"id": "T", "slot_id": "H1"}],
-        "slots": {"H1": {"zone": "handover", "occupied_by": "T"}},
-        "valid": True,
-        "timestamp": 1,
+def _table(ts, on_h1="T", hands=(), valid=True):
+    return {
+        "objects": [{"id": on_h1, "slot_id": "H1"}] if on_h1 else [],
+        "slots": {"H1": {"zone": "handover", "occupied_by": on_h1, "center_mm": [100, 100, 0]}},
+        "hands": list(hands),
+        "valid": valid,
+        "timestamp": ts,
     }
-    b.tick()
+
+
+def _look(b, world, stamps, **kw):
+    for ts in stamps:
+        world.ws = _table(ts, **kw)
+        b.tick()
+
+
+def test_nudge_offers_tidy_after_quiet_and_stable_table(b, hub, world, clock, said):
+    """먼저 묻는 틀: 이유가 있으면 조용하고 작업대가 그대로일 때 묻기만 한다."""
+    b._tidy_reason = lambda ws: "정리할 것이 있어요."
+    _look(b, world, [1])
     assert b.question is None  # 아직 조용한 시간이 짧음
     clock.t += br.NUDGE_IDLE_S + 1
-    for ts in (2, 3, 4):
-        world.ws = dict(world.ws, timestamp=ts)
-        b.tick()
-    assert b.question is not None and "전달 칸에 조각(T)" in b.question["prompt"]
+    _look(b, world, (2, 3, 4))
+    assert b.question is not None and "정리할 것이 있어요." in b.question["prompt"]
     assert hub.motion is None  # 먼저 묻기만 한다
+
+
+# ---------------- 전달 칸 · 쓴 조각 (decisions 9-2 #8) ----------------
+def _hand_over(b, hub, world, clock, placed_on="H1", status="SUCCESS", **obs):
+    """'T 조각 줘' → '응' → hand_over 결과가 placed_on."""
+    world.plan = dict(PLAN, steps=[{"skill": "hand_over", "args": {"object_id": "T"}}])
+    world.ws = _table(1, on_h1=None)
+    world.run_steps = lambda steps, ws, arms, cancelled: [
+        SkillResult(status, None, {"placed_on": placed_on, **obs}, 0.0, 0.0)
+    ]
+    b.parts.run_steps = world.run_steps
+    voice(b, "T 조각 줘", clock)
+    voice(b, "응", clock)
+    finish(b, hub)
+
+
+def test_no_tidy_offer_for_a_piece_just_handed_over(b, hub, world, clock, said):
+    """12/07 실물: 전달 칸에 막 놓은 조각은 조용해도 정리를 제안하지 않는다."""
+    _hand_over(b, hub, world, clock)
+    clock.t += br.NUDGE_IDLE_S + 1
+    _look(b, world, range(2, 8))
+    assert b.question is None and b.used == []
+
+
+def test_piece_gone_from_handover_slot_is_recorded_as_used(b, hub, world, clock, said):
+    _hand_over(b, hub, world, clock)
+    _look(b, world, (2, 3))
+    _look(b, world, (4, 5), on_h1=None)
+    _look(b, world, [6])  # 다시 보임 → 처음부터 다시 센다
+    _look(b, world, (7, 8), on_h1=None)
+    _look(b, world, [8, 8], on_h1=None)  # 같은 판단을 다시 읽은 것
+    _look(b, world, [9], on_h1=None, valid=False)  # 못 믿는 판단
+    assert b.used == []
+    _look(b, world, [10], on_h1=None)
+    assert b.used_pieces() == ["T"]
+    assert b.used[0]["via"] == "H1" and b.used[0]["at"] == clock.t
+    assert b.snapshot()["used"] == b.used
+    json.dumps(b.snapshot()["used"])
+
+
+def test_hand_over_the_slot_does_not_count_as_used(b, hub, world, clock, said):
+    _hand_over(b, hub, world, clock)
+    near = [{"pose_mm": [120, 100, 0], "zone": "human", "still": False}]
+    _look(b, world, range(2, 8), on_h1=None, hands=near)
+    assert b.used == []
+    far = [{"pose_mm": [400, 100, 0], "zone": "human", "still": False}]
+    _look(b, world, range(8, 8 + br.USED_MISSES), on_h1=None, hands=far)
+    assert b.used_pieces() == ["T"]
+
+
+def test_stopped_hand_detection_does_not_count_as_use(b, hub, world, clock, said):
+    """손 감지가 멈추면 빈 손 목록은 근거가 아니다 — 손이 칸을 가리고 있을 수 있다."""
+    _hand_over(b, hub, world, clock)  # 실행을 마친 tick 이 빈 칸을 1번 센다
+    _look(b, world, [2], on_h1=None)
+    assert b.used == []
+    clock.t += b.cfg.hand_fresh_s + 1
+    _look(b, world, range(4, 10), on_h1=None)
+    assert b.used == []
+    b.eyes([], t=clock.t)  # 손 감지가 다시 돎 → 처음부터 다시 센다
+    _look(b, world, (10, 11), on_h1=None)
+    assert b.used == []
+    _look(b, world, [12], on_h1=None)
+    assert b.used_pieces() == ["T"]
+
+
+def test_failure_before_the_skill_ran_keeps_watching(b, hub, world, clock, said):
+    """Skill 을 만들지 못한 실패(팔 안 움직임)는 앞에서 보던 것을 지우지 않는다."""
+    _hand_over(b, hub, world, clock)
+    world.run_steps = lambda steps, ws, arms, cancelled: [
+        SkillResult("FAILED", None, {"error": "ValueError: 설정"}, 0.0, 0.0)
+    ]
+    b.parts.run_steps = world.run_steps
+    world.ws = _table(2)
+    voice(b, "T 조각 줘", clock)
+    voice(b, "응", clock)
+    finish(b, hub)
+    _look(b, world, range(3, 3 + br.USED_MISSES), on_h1=None)
+    assert b.used_pieces() == ["T"]
+
+
+def test_hand_to_hand_is_recorded_as_used(b, hub, world, clock, said):
+    _hand_over(b, hub, world, clock, placed_on="hand")
+    assert b.used_pieces() == ["T"] and b.used[0]["via"] == "hand"
+
+
+def test_failed_place_counts_only_after_the_piece_was_seen_there(b, hub, world, clock, said):
+    """놓은 뒤 확인이 안 된 실행: 그 칸에서 한 번도 못 본 조각은 쓴 것으로 적지 않는다."""
+    _hand_over(b, hub, world, clock, status="HOLD", run_status="ESTOP")
+    _look(b, world, range(2, 8), on_h1=None)
+    assert b.used == []
+    _look(b, world, [8])
+    _look(b, world, range(9, 9 + br.USED_MISSES), on_h1=None)
+    assert b.used_pieces() == ["T"]
+
+
+def test_robot_moving_the_piece_again_is_not_use(b, hub, world, clock, said):
+    _hand_over(b, hub, world, clock)
+    _hand_over(b, hub, world, clock, placed_on="S1")  # 로봇이 도로 옮김
+    _look(b, world, range(2, 8), on_h1=None)
+    assert b.used == []
+
+
+def test_assembly_hand_gives_are_recorded_as_used(b, hub, world, clock, said):
+    class Gives:
+        placed: list = []
+        holding: dict = {}
+
+        def tick(self, fresh, danger):
+            return []
+
+        def holding_arms(self):
+            return set()
+
+        def arms_in_jobs(self):
+            return set()
+
+        def job_starts(self):
+            return {}
+
+        def status(self):
+            return {}
+
+    b.assembly = Gives()
+    b.assembly.placed = ["soma_t"]
+    b.tick()
+    b.tick()
+    assert b.used_pieces() == ["soma_t"]
+    b.assembly.placed = []  # 조립 새로 시작
+    b.tick()
+    b.assembly.placed = ["soma_l"]
+    b.tick()
+    assert b.used_pieces() == ["soma_t", "soma_l"]
+    # 사람이 도로 둔 조각을 조립이 다시 집어 쥐면 더는 쓴 조각이 아니다
+    b.assembly.holding = {"follower_1": ("soma_t", "soma_t_0")}
+    b.tick()
+    assert b.used_pieces() == ["soma_l"]
 
 
 # ---------------- 말 나누기 네 갈래 (1.8) ----------------

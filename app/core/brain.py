@@ -34,6 +34,8 @@ v1 파일은 고치지 않는다 (같은 로직이 두 벌, 설계 7절 위험 2
 from __future__ import annotations
 
 import json
+import math
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -45,6 +47,7 @@ from app.core import hand_zone as hz
 from app.core.config_v2 import V2Config, from_dict
 from app.core.estop import is_stop_command
 from app.core.eventlog import EventLog
+from app.core.planner import is_handover_id
 from app.core.recorder import RecorderControl
 
 STAGES = ("듣기", "계획", "안전", "확인", "실행", "결과")
@@ -59,6 +62,10 @@ NO = {"아니", "아니야", "아니요", "아뇨", "싫어", "하지마", "됐�
 NUDGE_IDLE_S = 20.0  # 마지막 말 · 동작 뒤 이만큼 조용해야 먼저 말을 건다
 NUDGE_STABLE = 3  # 새 World State 판단이 몇 번 연속 같은 작업대여야
 NUDGE_GAP_S = 60.0  # 먼저 물은 뒤 다음에 먼저 묻기까지 최소 간격
+# 쓴 조각 (decisions 9-2 #8): 로봇이 전달 칸에 놓은 조각이 새 World State 판단에서 이만큼 연속
+# 그 칸에 안 보이면 사람이 가져가 쓴 것으로 본다
+USED_MISSES = 3
+USED_HAND_NEAR_MM = 100.0  # 칸 가운데에서 이 안에 손이 있으면 손에 가린 것일 수 있어 세지 않는다
 # 작업을 시작한 뒤 이만큼은 작업에 잡힌 팔이 다 움직이는 것으로 본다 — 명령한 팔이 아직
 # 관절값에 안 잡혔을 수 있다 (D-20 · Codex F3 선택 A, runtime.HAND_MOVING_S 와 같은 값)
 HAND_START_S = 1.0
@@ -129,6 +136,20 @@ def _table_print(ws: dict) -> tuple:
     objs = tuple(sorted((o["id"], o.get("slot_id")) for o in ws.get("objects") or []))
     slots = tuple(sorted((k, v.get("occupied_by")) for k, v in (ws.get("slots") or {}).items()))
     return objs, slots
+
+
+def _piece(object_id: str) -> str:
+    """물건 ID → 조각 종류 ('soma_t_0' → 'soma_t'). 조립 · 순서 계산(soma)이 쓰는 이름."""
+    return re.sub(r"_\d+$", "", object_id)
+
+
+def _hand_over_slot(ws: dict, slot: dict) -> bool:
+    """칸 가까이에 손이 보이나. 손 · 칸 위치를 모르면 가까운 것으로 본다."""
+    for h in ws.get("hands") or []:
+        pose, center = h.get("pose_mm"), slot.get("center_mm")
+        if not pose or not center or math.dist(pose[:2], center[:2]) < USED_HAND_NEAR_MM:
+            return True
+    return False
 
 
 def _robot_side(views: list[dict]) -> list[dict]:
@@ -325,6 +346,12 @@ class Brain:
         self.nudge_seen: dict | None = None
         self.nudge_judged: list = []
         self.nudge_t = float("-inf")
+        # 사람이 가져가 쓴 조각 (쓴 순서): {"piece", "object_id", "via": "hand" | 전달 칸, "at"}.
+        # 읽기만 한다 (바꿀 때는 새 목록으로 갈아 끼움). 종류 이름만 필요하면 used_pieces().
+        self.used: list[dict] = []
+        # 로봇이 전달 칸에 놓고 사라지기를 기다리는 조각: 종류 → 보는 중인 값
+        self._on_handover: dict[str, dict] = {}
+        self._assembly_given = 0  # 조립이 손에 건넨 조각 중 쓴 것으로 적은 개수
 
     # ---------- 기록 · 말하기 ----------
     def _step(self, k: str, f: str, t: str, ms=None, **kw) -> dict:
@@ -873,6 +900,7 @@ class Brain:
                 k: step.get(k) for k in ("object_id", "slot_id") if step.get(k)
             }
             status = "ESTOP" if r.failure_code == "ESTOP" else r.status
+            self._note_moved(step["skill"], args.get("object_id"), r)
             statuses.append(status)
             why = _skill_why(r)
             whys.append(why)
@@ -932,6 +960,92 @@ class Brain:
         else:
             why = next((w for w in reversed(whys) if w), res)
             self._talk(f"끝내지 못했어요. {why}")
+
+    # ---------- 쓴 조각 (전달 칸에서 사라짐 · 손에 건넴) ----------
+    def used_pieces(self) -> list[str]:
+        """사람이 가져가 쓴 조각 종류 (쓴 순서, 예: ["soma_t", "soma_l"])."""
+        return [u["piece"] for u in self.used]
+
+    def _forget_piece(self, piece: str) -> None:
+        """로봇이 그 조각을 다시 움직였다 — 앞에서 보던 것 · 적은 것은 지금 상태가 아니다."""
+        self._on_handover.pop(piece, None)
+        self.used = [u for u in self.used if u["piece"] != piece]
+
+    def _mark_used(self, piece: str, object_id: str | None, via: str) -> None:
+        self._forget_piece(piece)
+        entry = {"piece": piece, "object_id": object_id, "via": via, "at": self.clock()}
+        self.used = [*self.used, entry]
+        where = "손에 건넴" if via == "hand" else f"전달 칸 {via} 에서 사라짐"
+        self._step("see", "OBSERVE", f"봄: {object_id or piece} {where} → 쓴 조각으로 기록")
+
+    def _note_moved(self, skill: str, object_id: str | None, r) -> None:
+        """실행한 단계 하나: 어느 조각을 전달 칸 · 손에 놓았는지 적는다."""
+        if skill not in ("pick_place", "hand_over") or not object_id:
+            return
+        obs = r.observations or {}
+        ok = r.status == "SUCCESS"
+        # 실행 중 오류는 놓을 칸(placed_on)까지 정한 뒤다. Skill 을 만들다 난 오류에는 없다.
+        if not (ok or "run_status" in obs or ("error" in obs and "placed_on" in obs)):
+            return  # 팔이 움직이지 않은 실패
+        piece, dest = _piece(object_id), obs.get("placed_on")
+        self._forget_piece(piece)
+        if ok and dest == "hand":
+            self._mark_used(piece, object_id, "hand")
+        elif is_handover_id(dest):
+            # 성공이 아니면 칸에 놓였는지 몰라서, 그 칸에서 한 번 본 뒤부터 사라짐을 센다
+            self._on_handover[piece] = {
+                "object_id": object_id,
+                "slot": dest,
+                "seen": ok,
+                "misses": 0,
+                "ts": None,
+            }
+
+    def _note_assembly(self) -> None:
+        """조립 흐름: 다시 집어 쥔 조각은 목록에서 빼고, 손에 건넨 조각은 쓴 것으로 적는다."""
+        for piece, _oid in self.assembly.holding.values():
+            self._forget_piece(piece)
+        placed = self.assembly.placed
+        if len(placed) < self._assembly_given:  # 조립을 새로 시작함
+            self._assembly_given = 0
+        for piece in placed[self._assembly_given :]:
+            self._mark_used(piece, None, "hand")
+        self._assembly_given = len(placed)
+
+    def _watch_handover(self) -> None:
+        """전달 칸에 놓은 조각이 USED_MISSES 번 연속 안 보이면 쓴 것으로 적는다.
+
+        못 믿는 World State 와 같은 판단을 다시 읽은 것은 세지 않는다. 칸 가까이 손이 보이면
+        손에 가린 것일 수 있어 처음부터 다시 센다. 손 감지가 멈췄을 때도 같다 (World State 의
+        손 목록이 옛것이라 칸이 가려졌는지 모른다).
+        """
+        if not self._on_handover:
+            return
+        if not self._hand_fresh():
+            for w in self._on_handover.values():
+                w["misses"] = 0
+            return
+        ws = self.parts.world_state()
+        if not ws or not ws.get("valid", True):
+            return
+        ts = ws.get("timestamp")
+        for piece, w in list(self._on_handover.items()):
+            slot = (ws.get("slots") or {}).get(w["slot"])
+            if slot is None or ts == w["ts"]:
+                continue
+            w["ts"] = ts
+            if _hand_over_slot(ws, slot):
+                w["misses"] = 0
+                continue
+            here = [slot.get("occupied_by")] + [
+                o["id"] for o in ws.get("objects") or [] if o.get("slot_id") == w["slot"]
+            ]
+            if any(oid and _piece(oid) == piece for oid in here):
+                w["seen"], w["misses"] = True, 0
+            elif w["seen"]:
+                w["misses"] += 1
+                if w["misses"] >= USED_MISSES:
+                    self._mark_used(piece, w["object_id"], w["slot"])
 
     # ---------- 정리 (optimize_layout, #16) ----------
     def _layout_compute(self, ws, world_name: str) -> tuple[str, int | None, dict]:
@@ -1049,7 +1163,7 @@ class Brain:
         묻지 않는 때: 소마 작업대가 아님 · 칸 상태 모름 · 이미 묻는 중 · 팔이 움직이는 중 ·
         비상 정지 · 사람 손이 작업 구역에 있음 · 최근에 말 · 동작이 있었음 · 최근에 먼저 물었음 ·
         작업대가 아직 바뀌는 중 · 이 작업대로 이미 판단함(거절했으면 다시 조르지 않음).
-        묻는 것은 전달 칸(H1 · H2)에 조각이 남아 있을 때다.
+        묻는 이유는 _tidy_reason() 이 정한다.
         """
         if world_name != "soma" or self.question is not None or self.parts.layout is None:
             return None
@@ -1088,15 +1202,19 @@ class Brain:
             return None
         if prop["preview"] or not prop["steps"]:
             return None
-        zone = {sid: s.get("zone") for sid, s in (ws.get("slots") or {}).items()}
-        on_h = sorted(
-            o["id"] for o in ws.get("objects") or [] if zone.get(o.get("slot_id")) == "handover"
-        )
-        if not on_h:
+        why = self._tidy_reason(ws)
+        if why is None:
             return None
         self.nudge_t = now
-        why = f"전달 칸에 조각({', '.join(on_h)})이 남아 있어요."
         return dict(prop, message=f"{why} {prop['message']}")
+
+    def _tidy_reason(self, ws: dict) -> str | None:
+        """먼저 정리를 물을 이유 한 줄. 지금은 정한 이유가 없어 먼저 묻지 않는다.
+
+        전달 칸(H1 · H2)의 조각은 이유가 아니다: 전달 칸은 로봇이 사람에게 건네는 칸이고
+        로봇이 다시 집지 않는다 (decisions 9-2 #8, 12/07 실물 시험에서 OUT_OF_REACH).
+        """
+        return None
 
     def _maybe_nudge(self) -> None:
         ws = self.parts.world_state()
@@ -1289,11 +1407,13 @@ class Brain:
                         job["stopped"] = "assembly"
                 for text in said:
                     self._say(text, self.log.fsm)
+                self._note_assembly()
             r = self.app.expire()
             if r is not None:
                 if self.question is not None and self.question["kind"] == "app":
                     self.question = None
                 self._app_say(r.say)
+            self._watch_handover()
             self._maybe_nudge()
 
     # ---------- 조립 (건넴 띠 건네기, D-14 · D-20) ----------
@@ -1497,6 +1617,7 @@ class Brain:
             "estop": bool(self.hub.estop),
             "arm_stops": dict(getattr(self.hub, "arm_stops", {})),
             "assembly": None if self.assembly is None else self.assembly.status(),
+            "used": [dict(u) for u in self.used],
             "stop_failed": dict(self.hub.stop_failed),
             "hand_fresh": self._hand_fresh(),
             "hands": len(self.hands),
