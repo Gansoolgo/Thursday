@@ -98,7 +98,7 @@ flowchart TD
 | `app/skills/band_handover.py` (PR #201) | `pick_hold` 에 같은 옵션. 조립 흐름(`assembly.py`)은 그대로 `pick_hold` 를 부른다 | 재석 |
 | `app/skills/motion.py` | `execute(..., stop_on_missed=True)` 옵션 하나. 맞추기 단계에서만 False. False 여도 MISSED 가 난 걸음에서 바로 MISSED 를 돌려주고 남은 걸음은 보내지 않는다 (10절 Q3 "MISSED 정지") | 재석. pick_place · band_handover 가 같이 쓰는 파일이라 기본값은 바꾸지 않는다 |
 | `app/core/assembly.py` (PR #201) | Skill 안에서 재시도한 결과면 밖에서 다시 집지 않는다. 재시도 예산 세기 (10절 Q3) | 재석 |
-| `app/core/brain.py` (PR #201) | 한 마디 명령의 재시도 수를 세어 Gate `retries_used` 에 넘긴다 (10절 Q3) | 재석 |
+| `app/core/brain.py` (PR #201) | 한 마디 명령의 재시도 수를 세어 Gate `retries_used` 에 넘긴다. 남은 예산이 0 이면 다음 집기 Skill 을 부르지 않고 `BUDGET_EXCEEDED` (10절 Q3) | 재석 |
 | `config/calibration/wrist_ref/` (새) | 정답 사진 세트 `.npz` (마스크 + J, 한 세트 수백 KB 예상, 확인 필요) | 촬영한 사람 |
 | `config/calibration/wrist_held.yaml` (새) | 팔마다 잡힘 확인 네모 `held_box_px` · 문턱 `held_min_frac` (Q2 가). **그 팔 값이 없으면 맞추기(1~4단계)까지만 하고 집기 전에 멈춘다** (R0 는 이 상태로 돌릴 수 있음, 12/07 리뷰 ①) | 재석 (실물로 잼) |
 
@@ -227,6 +227,7 @@ flowchart TD
 | MISSED 뒤 다시 잡기 | `stop_on_missed=False` 라 팔에 정지가 안 걸린다. MISSED 뒤 그 계획의 남은 걸음(옮기기 등)은 0번 보내고, 다시 잡기 이동만 나간다. 같은 때 `stop_arm` 이 오면 다음 이동 0번 (진짜 정지는 그대로 지킴) |
 | 3번 다 안 잡힘 | `GRASP_FAILED`, 시도 3 · 재시도 2, 마지막에 집게 열림 · 정지 안 걸림 |
 | 남은 예산 1 | 시도 2번에서 끝, 재시도 1 |
+| 남은 예산 0 (한 마디 명령, 재시도 5번 다 씀) | 두뇌가 다음 집기 Skill 을 부르지 않음, 이동 0번, `BUDGET_EXCEEDED` (HOLD) + 알림 |
 | 조립: Skill 이 재시도 2번 하고 `GRASP_FAILED` | assembly 가 다시 집지 않고 그 조각을 뺀다 |
 | `aligner=None` | 지금 테스트(`test_pick_place_skill.py` 등)가 그대로 통과 |
 
@@ -303,6 +304,7 @@ flowchart TD
 | 리뷰 ④ R2 성공률 | ✅ 맞추기를 건너뛴 회 · HOLD 회도 20회에 넣어 셈 |
 | 리뷰 ⑤ 칸 배치 차이 > 6mm | ✅ 집지 않고 `STATE_INVALID` (HOLD) |
 | 리뷰 ⑥ 고친 양 합 상한 | ✅ 위 카메라 값 기준, 모든 시도 통틀어 (다시 보면 새 값부터) |
+| 리뷰 Nit 남은 예산 0 | ✅ 두뇌가 집기 Skill 을 부르기 전에 멈춤 (`BUDGET_EXCEEDED`) |
 
 ### Q1. 어디에 넣나 — ✅ 가
 
@@ -359,7 +361,9 @@ flowchart TD
 **4) 합계 5회 예산.**
 - 확인한 사실: Gate 는 `retries_used` 를 받아 5 를 넘으면 `BUDGET_EXCEEDED` 로 거절한다 (`safety_gate.py`). 그런데 **main 과 한방 v2 브랜치 어디에도 `retries_used` 를 채워 넘기는 코드가 없다** (`git grep`, 12/07). 지금은 합계 5회를 실제로 세지 않는다.
 - 방안: 예산을 쓰는 쪽(두뇌 · 조립 흐름)이 "남은 예산 = 5 − 쓴 재시도" 를 들고 있다가 Skill 에 `retry_budget = min(2, 남은 예산)` 으로 넘긴다. Skill 결과의 `retries` 를 쓴 재시도에 더하고, 다음 Gate 검사에 `retries_used` 로 넘긴다.
-- 남은 예산이 0 이면 Skill 은 한 번만 시도한다. 그래도 실패하면 `GRASP_FAILED` 이고, 다음 단계 Gate 가 `BUDGET_EXCEEDED` → HOLD + 알림이 된다.
+- **남은 예산이 0 이면 두뇌는 다음 집기 Skill 을 부르지 않고 멈춘다** → `BUDGET_EXCEEDED` (HOLD) + 알림 (12/07 리뷰 Nit, 재석 결정). 예산을 다 쓴 뒤의 집기는 사실상 6번째 재시도이기 때문이다.
+- Gate 는 `retries_used` 가 5 를 **넘을 때** 거절한다 (`safety_gate.py`, `retries_used > max_retries_total`). 그래서 딱 5 일 때는 Gate 가 막지 않으므로, 두뇌가 Skill 을 부르기 전에 직접 본다. 공통 파일 `safety_gate.py` · `safety.yaml` 은 고치지 않는다.
+- 맞추기를 끈 Skill (지금 방식) 은 이 규칙과 상관없이 지금처럼 돈다.
 - 조립 때는 조각마다 예산을 새로 센다 (Q3-1 가).
 
 ### Q3-1. 조립 때 "Plan 하나"를 무엇으로 보나 — ✅ 가
