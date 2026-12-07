@@ -149,6 +149,7 @@ def build_brain(
         speak=lambda text: holder["voice"].say(text) if holder.get("voice") else None,
     )
     holder["brain"] = brain
+    attach_assembly(brain)
     if voice is not None:
         brain.voice = holder["voice"] = voice(brain)
     if gesture is not None:
@@ -250,6 +251,35 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
         )
 
     return make
+
+
+def attach_assembly(brain: br.Brain) -> None:
+    """조립 흐름(건넴 띠 건네기, D-14 · D-20)을 두뇌에 끼운다.
+
+    config/handover_band.yaml · config/zones.yaml · config/slots_soma.yaml 을 읽는다. 하나라도
+    없거나 틀리면 조립 없이 켜고 (나머지 기능은 그대로) 이유를 "준비 안 됨" 에 보인다.
+    Skill 은 작업마다 그 작업이 잡은 팔(hub.start_job 의 pick)로 만든다.
+    조각 자세는 데모 약속을 쓴다: 사람이 수납칸에 조각을 기본 자세(grasp.SHAPES, 뒤집지 않음)로
+    놓는다 (pick_place.canonical_posture, 12/07). 기본 flat_posture 는 V · T 만 알아
+    7조각을 다 건네지 못한다.
+    """
+    try:
+        from app.core import hand_zone as hz
+        from app.core.layout import load_soma_slots
+        from app.skills import band_handover as bh
+        from app.skills import pick_place as pk
+
+        settings = bh.load_settings()
+        band_x = hz.load().band_x_mm
+        storage_arm = load_soma_slots()[1]
+    except Exception as e:
+        brain.assembly_error = f"{type(e).__name__}: {e}"
+        return
+    brain.attach_assembly(
+        lambda arms: bh.BandHandover(arms, settings, band_x, posture=pk.canonical_posture),
+        settings,
+        storage_arm,
+    )
 
 
 def hand_judge(
@@ -412,19 +442,22 @@ def world_extras(
 ) -> dict:
     """World State 의 비전이 모르는 값 (interfaces 1장): 팔 상태 · 손 · 비상 정지.
 
-    팔: 연결 안 됨 → DISCONNECTED, 정지 상태 → ESTOP, 원격조작 중이거나 관절이 움직였으면
-        (motion, 멈춘 뒤 WORLD_SETTLE_S 까지) → MOVING, 아니면 IDLE. 작업 중이어도 멈춰 있으면
-        IDLE (R6-F1). 보정은 config/robot_calibration.yaml 에 그 팔(보정 id)이 있으면 됨.
-        쥔 것은 모름(None).
+    팔: 연결 안 됨 → DISCONNECTED, 모두 정지 → ESTOP, 팔 하나만 세운 팔(hub.arm_stops,
+        D-20) → HOLD (ESTOP 이면 Gate 가 다른 팔 계획까지 막는다), 원격조작 중이거나 관절이
+        움직였으면 (motion, 멈춘 뒤 WORLD_SETTLE_S 까지) → MOVING, 아니면 IDLE. 작업 중이어도
+        멈춰 있으면 IDLE (R6-F1). 보정은 config/robot_calibration.yaml 에 그 팔(보정 id)이
+        있으면 됨. 쥔 것은 조립 흐름이 쥐고 기다리는 조각만 안다 (그 밖은 None).
     손: 두뇌의 마지막 손 감지(위 카메라 픽셀). 두뇌가 구역을 판단했으면(brain.hand_seen, D-20)
-        그 위치 · 구역을 쓴다. 판단이 없으면 H 로 작업대 mm 로 옮기고 구역은 robot 으로 둔다
-        (어디인지 몰라도 안전한 쪽 — Skill 이 그 손 가까운 팔을 쓰지 않음).
+        그 위치 · 구역 · 멈춘 손(still)을 쓴다. 판단이 없으면 H 로 작업대 mm 로 옮기고
+        구역은 robot 으로 둔다 (어디인지 몰라도 안전한 쪽 — Skill 이 그 손 가까운 팔을 쓰지 않음).
     """
     import numpy as np
 
     from app.core.types import ARM_IDS
 
     robots = {a: {"state": "DISCONNECTED", "calibrated": False, "holding": None} for a in ARM_IDS}
+    assembly = getattr(brain, "assembly", None)
+    held = {} if assembly is None else assembly.held_ids()  # 조립이 쥐고 기다리는 조각
     moved = set() if motion is None else motion.poll() | motion.recent(WORLD_SETTLE_S)
     for slot, (_, role, default_id) in hb.ARM_SLOTS.items():
         if role != "follower":
@@ -436,14 +469,19 @@ def world_extras(
             continue
         pair = slot.rsplit("_", 1)[-1]
         moving = arm_id in moved or hub.teleop.get(pair)
-        state = "ESTOP" if hub.estop else "MOVING" if moving else "IDLE"
-        robots[arm_id] = {"state": state, "calibrated": arm_id in calibrated, "holding": None}
+        held_arm = arm_id in getattr(hub, "arm_stops", {})  # 팔 하나 정지 (D-20)
+        state = "ESTOP" if hub.estop else "HOLD" if held_arm else "MOVING" if moving else "IDLE"
+        robots[arm_id] = {
+            "state": state,
+            "calibrated": arm_id in calibrated,
+            "holding": held.get(arm_id),
+        }
     hands = []
     seen, views = getattr(brain, "hand_seen", (list(brain.hands), None))
     if views is not None and len(views) == len(seen):
         for vw in views:
             pose = [float(vw["x_mm"]), float(vw["y_mm"]), 0.0]
-            hands.append({"pose_mm": pose, "still": False, "zone": vw["zone"]})
+            hands.append({"pose_mm": pose, "still": bool(vw.get("still")), "zone": vw["zone"]})
         return {"robots": robots, "hands": hands, "estop": bool(hub.estop)}
     for h in list(seen):
         u, v = (h["u"], h["v"]) if isinstance(h, dict) else (h[0], h[1])

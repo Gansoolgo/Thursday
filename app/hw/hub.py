@@ -10,6 +10,10 @@ v1 과 달라진 것:
   (화면이 "멀티탭을 꺼 주세요" 를 띄움, estop.py 약속).
 - 팔 일꾼이 2초마다 모터 온도를 읽어 둔다 (그래프).
 - 노트북 손짓 카메라 자리 "gesture".
+- 작업(Skill 실행 스레드)은 쓸 팔을 잡고 돈다. 잡은 팔이 겹치지 않으면 여러 작업이 동시에 돈다
+  (D-20: 한 팔이 건네는 동안 다른 팔은 자기 일을 계속). 작업이 움직이라고 명령한 팔은
+  commanded_arms() 로 알 수 있다 ("명령 중인 팔").
+- stop_arm() 은 팔로워 하나만 세운다 (D-20 로봇 구역 손). ■ 정지(stop_all)는 그대로 모두 세운다.
 
 장치 이름 · 포트 · 카메라 번호는 config/devices.yaml 과
 이 PC 의 logs/hanbang/ (v1 이 저장한 이름 · 짝 맞추기)에서 읽는다.
@@ -20,7 +24,7 @@ from __future__ import annotations
 import contextlib
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -277,6 +281,34 @@ class TeleopWorker(threading.Thread):
         self._run = False
 
 
+class JobArm:
+    """작업 스레드에 넘기는 팔. 움직이라는 명령을 보내기 직전에 그 팔을 "명령 중인 팔"로 적는다.
+
+    그 밖은 원래 팔 그대로다 (읽기 · 정지 · 오류 글). 표시는 작업이 끝나면 함께 사라진다.
+    관절값으로 움직임을 보기 전에도 명령한 팔을 알 수 있게 한다 (D-20 리뷰 보류 항목).
+    """
+
+    def __init__(self, arm, mark: Callable[[], None]):
+        object.__setattr__(self, "_arm", arm)
+        object.__setattr__(self, "_mark", mark)
+
+    def __getattr__(self, name):
+        return getattr(self._arm, name)
+
+    def __setattr__(self, name, value):
+        setattr(self._arm, name, value)
+
+    def move_joints(self, *args, **kw):
+        # 명령을 보내기 전에 적고 손을 본다 (보낸 뒤 적으면 그 사이 손을 놓친다).
+        # 위험한 손이 이미 보였으면 그 사이 팔이 세워져 아래 명령은 "ESTOP" 으로 끝난다
+        self._mark()
+        return self._arm.move_joints(*args, **kw)
+
+    def send_joints(self, *args, **kw):
+        self._mark()
+        return self._arm.send_joints(*args, **kw)
+
+
 # ---------------- 장치 모음 ----------------
 @dataclass
 class Hub:
@@ -309,7 +341,12 @@ class Hub:
     stop_seq: int = 0  # ■ 정지를 시작한 횟수 — 풀기가 그 사이 정지를 덮지 않게
     stop_done_seq: int = 0  # ■ 정지를 끝낸 횟수 (stop_seq 와 다르면 정지 중)
     teleop: dict = field(default_factory=dict)
-    motion: dict | None = None
+    motion: dict | None = None  # 마지막으로 시작한 작업 (화면 · 기록이 보는 것)
+    jobs: list = field(default_factory=list)  # 시작한 작업들 (끝난 것은 다음 시작 때 치움)
+    arm_stops: dict = field(default_factory=dict)  # 팔 하나만 세운 팔로워 {보정 id: 이유} (D-20)
+    # 작업이 팔에 움직이라는 명령을 보내기 직전 (작업 스레드) 부른다: 그 팔 가까이 이미 위험한
+    # 손이 보였으면 부르는 쪽(두뇌)이 그 팔을 세운다 → 명령은 정지 상태라 나가지 않는다 (D-20)
+    command_check: Callable[[str], None] | None = None
     estop: bool = False
     teleop_epoch: int = 0  # 시스템이 원격조작을 끈 횟수 (화면 토글 맞추기)
     cam_sources: dict = field(default_factory=dict)
@@ -393,7 +430,7 @@ class Hub:
     def skill_arms(self) -> dict:
         """Skill 에 넘길 팔로워 {보정 id: 팔}.
 
-        연결이 정상이고 원격조작이 꺼진 팔로워만 (v1 #180).
+        연결이 정상이고 원격조작이 꺼진 팔로워만 (v1 #180). 팔 하나만 세운 팔(arm_stops)은 뺀다.
         """
         out = {}
         for slot, a in self.arms.items():
@@ -401,8 +438,73 @@ class Hub:
                 continue
             if self.teleop.get(slot.rsplit("_", 1)[-1]):
                 continue
+            if a.arm_id in self.arm_stops:
+                continue
             out[a.arm_id] = a
         return out
+
+    def follower_ids(self) -> dict[str, str]:
+        """팔로워 {보정 id: 자리}. 연결 안 된 자리는 기본 보정 id 로."""
+        out = {}
+        for slot, (_, role, default_id) in ARM_SLOTS.items():
+            if role == "follower":
+                a = self.arms.get(slot)
+                out[getattr(a, "arm_id", None) or default_id] = slot
+        return out
+
+    # ---------- 팔 하나만 세우기 (D-20 로봇 구역 손) ----------
+    def stop_arm(self, arm_id: str, why: str = "") -> bool:
+        """팔로워 하나만 그 자리에 세운다. 다른 팔 · 작업은 계속한다.
+
+        그 팔을 잡은 작업은 다음 단계로 넘어가지 않게 취소하고, 그 팔의 원격조작은 끈다
+        (풀렸을 때 리더 쪽으로 튀지 않게). 정지 명령을 보냈으면 True, 못 보냈거나 모르는 팔이면
+        False — 부르는 쪽은 모두 정지(stop_all)로 물러난다.
+        """
+        slot = self.follower_ids().get(arm_id)
+        with self.estop_lock:
+            self.arm_stops[arm_id] = why or "정지"
+            pair = slot.rsplit("_", 1)[-1] if slot else None
+            if pair and self.teleop.get(pair):
+                self.teleop[pair] = False
+                self.teleop_epoch += 1
+            for m in self._running():
+                if m.get("arms") is None or arm_id in m["arms"]:
+                    m["cancel"] = True
+            a = self.arms.get(slot) if slot else None
+            if a is None:
+                return False
+            try:
+                return a.stop() is not False
+            except Exception:
+                return False
+
+    def release_arm(self, arm_id: str) -> Done:
+        """팔 하나 정지 풀기 (D-20: 손이 비킨 뒤 두뇌가 부른다).
+
+        ■ 정지(estop) 중이거나, 그 팔을 잡은 작업이 아직 끝나지 않았거나, 정지 명령을 보내는
+        중이면 풀지 않는다 (다음에 다시 부르면 된다). 하던 작업은 되살리지 않는다.
+        """
+        with self.lock:
+            if arm_id not in self.arm_stops:
+                return Done(True, "정지 상태가 아닙니다")
+            if self.estop:
+                return Done(False, "모두 정지 상태입니다 (화면에서 정지 풀기)")
+            if any(m.get("arms") is None or arm_id in m["arms"] for m in self._running()):
+                return Done(False, "그 팔 작업이 아직 끝나지 않았습니다")
+            if not self.estop_lock.acquire(blocking=False):
+                return Done(False, "정지 명령을 보내는 중입니다")
+            try:
+                if self.estop:
+                    return Done(False, "모두 정지 상태입니다 (화면에서 정지 풀기)")
+                slot = self.follower_ids().get(arm_id)
+                a = self.arms.get(slot) if slot else None
+                if a is not None:
+                    with contextlib.suppress(Exception):
+                        a.release_stop()
+                self.arm_stops.pop(arm_id, None)
+            finally:
+                self.estop_lock.release()
+        return Done(True, "풀림")
 
     # ---------- ■ 정지 · 토크 ----------
     def stop_all(self) -> dict[str, str]:
@@ -425,9 +527,10 @@ class Hub:
         self.teleop.clear()  # 원격조작 먼저 끔
         self.teleop_epoch += 1
         self.estop = True
-        m = self.motion
-        if m is not None:
+        for m in self._running():
             m["cancel"] = True  # 도는 Skill 은 다음 단계로 넘어가지 않음
+        if self.motion is not None:
+            self.motion["cancel"] = True
         failed: dict[str, str] = {}
         for slot, a in list(self.arms.items()):  # 목록을 복사해서 돈다
             try:
@@ -489,6 +592,7 @@ class Hub:
                         a.release_stop()
                 self.estop = False
                 self.stop_failed = {}
+                self.arm_stops.clear()  # 사람이 모두 풀었다 — 팔 하나 정지도 함께 풀림
             finally:
                 self.estop_lock.release()
         return Done(True, "정지 풀림 — 하던 일은 다시 물어봅니다")
@@ -543,18 +647,47 @@ class Hub:
         return "꺼짐" if w is None or not self.teleop.get(pair) else w.msg
 
     # ---------- 작업 (Skill 실행 스레드) ----------
-    def _busy(self) -> bool:
+    def _running(self) -> list[dict]:
+        """아직 끝나지 않은 작업들."""
+        out = [m for m in self.jobs if not m["done"]]
         m = self.motion
-        return bool(m and not m["done"])
+        if m is not None and not m["done"] and all(m is not x for x in out):
+            out.append(m)
+        return out
+
+    def _busy(self) -> bool:
+        return bool(self._running())
 
     def busy(self) -> bool:
+        """작업이 하나라도 도는 중인가."""
         return self._busy()
 
+    def running_jobs(self) -> list[dict]:
+        return self._running()
+
+    def busy_arms(self) -> set[str]:
+        """도는 작업이 잡아 둔 팔로워 (보정 id). 팔을 정하지 않은 작업은 모든 팔로워를 잡는다."""
+        out: set[str] = set()
+        for m in self._running():
+            arms = m.get("arms")
+            out |= set(self.follower_ids()) if arms is None else set(arms)
+        return out
+
+    def commanded_arms(self) -> set[str]:
+        """도는 작업이 움직이라고 한 번이라도 명령한 팔 — "명령 중인 팔" (D-20).
+
+        관절값이 아직 안 바뀌었어도 명령을 보내기 직전부터 들어간다 (JobArm).
+        """
+        out: set[str] = set()
+        for m in self._running():
+            out |= set(m.get("commanded") or ())
+        return out
+
     def beat(self) -> None:
-        """화면이 살아 있다는 표시. 도는 작업이 있으면 그 작업의 소식 시각을 고친다."""
-        m = self.motion
-        if m is not None and not m["done"]:
-            m["beat"] = time.time()
+        """화면이 살아 있다는 표시. 도는 작업마다 소식 시각을 고친다."""
+        now = time.time()
+        for m in self._running():
+            m["beat"] = now
 
     def start_job(
         self,
@@ -564,11 +697,16 @@ class Hub:
         heartbeat_s: float | None = JOB_HEARTBEAT_S,
         on_lost: Callable | None = None,
         guard: Callable[[], str | None] | None = None,
+        arms: Collection[str] | None = None,
     ) -> tuple[str, dict | None]:
         """Skill 실행을 별도 스레드에서 (v1 #180).
 
+        - arms: 이 작업이 잡을 팔로워 (보정 id). 잡은 팔이 다른 작업과 겹치지 않으면 동시에 돈다
+          (D-20). None 이면 모든 팔을 잡는다 (다른 작업이 하나라도 돌면 "BUSY", 예전과 같음).
+          손 때문에 하나만 세운 팔(arm_stops)을 잡으려 하면 "ARM_STOPPED".
         - pick(): 쓸 팔을 고르는 함수. 자리 잡기와 같은 잠금 안에서 부른다
-          (원격조작이 끼어들지 않게).
+          (원격조작이 끼어들지 않게). {보정 id: 팔} 이면 arms 에 든 팔만 남기고, 움직이라는 명령을
+          보낼 때 "명령 중인 팔"로 적히게 감싼다 (JobArm, commanded_arms()).
         - work(cancelled, picked) 의 결과는 "out", 예외는 "error", 끝나면 "done" = True.
         - heartbeat_s: beat() 가 이만큼 없으면 on_lost() (기본 stop_all) 로 팔을 세우고
           "lost" = True.
@@ -579,11 +717,17 @@ class Hub:
           (정지 결과 stop_failed 가 정해지기 전에 끝났다고 알리지 않게). 결과는
           "stop_failed" 에 붙고, LOST_STOP_WAIT_S 안에 안 끝나면 "stop_unknown" = True.
         """
+        want = None if arms is None else frozenset(arms)
         with self.lock:
-            if self._busy():
+            run = self._running()
+            if want is None and run:
+                return "BUSY", None
+            if any(x.get("arms") is None or want & x["arms"] for x in run):
                 return "BUSY", None
             if self.estop:
                 return "ESTOP", None
+            if want is not None and want & set(self.arm_stops):
+                return "ARM_STOPPED", None
             now = time.time()
             m = {
                 "label": label,
@@ -598,14 +742,34 @@ class Hub:
                 "ms": None,
                 "stop_failed": None,
                 "stop_unknown": False,
+                "arms": want,
+                "commanded": set(),
             }
             # 먼저 '작업 중' 으로 올린 뒤 guard 를 부른다. eyes() 는 손을 적은 다음 busy() 를
             # 보므로, guard 가 손을 못 봤으면 eyes() 는 busy 를 보고 팔을 세운다 (틈 없음).
             prev, self.motion = self.motion, m
+            self.jobs = [*(x for x in self.jobs if not x["done"]), m]
             if guard is not None and guard():
                 self.motion = prev
+                self.jobs = [x for x in self.jobs if x is not m]
                 return "BLOCKED", None
             picked = pick() if pick is not None else None
+            if isinstance(picked, dict):
+
+                def mark(arm_id: str) -> Callable[[], None]:
+                    def note() -> None:
+                        m["commanded"].add(arm_id)
+                        check = self.command_check
+                        if check is not None:
+                            check(arm_id)
+
+                    return note
+
+                picked = {
+                    k: (v if v is None else JobArm(v, mark(k)))
+                    for k, v in picked.items()
+                    if want is None or k in want
+                }
         gate = threading.Lock()  # "done" 과 감시 스레드의 정지 시작 순서를 맞춘다
         quiet = threading.Event()  # 감시 스레드가 정지를 보내는 중이 아님
         quiet.set()
@@ -868,6 +1032,8 @@ class Hub:
             "teleop": teleop,
             "teleop_epoch": self.teleop_epoch,
             "busy": self.busy(),
+            "busy_arms": sorted(self.busy_arms()),
+            "arm_stops": dict(self.arm_stops),
             "estop": self.estop,
         }
 
