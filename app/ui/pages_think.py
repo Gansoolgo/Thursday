@@ -53,16 +53,47 @@ def plan_context() -> dict:
 
     world_name = settings.devices_config()["planner_world"]
     objects = [o["id"] for o in pc.objects_list(world_name)]
-    slots = ss.get("slots") or sl.default_slots()
     robots, reach = ss.get("robots") or sl.ROBOTS, ss.get("reach", 330.0)
+    if world_name == "soma":
+        # 소마 작업대: 시작할 때 설정 파일 칸을 넣음 (hanbang.init_state).
+        # 칸마다 닿는 팔이 설정 파일에 정해져 있어 반지름으로 재지 않음 (#16).
+        # 팔이 닿는지 확인 안 한 칸(checked: false)은 넘기지 않음 → Gate 가 거절
+        slots = ss.get("slots") or sl.soma_slots()
+        reach_of = sl.soma_reach()
+        reachable = {s.id: reach_of[s.id] for s in slots if s.id in reach_of}  # 칸 → 닿는 팔
+    else:
+        slots = ss.get("slots") or sl.default_slots()
+        reachable = {s.id for s in slots if sl.in_reach(s, reach, robots)}
     return {
         "world_name": world_name,
         "objects": objects,
         "skills": SKILL_NAMES,
         "slots": [s.id for s in slots],
-        "reachable": {s.id for s in slots if sl.in_reach(s, reach, robots)},
+        "reachable": reachable,
         "world_state": ss.get("world_state"),
     }
+
+
+def regate(text: str, plan: dict, check: bool, world_state: dict | None) -> dict:
+    """실행 직전 지금 World State 로 다시 검사 (#180).
+
+    확인('응')을 기다리는 사이 물건이 옮겨지거나 칸이 차거나 상태가 무효가 될 수 있다.
+    검사 조건은 run_pipeline 과 같다 (check = 말에 물건 이름이 있는가 검사 여부).
+    """
+    ctx = plan_context()
+    return lg.gate_plan(
+        text,
+        plan,
+        skills=ctx["skills"],
+        objects=ctx["objects"],
+        slots=ctx["slots"],
+        reachable=ctx["reachable"],
+        estop=st.session_state.get("estop", False),
+        max_steps=w.cfg("gate")["max_steps"],
+        check_mentions=check,
+        world=ctx["world_name"],
+        world_state=world_state,
+    )
 
 
 def run_pipeline(text: str, device: str, asr_ms: int | None = None) -> dict:
@@ -132,6 +163,8 @@ def run_pipeline(text: str, device: str, asr_ms: int | None = None) -> dict:
         "at": g["at"],
         "code": g["code"],
         "msg": g["msg"],
+        "checked": g.get("checked"),  # 공통 Gate 가 World State 로 검사한 계획 (없으면 None, #180)
+        "check": check,  # 실행 직전 다시 검사할 때 같은 조건으로 (regate)
         "lat": {"asr": asr_ms, "plan": plan_ms, "gate": gate_ms},
         "total_ms": int((time.perf_counter() - t0) * 1000) + (asr_ms or 0),
     }
@@ -402,7 +435,10 @@ def safety() -> None:
             "▶ 시험 시작 (실제 팔, 저속 10%)", type="primary", disabled=ss.get("estop", False)
         ):
             pose = next(p for p in poses if p["n"] == target)
-            arm.release_stop()
+            # 다른 동작(자율 Skill 등)이 도는 중이면 풀지 않는다 — 확인과 풀기는 한 잠금 안 (#180)
+            if not dv.release_if_idle(arm):
+                st.warning("다른 동작이 아직 끝나지 않았어요. 끝난 뒤 다시 시작하세요")
+                st.stop()
             dv.start_motion("follower_a", [pose["j"]], 10, "손 정지 시험")
             t_hand = t_stop = None
             j_at_stop = None

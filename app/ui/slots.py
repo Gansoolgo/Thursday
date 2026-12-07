@@ -100,6 +100,47 @@ def default_slots() -> list[Slot]:
     return out
 
 
+def soma_slots() -> list[Slot]:
+    """소마큐브 작업대 칸: 수납칸 S1~S7 + 전달 칸 H1 · H2 (config/slots_soma.yaml, #16)."""
+    from app.core.layout import load_soma_slots
+
+    storage, _arm, cfg = load_soma_slots()
+    out = [Slot(c.id, f"수납 {c.id[1:]}", "storage", c.center_mm, c.size_mm) for c in storage]
+    for sid, h in cfg["handover"].items():
+        x, y = h["center_mm"]
+        name = "전달 (왼쪽)" if sid == "H1" else "전달 (오른쪽)" if sid == "H2" else "전달"
+        out.append(
+            Slot(str(sid), name, "handover", (float(x), float(y), 0.0), tuple(cfg["slot_mm"]))
+        )
+    return out
+
+
+def soma_arm_of() -> dict[str, str]:
+    """소마 칸 ID → 닿는 팔 ID (설정 파일 그대로)."""
+    from app.core.layout import load_soma_slots
+
+    _slots, arm_of, cfg = load_soma_slots()
+    return {**arm_of, **{str(k): v["arm"] for k, v in cfg["handover"].items()}}
+
+
+def soma_reach() -> dict[str, list[str]]:
+    """안전 검사에 넘길 소마 칸 → 닿는 팔. 설정에 `checked: false` 인 칸은 뺀다.
+
+    팔이 실제로 집고 놓는 것을 확인하지 않은 칸을 Gate 가 "닿음"으로
+    보지 않게 (PR #175 리뷰 — 수직 집게로 y 225 아래는 안 닿음). 빠진 칸은 Gate 7번이 거절한다.
+    """
+    from app.core.layout import load_soma_slots
+
+    _slots, arm_of, cfg = load_soma_slots()
+    unchecked = {
+        str(k)
+        for part in ("storage", "handover")
+        for k, v in cfg[part].items()
+        if v.get("checked") is False
+    }
+    return {sid: [arm] for sid, arm in soma_arm_of().items() if sid not in unchecked}
+
+
 def get(slots: list[Slot], slot_id: str) -> Slot:
     for s in slots:
         if s.id == slot_id:

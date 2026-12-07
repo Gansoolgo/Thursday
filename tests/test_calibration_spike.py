@@ -126,3 +126,12 @@ def test_drift_check_unknown_when_corners_hidden():
 def test_error_summary_go_rule():
     s = cal.error_summary([[0, 0], [10, 0]], [[3, 4], [10, 12]])
     assert s == {"n": 2, "mean_mm": 8.5, "max_mm": 12.0, "go": True}
+
+
+def test_grid_marker_centers():
+    """D-16 12/03: 원점 = 2번 마커 바깥 모서리, 0번 쪽이 (+, +). 중심은 모서리에서 안쪽 25mm."""
+    c = cal.grid_marker_centers(580.0, 420.0, 50.0)
+    assert c == {0: [555.0, 395.0], 1: [25.0, 395.0], 2: [25.0, 25.0], 3: [555.0, 25.0]}
+    assert {k: v for k, v in cal.DEFAULT_MARKERS["centers_mm"].items()} == c
+    assert cal.GRID_W_MM == 600 - 2 * cal.EDGE_SHORT_MM
+    assert cal.GRID_H_MM == 450 - 2 * cal.EDGE_LONG_MM

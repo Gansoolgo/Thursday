@@ -549,6 +549,8 @@ def core_rules(skills: list[str], reachable: set[str] | None, ws: dict) -> dict:
     - reach: safety.yaml 의 reach 가 비어 있는 동안(로봇 담당이 IK 로 채우기 전)은
       한방 '닿는 칸'(ss.reach) 을 쓴다. 칸마다 보정된 팔만 넣는다 → 미보정 팔은 고르지 않음.
       reachable 이 None(한방이 범위를 안 봄)이면 World State 의 모든 칸.
+      reachable 이 dict(칸 → 닿는 팔 목록, 소마 작업대 config/slots_soma.yaml)면 칸마다 그 팔만
+      (보정된 팔과 겹치는 것만) 넣는다 → 팔 1 전용 칸 사이 이동을 팔 2 가 한다고 보지 않음 (#16).
     """
     from app.core import safety_gate
 
@@ -562,7 +564,12 @@ def core_rules(skills: list[str], reachable: set[str] | None, ws: dict) -> dict:
             for rid, r in (ws.get("robots") or {}).items()
             if r.get("calibrated") and r.get("state") not in ("DISCONNECTED", "ESTOP")
         )
-        rules["reach"] = {sid: arms for sid in sorted(reachable)} if arms else {}
+        if isinstance(reachable, dict):
+            rules["reach"] = {
+                sid: [a for a in sorted(reachable[sid]) if a in arms] for sid in sorted(reachable)
+            }
+        else:
+            rules["reach"] = {sid: arms for sid in sorted(reachable)} if arms else {}
     return rules
 
 
@@ -583,7 +590,15 @@ def core_gate(text: str, plan: dict, ws: dict, skills: list[str], reachable) -> 
         }
     d = safety_gate.validate(to_core_plan(plan, ws), world, utterance=text, rules=rules)
     if d.verdict == "OK":
-        return {"v": "OK", "at": 0, "code": None, "msg": "통과 — 실행할 수 있어요"}
+        # checked: 공통 Gate 가 검사한 계획 (물건 종류 → 물건 하나). 실행은 이것으로 (#180)
+        checked = d.checked_plan.to_dict() if d.checked_plan is not None else None
+        return {
+            "v": "OK",
+            "at": 0,
+            "code": None,
+            "msg": "통과 — 실행할 수 있어요",
+            "checked": checked,
+        }
     return {
         "v": d.verdict,
         "at": GATE_AT.get(d.reason_code, 1),
@@ -599,7 +614,7 @@ def gate_plan(
     skills: list[str],
     objects: list[str],
     slots: list[str],
-    reachable: set[str] | None = None,
+    reachable: set[str] | dict[str, list[str]] | None = None,
     estop: bool = False,
     max_steps: int = 12,
     check_mentions: bool = True,

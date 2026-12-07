@@ -1,0 +1,24 @@
+# 소마큐브 작업대 칸 (D-18 · D-14, 자리: docs/plan/slots-soma.md #167 — 12/04 작업대에 붙여 확정, PR #184)
+# 칸 ID 는 제안 (docs/plan/proposals/2026-12-04_soma-slots-layout.md, 팀 확인 전).
+# 좌표: 매트 눈금 그대로 (D-16). 원점 = 사용자 자리에서 본 매트 왼쪽 아래, x 오른쪽, y 로봇 쪽, 단위 mm.
+# arm: 그 칸에 닿는 팔 (config/devices.yaml 의 id). 팔 1 수납 3칸 · 팔 2 수납 4칸, 두 팔이 같이 닿는 칸은 없다.
+# checked: false = 그 팔이 실제로 집고 놓는 것을 아직 확인 안 함 → 안전 검사에 "닿는 칸"으로 넘기지 않음
+#   (건네기 · 그 칸을 거치는 정리는 거절). 확인되면 줄을 지운다 (없으면 확인된 것으로 봄).
+slot_mm: [50, 50]     # 칸 테두리 바깥 크기
+
+storage:              # 수납칸 7개 — 정리(app/core/layout.py)가 전달 칸 · 칸 밖 조각을 넣는 칸
+  S1: {center_mm: [135, 365], arm: follower_1}   # 칸 1
+  S2: {center_mm: [215, 365], arm: follower_1}   # 칸 2
+  S3: {center_mm: [135, 295], arm: follower_1}   # 칸 3 — 계산만, 칸 자리에서 실제로 집어 보지 않음
+  S4: {center_mm: [385, 365], arm: follower_2}   # 칸 4
+  S5: {center_mm: [465, 365], arm: follower_2}   # 칸 5
+  S6: {center_mm: [385, 295], arm: follower_2}   # 칸 6 — 계산만
+  S7: {center_mm: [465, 295], arm: follower_2}   # 칸 7 — 계산만, (465, 295)는 실제로 가 보지 않음
+# 팔 2 칸 6 · 7 은 12/04 확인 범위(x 380~480 · y 280~375) 밖으로 조각 끝이 나갈 수 있다 (slots-soma.md).
+
+handover:             # 전달 칸 — 사람에게 건네는 칸. 정리할 때 그 팔의 출발점 · 임시 칸
+  # 수직 IK 로는 닿지 않고, 손으로 가르친 놓는 자세(config/handover_poses.yaml, #10)로 놓는다.
+  # 12/04 그 자세로 팔 1 → H1, 팔 2 → H2 에 각각 1번 실제로 놓았다 (PR #182 기록). 집기는 확인 안 함.
+  # 12/04 회의에서 전달 칸을 열기로 함 (checked: false 삭제). 놓기만 확인했고 집기는 확인 전이다.
+  H1: {center_mm: [60, 130], arm: follower_1}    # 전달 왼쪽 (사람 구역 왼쪽)
+  H2: {center_mm: [520, 130], arm: follower_2}   # 전달 오른쪽 (사람 구역 오른쪽)
