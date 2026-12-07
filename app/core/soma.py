@@ -292,3 +292,46 @@ def policy_same_arm(arm_of_piece: dict[str, str]) -> float:
     arms = sorted(set(arm_of_piece.values()))
     arm1 = frozenset(p for p, a in arm_of_piece.items() if a == arms[0]) if arms else frozenset()
     return _policy_same_arm(arm1)
+
+
+# ---------------- 놓인 모양을 보고 다음 조각 고르기 (3단계, 시뮬레이션 #16) ----------------
+# 위 next_pieces · choose_next 는 놓은 '순서'만 본다. 아래는 조각이 실제로 차지한 칸(놓인 자리 ·
+# 방향)을 보고, 그 모양과 맞는 해답만 남겨 센다. 돌리고 뒤집은 해답(solutions, 11520가지)을
+# 모두 쓰는 까닭: 작업대 위 큐브의 칸 번호는 고정이라, 같은 해답을 돌린 것도 다른 놓기다.
+
+
+def matching(placed: dict[str, frozenset[Cell]]) -> list[Solution]:
+    """놓인 조각이 모두 그 자리 그대로인 해답들. 하나도 없으면 이대로는 큐브를 못 완성한다."""
+    return [s for s in solutions() if all(s.get(p) == cells for p, cells in placed.items())]
+
+
+def next_from_cells(placed: dict[str, frozenset[Cell]]) -> dict[str, int]:
+    """지금 놓인 모양에서 다음에 놓을 수 있는 조각 → 그렇게 이어지는 해답 수.
+
+    '놓을 수 있다' = 그 해답에서 그 조각 자리가 지금 바로 버틴다 (바닥이거나 아래가 참).
+    """
+    filled = frozenset().union(*placed.values()) if placed else frozenset()
+    out: dict[str, int] = {}
+    for sol in matching(placed):
+        for p, cells in sol.items():
+            if p not in placed and supported(cells, filled):
+                out[p] = out.get(p, 0) + 1
+    return out
+
+
+def recommend(
+    placed: dict[str, frozenset[Cell]],
+    arm_of_piece: dict[str, str] | None = None,
+    last: str | None = None,
+) -> tuple[str | None, dict[str, int]]:
+    """다음에 건넬 조각 하나와 후보표. 놓을 조각이 없으면 (None, {}) — 막힘 또는 완성.
+
+    고르는 법은 choose_next 와 같다: 직전(last)과 다른 팔 쪽을 먼저, 그중 이어지는 해답이 많은 것
+    (막힐 위험이 작음). 팔 정보가 없으면 해답 수만 본다.
+    """
+    cand = next_from_cells(placed)
+    if not cand:
+        return None, {}
+    arm = (arm_of_piece or {}).get
+    pool = {p: n for p, n in cand.items() if last is None or arm(p) != arm(last)} or cand
+    return max(sorted(pool), key=lambda p: pool[p]), cand

@@ -11,7 +11,7 @@
 실제 장치만 씁니다 (가짜 값 없음, #69 · #70). 0-7 장치 연결에서 로봇팔(LeRobot) · 카메라를 연결하면
 툴 전체가 그 값을 쓰고, 없으면 '연결 안 됨' 을 보여 줍니다.
 화면 파일: pages_teach(1) · pages_sense(2) · pages_think(3) · pages_flow(4) · pages_result(5)
-          · pages_auto(99) · pages_common(0-2~0-6) · views(아래 보기)
+          · pages_auto(99) · pages_sim(99-3) · pages_common(0-2~0-6) · views(아래 보기)
           · 이 파일(메뉴 · 0-1 작업대 지도)
 
 고칠 숫자 (맨 위 상수):
@@ -300,7 +300,11 @@ def crumbs() -> None:
         if ss.grp == 99:
             parts.append("99 자율 모드")
             if ss.item:
-                parts.append({"live": "99-1 켜기", "sessions": "99-2 세션 기록"}[ss.item])
+                parts.append(
+                    {"live": "99-1 켜기", "sessions": "99-2 세션 기록", "sim": "99-3 시뮬레이션"}[
+                        ss.item
+                    ]
+                )
         elif ss.grp:
             g = next(x for x in groups_for(ss.task) if x[0] == ss.grp)
             parts.append(f"{g[0]} {g[1]}")
@@ -356,9 +360,11 @@ def task_page() -> None:
                 + " · ".join(f"{no}-{i} {n}" for i, (_, n) in enumerate(items, 1))
             )
     elif ss.grp == 99:
-        sub = st.columns(2)
+        sub = st.columns(3)
         for c, (k, n) in zip(
-            sub, [("live", "99-1 켜기"), ("sessions", "99-2 세션 기록")], strict=True
+            sub,
+            [("live", "99-1 켜기"), ("sessions", "99-2 세션 기록"), ("sim", "99-3 시뮬레이션")],
+            strict=True,
         ):
             if c.button(
                 n,
@@ -372,6 +378,8 @@ def task_page() -> None:
             not_merged("pages_auto")
         elif ss.item == "sessions":
             m.sessions()
+        elif ss.item == "sim":  # 카메라 · 팔 없이 소마 조립 도우미 · 정리 시험 (#16)
+            page_module("pages_sim").page()
         else:
             m.live()
     else:
