@@ -66,12 +66,14 @@ def calibration_problem(cfg: Mapping | None, cam_key: str = TOP_CAM_KEY) -> str 
     cam = (cfg.get("cameras") or {}).get(cam_key)
     if not cam or "H" not in cam:
         return f"보정 파일에 위 카메라({cam_key}) H 없음"
-    if cam.get("source") == "이 PC":
-        # 이 PC 값(table_calib.save_local)에는 어느 마커 좌표로 맞췄는지 기록이 없다.
-        # 팀 파일이 12/03 좌표여도 그 전에 저장한 옛 좌표 H 일 수 있어 받지 않는다.
+    if cam.get("source") == "이 PC" and not (
+        _d16_markers(cam.get("markers_mm")) and cam.get("image_size")
+    ):
+        # 팀 파일이 12/03 좌표여도 그 전에 저장한 옛 좌표 H 일 수 있다. 어느 마커 좌표 ·
+        # 화면 크기로 맞췄는지 적혀 있고 12/03 좌표인 값만 받는다.
         return (
             "위 카메라 보정이 '이 PC' 값이라 어느 좌표로 맞췄는지 확인할 수 없음 "
-            "→ table_calib.reset_local('top') 으로 지우고 팀 값 사용"
+            "→ 설정 탭 [다시 맞추기] 또는 table_calib.reset_local('top') 으로 지우고 팀 값 사용"
         )
     centers = (cfg.get("markers") or {}).get("centers_mm") or {}
     for i, want in D16_MARKERS.items():
@@ -82,6 +84,15 @@ def calibration_problem(cfg: Mapping | None, cam_key: str = TOP_CAM_KEY) -> str 
                 "(옛 좌표의 H 로 보임 → PR #141 보정 필요)"
             )
     return None
+
+
+def _d16_markers(centers: Mapping | None) -> bool:
+    """보정에 쓴 마커 좌표 4개가 12/03 작업대 좌표와 같은가 (1mm 안)."""
+    for i, want in D16_MARKERS.items():
+        got = (centers or {}).get(i, (centers or {}).get(str(i)))
+        if got is None or not np.hypot(got[0] - want[0], got[1] - want[1]) <= 1.0:
+            return False
+    return True
 
 
 def load_top_h(cfg: Mapping | None = None) -> tuple[np.ndarray | None, tuple[int, int] | None, str]:

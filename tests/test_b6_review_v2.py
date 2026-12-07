@@ -204,6 +204,7 @@ def test_no_tidy_offer_while_a_plan_is_being_made(hub, world, clock, said):
         "valid": True,
         "timestamp": 1,
     }
+    b._tidy_reason = lambda ws: "정리할 것이 있어요."  # 이유가 있어도 묻지 않아야 한다
     clock.t += br.NUDGE_IDLE_S + 1
     for ts in (2, 3, 4):
         world.ws = dict(world.ws, timestamp=ts)

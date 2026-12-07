@@ -702,3 +702,42 @@ def test_f2_failed_move_with_failed_stop_warns_multitap(tmp_path, clock):
         assert "멀티탭" in said[-1]
     finally:
         hub.close()
+
+
+# ---------------- 통합 브랜치와 함께 (② 보정 적용 중 동작 막기 · ① 쓴 조각 기록) ----------------
+def test_calibration_hold_blocks_standby_and_standby_blocks_calibration(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path, step_s=0.01)
+    try:
+        b = make_brain(hub, clock, said)
+        connect(b)
+        with hub.hold_motion("카메라 보정을 바꾸는 중입니다") as free:
+            assert free
+            answer(b, clock)  # 보정 적용 중 "응" → 시작하지 않고 끝남 (교착 없음)
+            assert not hub.busy() and hub.arms["follower_a"].read_joints() == START_OUT
+        assert hub.motion_hold is None
+        b.offer_standby("follower_1")
+        answer(b, clock)
+        assert hub.busy()
+        with hub.hold_motion("카메라 보정을 바꾸는 중입니다") as free:
+            assert not free  # 대기 이동 중에는 보정을 적용하지 않음
+        finish(b, hub)
+        assert hub.motion_hold is None and said[-1] == "다 했어요."
+    finally:
+        hub.close()
+
+
+def test_standby_move_does_not_touch_used_pieces(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path)
+    try:
+        b = make_brain(hub, clock, said)
+        b.used = [{"piece": "T", "object_id": "T", "via": "H1", "at": 1.0}]
+        connect(b)
+        answer(b, clock)
+        finish(b, hub)
+        assert said[-1] == "다 했어요."
+        assert b.used_pieces() == ["T"] and b.snapshot()["used"][0]["piece"] == "T"
+        assert b.snapshot()["standby"]["follower_1"] == GOAL_1
+    finally:
+        hub.close()

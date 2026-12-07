@@ -348,6 +348,7 @@ class Hub:
     # 손이 보였으면 부르는 쪽(두뇌)이 그 팔을 세운다 → 명령은 정지 상태라 나가지 않는다 (D-20)
     command_check: Callable[[str], None] | None = None
     estop: bool = False
+    motion_hold: str | None = None  # 팔을 새로 움직이지 못하게 잡은 이유 (hold_motion)
     teleop_epoch: int = 0  # 시스템이 원격조작을 끈 횟수 (화면 토글 맞추기)
     cam_sources: dict = field(default_factory=dict)
     cam_workers: dict = field(default_factory=dict)
@@ -605,6 +606,8 @@ class Hub:
         lead, fol = (self.arm(s) for s in PAIRS[pair])
         if self._busy():
             return "작업 중이라 켤 수 없습니다"
+        if self.motion_hold:
+            return self.motion_hold
         if lead is None or fol is None:
             return "리더 · 팔로워가 둘 다 연결돼야 합니다"
         if self.estop or fol.stopped:
@@ -683,6 +686,24 @@ class Hub:
             out |= set(m.get("commanded") or ())
         return out
 
+    @contextlib.contextmanager
+    def hold_motion(self, why: str):
+        """작업 · 원격조작이 없을 때만 잡는다 (잡았으면 True).
+
+        잡은 동안은 작업 · 원격조작을 새로 시작하지 못하고, 카메라도 연결 · 해제하지 못한다.
+        잠금을 쥔 채로 있지 않고 표시만 하므로 ■ 정지 · 정지 풀기는 막지 않는다.
+        """
+        with self.lock:
+            free = not (self.motion_hold or self._busy() or any(self.teleop.values()))
+            if free:
+                self.motion_hold = why
+        try:
+            yield free
+        finally:
+            if free:
+                with self.lock:
+                    self.motion_hold = None
+
     def beat(self) -> None:
         """화면이 살아 있다는 표시. 도는 작업마다 소식 시각을 고친다."""
         now = time.time()
@@ -720,7 +741,7 @@ class Hub:
         want = None if arms is None else frozenset(arms)
         with self.lock:
             run = self._running()
-            if want is None and run:
+            if self.motion_hold or (want is None and run):
                 return "BUSY", None
             if any(x.get("arms") is None or want & x["arms"] for x in run):
                 return "BUSY", None
@@ -822,6 +843,8 @@ class Hub:
         if slot not in CAM_SLOTS:
             return Done(False, f"모르는 카메라 자리: {slot}")
         with self.lock:
+            if self.motion_hold and slot != "gesture":
+                return Done(False, self.motion_hold)
             self._drop_cam(slot)
             if source == "none":
                 return Done(True, "연결 안 함")
@@ -851,6 +874,8 @@ class Hub:
 
     def disconnect_cam(self, slot: str) -> Done:
         with self.lock:
+            if self.motion_hold and slot != "gesture":
+                return Done(False, self.motion_hold)
             self._drop_cam(slot)
         return Done(True, "끊음")
 
@@ -963,8 +988,9 @@ class Hub:
         토크는 유지한다 (팔이 떨어지지 않게). 작업 중이면 하지 않는다.
         """
         with self.lock:
-            if self._busy():
-                return [{"slot": "-", "name": "모두 끊기", "ok": False, "msg": "작업 중입니다"}]
+            why = "작업 중입니다" if self._busy() else self.motion_hold
+            if why:
+                return [{"slot": "-", "name": "모두 끊기", "ok": False, "msg": why}]
             out = []
             for slot in list(self.arms):
                 self._drop_arm(slot)
