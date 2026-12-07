@@ -41,8 +41,9 @@ DEFAULTS: dict = {
     # 팔마다 대기 자세 = 손끝 매트 좌표 [x, y, z] mm (작업대 좌표 table). null = 끔 (예전 동작)
     "standby": {"follower_1": None, "follower_2": None},
 }
-# 대기 자세 손끝 높이 범위 (mm). 아래: 내려가기 전 높이(motion.ABOVE_MM) — 매트 위 조각 위에서 쉰다.
-STANDBY_Z_MM = (50.0, 250.0)
+# 대기 자세 손끝 높이 범위 (mm). 아래: 세운 조각(50mm) + 여유 2.5mm 위 — 가는 길의 바닥 기준
+# (app/skills/standby.path_floor) 보다 높아야 세운 조각이 있어도 갈 수 있다.
+STANDBY_Z_MM = (60.0, 250.0)
 
 
 @dataclass(frozen=True)

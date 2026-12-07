@@ -637,7 +637,9 @@ class Brain:
             self._talk(r.say)
             return r
         self._app_say(r.say)
-        if r.ok and r.cmd is not None and r.cmd.kind in ("connect_all", "connect_arm"):
+        # 다른 장치(카메라 등) 하나가 실패해도 연결된 팔은 본다 (r.ok 는 전체 결과, R-standby F5).
+        # 연결 안 된 팔은 _standby_outside 가 건너뛴다 (hub.skill_arms 에 없음)
+        if r.cmd is not None and r.cmd.kind in ("connect_all", "connect_arm"):
             self._offer_standby_outside()
         return r
 
@@ -1352,7 +1354,11 @@ class Brain:
             return {"ok": True, "msg": f"{prompt} 말이나 글자 칸으로 '응' 하면 움직여요."}
 
     def _standby_outside(self, arm_id: str) -> tuple[float, float, float] | None:
-        """대기 자세가 있는 팔의 지금 손끝이 Skill 출발 범위 밖이면 그 손끝. 모르면 None."""
+        """대기 자세가 있는 팔의 지금 손끝이 Skill 출발 범위 밖이고 복귀 범위 안이면 그 손끝.
+
+        복귀 범위 밖(사람 구역 · 건넴 띠 위 등)이면 묻지 않는다 — 옮길 수 없는 자리라
+        Skill 의 안내대로 사람이 옮긴다 (R-standby F1). 모르면 None.
+        """
         from app.skills import motion
         from app.skills import standby as sb
 
@@ -1364,7 +1370,8 @@ class Brain:
             if q is None:
                 return None
             tip = self._standby_kin(arm_id).tip
-            return sb.start_outside(tip, q, motion.CHECKED_AREA.get(arm_id))
+            out = sb.start_outside(tip, q, motion.CHECKED_AREA.get(arm_id))
+            return out if out is not None and sb.can_start(tip, q, sb.envelope(arm_id)) else None
         except Exception:  # 계산이 깨져도 연결 결과는 그대로 — 묻지 않을 뿐
             return None
 
@@ -1409,7 +1416,12 @@ class Brain:
         if arm_id not in free:
             self._hold(p, asked, f"{_arm_name(arm_id)}을 지금 쓸 수 없어요 (다른 동작 · 정지 중).")
             return
-        kin = self._standby_kin
+        # 길 바닥 = 매트 위 가장 높은 물체 위 — 작업대를 모르면 움직이지 않는다 (R-standby F3)
+        top = sb.obstacle_top(self.parts.world_state())
+        if top is None:
+            self._hold(p, asked, "작업대 칸 상태를 아직 몰라요.")
+            return
+        kin, hub = self._standby_kin, self.hub
 
         def work(cancelled, arms):
             arm = (arms or {}).get(arm_id)
@@ -1417,7 +1429,13 @@ class Brain:
                 t = time.time()
                 why = "쓸 수 있는 팔이 아니에요 (연결 · 원격조작 확인)"
                 return [SkillResult("HOLD", None, {"reason": why}, t, t)]
-            return [sb.go_standby(arm, arm_id, goal, cancelled=cancelled, kinematics=kin)]
+            r = sb.go_standby(
+                arm, arm_id, goal, cancelled=cancelled, kinematics=kin, obstacle_top_mm=top
+            )
+            if (r.observations or {}).get("stop_failed"):
+                # 그 팔 정지 명령이 실패 → 모두 정지로 올려 실패를 기록한다 (멀티탭 경고, F2)
+                hub.stop_all()
+            return [r]
 
         blocked: list[str] = []
         steps = [{"skill": "standby", "args": {"arm": arm_id}}]

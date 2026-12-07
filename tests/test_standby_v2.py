@@ -29,6 +29,10 @@ from app.skills import standby as sb
 GOAL_1 = (175.0, 317.5, 120.0)  # 팔 1 확인 범위 가운데 위 120mm
 INSIDE_1 = [-42.6, 17.3, -13.6, 95.0, 56.1, 0.0]  # runtime.MOCK_START_JOINTS (범위 안)
 ZERO = [0.0, 0.0, 0.0, 0.0, 0.0, 40.0]  # 손끝 (16, 153, 256) — 범위 밖
+# 손끝 (60, 300, 150): 확인 범위 밖이지만 로봇 구역 · 팔 1 쪽 (대기 이동 복귀 범위 안)
+START_OUT = [-10.3, -15.5, -9.3, 95.0, 56.1, 40.0]
+AREA_1 = motion.CHECKED_AREA["follower_1"]
+ENV_1 = sb.envelope("follower_1")
 
 
 def tip1(q):
@@ -75,8 +79,8 @@ def test_start_outside_uses_the_skill_start_rule():
 
 
 def test_go_standby_moves_slowly_to_the_goal_and_keeps_gripper():
-    arm = MockJointArm(ZERO, piece_grip=None)
-    r = sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "")
+    arm = MockJointArm(START_OUT, piece_grip=None)
+    r = sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "", obstacle_top_mm=0)
     assert r.status == "SUCCESS" and r.failure_code is None
     assert len(arm.sent) == 1  # 한 걸음
     assert arm.sent[0][motion.GRIPPER] == 40.0  # 집게는 그대로
@@ -94,15 +98,17 @@ def test_go_standby_uses_slow_speed_and_guard(monkeypatch):
         return real(arm, plan, speed, *a, **kw)
 
     monkeypatch.setattr(motion, "execute", spy)
-    arm = MockJointArm(ZERO, piece_grip=None)
+    arm = MockJointArm(START_OUT, piece_grip=None)
     sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "")
     assert seen["speed"] == motion.SPEED_PCT == 10.0
     assert seen["guard"] is not None  # 걸음 직전 step_guard 로 실제 출발점에서 다시 본다
-    assert seen["step"].guard_floor_mm == sb.FLOOR_MM and seen["step"].guard_floor_rel
+    # 물체 높이를 안 주면 세운 조각이 있다고 보고 그 위로 (52.5mm)
+    assert seen["step"].guard_floor_mm == sb.path_floor(sb.STANDING_TOP_MM) == 52.5
+    assert seen["step"].guard_floor_rel
 
 
 def test_unreachable_goal_fails_without_moving():
-    arm = MockJointArm(ZERO, piece_grip=None)
+    arm = MockJointArm(START_OUT, piece_grip=None)
     r = sb.go_standby(arm, "follower_1", (175.0, 317.5, 900.0), danger=lambda _a: lambda: "")
     assert (r.status, r.failure_code) == ("FAILED", "OUT_OF_REACH")
     assert "대기 자세로 못 감" in r.observations["reason"] and arm.sent == []
@@ -111,21 +117,21 @@ def test_unreachable_goal_fails_without_moving():
 def test_path_below_floor_is_refused():
     # 손끝이 기준(FLOOR_MM 27.5) 아래로 가는 길은 거절 (지금 59mm → 20mm)
     with pytest.raises(ValueError, match="내려갑니다"):
-        sb.plan_standby(tip1, INSIDE_1, (175.0, 317.5, 20.0), motion.CHECKED_AREA["follower_1"])
+        sb.plan_standby(tip1, INSIDE_1, (175.0, 317.5, 20.0), AREA_1, env=ENV_1, obstacle_top_mm=0)
 
 
 def test_already_low_start_may_only_go_up():
     # 이미 기준보다 낮게 처진 팔: 지금 높이보다 더 내려가지만 않으면 된다 (guard_floor_rel 과 같음)
     low = [*motion.reach_pose(tip1, INSIDE_1, (175.0, 317.5, 15.0)), 40.0]
     assert tip1(low)[2] < sb.FLOOR_MM
-    plan = sb.plan_standby(tip1, low, GOAL_1, motion.CHECKED_AREA["follower_1"])
+    plan = sb.plan_standby(tip1, low, GOAL_1, AREA_1, env=ENV_1, obstacle_top_mm=0)
     assert plan.steps[0].guard_floor_rel
     with pytest.raises(ValueError, match="내려갑니다"):
-        sb.plan_standby(tip1, low, (175.0, 317.5, 10.0), motion.CHECKED_AREA["follower_1"])
+        sb.plan_standby(tip1, low, (175.0, 317.5, 10.0), AREA_1, env=ENV_1, obstacle_top_mm=0)
 
 
 def test_cancelled_or_stopped_arm_does_not_move():
-    arm = MockJointArm(ZERO, piece_grip=None)
+    arm = MockJointArm(START_OUT, piece_grip=None)
     r = sb.go_standby(arm, "follower_1", GOAL_1, cancelled=lambda: True)
     assert (r.status, r.failure_code) == ("HOLD", "ESTOP") and arm.sent == []
     arm.stop()  # ■ 정지가 이미 걸린 팔
@@ -134,14 +140,14 @@ def test_cancelled_or_stopped_arm_does_not_move():
 
 
 def test_motor_danger_stops_the_move():
-    arm = MockJointArm(ZERO, piece_grip=None)
+    arm = MockJointArm(START_OUT, piece_grip=None)
     r = sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "2 shoulder 부하 90%")
     assert (r.status, r.failure_code) == ("HOLD", "ESTOP") and "부하" in r.observations["reason"]
     assert arm.sent == [] and arm.stopped
 
 
 def test_stop_during_move_halts_in_place():
-    arm = MockSO101Arm("P1", "follower", "follower_1", step_s=0.01, joints=ZERO)
+    arm = MockSO101Arm("P1", "follower", "follower_1", step_s=0.01, joints=START_OUT)
     arm.connect()
     out = {}
     th = threading.Thread(
@@ -156,7 +162,7 @@ def test_stop_during_move_halts_in_place():
     r = out["r"]
     assert (r.status, r.failure_code) == ("HOLD", "ESTOP")
     q = arm.read_joints()
-    assert q != ZERO  # 움직이다가
+    assert q != START_OUT  # 움직이다가
     assert np.linalg.norm(tip1(q) - np.array(GOAL_1)) > 5  # 목표 전에 멈춤
 
 
@@ -214,6 +220,7 @@ class Clock:
 class World:
     def __init__(self):
         self.out: list = []
+        self.ws: dict | None = {"objects": [], "slots": {}, "valid": True}
 
     def run_steps(self, steps, ws, arms, cancelled):
         t = time.time()
@@ -231,20 +238,33 @@ class World:
                 "slots": [],
                 "reachable": {},
             },
-            world_state=lambda: {"objects": [], "slots": {}, "valid": True},
+            world_state=lambda: self.ws,
             layout=None,
             system_command=lambda text: None,
         )
 
 
-def make_hub(tmp_path, joints=ZERO, step_s=0.0):
+def make_hub(tmp_path, joints=START_OUT, step_s=0.0, temps_c=None, cameras=None, cam_fail=False):
+    def cam(src):
+        if cam_fail:
+            raise OSError("카메라 없음")
+        return MockCamera()
+
     return hb.Hub(
         arm_factory=lambda port, role, arm_id: MockSO101Arm(
-            port, role, arm_id, joints=joints if role == "follower" else None, step_s=step_s
+            port,
+            role,
+            arm_id,
+            joints=joints if role == "follower" else None,
+            step_s=step_s,
+            temps_c=temps_c if role == "follower" else None,
         ),
-        cam_factory=lambda src: MockCamera(),
+        cam_factory=cam,
         find_ports=lambda: [rb.PortInfo("P1", "가짜")],
-        devices={"robots": {"follower_a": {"port": "P1", "id": "follower_1"}}, "cameras": {}},
+        devices={
+            "robots": {"follower_a": {"port": "P1", "id": "follower_1"}},
+            "cameras": dict(cameras or {}),
+        },
         names_path=tmp_path / "names.yaml",
         pairs_path=tmp_path / "pairs.yaml",
         arm_hz=100.0,
@@ -344,7 +364,7 @@ def test_no_answer_means_no_move(tmp_path, clock):
         connect(b)
         answer(b, clock, "아니")
         assert b.question is None and not hub.busy()
-        assert hub.arms["follower_a"].read_joints() == ZERO
+        assert hub.arms["follower_a"].read_joints() == START_OUT
     finally:
         hub.close()
 
@@ -374,7 +394,7 @@ def test_without_hand_detection_does_not_start(tmp_path, clock):
         clock.t += 5.0  # 손 감지가 4초 넘게 안 돎
         answer(b, clock)
         assert not hub.busy() and "손 감지" in said[-1]
-        assert hub.arms["follower_a"].read_joints() == ZERO
+        assert hub.arms["follower_a"].read_joints() == START_OUT
     finally:
         hub.close()
 
@@ -428,7 +448,7 @@ def test_stop_after_question_drops_it(tmp_path, clock):
         b.release()
         answer(b, clock)  # 질문이 없으니 새 말 — 옛 대기 자세 질문이 되살아나지 않는다
         assert b.question is None or not b.question.get("standby")
-        assert not hub.busy() and hub.arms["follower_a"].read_joints() == ZERO
+        assert not hub.busy() and hub.arms["follower_a"].read_joints() == START_OUT
     finally:
         hub.close()
 
@@ -464,13 +484,14 @@ def test_skill_start_outside_offers_standby(tmp_path, clock):
 
 def test_standby_note_shows_line_to_copy(tmp_path, clock):
     said: list = []
-    hub = make_hub(tmp_path, joints=INSIDE_1)
+    at_goal = [round(v, 1) for v in motion.reach_pose(tip1, INSIDE_1, GOAL_1)] + [40.0]
+    hub = make_hub(tmp_path, joints=at_goal)
     try:
         b = make_brain(hub, clock, said, standby=None)
         assert b.standby_note("follower_1")["ok"] is False  # 연결 전
         connect(b)
         r = b.standby_note("follower_1")
-        assert r["ok"] and r["line"].startswith("follower_1: [174.")
+        assert r["ok"] and r["line"].startswith("follower_1: [17")
         assert "standby" in r["msg"] and "쓸 수 있어요" in r["msg"]
         assert not hub.busy() and b.question is None  # 보여 주기만
     finally:
@@ -517,3 +538,143 @@ def test_settings_screen_has_standby_card_without_approve_button():
     assert labels == ["대기 자세로", "지금 자세 기록"]
     for label in labels:
         assert not re.search(r"승인|실행|응\b|예\b|허락", label)
+
+
+# ---------------- Codex R-standby 회귀 (F1 ~ F5) ----------------
+def test_f1_start_over_human_zone_is_refused_without_moving():
+    # 손끝 (16, 153): 사람 구역 위 — 손이 보여도 팔을 세우지 않는 곳이라 지나가지 않는다
+    arm = MockJointArm(ZERO, piece_grip=None)
+    r = sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "")
+    assert (r.status, r.failure_code) == ("FAILED", "OUT_OF_REACH")
+    assert "대기 이동 범위 밖" in r.observations["reason"] and arm.sent == []
+
+
+def test_f1_envelope_stays_in_robot_zone_and_own_side():
+    from app.core import hand_zone as hz
+
+    z = hz.load()
+    for arm_id in ("follower_1", "follower_2"):
+        (x0, x1), (y0, y1) = sb.envelope(arm_id, z)
+        m = motion.AREA_MARGIN_MM
+        assert y0 - m > z.band_y_mm[1]  # 여유를 더해도 건넴 띠 위 (로봇 구역)
+        if arm_id == "follower_1":
+            assert x1 + m <= sb.ARM_SPLIT_X_MM
+        else:
+            assert x0 - m >= sb.ARM_SPLIT_X_MM
+        (ax0, ax1), (ay0, ay1) = motion.CHECKED_AREA[arm_id]
+        assert x0 <= ax0 and ax1 <= x1 and y0 <= ay0 and ay1 <= y1  # 확인 범위는 안에
+
+
+def test_f1_path_leaving_envelope_is_refused():
+    # 출발은 복귀 범위 안이어도 길이 그 밖으로 나가면 거절 (범위를 일부러 좁혀 봄: x 35~140)
+    narrow = ((55.0, 120.0), (280.0, 330.0))
+    with pytest.raises(ValueError, match="확인한 범위 밖"):
+        sb.plan_standby(
+            tip1, START_OUT, GOAL_1, motion.CHECKED_AREA["follower_1"], env=narrow,
+            obstacle_top_mm=0,
+        )  # fmt: skip
+
+
+class NoStopArm(MockJointArm):
+    """정지 명령이 버스 오류로 안 가는 팔."""
+
+    def stop(self):
+        super().stop()
+        self.error = "버스 오류"
+        return False
+
+
+def test_f2_failed_stop_is_reported():
+    arm = NoStopArm(START_OUT, piece_grip=None)
+    r = sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "2 shoulder 부하 90%")
+    assert (r.status, r.failure_code) == ("HOLD", "ESTOP")
+    assert r.observations["stop_failed"] == "버스 오류"
+
+
+def test_f2_brain_escalates_failed_stop_to_all_stop(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path, temps_c=[70.0] * 6)  # 모터 70°C → 위험 → 정지
+    try:
+        b = make_brain(hub, clock, said)
+        connect(b)
+        arm = hub.arms["follower_a"]
+
+        def bad_stop():
+            arm.stopped = True
+            arm.error = "버스 오류"
+            return False
+
+        arm.stop = bad_stop
+        answer(b, clock)
+        finish(b, hub)
+        assert hub.estop and hub.stop_failed  # 모두 정지로 올림 · 실패 기록
+        assert "멀티탭" in said[-1]
+    finally:
+        hub.close()
+
+
+def test_f3_standing_piece_raises_path_floor():
+    low_goal = (175.0, 317.5, 45.0)  # 바닥 조각(27.5) 위지만 세운 조각(52.5) 아래
+    arm = MockJointArm(START_OUT, piece_grip=None)
+    r = sb.go_standby(arm, "follower_1", low_goal, danger=lambda _a: lambda: "", obstacle_top_mm=50)
+    assert r.failure_code == "OUT_OF_REACH" and "내려갑니다" in r.observations["reason"]
+    assert arm.sent == []
+    r = sb.go_standby(arm, "follower_1", low_goal, danger=lambda _a: lambda: "", obstacle_top_mm=0)
+    assert r.status == "SUCCESS"
+
+
+def test_f3_obstacle_top_from_world_state():
+    ws = {"objects": [{"id": "a", "pose_mm": [1, 2, 12.5]}, {"id": "b", "pose_mm": [1, 2, 25]}]}
+    assert sb.obstacle_top(ws) == 50.0
+    assert sb.obstacle_top({"objects": [{"id": "c"}]}) == sb.STANDING_TOP_MM  # 높이 모름
+    assert sb.obstacle_top({"objects": []}) == 0.0
+    assert sb.obstacle_top(None) is None
+
+
+def test_f3_brain_needs_world_state_and_uses_its_tallest_piece(tmp_path, clock, monkeypatch):
+    said: list = []
+    hub = make_hub(tmp_path)
+    world = World()
+    world.ws = None
+    try:
+        b = make_brain(hub, clock, said, world=world)
+        connect(b)
+        answer(b, clock)
+        assert not hub.busy() and "작업대" in said[-1]
+        seen = {}
+        real = sb.go_standby
+        monkeypatch.setattr(sb, "go_standby", lambda *a, **kw: seen.update(kw) or real(*a, **kw))
+        world.ws = {"objects": [{"id": "t", "pose_mm": [300, 400, 25.0]}], "valid": True}
+        b.offer_standby("follower_1")
+        answer(b, clock)
+        finish(b, hub)
+        assert seen["obstacle_top_mm"] == 50.0
+    finally:
+        hub.close()
+
+
+class LazyArm(MockJointArm):
+    """명령은 SUCCESS 인데 실제로는 안 움직인 팔 (토크 꺼짐 등)."""
+
+    def move_joints(self, target, speed_pct=20, should_stop=None):
+        self.sent.append(list(target))
+        return "SUCCESS"
+
+
+def test_f4_success_needs_arrival():
+    arm = LazyArm(START_OUT, piece_grip=None)
+    r = sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "", obstacle_top_mm=0)
+    assert (r.status, r.failure_code) == ("HOLD", "STATE_INVALID")
+    assert "떨어져" in r.observations["reason"]
+
+
+def test_f5_connect_all_with_a_failed_camera_still_offers(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path, cameras={"top": "usb:99"}, cam_fail=True)
+    try:
+        b = make_brain(hub, clock, said)
+        r = b.run_app(ac.AppCommand("connect_all"))
+        assert r.ok is False  # 카메라 하나 실패
+        assert b.question is not None and b.question["standby"] == "follower_1"
+    finally:
+        hub.close()
