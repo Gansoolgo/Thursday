@@ -600,7 +600,7 @@ def test_layout_offer_passes_gate_with_piece_instance_ids(hub, clock, said):
     from app.skills import optimize_layout
 
     fx = runpy.run_path(str(ROOT / "tests" / "test_optimize_layout_skill.py"))
-    ws = fx["_world"](fx["L_ON_H1"])
+    ws = fx["_world"](fx["L_LOOSE"])  # L 이 팔 1 범위 칸 밖 (전달 칸 조각은 정리 안 함)
     for o in ws["objects"]:  # 카메라가 본 조각 하나하나 = 종류 + 번호
         o["id"] = o["cls"] + "_0"
         for s in ws["slots"].values():

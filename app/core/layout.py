@@ -5,7 +5,7 @@
 기준은 하나 — **팔이 움직이는 거리의 합이 가장 짧게.**
 - 이미 수납칸에 든 조각은 그대로 둔다 (안 옮기면 거리 0).
 - 전달 칸 · 칸 밖에 있는 조각만 빈 수납칸에 넣는다. 전달 칸 조각은 그 전달 칸 팔이 닿는
-  칸에만. 조각이 여러 개면 (집는 곳 → 놓는 칸) 거리 합이 가장 짧은 짝을 고른다
+  칸에만, 칸 밖 조각은 (범위를 주면) 그 조각이 놓인 범위의 팔 쪽 칸에만. 조각이 여러 개면 (집는 곳 → 놓는 칸) 거리 합이 가장 짧은 짝을 고른다
   (빈칸 7개까지 전부 따져 봄, 최대 5040가지).
 - 옮기는 순서는 plan_moves: 막힌 것 나중 · 가까운 것 먼저.
 
@@ -36,6 +36,21 @@ class SomaLayoutContext:
     buffer_slot: str | None = None  # 꽉 찬 고리를 풀 때 잠깐 쓰는 칸 (전달 칸 ID)
     # 팔 ID → 그 팔 전달 칸 ID. 전달 칸 조각의 팔 · 고리 임시 칸 · 팔 첫 위치에 씀
     buffer_by_arm: dict[str, str] = field(default_factory=dict)
+    # 팔 ID → 칸 밖 조각을 집어도 되는 범위 ((x_min, x_max), (y_min, y_max)) mm
+    # (config/safety.yaml checked_area_mm). 주면 칸 밖 조각은
+    # 그 조각이 놓인 범위의 팔 쪽 칸에만 넣는다 (한 팔로 옮김, Gate 7번과 같은 조건).
+    # 비어 있으면 칸 밖 조각은 어느 칸에나.
+    area_by_arm: dict[str, tuple] = field(default_factory=dict)
+
+
+def loose_arms(o: ObjectInfo, ctx: SomaLayoutContext) -> set[str]:
+    """칸 밖 조각이 놓인 자리 (x, y)가 checked_area_mm 안에 드는 팔 (경계 포함)."""
+    x, y = o.pose_mm[0], o.pose_mm[1]
+    return {
+        arm
+        for arm, ((x0, x1), (y0, y1)) in ctx.area_by_arm.items()
+        if x0 <= x <= x1 and y0 <= y <= y1
+    }
 
 
 def _dist(a: tuple[float, float], b: tuple[float, float]) -> float:
@@ -158,6 +173,8 @@ def assign(request: LayoutRequest, ctx: SomaLayoutContext) -> LayoutResult:
     todo = [o for o in objects if o.id not in stay]
 
     def ok(o: ObjectInfo, sid: str) -> bool:  # 전달 칸 조각은 그 팔 쪽 칸에만 (한 팔로 옮김)
+        if o.slot_id is None and ctx.area_by_arm:  # 칸 밖 조각: 놓인 범위의 팔 쪽만
+            return ctx.arm_of[sid] in loose_arms(o, ctx)
         arm = hand_arm.get(o.slot_id)
         return arm is None or ctx.arm_of[sid] == arm
 
