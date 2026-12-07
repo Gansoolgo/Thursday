@@ -144,3 +144,128 @@ def test_cmd_ref_on_fake_folder(tmp_path, monkeypatch, capsys):
     last = {r["image"]: r for r in out}
     assert last["008.jpg"]["status"] == "OK" and last["008.jpg"]["err_mm"] < 2.5
     assert last["009.jpg"]["err_mm"] < 2.5 and abs(last["009.jpg"]["err_deg"]) < 2.5
+
+
+@pytest.mark.parametrize("piece,target", [("soma_l", (1, 0, 0)), ("soma_p", (0, 0, 1))])
+def test_ruler_plan_passes_on_fake_photos(piece, target):
+    """자로 잰 실물 시험 순서 (조각을 손으로 옮김) 를 가짜 사진으로: 합격 기준 안."""
+    from spikes import wrist_align_check as wc
+
+    cells = SHAPES[piece]
+    # 조각이 +d 옮겨짐 = 집게가 -d 어긋남
+    masks = [render(cells, target, -x, -y, 0) for _, x, y in wc.RULER_PLAN]
+    rows, s = wc.ruler_report(masks, wc.RULER_PLAN)
+    assert s["test"] == 8 and s["found"] == 8 and s["pass"], (rows, s)
+
+
+def test_ruler_plan_fails_when_piece_missing():
+    from spikes import wrist_align_check as wc
+
+    cells, target = SHAPES["soma_l"], (1, 0, 0)
+    masks = [render(cells, target, -x, -y, 0) for _, x, y in wc.RULER_PLAN]
+    masks[-1] = None
+    _, s = wc.ruler_report(masks, wc.RULER_PLAN)
+    assert s["found"] == 7 and not s["pass"]
+
+
+def test_ruler_judges_unrounded_max(monkeypatch):
+    """최대 3.015mm 는 3.0 으로 보여도 불합격 (반올림 전 값으로 판정)."""
+    from spikes import wrist_align_check as wc
+
+    class Off:
+        status, dx_mm, dy_mm, iou = "OK", 0.0, 0.0, 1.0
+
+    errs = iter([3.015] + [0.5] * 7)
+    monkeypatch.setattr(wc.wa, "fit_ref", lambda m, c: type("R", (), {"J": np.eye(2)})())
+
+    def fake_compare(ref, m):
+        o = Off()
+        o.dx_mm = next(errs)
+        return o
+
+    monkeypatch.setattr(wc.wa, "compare_ref", fake_compare)
+    plan = [(r, 0.0, 0.0) for r, _, _ in wc.RULER_PLAN]
+    rows, s = wc.ruler_report([np.ones((4, 4), bool)] * len(plan), plan)
+    assert rows[0]["err_mm"] == 3.0 and s["max_mm"] == 3.02 and not s["pass"]
+
+
+def test_actual_plan_uses_arrived_joints(tmp_path):
+    """팔 방식: 실제 관절이 같으면 옮김 0, 받침을 돌리면 그만큼 고칠 양이 나온다."""
+    import json
+
+    from spikes import wrist_align_check as wc
+
+    q0 = [-28.3, 19.6, -10.7, 89.8, -19.5, 45.0]
+    q1 = [-26.3, 19.6, -10.7, 89.8, -19.5, 45.0]
+    rows = [{"role": "ref"}, {"role": "calib"}, {"role": "test"}]
+    lines = [{"n": i + 1, "actual": q} for i, q in enumerate([q0, q1, q0])]
+    (tmp_path / "joints_actual.jsonl").write_text(
+        "\n".join(json.dumps(x) for x in lines), encoding="utf-8"
+    )
+    plan = wc.actual_plan(tmp_path, rows)
+    assert plan[0] == ("ref", 0.0, 0.0) and plan[2] == ("test", 0.0, 0.0)
+    assert 3.0 < math.hypot(plan[1][1], plan[1][2]) < 15.0
+
+
+def test_all_masks_widens_box_and_keeps_biggest(monkeypatch):
+    """손목 마스크: 상자를 BOX_GROW 만큼 넓혀 달라고 하고, 섞인 작은 덩어리는 버린다."""
+    from app.vision import backend
+    from spikes import wrist_align_check as wc
+
+    m = np.zeros((40, 40), bool)
+    m[5:25, 5:25] = True
+    m[35:38, 35:38] = True  # 넓힌 상자에 걸린 배경 조각
+    seen = {}
+
+    def fake(path, device, rgb, confidence=0.5, box_grow=0.0):
+        seen["grow"] = box_grow
+        return [("soma_l_0", 0.9, m)]
+
+    monkeypatch.setattr(backend, "soma_segmentation", fake)
+    monkeypatch.setattr(wc, "model_path", lambda: None)
+    out = wc.all_masks(np.zeros((40, 40, 3), np.uint8))
+    assert seen["grow"] == wc.BOX_GROW > 0
+    assert out[0][2].sum() == 400 and not out[0][2][36, 36]
+
+
+def test_actual_plan_keeps_precision_and_checks_numbers(tmp_path):
+    """실제 관절 정답은 반올림하지 않고, 관절 번호가 사진 번호와 안 맞으면 멈춘다."""
+    import json
+
+    from spikes import wrist_align_check as wc
+
+    q0 = [-28.3, 19.6, -10.7, 89.8, -19.5, 45.0]
+    q1 = [-26.3, 19.6, -10.7, 89.8, -19.5, 45.0]
+    rows = [{"role": "ref"}, {"role": "test"}]
+    f = tmp_path / "joints_actual.jsonl"
+    lines = [json.dumps({"n": i + 1, "actual": q}) for i, q in enumerate([q0, q1])]
+    f.write_text("\n".join(lines))
+    plan = wc.actual_plan(tmp_path, rows)
+    x, y = plan[1][1:]
+    assert (x, y) != (round(x, 2), round(y, 2))
+    f.write_text("\n".join(json.dumps({"n": n, "actual": q0}) for n in (1, 3)))
+    with pytest.raises(SystemExit):
+        wc.actual_plan(tmp_path, rows)
+
+
+def test_folder_arm_from_log_or_folder(tmp_path):
+    from spikes import wrist_align_check as wc
+
+    d = tmp_path / "follower_2" / "ruler_x"
+    d.mkdir(parents=True)
+    assert wc.folder_arm(d, [{"arm": ""}]) == "follower_2"
+    assert wc.folder_arm(d, [{"arm": "follower_2"}]) == "follower_2"
+    with pytest.raises(SystemExit):
+        wc.folder_arm(d, [{"arm": "follower_1"}])
+    with pytest.raises(SystemExit):
+        wc.folder_arm(tmp_path, [{"arm": ""}])
+
+
+def test_ruler_report_reference_only(monkeypatch):
+    """명령 위치뿐인 팔 방식: 합격 · 불합격을 내지 않는다."""
+    from spikes import wrist_align_check as wc
+
+    cells, target = SHAPES["soma_l"], (1, 0, 0)
+    masks = [render(cells, target, -x, -y, 0) for _, x, y in wc.RULER_PLAN]
+    _, s = wc.ruler_report(masks, wc.RULER_PLAN, official=False)
+    assert s["pass"] is None and "참고" in wc.verdict(s)

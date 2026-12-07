@@ -71,10 +71,19 @@ def model_path() -> Path:
 
 def piece_mask(rgb: np.ndarray, piece: str) -> np.ndarray | None:
     """그 조각 마스크 (같은 조각이 여럿이면 가장 큰 것)."""
-    from app.vision.backend import soma_segmentation
-
-    hits = [m for pid, _, m in soma_segmentation(model_path(), "CPU", rgb) if pid[:-2] == piece]
+    hits = [m for pid, _, m in all_masks(rgb) if pid[:-2] == piece]
     return max(hits, key=lambda m: m.sum()) if hits else None
+
+
+def largest_blob(m: np.ndarray) -> np.ndarray:
+    """가장 큰 덩어리만 남긴다. 12/07 팔 방식: 집게 끝(노란 손가락)이 조각 영역에 작게 섞여 들어옴.
+    집게는 사진 속에서 늘 같은 자리라, 남겨 두면 어긋남을 0 쪽으로 끌어당긴다."""
+    import cv2
+
+    n, lab, st, _ = cv2.connectedComponentsWithStats(m.astype(np.uint8), connectivity=8)
+    if n <= 2:
+        return m.astype(bool)
+    return lab == 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
 
 
 def posture_cells(piece: str, posture: int) -> tuple:
@@ -216,10 +225,19 @@ class JointReader:
             pass
 
 
+# 모델 상자를 이만큼 넓혀 마스크를 자른다. 12/07: 손목 사진은 조각이 가까워 상자가 조각 끝보다
+# 41~104px 짧게 나오고 (17장 모두), 잘리는 자리도 프레임마다 뛰어 어긋남에 섞였다.
+# 0.15 · 0.3 은 아직 13~76 · 최대 48px 잘림, 0.5 에서 16장은 끝까지 · 1장은 12px 남음 (점수가 아니라
+# 덮는지로 고름). 넓혀 섞인 배경은 largest_blob 이 버린다.
+BOX_GROW = 0.5
+
+
 def all_masks(rgb: np.ndarray) -> list[tuple[str, float, np.ndarray]]:
+    """손목 사진의 조각 마스크. 상자를 넓혀 자르고, 넓혀서 섞인 배경 조각은 버린다."""
     from app.vision.backend import soma_segmentation
 
-    return soma_segmentation(model_path(), "CPU", rgb)
+    hits = soma_segmentation(model_path(), "CPU", rgb, box_grow=BOX_GROW)
+    return [(pid, s, largest_blob(m)) for pid, s, m in hits]
 
 
 def cmd_capture(a) -> int:
@@ -394,13 +412,174 @@ def load_piece_mask(folder: Path, image: str, piece: str | None) -> np.ndarray |
     return max(ms, key=lambda m: m.sum()) if ms else None
 
 
+# 자로 잰 실물 시험 (#183 완료 조건) 합격 기준 — 시험 전에 정함 (12/07)
+PASS_MEAN_MM = 2.0  # 시험 8곳 고칠 양 차이 평균
+PASS_MAX_MM = 3.0  # 시험 8곳 고칠 양 차이 최대
+# 실험 순서: 정답 1장 → 맞추기 8장 (대각선 6mm 4 + 축 방향 8mm 4) → 시험 8곳 (축 방향 ±5 · ±10mm).
+# 조각을 손으로 옮김. 맞추기 자리는 시험 자리와 겹치지 않게 둔다.
+# 12/07 1차는 맞추기가 대각선 4장뿐 (평균 1.79 · 최대 3.2mm 불합격) → 2차부터 축 방향 4장 추가.
+RULER_PLAN = [("ref", 0, 0)]
+RULER_PLAN += [("calib", x, y) for x, y in [(6, 6), (-6, 6), (-6, -6), (6, -6)]]
+RULER_PLAN += [("calib", x, y) for x, y in [(8, 0), (-8, 0), (0, 8), (0, -8)]]
+RULER_PLAN += [
+    ("test", x, y)
+    for x, y in [(5, 0), (10, 0), (-5, 0), (-10, 0), (0, 5), (0, 10), (0, -5), (0, -10)]
+]
+
+
+def ruler_report(
+    masks: list, plan: list[tuple[str, float, float]], official: bool = True
+) -> tuple[list[dict], dict]:
+    """조각을 손으로 (dx, dy) mm 옮긴 사진들 → 정답 비교 값 맞추기 · 시험 8곳 판정.
+
+    조각이 +d 옮겨진 것 = 집게가 -d 어긋난 것. 그러니 고칠 양(집게를 옮길 양)의 정답은 +d.
+    좌표는 작업대 좌표 (D-16 매트 눈금, 왼쪽 아래 0,0: x = 오른쪽, y = 먼 쪽) 방향 그대로.
+    정답 자리는 칸 3 (135, 295, 팔 1 집기 실기 확인 자리 #10) 부근 — 모서리는 wrist_ruler_ui.CORNER0.
+    official=False: 정답이 명령 위치뿐인 팔 방식 (실제 관절 없음) → 참고값, pass = None (12/07 Codex).
+    """
+    roles = [p[0] for p in plan]
+    ref_i = roles.index("ref")
+    if masks[ref_i] is None:
+        raise SystemExit("정답 사진에 조각 마스크가 없습니다")
+    calib = [
+        (masks[i], (-plan[i][1], -plan[i][2]))
+        for i in range(len(plan))
+        if roles[i] == "calib" and masks[i] is not None
+    ]
+    ref = wa.fit_ref(masks[ref_i], calib)
+    rows, raw = [], []  # 판정은 반올림 전 값으로 (12/07: 3.017mm 가 3.0 으로 보여 합격이 됨)
+    for i, (role, x, y) in enumerate(plan):
+        if role != "test":
+            continue
+        off = wa.compare_ref(ref, masks[i])
+        err = float(np.hypot(off.dx_mm - x, off.dy_mm - y)) if off.status == "OK" else None
+        if err is not None:
+            raw.append(err)
+        rows.append(
+            {
+                "n": i + 1,
+                "moved": [round(x, 2), round(y, 2)],
+                "status": off.status,
+                "got": [round(off.dx_mm, 1), round(off.dy_mm, 1)],
+                "err_mm": None if err is None else round(err, 1),
+                "err_raw_mm": None if err is None else round(err, 4),
+                "iou": round(off.iou, 2),
+            }
+        )
+    errs = raw
+    ok = len(errs) == len(rows) and len(rows) > 0
+    mean = float(np.mean(errs)) if errs else None
+    mx = float(max(errs)) if errs else None
+    passed = ok and mean <= PASS_MEAN_MM and mx <= PASS_MAX_MM
+    summary = {
+        "basis": "실제 위치" if official else "명령 위치 (참고, 공식 판정 아님)",
+        "calib_used": len(calib),
+        "test": len(rows),
+        "found": len(errs),
+        "mean_mm": None if mean is None else round(mean, 2),
+        "max_mm": None if mx is None else round(mx, 2),
+        "criteria": f"8곳 모두 OK · 평균 ≤ {PASS_MEAN_MM} · 최대 ≤ {PASS_MAX_MM} mm",
+        "pass": passed if official else None,
+        "J_px_per_mm": np.round(ref.J, 2).tolist(),
+    }
+    return rows, summary
+
+
+def verdict(summary: dict) -> str:
+    if summary.get("pass") is None:
+        return "참고값 (공식 판정 아님)"
+    return "합격" if summary["pass"] else "불합격"
+
+
+def folder_arm(folder: Path, rows: list[dict]) -> str:
+    """찍은 팔. captures.jsonl 의 arm (모두 같아야 함), 비었으면 저장 폴더 이름 (OUT/<팔>/ruler_*)."""
+    arms = {r.get("arm") for r in rows if r.get("arm")}
+    parent = folder.resolve().parent.name
+    if len(arms) > 1:
+        raise SystemExit(f"한 폴더에 여러 팔: {sorted(arms)}")
+    arm = arms.pop() if arms else parent
+    if arm not in SLOT:
+        raise SystemExit(f"팔을 모름: {arm!r} — captures.jsonl 의 arm 또는 폴더 위치를 확인하세요")
+    if parent in SLOT and parent != arm:
+        raise SystemExit(f"captures.jsonl 팔 {arm} 과 폴더 {parent} 가 다릅니다")
+    return arm
+
+
+def actual_plan(folder: Path, rows: list[dict], arm: str = "follower_1") -> list:
+    """팔 방식 폴더 → RULER_PLAN 과 같은 모양 [(역할, x, y)]. x, y = 정답 대비 '고칠 양' (mm).
+
+    12/07: 명령한 관절과 실제 도착 관절이 어깨에서 0~3° 달라 집게가 수 mm 다른 곳에 섰다.
+    그래서 찍을 때마다 한방에서 읽은 실제 관절(joints_actual.jsonl, n 순서)을 fk 로 매트 좌표로 바꿔
+    정답 사진과의 차이를 쓴다. 고칠 양 = -(집게 옮김).
+    """
+    acts = {}
+    for s in (folder / "joints_actual.jsonl").read_text(encoding="utf-8-sig").splitlines():
+        if s.strip():
+            j = json.loads(s)
+            acts[j["n"]] = j["actual"]
+    if sorted(acts) != list(range(1, len(rows) + 1)):
+        raise SystemExit(
+            f"실제 관절 번호 {sorted(acts)} — 사진 1~{len(rows)}번과 하나씩 맞아야 합니다"
+        )
+    g = [grip_mat(acts[i + 1], arm) for i in range(len(rows))]
+    # 반올림하지 않는다 (판정 입력, 12/07 Codex: 3.004 가 3.00 이 되면 합격으로 바뀜)
+    return [
+        (r["role"], float(g[0][0] - gi[0]), float(g[0][1] - gi[1]))
+        for r, gi in zip(rows, g, strict=True)
+    ]
+
+
+def grip_mat(q, arm: str = "follower_1") -> np.ndarray:
+    """한방에서 읽은 실제 관절 (앞 5개) → 집게 끝 매트 좌표 (x, y, z mm). fk 후 매트→받침 변환을 거꾸로."""
+    from app.skills import ik
+
+    c = ik.CALIB_MAT[arm]
+    o = np.asarray(c.mount.to_base((0, 0, 0)), float)
+    lin = np.stack([np.asarray(c.mount.to_base(e), float) - o for e in np.eye(3)], axis=1)
+    return np.linalg.inv(lin) @ (ik.fk(list(q)[:5], offsets_deg=c.offsets_deg)[:3, 3] - o)
+
+
 def cmd_ref(a) -> int:
     """capture 폴더: 정답 사진 1장 + 조금씩 옮겨 찍은 사진 → 정답 비교 값을 만들고, 나머지로 맞는지 본다.
 
-    사진마다 관절 각도(fk)로 '정답에서 얼마나 옮겼는지'를 알기 때문에 자로 잴 필요가 없다.
+    --ruler: 팔은 그대로, 조각을 손으로 RULER_PLAN 순서대로 옮겨 찍은 폴더 (자로 잰 실물 시험).
+    아니면: 사진마다 관절 각도(fk)로 '정답에서 얼마나 옮겼는지'를 계산한다 (자 필요 없음).
     맞추기에 쓰는 사진: 높이 차 --max-dz 이내. 그중 돌림 1.5° 미만은 옮김, 옮김 3mm 미만은 돌림.
     """
     folder = Path(a.folder)
+    if a.ruler:
+        rows = [
+            json.loads(s)
+            for s in (folder / "captures.jsonl").read_text(encoding="utf-8").splitlines()
+            if s
+        ]
+        if len(rows) != len(RULER_PLAN):
+            raise SystemExit(
+                f"사진 {len(rows)}장 — 순서대로 {len(RULER_PLAN)}장이어야 합니다. "
+                "잘못 찍힌 줄을 captures.jsonl 에서 지우고 다시 실행하세요."
+            )
+        masks = [load_piece_mask(folder, r["image"], a.piece) for r in rows]
+        plan, out, official = RULER_PLAN, "ruler_result.json", True
+        arm_mode = any(r.get("mode") == "arm" for r in rows)
+        if (folder / "joints_actual.jsonl").exists():  # 팔 방식: 실제 도착 관절로 정답
+            arm = folder_arm(folder, rows)
+            plan, out = actual_plan(folder, rows, arm), "ruler_result_actual.json"
+            print(f"정답 = 사진마다 실제 관절(fk, {arm}) 으로 잰 집게 옮김")
+        elif arm_mode:
+            official = False
+            print(
+                "⚠ 팔 방식인데 joints_actual.jsonl 이 없음 → 명령 위치로 잰 참고값 (공식 판정 아님)"
+            )
+        report, summary = ruler_report(masks, plan, official)
+        for r in report:
+            print(json.dumps(r, ensure_ascii=False))
+        print(json.dumps(summary, ensure_ascii=False))
+        print(verdict(summary))
+        (folder / out).write_text(
+            json.dumps({"rows": report, "summary": summary}, ensure_ascii=False, indent=1),
+            encoding="utf-8",
+        )
+        return 0
     rows = [
         json.loads(s)
         for s in (folder / "captures.jsonl").read_text(encoding="utf-8").splitlines()
@@ -477,6 +656,9 @@ def main(argv=None) -> int:
     r.add_argument("--ref", default="001", help="정답 사진 번호 (예: 001)")
     r.add_argument("--piece", help="조각 이름 (없으면 사진에서 가장 큰 조각)")
     r.add_argument("--max-dz", type=float, default=3.0, help="정답과 높이 차가 이 안인 사진만 (mm)")
+    r.add_argument(
+        "--ruler", action="store_true", help="조각을 손으로 RULER_PLAN 순서대로 옮겨 찍은 폴더"
+    )
     for name in ("live", "calib", "still"):
         p = sub.add_parser(name)
         p.add_argument("--arm", choices=sorted(SLOT), default="follower_1")

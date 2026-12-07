@@ -90,9 +90,20 @@ def hand_centers(model_path: Path, rgb: np.ndarray) -> list[tuple[int, int]]:
 
 
 def soma_segmentation(
-    model_path: Path, device: str, rgb: np.ndarray, confidence: float = 0.5
+    model_path: Path,
+    device: str,
+    rgb: np.ndarray,
+    confidence: float = 0.5,
+    box_grow: float = 0.0,
 ) -> list[tuple[str, float, np.ndarray]]:
-    """팀 YOLO OpenVINO 모델에서 (조각 ID, 점수, 원본 해상도 마스크)를 얻는다."""
+    """팀 YOLO OpenVINO 모델에서 (조각 ID, 점수, 원본 해상도 마스크)를 얻는다.
+
+    마스크는 모델 상자 안으로 자른다. box_grow 만큼 상자를 넓혀 자를 수 있다 (0.15 = 가로 · 세로
+    15%). 손목 카메라처럼 조각이 가까우면 상자가 조각 끝보다 짧게 나와 끝 칸이 잘린다 (#183).
+    넓히면 상자 밖 배경 조각이 섞일 수 있어, 쓰는 쪽에서 가장 큰 덩어리만 남긴다.
+    """
+    if box_grow < 0:
+        raise ValueError("box_grow 는 0 이상이어야 합니다.")
     import openvino as ov
     from PIL import Image
 
@@ -129,6 +140,8 @@ def soma_segmentation(
         union = np.maximum(area[idx] + area[rest] - intersection, 1e-6)
         remaining = rest[(classes[rest] != classes[idx]) | (intersection / union <= 0.5)]
         left, top, right, bottom = boxes[idx]
+        gx, gy = (right - left) * box_grow / 2, (bottom - top) * box_grow / 2
+        left, top, right, bottom = left - gx, top - gy, right + gx, bottom + gy
         mask = (rows[idx, 11:] @ proto[0].reshape(32, -1)).reshape(160, 160) > 0
         mask &= ((axis >= top) & (axis < bottom))[:, None]
         mask &= ((axis >= left) & (axis < right))[None, :]

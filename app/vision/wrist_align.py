@@ -308,10 +308,10 @@ def compare_ref(
     status = "TOO_FAR" if math.hypot(*corr) > max_correction_mm else "OK"
     return WristOffset(
         status,
-        round(float(corr[0]), 2),
-        round(float(corr[1]), 2),
-        round(-dyaw, 2),
-        round(iou, 4),
+        float(corr[0]),  # 반올림 안 함: 판정 입력 (12/07 Codex). 보일 때 반올림한다
+        float(corr[1]),
+        float(-dyaw),
+        float(iou),
         int(mask.sum()),
     )
 
