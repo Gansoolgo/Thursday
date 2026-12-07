@@ -20,6 +20,8 @@ from app.core import soma
 from app.skills.grasp import SHAPES
 from app.ui import logic as lg
 from app.ui import slots as sl
+from app.vision import cube_reader as cr
+from app.vision import sim_depth as sd
 from app.vision.sim_world import SimTable
 
 NAMES = {p: p.split("_")[1].upper() for p in SHAPES}  # soma_l → L
@@ -275,9 +277,11 @@ def page() -> None:
     h = st.columns([1, 1, 1, 1, 1])
     piece = h[0].selectbox("조각", sorted(SHAPES), format_func=lambda p: NAMES[p], key="sim_piece")
     if h[1].button("큐브에 놓기", key="sim_place"):
-        _act(S, T.human_place(piece, "follow"))
+        _place(S, piece, "follow")
     if h[2].button("틀리게 놓기", key="sim_wrong", help="버티기는 하지만 완성할 수 없는 자리"):
-        _act(S, T.human_place(piece, "wrong"))
+        _place(S, piece, "wrong")
+    look = st.selectbox("카메라가 볼 때 상황", list(sd.SCENARIOS), key="sim_look")
+    S["look"] = look
     spot = h[3].selectbox("내려놓을 곳", [*sorted(T.centers), "칸 밖"], key="sim_spot")
     if h[4].button("내려놓기", key="sim_put"):
         _act(S, T.human_put(piece, None if spot == "칸 밖" else spot))
@@ -301,6 +305,30 @@ def page() -> None:
         _watch()
     st.markdown("**말 · 기록**")
     st.code("\n".join(reversed(S["say"][-15:])) or "(아직 없음)", language=None)
+
+
+def camera_read(S: dict, before: dict, piece: str, scenario: str) -> str:
+    """사람이 놓은 직후 가짜 깊이 · 색 카메라로 본 결과를 읽어 한 줄로 (정답과 비교)."""
+    import random
+
+    T = S["table"]
+    rng = random.Random(len(S["say"]))
+    after, look, truth = sd.SCENARIOS[scenario](before, piece, T.assembly()[piece], rng)
+    g = cr.read_with_tracking(before, sd.render(after, look, rng), sd.POSE)
+    if g.piece is None:
+        mark = "✔ 맞게 되물음" if truth is None else "△ 모름"
+        return f"카메라({scenario}): 모름 — {g.reason} {mark}"
+    ok = truth is not None and (g.piece, g.cells) == truth
+    return f"카메라({scenario}): {NAMES[g.piece]} 로 읽음 {'✔' if ok else '✘ 틀림!'}"
+
+
+def _place(S: dict, piece: str, mode: str) -> None:
+    T = S["table"]
+    before = T.assembly()
+    err = T.human_place(piece, mode)
+    if not err:
+        _say(S, camera_read(S, before, piece, S.get("look") or next(iter(sd.SCENARIOS))))
+    _act(S, err)
 
 
 def _act(S: dict, err: str | None) -> None:

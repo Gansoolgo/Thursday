@@ -1,0 +1,275 @@
+"""위에서 본 깊이(+색)로 큐브에 무엇이 어디 놓였는지 읽기 (#16, 개인 시험).
+
+생각: 새 조각은 지금 쌓인 것 위에 올라간다 → 놓기 전 · 후의 3×3 기둥 높이 차이가 곧 새로 찬 칸.
+칸 모양으로 조각을 고르고(7조각은 모양이 모두 다름), 맨 위 색으로 한 번 더 확인한다.
+잡음 · 어긋남이 있으므로 '정확히 같은가' 대신, 놓을 수 있는 후보(남은 조각 × 자리)를 모두
+그려 보고 측정 높이 · 색과 가장 가까운 것을 고른다. 1등과 2등 차이가 작으면 '모름'.
+
+입력은 작업대 좌표(mm, 위에서 봄)의 높이 지도 — 실제 깊이 카메라(HP60C)도 보정 뒤 같은 모양으로
+만들 수 있다. 큐브 자리(원점 · 돌아간 각도)는 따로 준다 (실물에서는 꼭짓점 · 테두리로 맞출 값).
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from app.core import soma
+
+CUBE_MM = 25.0
+
+
+@dataclass(frozen=True)
+class CubePose:
+    """큐브 (0, 0, 0) 칸 모서리의 작업대 위치 (mm) 와 z 축으로 돌아간 각도 (도)."""
+
+    x: float
+    y: float
+    yaw_deg: float = 0.0
+
+    def to_table(self, u: np.ndarray, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """큐브 좌표 (mm, 큐브 x · y) → 작업대 (mm)."""
+        a = math.radians(self.yaw_deg)
+        return self.x + u * math.cos(a) - v * math.sin(a), self.y + u * math.sin(a) + v * math.cos(
+            a
+        )
+
+    def to_cube(self, x: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        a = math.radians(self.yaw_deg)
+        dx, dy = x - self.x, y - self.y
+        return dx * math.cos(a) + dy * math.sin(a), -dx * math.sin(a) + dy * math.cos(a)
+
+
+@dataclass
+class TopView:
+    """위에서 본 지도: 높이 (mm, NaN = 못 잰 곳) · 맨 위 색 (조각 이름 또는 '' ) · 칸 크기."""
+
+    height: np.ndarray  # (H, W) float
+    color: np.ndarray  # (H, W) object
+    x0: float  # 지도 (0, 0) 픽셀의 작업대 x (mm)
+    y0: float
+    mm_per_px: float
+
+    def grid(self) -> tuple[np.ndarray, np.ndarray]:
+        h, w = self.height.shape
+        xs = self.x0 + (np.arange(w) + 0.5) * self.mm_per_px
+        ys = self.y0 + (np.arange(h) + 0.5) * self.mm_per_px
+        return np.meshgrid(xs, ys)
+
+
+def columns(view: TopView, pose: CubePose, inner: float = 0.6) -> tuple[np.ndarray, list]:
+    """3×3 기둥마다 (높이 mm 중앙값, 맨 위 색 최빈값).
+
+    기둥 가운데 inner 비율만 본다 (틈 · 모서리 피함).
+    """
+    X, Y = view.grid()
+    u, v = pose.to_cube(X, Y)
+    hts = np.full((3, 3), np.nan)
+    cols: list[list[str]] = [["" for _ in range(3)] for _ in range(3)]
+    m = (1 - inner) / 2 * CUBE_MM
+    for i in range(3):
+        for j in range(3):
+            sel = (
+                (u >= i * CUBE_MM + m)
+                & (u < (i + 1) * CUBE_MM - m)
+                & (v >= j * CUBE_MM + m)
+                & (v < (j + 1) * CUBE_MM - m)
+            )
+            h = view.height[sel]
+            h = h[~np.isnan(h)]
+            if len(h):
+                hts[i, j] = float(np.median(h))
+            c = [x for x in view.color[sel] if x]
+            if c:
+                cols[i][j] = max(set(c), key=c.count)
+    return hts, cols
+
+
+def _levels(asm: dict[str, frozenset]) -> tuple[np.ndarray, list]:
+    """조립 상태 → 기둥 높이 (mm) · 맨 위 조각."""
+    hts = np.zeros((3, 3))
+    top = [["" for _ in range(3)] for _ in range(3)]
+    best = np.full((3, 3), -1)
+    for p, cs in asm.items():
+        for x, y, z in cs:
+            if z > best[x, y]:
+                best[x, y] = z
+                hts[x, y] = (z + 1) * CUBE_MM
+                top[x][y] = p
+    return hts, top
+
+
+@dataclass
+class Guess:
+    piece: str | None
+    cells: frozenset | None
+    score: float  # 작을수록 잘 맞음 (높이 차 mm 평균 + 색 벌점)
+    margin: float  # 2등과 점수 차 — 작으면 헷갈림
+    n_cand: int
+    reason: str = ""  # 모를 때 사람에게 할 말
+
+
+def read_placement(
+    before: dict[str, frozenset],
+    view: TopView,
+    pose: CubePose,
+    left: list[str] | None = None,
+    only_solutions: bool = False,
+    color_weight: float = 10.0,
+    min_margin: float = 3.0,
+    max_score: float = 6.0,
+    still_mm: float = 6.0,
+    seat_mm: float = 6.0,
+) -> Guess:
+    """놓기 전 조립 상태 + 지금 본 지도 → 새로 놓인 조각과 자리.
+
+    후보: 남은 조각 × (겹치지 않고 받침 있는 자리). only_solutions=True 면 해답과 맞는 자리만.
+    점수: 기둥마다 |측정 높이 − 예상 높이| 의 평균 (mm) + 색이 다른 기둥 수 × color_weight / 9.
+    """
+    left = left if left is not None else [p for p in soma.SHAPES if p not in before]
+    filled = frozenset().union(*before.values()) if before else frozenset()
+    if only_solutions:
+        cand = {(p, s[p]) for s in soma.matching(before) for p in left}
+    else:
+        cand = {(p, c) for p in left for c in soma.placements(p) if c.isdisjoint(filled)}
+    cand = [(p, c) for p, c in cand if soma.supported(c, filled)]
+    hts, cols = columns(view, pose)
+    ok = ~np.isnan(hts)
+    if ok.sum() < 7:
+        return Guess(
+            None, None, math.inf, 0.0, 0, "큐브 위가 잘 안 보여요 (깊이 못 잰 기둥이 많음)"
+        )
+    bh, _ = _levels(before)
+    if float(np.abs(hts - bh)[ok].mean()) < still_mm / 3:
+        return Guess(None, None, 0.0, 0.0, 0, "새로 놓인 조각이 없어요")
+    if float(np.nanmax(hts)) > 3 * CUBE_MM + 20:
+        return Guess(None, None, math.inf, 0.0, 0, "큐브 위에 손 · 다른 물건이 있어요")
+    off = np.abs(hts - np.round(hts / CUBE_MM) * CUBE_MM)  # 층(25 mm) 사이에 뜬 기둥
+    if ok.any() and float(np.nanmax(np.where(ok, off, 0))) > seat_mm:
+        return Guess(None, None, math.inf, 0.0, 0, "조각이 덜 들어갔거나 걸쳐 있어요 — 눌러 주세요")
+    scored = []
+    for p, c in cand:
+        eh, et = _levels({**before, p: c})
+        err = float(np.abs(hts - eh)[ok].mean()) if ok.any() else 0.0
+        bad = sum(1 for i in range(3) for j in range(3) if cols[i][j] and cols[i][j] != et[i][j])
+        scored.append((err + bad * color_weight / 9, p, c))
+    if not scored:
+        return Guess(None, None, math.inf, 0.0, 0, "놓을 수 있는 조각 · 자리가 없어요")
+    scored.sort(key=lambda t: (t[0], t[1], sorted(t[2])))
+    best = scored[0]
+    margin = scored[1][0] - best[0] if len(scored) > 1 else math.inf
+    if best[0] > max_score:
+        return Guess(
+            None,
+            None,
+            best[0],
+            margin,
+            len(scored),
+            "어느 조각 하나로도 설명이 안 돼요 (둘 이상 · 덜 끼움?)",
+        )
+    if margin < min_margin:
+        return Guess(None, None, best[0], margin, len(scored), "두 가지 이상으로 보여요")
+    return Guess(best[1], best[2], best[0], margin, len(scored))
+
+
+def track_pose(
+    before: dict[str, frozenset],
+    view: TopView,
+    pose: CubePose,
+    yaw_span: float = 15.0,
+    shift_span: float = 12.0,
+    min_gain: float = 3.0,
+) -> CubePose:
+    """큐브가 밀리거나 돌았을 때 자리 다시 찾기 (실물에서 꼭짓점 · 테두리가 할 일을 높이로 대신).
+
+    놓기 전 상태(before)의 기둥 높이와 가장 잘 맞는 자리를 거칠게 → 곱게 찾는다. 새 조각이 바꾼
+    기둥은 많아야 4개라 기둥 오차의 중앙값(9개 중)으로 비교한다. 아직 아무것도 없으면 그대로.
+    """
+    if not before:
+        return pose
+    bh, _ = _levels(before)
+
+    def err(p: CubePose) -> float:
+        h, _ = columns(view, p)
+        d = np.abs(h - bh)
+        d = d[~np.isnan(d)]
+        return float(np.median(d)) if len(d) >= 5 else math.inf
+
+    start_e = err(pose)
+    best, best_e = pose, start_e
+    for yaw_step, shift_step, yspan, sspan in (
+        (5.0, 6.0, yaw_span, shift_span),
+        (1.0, 2.0, 4.0, 5.0),
+    ):
+        c = best
+        for dyaw in np.arange(-yspan, yspan + 1e-9, yaw_step):
+            for dx in np.arange(-sspan, sspan + 1e-9, shift_step):
+                for dy in np.arange(-sspan, sspan + 1e-9, shift_step):
+                    q = CubePose(c.x + dx, c.y + dy, c.yaw_deg + dyaw)
+                    e = err(q)
+                    if e < best_e - 1e-9:
+                        best, best_e = q, e
+    return best if start_e - best_e > min_gain else pose  # 조금 나아진 것은 잡음 — 그대로
+
+
+def read_with_tracking(before, view, pose, **kw) -> Guess:
+    """먼저 아는 자리로 읽고, 설명이 안 되면(모름) 그때만 자리를 다시 찾아 한 번 더 읽는다.
+
+    처음부터 자리를 찾으면 조각이 적을 때(빈 기둥이 많을 때) 엉뚱한 자리에 맞춰질 수 있다.
+    """
+    if not before:  # 첫 조각: 쌓인 게 없어 자리를 맞춰 볼 기준이 없다 → 자리와 답을 함께 찾음
+        return _first_piece(view, pose, **kw)
+    g = read_placement(before, view, pose, **kw)
+    # 자리를 다시 찾는 것은 '설명이 안 됨 · 헷갈림 · 층 사이 높이'일 때만
+    # (큐브가 밀려도 이렇게 보임).
+    # 손 · 변화 없음은 그대로 알린다. 놓기 전 상태가 지금 자리에서도 잘 맞으면 큐브는 안 움직인
+    # 것이라 자리를 옮기지 않는다 (track_pose 의 min_gain) — 옮겨 보면 뜬 기둥을 피해 걸침을 놓쳤음.
+    if g.piece is not None or not g.reason.startswith(("어느 조각", "두 가지", "조각이 덜")):
+        return g
+    moved = track_pose(before, view, pose)
+    if moved == pose:
+        return g
+    # 자리를 새로 찾은 뒤엔 더 확실할 때만 받는다 (12° 에서 1/140 틀림 → 2등과 차이를 두 배로)
+    kw2 = {**kw, "min_margin": 2 * kw.get("min_margin", 3.0)}
+    g2 = read_placement(before, view, moved, **kw2)
+    if g2.piece is not None:
+        return g2
+    return Guess(
+        None, None, g.score, g.margin, g.n_cand, "큐브가 밀리거나 돌았어요 — 반듯이 놓아 주세요"
+    )
+
+
+def _first_piece(view: TopView, pose: CubePose, **kw) -> Guess:
+    """첫 조각: 자리 후보(돌림 ±15° · 밀림 ±8 mm)마다 읽어 가장 잘 맞는 것.
+
+    12° 돌아간 큐브에서 납작한 V 를 옆 자리로 잘못 읽은 일이 있어(1/140) 자리도 함께 찾는다.
+    밀림을 반 칸(12.5 mm) 넘게 찾으면 안 된다: 조각 하나만 있으면 '큐브가 한 칸 밀림'과
+    '조각이 한 칸 옆'이 똑같이 보인다 (±25 mm 로 넓혔더니 기본 상황에서도 9% 틀림).
+    그래서 첫 조각은 큐브 자리를 정해 주는 기준(조립 받침 · 모서리 자)이 있어야 한다.
+    가장 잘 맞는 자리가 찾는 범위 끝이면 믿지 않는다.
+    """
+    best: tuple[float, Guess, CubePose] | None = None
+
+    def search(c: CubePose, yaws, shifts) -> None:
+        nonlocal best
+        for dyaw in yaws:
+            for dx in shifts:
+                for dy in shifts:
+                    q = CubePose(c.x + dx, c.y + dy, c.yaw_deg + dyaw)
+                    g = read_placement({}, view, q, **{**kw, "min_margin": 0.0})
+                    if g.piece is not None and (best is None or g.score < best[0]):
+                        best = (g.score, g, q)
+
+    search(pose, np.arange(-15.0, 15.1, 3.0), np.arange(-8.0, 8.1, 4.0))
+    if best is None:
+        return read_placement({}, view, pose, **kw)
+    _, g, q = best
+    if abs(q.yaw_deg - pose.yaw_deg) >= 15 or max(abs(q.x - pose.x), abs(q.y - pose.y)) >= 8:
+        return Guess(
+            None, None, g.score, g.margin, g.n_cand, "큐브가 많이 움직였어요 — 반듯이 놓아 주세요"
+        )
+    if g.margin < kw.get("min_margin", 3.0):
+        return Guess(None, None, g.score, g.margin, g.n_cand, "두 가지 이상으로 보여요")
+    return g
