@@ -16,7 +16,8 @@ import tempfile
 from pathlib import Path
 
 from app.core import config_v2
-from app.ui.v2 import runtime, server
+from app.ui.v2 import calib, runtime, server
+from app.vision import table_calib as tc
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -64,10 +65,17 @@ def main(argv: list[str] | None = None) -> int:
         eyes=runtime.build_eyes(cfg, hub, mock=args.mock),
         world=runtime.build_world(cfg, hub, mock=args.mock),
     )
+    # 가짜 장비로는 이 PC 의 진짜 보정값 · 보정 기록을 읽지도 쓰지도 않는다
+    calib_dir = mock_dir if args.mock else tc.LOCAL_PATH.parent
+    monitor = calib.CalibMonitor(
+        hub,
+        local=calib_dir / tc.LOCAL_PATH.name,
+        history=calib_dir / calib.HISTORY_NAME,
+    )
     kind = "가짜 장비" if args.mock else "실장비"
     print(f"한방 v2 ({kind}) http://{cfg.host}:{cfg.port} — 끄려면 Ctrl+C", flush=True)
     try:
-        server.serve(brain, cfg, pico=runtime.build_pico(cfg, mock=args.mock))
+        server.serve(brain, cfg, pico=runtime.build_pico(cfg, mock=args.mock), calib=monitor)
     finally:
         hub.close()
     return 0

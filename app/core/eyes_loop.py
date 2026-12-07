@@ -45,6 +45,8 @@ class EyesLoop:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
+        # 두뇌에 알리는 동안 쥔다. 손 판단기를 바꾸는 쪽이 같이 잡아, 옛 판단이 뒤늦게 남지 않게
+        self.report_lock = threading.Lock()
         self._last_t: float | None = None  # 마지막으로 처리한 화면의 시각
         self.reason: str | None = off_reason if detect is None else "손 감지를 기다리는 중이에요"
         self.running = False
@@ -124,7 +126,9 @@ class EyesLoop:
         # 두뇌의 손 감지 시각은 알린 때가 아니라 그 화면의 시각으로 적는다
         # (추론이 늦어도 신선한 시간이 늘어나지 않게)
         clock = getattr(self.brain, "clock", None)
-        self.brain.eyes(list(hands), t=None if clock is None else clock() - age)
+        t_brain = None if clock is None else clock() - age
+        with self.report_lock:
+            self.brain.eyes(list(hands), t=t_brain)
         return True
 
     # ---------- 화면 ----------
