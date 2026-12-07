@@ -1,0 +1,741 @@
+"""집어 옮기기 · 건네기 Skill — `pick_place` · `hand_over` (#10, interfaces 5장).
+
+흐름: World State 의 물건 (종류 · 위치 · 방향) → 잡을 자리 (grasp.py) → 팔 고르기 → IK 계획
+(motion.py) → 실행 → 결과 확인.
+
+- 팔 고르기 (D-18 · 7번): 계획이 풀리는 팔만 후보 → 쉬고 있는 팔 중 물건에 더 가까운 팔.
+- 놓는 자리: 물건의 무게중심이 목표 칸 가운데에 오게, 집은 방향 그대로 놓는다.
+- `hand_over` 는 지금 **전달 칸에 놓기만** 한다 (그 팔에 가까운 handover 칸). 손 위 건네기는 #38 뒤.
+  전달 칸은 수직 집게 IK 로 닿지 않아 (y 약 240 아래), **손으로 가르친 놓는 자세**
+  (`config/handover_poses.yaml`, 칸 · 팔마다) 가 있으면 그 관절값으로 놓는다 (12/04 결정).
+- 결과 확인: 쥐었는지 · 놓았는지는 집게 위치로 본다 (motion.execute). 성공은 놓은 뒤 `observe` 로
+  다시 받은 World State 에서 물건이 목표 칸 안에 있을 때만. 확인을 못 하면 HOLD (사람 확인).
+- 조각 자세: 기본은 뒤집어도 같은 V · T 가 누운 경우만 잡는다 (`flat_posture`). 다른 자세는
+  비전이 준 칸을 `posture` 로 넘기거나, 사람이 기본 자세로 놓은 데모면 `canonical_posture`.
+- 정지를 풀지 않는다. 정지 뒤 다시 시작은 사람이 한다 (interfaces 8장).
+- 팔은 넘겨받은 것만 쓴다 (app.hw.robot.SO101Arm 과 같은 모양: read_joints · move_joints ·
+  read_motors · stop · release_stop). 연결 · 끊기는 부르는 쪽이 한다.
+- 확인한 범위(`ArmSetup.area`)가 없는 팔은 쓰지 않는다. 범위 밖으로 가는 계획은 출발 전에 막힌다.
+"""
+
+from __future__ import annotations
+
+import math
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import NamedTuple
+
+import numpy as np
+
+from app.core.types import ObjectInfo, PlanStep, SkillResult, Slot, WorldState
+from app.skills import grasp, ik, motion
+
+CUBE_MM = 25.0  # 소마큐브 한 칸
+# 전달 칸 가운데에서 이 거리 안에 손이 보이면 (구역 상관없이) 그 칸에 놓지 않고 기다린다.
+# 전달 칸은 빨간 선 사람 쪽이라 interfaces 5장 "사람 구역 손은 무시" 를 여기에는 쓰지 않는다.
+# 100mm 는 임시 값.
+HAND_CLEAR_MM = 100.0
+# 가르친 놓는 자세에 더해 볼 손목 돌리기 (도, 앞에서부터). 가르친 자세는 집게가 43~48° 기울어
+# 잡은 칸 옆으로 뻗은 조각은 끝이 매트 아래로 계산된다 → 돌려서 뻗은 쪽을 들어 올린다 (12/04 계산).
+RELEASE_ROLLS = (0.0, 90.0, -90.0, 45.0, -45.0)
+
+
+@dataclass(frozen=True)
+class SlotGrip:
+    """한 칸에서 한 닫는 방향으로 실제 팔이 확인한 값."""
+
+    yaw_deg: float  # 손가락이 닫히는 방향: 90 = 앞뒤, 0 = 좌우 (180° 돌려도 같음)
+    close_shift_mm: float  # 닫힘 보정 (grasp_shift 의 집게 y 값을 대신한다)
+    grasp_z_mm: float  # 잡는 손끝 높이
+
+
+# 칸별 확인 값과 잡는 방향의 차이 허용 (도). 비전 방향 오차를 받기 위한 임시 값.
+SLOT_YAW_TOL_DEG = 10.0
+
+# 12/04 팔 2 실물 값 (docs/records/experiments/2026-12-03_4_ik-pick-place.md 12/04 "제안 값").
+# 기록의 칸 5 · 6 · 7 은 옛 번호다 — 지금 칸 ID 로 S4 · S5 · S6 (config/slots_soma.yaml).
+# S6 는 좌우만: 앞뒤로 쥐면 고정 손가락이 조각 윗면에 걸림. S6 가운데 (385, 295) 는 12/04 에 잰
+# 옛 칸 7 (385, 285) 보다 y +10mm 옮겨진 자리다 (12/04 오후 칸 다시 정함, #184).
+# S7 은 팔 2 로 집어 본 적이 없어 넣지 않는다 (2026-12-07 결정: 실물 확인 전까지 거절).
+FOLLOWER_2_GRIPS: dict[str, tuple[SlotGrip, ...]] = {
+    "S4": (SlotGrip(90.0, -8.0, 9.0),),
+    "S5": (SlotGrip(90.0, -8.0, 9.0), SlotGrip(0.0, -2.0, 11.0)),
+    "S6": (SlotGrip(0.0, -2.0, 11.0),),
+}
+
+
+@dataclass(frozen=True)
+class ArmSetup:
+    """팔 하나를 Skill 에서 쓰는 값. 실제 팔로 확인한 값만 넣는다."""
+
+    open_pct: float  # 집게 연 값 (%)
+    close_pct: float  # 조각 없이 닫은 값 (%)
+    area: tuple[tuple[float, float], tuple[float, float]] | None  # 확인한 매트 범위. None = 안 씀
+    max_open_mm: float = 35.0  # 잡는 폭 상한. 12/01 · 12/03 시험은 한 칸(25mm) 잡기만 했다
+    speed_pct: float = motion.SPEED_PCT
+    squeeze_pct: float = motion.SQUEEZE_PCT
+    above_mm: float = motion.ABOVE_MM
+    grasp_shift: tuple[float, float] = motion.GRASP_SHIFT_MM
+    mat_bias: tuple[float, float] = motion.MAT_BIAS_MM
+    min_grasp_z: float | None = None  # 매트 가까이를 아직 확인 안 한 팔은 이 높이 아래로 안 감
+    # 칸 ID → 확인한 (방향 · 보정 · 높이). 주면 집는 점 · 놓는 점이 이 칸들 안이고 방향이 맞아야
+    # 하며 바닥층 칸만 잡는다. 닫힘 보정 · 잡는 높이는 여기 값을 쓴다. None = 칸 제한 없음.
+    slot_grips: Mapping[str, tuple[SlotGrip, ...]] | None = None
+
+
+# 실제 팔 반복 시험 값 (docs/records/experiments/2026-12-03_4_ik-pick-place.md).
+# follower_1: 12/03. follower_2: 12/04, 확인한 칸 · 방향만 (FOLLOWER_2_GRIPS).
+DEFAULT_SETUPS: dict[str, ArmSetup] = {
+    "follower_1": ArmSetup(40.0, 5.0, motion.CHECKED_AREA["follower_1"]),
+    "follower_2": ArmSetup(
+        90.0,
+        5.0,
+        motion.CHECKED_AREA["follower_2"],
+        squeeze_pct=5.0,
+        grasp_shift=(0.0, 0.0),  # 옆 0, 닫힘 값은 칸별
+        mat_bias=(0.0, 0.0),
+        slot_grips=FOLLOWER_2_GRIPS,
+    ),
+}
+
+
+@dataclass
+class Choice:
+    """출발 전에 정한 것: 어느 팔로, 어떻게 잡아, 어디에 놓나."""
+
+    arm_id: str
+    dest: Slot
+    grasp: grasp.Grasp
+    plan: motion.Plan
+    setup: ArmSetup
+    notes: list[str] = field(default_factory=list)
+
+
+class Kinematics(NamedTuple):
+    """팔 하나의 계산: 매트 → 관절 (solve), 관절 → 집게 축 (axes), 관절 → 손끝 (tip).
+
+    limits: 관절 1~5 범위 (최소, 최대). 가르친 자세를 이 범위로 확인한다 (None = 안 봄, 가짜 IK 만).
+    frame: 관절 → 집게 축 3개 (매트 좌표 3×3). 가르친 자세에서 쥔 조각의 가장 낮은 점 계산용.
+        None 이면 가르친 자세로 놓지 않는다.
+    """
+
+    solve: motion.Solver
+    axes: motion.Axes
+    tip: Callable[[Sequence[float]], np.ndarray]
+    limits: tuple | None = motion.JOINT_LIMITS
+    frame: Callable[[Sequence[float]], np.ndarray] | None = None
+
+
+def real_kinematics(arm_id: str) -> Kinematics:
+    return Kinematics(
+        motion.mat_solver(arm_id),
+        lambda q: motion.grip_axes(arm_id, q),
+        lambda q: motion.tip_mat(arm_id, q),
+        motion.joint_limits(arm_id),
+        lambda q: motion.grip_frame(arm_id, q),
+    )
+
+
+HANDOVER_POSES = Path(__file__).resolve().parents[2] / "config" / "handover_poses.yaml"
+Taught = Mapping[str, Mapping[str, motion.TaughtPlace]]  # 칸 id → 팔 id → 가르친 자세
+
+
+def _joints5(v, where: str) -> tuple[float, ...]:
+    if not isinstance(v, (list, tuple)):  # "12345" 같은 글자 · dict 를 관절값으로 읽지 않게
+        raise ValueError(f"{where}: 관절값은 [1, 2, 3, 4, 5] 같은 목록이어야 합니다")
+    q = tuple(float(x) for x in v)
+    if len(q) == 6:  # 한방 "관절 1~6" 을 그대로 붙여도 된다 — 집게(6번째)는 버린다
+        q = q[:5]
+    if len(q) != 5:
+        raise ValueError(f"{where}: 관절 5개 (또는 집게 포함 6개) 가 아닙니다")
+    return q
+
+
+def load_handover_poses(path: Path = HANDOVER_POSES) -> dict[str, dict[str, motion.TaughtPlace]]:
+    """가르친 놓는 자세 파일 → {칸 id: {팔 id: TaughtPlace}}. 파일이 없으면 빈 dict.
+
+    값이 틀리면 (관절 수 · 범위) ValueError — 틀린 자세로 팔을 보내지 않게 시작할 때 멈춘다.
+    """
+    if not path.exists():
+        return {}
+    import yaml
+
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    out: dict[str, dict[str, motion.TaughtPlace]] = {}
+    for slot_id, arms in raw.items():
+        for arm_id, v in (arms or {}).items():
+            where = f"{path.name} {slot_id}.{arm_id}"
+            if not isinstance(v, Mapping) or "above" not in v or "release" not in v:
+                raise ValueError(f"{where}: above · release 가 있어야 합니다")
+            t = motion.TaughtPlace(
+                _joints5(v["above"], f"{where}.above"), _joints5(v["release"], f"{where}.release")
+            )
+            lim = (
+                motion.joint_limits(str(arm_id)) if arm_id in ik.CALIB_MAT else motion.JOINT_LIMITS
+            )
+            bad = motion.taught_problem(t, lim)
+            if bad:
+                raise ValueError(f"{where}: {bad}")
+            out.setdefault(str(slot_id), {})[str(arm_id)] = t
+    return out
+
+
+def _pan_xy(arm_id: str) -> tuple[float, float]:
+    m = ik.CALIB_MAT[arm_id].mount
+    f = math.radians(m.forward_deg)
+    return m.x_mm + ik.PAN_AXIS_MM * math.cos(f), m.y_mm + ik.PAN_AXIS_MM * math.sin(f)
+
+
+def _dist(a, b) -> float:
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def slot_box(slot: Slot):
+    """칸의 네모 ((x0, x1), (y0, y1))."""
+    (cx, cy), (w, h) = slot.center_mm[:2], slot.size_mm[:2]
+    return ((cx - w / 2, cx + w / 2), (cy - h / 2, cy + h / 2))
+
+
+def in_slot(obj: ObjectInfo, slot: Slot) -> bool:
+    """물건 가운데가 칸 안 (위에서 봐서)."""
+    return all(abs(obj.pose_mm[i] - slot.center_mm[i]) <= slot.size_mm[i] / 2 for i in range(2))
+
+
+Cell = tuple[int, int, int]
+Posture = Callable[[ObjectInfo], "Sequence[Cell] | None"]
+HEIGHT_TOL_MM = 5.0  # 물건 높이(pose_mm z = 높이 절반)가 자세에서 이만큼 벗어나면 다른 자세로 봄
+
+
+def _layers(cells: Sequence[Cell]) -> int:
+    return 1 + max(c[2] for c in cells) - min(c[2] for c in cells)
+
+
+def _height_ok(obj: ObjectInfo, cells: Sequence[Cell]) -> bool:
+    """pose_mm z (높이 절반, soma_pose 와 같음) 가 그 자세의 높이와 맞는가."""
+    return abs(obj.pose_mm[2] - _layers(cells) * CUBE_MM / 2) <= HEIGHT_TOL_MM
+
+
+def flat_posture(obj: ObjectInfo) -> Sequence[Cell] | None:
+    """기본: 뒤집어도 모양이 같은 한 층 조각 (V · T) 이 바닥에 누운 경우만 칸을 안다.
+
+    L · Z 는 뒤집으면 거울 모양이 되고, P · A · B 는 누운 면이 여럿이라 종류 · 방향 · 높이만으로는
+    칸을 모른다 → None (잡지 않음). 비전이 자세의 칸을 주면 그 함수를 posture 로 넘긴다.
+    """
+    if obj.cls not in ("soma_v", "soma_t"):
+        return None
+    cells = grasp.SHAPES[obj.cls]
+    return cells if _height_ok(obj, cells) else None
+
+
+def canonical_posture(obj: ObjectInfo) -> Sequence[Cell] | None:
+    """사람이 조각을 grasp.SHAPES 기본 자세(뒤집지 않음)로 놓았다고 약속할 때만 쓴다 (데모 준비)."""
+    cells = grasp.SHAPES.get(obj.cls)
+    return cells if cells is not None and _height_ok(obj, cells) else None
+
+
+def _measured(
+    s: ArmSetup, slots: Mapping[str, Slot], p: motion.Spot, layer_z: float, where: str
+) -> tuple[float, tuple[float, float]]:
+    """잡는 점(놓는 점) p → (잡는 손끝 높이, 집게 축 보정).
+
+    칸별 값이 없는 팔은 조각 칸 높이와 setup 값 그대로. 있는 팔은 p 가 든 칸의 확인 값 —
+    칸 밖 · 확인 안 한 칸 · 방향 · 바닥층이 아닌 칸이면 ValueError.
+    """
+    if s.slot_grips is None:
+        return layer_z, s.grasp_shift
+    if abs(layer_z - CUBE_MM / 2) > 1e-6:
+        raise ValueError(f"{where}: 바닥층이 아닌 칸 잡기는 이 팔로 확인 안 함")
+    for slot_id, grips in s.slot_grips.items():
+        slot = slots.get(slot_id)
+        if slot is None or not motion.inside(slot_box(slot), p.x, p.y):
+            continue
+        for gr in grips:
+            if abs((p.yaw - gr.yaw_deg + 90.0) % 180.0 - 90.0) <= SLOT_YAW_TOL_DEG:
+                return gr.grasp_z_mm, (s.grasp_shift[0], gr.close_shift_mm)
+        known = " · ".join(f"{gr.yaw_deg:.0f}°" for gr in grips)
+        raise ValueError(
+            f"{where} {slot_id}: 닫는 방향 {p.yaw:.0f}° 는 확인 안 함 (확인한 방향 {known})"
+        )
+    known = ", ".join(s.slot_grips)
+    for slot_id, slot in slots.items():
+        if motion.inside(slot_box(slot), p.x, p.y):  # 칸 안이지만 이 팔로 재지 않은 칸
+            raise ValueError(
+                f"{where} {slot_id}: 이 팔로 집어 본 적 없음 (실물 확인 필요, 확인한 칸 {known})"
+            )
+    raise ValueError(
+        f"{where} ({p.x:.0f}, {p.y:.0f}) 는 칸 밖 — 이 팔은 확인한 칸 ({known}) 에서만 잡고 놓음"
+    )
+
+
+class _MoveSkill:
+    """pick_place · hand_over 공통. 목적지 고르는 법만 다르다.
+
+    observe: 놓은 뒤 World State 를 다시 받는 함수. 없거나 믿을 수 없는 상태(valid=False)면 결과를
+        HOLD (STATE_INVALID, 사람이 확인) 로 돌려준다. 카메라 없이 쓰려면 allow_unverified=True.
+    posture: 물건 → 지금 자세의 칸 (모르면 None → 잡지 않음). 기본 flat_posture.
+    """
+
+    name = ""
+
+    def __init__(
+        self,
+        arms: Mapping[str, object],
+        setups: Mapping[str, ArmSetup] | None = None,
+        observe: Callable[[], WorldState | None] | None = None,
+        danger: Callable[[object], Callable[[], str]] = motion.danger_check,
+        kinematics: Callable[[str], Kinematics] | None = None,
+        clock: Callable[[], float] = time.time,
+        posture: Posture = flat_posture,
+        allow_unverified: bool = False,
+    ):
+        self.arms = dict(arms)
+        self.setups = dict(DEFAULT_SETUPS if setups is None else setups)
+        self.observe = observe
+        self.danger = danger
+        self.kinematics = kinematics or real_kinematics
+        self.clock = clock
+        self.posture = posture
+        self.allow_unverified = allow_unverified
+
+    # ---------- 목적지 (하위 클래스) ----------
+    def _dests(
+        self, step: PlanStep, world: WorldState, arm_id: str, hands: bool = True
+    ) -> list[Slot] | str:
+        """그 팔이 놓을 수 있는 칸 (먼저 시도할 순), 하나도 없으면 실패 코드.
+
+        hands=False 면 손 때문에 뺀 칸도 넣는다 (기다리면 되는지 · 못 닿는지 가르기).
+        """
+        raise NotImplementedError
+
+    def _step_problem(self, step: PlanStep, world: WorldState) -> str | None:
+        return None
+
+    # ---------- Skill 규격 ----------
+    def check_precondition(self, step: PlanStep, world: WorldState) -> str | None:
+        if step.skill != self.name:
+            return "UNKNOWN_SKILL"
+        if world.safety.estop:
+            return "ESTOP"
+        if not world.valid:
+            return "STATE_INVALID"
+        obj = self._object(step, world)
+        if obj is None:
+            return "OBJECT_NOT_FOUND"
+        bad = self._step_problem(step, world)
+        if bad:
+            return bad
+        if self._already_done(step, world, obj) is not None:
+            return None  # 이미 끝난 요청 — 움직이지 않으니 팔 · 범위를 따지지 않는다
+        if obj.yaw_deg is None or self._cells(obj) is None:
+            return "GRASP_FAILED"  # 자세 · 방향을 모르면 잡을 자리를 못 고른다
+        free = self._free_arms(world)
+        if not free:
+            return "ARM_CONFLICT"  # 쉬는 팔이 없음 (일하는 중 · 손이 가까움) → 기다렸다 다시
+        if not any(self._reachable_dest(step, world, a) for a in free):
+            if any(self._reachable_dest(step, world, a, hands=False) for a in free):
+                return "ARM_CONFLICT"  # 닿는 칸 가까이 손이 있음 → 손이 비킬 때까지 기다렸다 다시
+            return "OUT_OF_REACH"  # 쓰는 팔의 확인 범위 안에 놓을 칸이 없음
+        return None
+
+    def execute(self, step: PlanStep, world: WorldState) -> SkillResult:
+        t0 = self.clock()
+        bad = self.check_precondition(step, world)
+        if bad:
+            return self._result(self._status(bad), bad, {"stage": "precondition"}, t0)
+        obj = self._object(step, world)
+        assert obj is not None
+        done = self._already_done(step, world, obj)
+        if done is not None:
+            return self._result("SUCCESS", None, {"placed_on": done.id, "noop": True}, t0)
+        choice, why = self.choose(step, world, obj)
+        if choice is None:
+            return self._result(
+                self._status(why["code"]), why["code"], {"stage": "plan", **why}, t0
+            )
+        obs = {
+            "arm": choice.arm_id,
+            "placed_on": choice.dest.id,
+            "grasp_yaw_deg": choice.grasp.yaw_deg,
+            "grasp_cells": [list(c) for c in choice.grasp.cells],
+            "taught_place": self._taught(choice.dest.id, choice.arm_id) is not None,
+        }
+        arm = self.arms[choice.arm_id]
+        s = choice.setup
+        tip = self.kinematics(choice.arm_id).tip
+        # 정지 풀기(release_stop)는 하지 않는다 — 계획하는 동안 눌린 정지도 그대로 지켜야 하고,
+        # 정지 뒤 다시 시작은 사람이 한다 (interfaces 8장 ESTOP: 수동 재시작).
+        try:
+            r = motion.execute(
+                arm,
+                choice.plan,
+                s.speed_pct,
+                s.close_pct,
+                s.open_pct,
+                self.danger(arm),
+                guard=motion.step_guard(tip, s.area),
+                squeeze_pct=s.squeeze_pct,
+            )
+        except Exception as e:  # 통신 오류 등 — 팔을 세우고 실패로
+            self._stop(arm)
+            return self._result("HOLD", "STATE_INVALID", {**obs, "error": str(e)}, t0)
+        obs.update(run_status=r.status, run_at=r.at, run_message=r.message, duration_s=r.seconds)
+        code = {
+            "ESTOP": "ESTOP",
+            "MISSED": "GRASP_FAILED",
+            "NOT_RELEASED": "PLACE_MISMATCH",
+            "FAILED": "STATE_INVALID",
+        }.get(r.status)
+        if code:
+            return self._result(self._status(code), code, obs, t0)
+        return self._verify(obj.id, choice.dest, obs, t0)
+
+    # ---------- 고르기 ----------
+    def choose(
+        self, step: PlanStep, world: WorldState, obj: ObjectInfo
+    ) -> tuple[Choice | None, dict]:
+        """쉬는 팔을 물건에 가까운 순으로, 놓을 칸 · 잡는 법을 좋은 순으로 시도한다.
+
+        처음 풀리는 계획을 돌려준다. 없으면 (None, {"code", "reasons"}).
+        """
+        reasons: list[str] = []
+        code = "OUT_OF_REACH"
+        cells = self._cells(obj)
+        if cells is None or obj.yaw_deg is None:
+            return None, {"code": "GRASP_FAILED", "reasons": ["자세 · 방향 모름"]}
+        arms = sorted(self._free_arms(world), key=lambda a: _dist(_pan_xy(a), obj.pose_mm))
+        # 다른 물체 중 가장 높은 꼭대기 (pose_mm z = 높이 절반) — 쥐고 지나가는 높이 기준
+        top = max((2.0 * float(o.pose_mm[2]) for o in world.objects if o.id != obj.id), default=0.0)
+        if not arms:
+            return None, {"code": "ARM_CONFLICT", "reasons": ["쉬는 팔 없음"]}
+        blocked: list[tuple[str, list[Slot]]] = []  # 손 때문에 뺀 칸 (팔마다)
+        for arm_id in arms:
+            dests = self._dests(step, world, arm_id)
+            every = self._dests(step, world, arm_id, hands=False)
+            if isinstance(every, list):
+                ok = {s.id for s in dests} if isinstance(dests, list) else set()
+                blocked.append((arm_id, [s for s in every if s.id not in ok]))
+            if isinstance(dests, str):
+                code = dests
+                reasons.append(f"{arm_id}: 놓을 칸 없음 ({dests})")
+                continue
+            s = self.setups[arm_id]
+            grasps = grasp.plan_grasps(cells, obj.pose_mm[:2], obj.yaw_deg, CUBE_MM, s.max_open_mm)
+            if not grasps:
+                reasons.append(f"{arm_id}: 잡을 자리 없음 (폭 {s.max_open_mm:.0f}mm 이하)")
+                code = "GRASP_FAILED"
+                continue
+            got = self._first_plan(arm_id, s, obj, grasps, dests, world.slots, top, reasons)
+            if got is not None:
+                return got, {}
+        # 갈 수 있는 칸이 모두 안 되면: 손 때문에 뺀 칸으로는 되나 → 되면 손이 비킬 때까지 기다림
+        for arm_id, dests in blocked:
+            if not dests:
+                continue
+            s = self.setups[arm_id]
+            grasps = grasp.plan_grasps(cells, obj.pose_mm[:2], obj.yaw_deg, CUBE_MM, s.max_open_mm)
+            got = self._first_plan(arm_id, s, obj, grasps, dests, world.slots, top, [])
+            if got is not None:
+                reasons.append(f"{arm_id} → {got.dest.id}: 칸 가까이 손이 있음 (비키면 됨)")
+                return None, {"code": "ARM_CONFLICT", "reasons": reasons}
+        return None, {"code": code, "reasons": reasons}
+
+    def _first_plan(self, arm_id, s, obj, grasps, dests, slots, top, reasons) -> Choice | None:
+        """칸 · 잡는 법을 좋은 순으로 시도해 처음 풀리는 계획. 없으면 None (이유는 reasons 에)."""
+        for dest in dests:
+            for g in grasps:
+                try:
+                    plan = self._plan(arm_id, s, obj, g, dest, slots, top)
+                except Exception as e:  # IK 못 풂 · 범위 밖 · 관절 읽기 실패 → 다음 후보
+                    reasons.append(f"{arm_id} → {dest.id} {g.cells}: {e}")
+                    continue
+                return Choice(arm_id, dest, g, plan, s, plan.notes)
+        return None
+
+    def _plan(
+        self,
+        arm_id: str,
+        s: ArmSetup,
+        obj: ObjectInfo,
+        g: grasp.Grasp,
+        dest: Slot,
+        slots: Mapping[str, Slot],
+        top: float = 0.0,
+    ):
+        """잡는 점 g → 놓는 점 (무게중심이 칸 가운데). 못 풀면 ValueError."""
+        gz = float(g.center_mm[2])
+        if s.min_grasp_z is not None and gz < s.min_grasp_z:
+            raise ValueError(f"잡는 높이 {gz:.1f}mm — 이 팔은 {s.min_grasp_z:.0f}mm 아래 미확인")
+        a = motion.Spot(g.center_mm[0], g.center_mm[1], g.yaw_deg)
+        taught = self._taught(dest.id, arm_id)
+        if taught is not None:
+            return self._plan_taught(arm_id, s, obj, g, taught, dest, slots, top)
+        b = motion.Spot(
+            dest.center_mm[0] + g.center_mm[0] - obj.pose_mm[0],
+            dest.center_mm[1] + g.center_mm[1] - obj.pose_mm[1],
+            g.yaw_deg,
+        )
+        for name, p in (("집는 곳", a), ("놓는 곳", b)):
+            if not motion.inside(s.area, p.x, p.y):
+                hint = ""
+                if self.name == "hand_over":
+                    hint = f" (가르친 놓는 자세 {dest.id}.{arm_id} 없음)"
+                raise ValueError(f"{name} ({p.x:.0f}, {p.y:.0f}) 가 확인한 범위 밖{hint}")
+        # 칸별 값이 있는 팔: 집는 점 · 놓는 점 둘 다 확인한 칸 · 방향이어야 한다. 높이는 집는 쪽 값
+        # (쥔 조각 바닥이 매트에 닿는 높이는 잡은 높이로 정해진다).
+        layer_z = gz
+        gz, shift_a = _measured(s, slots, a, layer_z, "집는 곳")
+        _, shift_b = _measured(s, slots, b, layer_z, "놓는 곳")
+        solve, axes, tip = self.kinematics(arm_id)[:3]
+        start = self.arms[arm_id].read_joints()
+        if start is None:
+            raise ValueError("관절 읽기 실패")
+        # A 는 시작값 없이 푼다: 지금 팔 자세에 따라 손목 해(고정 손가락 쪽)가 바뀌지 않게.
+        # B 는 A 의 해에서 푼다: 옮기는 동안 조각이 180° 돌지 않게 (12/04 팔 2).
+        ga = motion.aim_grasp(solve, axes, a, s.above_mm, None, shift_a, s.mat_bias)
+        gb = motion.aim_grasp(solve, axes, b, s.above_mm, ga.seed, shift_b, s.mat_bias)
+        plan = motion.plan_pick_place(
+            solve,
+            tip,
+            start,
+            ga.tip,
+            gb.tip,
+            s.open_pct,
+            s.close_pct,
+            gz,
+            s.above_mm,
+            s.area,
+            place_z=gz + motion.PLACE_LIFT_MM,
+            seeds=(ga.seed, gb.seed),
+        )
+        bad = motion.jaw_problem(axes, plan.steps[1].joints, ga) or motion.jaw_problem(
+            axes, plan.steps[5].joints, gb
+        )
+        if bad:
+            raise ValueError(bad)
+        return plan
+
+    def _plan_taught(
+        self,
+        arm_id: str,
+        s: ArmSetup,
+        obj: ObjectInfo,
+        g: grasp.Grasp,
+        taught: motion.TaughtPlace,
+        dest: Slot,
+        slots: Mapping[str, Slot],
+        top: float = 0.0,
+    ):
+        """A 에서 수직으로 집고, 손으로 가르친 자세로 놓는다 (전달 칸). 못 풀면 ValueError."""
+        a = motion.Spot(g.center_mm[0], g.center_mm[1], g.yaw_deg)
+        gz = float(g.center_mm[2])
+        if not motion.inside(s.area, a.x, a.y):
+            raise ValueError(f"집는 곳 ({a.x:.0f}, {a.y:.0f}) 가 확인한 범위 밖")
+        gz, shift = _measured(s, slots, a, gz, "집는 곳")
+        solve, axes, tip, limits, frame = self.kinematics(arm_id)
+        if frame is None:
+            raise ValueError("집게 축 계산 (Kinematics.frame) 이 없어 쥔 조각 높이를 못 봅니다")
+        start = self.arms[arm_id].read_joints()
+        if start is None:
+            raise ValueError("관절 읽기 실패")
+        ga = motion.aim_grasp(solve, axes, a, s.above_mm, None, shift, s.mat_bias)
+        cells = self._cells(obj)
+        assert cells is not None and obj.yaw_deg is not None  # choose 가 먼저 확인
+        corners = grasp.piece_corners(cells, obj.pose_mm[:2], obj.yaw_deg, CUBE_MM)
+
+        def held_at(q_grasp):  # 집는 자세가 정해지면 → 쥔 조각의 가장 낮은 점 함수
+            return motion.held_low(tip, frame, q_grasp, corners)
+
+        mid = np.mean(np.asarray(corners, float), axis=0)  # 조각 가운데 (칸 꼭짓점 평균)
+
+        def center_at(q_grasp):  # → 쥔 조각 가운데 함수
+            pts = motion.held_points(tip, frame, q_grasp, [mid])
+            return lambda q: pts(q)[0]
+
+        plan = motion.plan_pick_taught(
+            solve,
+            tip,
+            start,
+            ga.tip,
+            taught,
+            slot_box(dest),
+            s.open_pct,
+            s.close_pct,
+            gz,
+            s.above_mm,
+            s.area,
+            limits,
+            held_at,
+            top,
+            center_at,
+            RELEASE_ROLLS,
+            a_seed=ga.seed,
+        )
+        bad = motion.jaw_problem(axes, plan.steps[1].joints, ga)
+        if bad:
+            raise ValueError(bad)
+        return plan
+
+    # ---------- 도우미 ----------
+    def _taught(self, slot_id: str, arm_id: str) -> motion.TaughtPlace | None:
+        """그 칸에 그 팔로 놓는 가르친 자세 (hand_over 만)."""
+        return None
+
+    def _cells(self, obj: ObjectInfo) -> Sequence[Cell] | None:
+        """posture 가 준 칸. 물건 높이가 그 자세와 안 맞으면 (다른 조각 위에 얹힘 등) None.
+
+        잡는 높이는 칸의 층으로 정하므로 (바닥 = 12.5mm), 높이가 다르면 엉뚱한 높이로 내려간다.
+        """
+        cells = self.posture(obj)
+        return cells if cells is not None and _height_ok(obj, cells) else None
+
+    def _already_done(self, step: PlanStep, world: WorldState, obj: ObjectInfo) -> Slot | None:
+        return None
+
+    def _reachable_dest(
+        self, step: PlanStep, world: WorldState, arm_id: str, hands: bool = True
+    ) -> bool:
+        """그 팔이 갈 수 있는 놓을 칸이 하나라도 있나 (IK 전 빠른 검사).
+
+        확인 범위 안에 가운데가 있거나, 그 칸에 가르친 놓는 자세가 있으면 갈 수 있다고 본다.
+        """
+        dests = self._dests(step, world, arm_id, hands)
+        area = self.setups[arm_id].area
+        return isinstance(dests, list) and any(
+            motion.inside(area, s.center_mm[0], s.center_mm[1])
+            or self._taught(s.id, arm_id) is not None
+            for s in dests
+        )
+
+    def _hand_blocked(self, world: WorldState) -> set[str]:
+        """로봇 구역에 보이는 손마다 그 손에 가장 가까운 팔 (받침 축 거리).
+
+        interfaces 5장 "손이 보일 때": 로봇 구역의 손 → 가까운 팔만 멈추고 먼 팔은 계속.
+        움직이는 도중에 손이 들어오는 것은 여기서 못 막는다 (실행 중 감시는 danger · 비상 정지).
+        """
+        arms = list(ik.CALIB_MAT)
+        return {
+            min(arms, key=lambda a: _dist(_pan_xy(a), h.pose_mm))
+            for h in (world.hands or [])
+            if h.zone == "robot"
+        }
+
+    def _free_arms(self, world: WorldState) -> list[str]:
+        out = []
+        blocked = self._hand_blocked(world)
+        for arm_id, arm in self.arms.items():
+            s = self.setups.get(arm_id)
+            st = world.robots.get(arm_id)
+            if arm is None or s is None or s.area is None or st is None or arm_id in blocked:
+                continue
+            if st.state == "IDLE" and st.calibrated and st.holding is None:
+                out.append(arm_id)
+        return out
+
+    @staticmethod
+    def _object(step: PlanStep, world: WorldState) -> ObjectInfo | None:
+        return next((o for o in world.objects if o.id == step.object_id), None)
+
+    @staticmethod
+    def _status(code: str) -> str:
+        """interfaces 8장 기본 대응: ESTOP · STATE_INVALID 는 멈추고 사람 확인 (HOLD)."""
+        return "HOLD" if code in ("ESTOP", "STATE_INVALID") else "FAILED"
+
+    @staticmethod
+    def _stop(arm) -> None:
+        try:
+            arm.stop()
+        except Exception:  # stop 이 실패해도 결과는 돌려준다 (멈춤 확인은 사람이)
+            pass
+
+    def _verify(self, obj_id: str, dest: Slot, obs: dict, t0: float) -> SkillResult:
+        after = None if self.observe is None else self.observe()
+        if after is None or not after.valid:
+            obs["verified"] = False
+            if self.allow_unverified:
+                return self._result("SUCCESS", None, obs, t0)
+            return self._result("HOLD", "STATE_INVALID", obs, t0)  # 놓았지만 확인 못 함
+        o = next((x for x in after.objects if x.id == obj_id), None)
+        if o is None:
+            return self._result("FAILED", "PLACE_MISMATCH", {**obs, "verified": True}, t0)
+        obs.update(verified=True, seen_at=list(o.pose_mm))
+        if in_slot(o, dest):
+            return self._result("SUCCESS", None, obs, t0)
+        return self._result("FAILED", "PLACE_MISMATCH", obs, t0)
+
+    def _result(self, status: str, code: str | None, obs: dict, t0: float) -> SkillResult:
+        return SkillResult(status, code, obs, t0, self.clock())
+
+
+class PickPlaceSkill(_MoveSkill):
+    """물건을 집어 slot_id 칸에 놓는다."""
+
+    name = "pick_place"
+
+    def _step_problem(self, step: PlanStep, world: WorldState) -> str | None:
+        slot = world.slots.get(step.slot_id or "")
+        if slot is None:
+            return "STATE_INVALID"
+        if slot.occupied_by not in (None, step.object_id):
+            return "SLOT_OCCUPIED"
+        return None
+
+    def _dests(
+        self, step: PlanStep, world: WorldState, arm_id: str, hands: bool = True
+    ) -> list[Slot] | str:
+        return [world.slots[step.slot_id or ""]]
+
+    def _already_done(self, step: PlanStep, world: WorldState, obj: ObjectInfo) -> Slot | None:
+        """이미 그 칸 안에 있으면 움직이지 않는다 (같은 요청을 다시 받았을 때)."""
+        slot = world.slots[step.slot_id or ""]
+        return slot if in_slot(obj, slot) else None
+
+
+class HandOverSkill(_MoveSkill):
+    """물건을 빈 전달 칸에 놓는다, 그 팔에 가까운 칸부터 (손 위 건네기는 아직 없음, #38).
+
+    handover_poses: 칸 id → 팔 id → 가르친 놓는 자세. None 이면 config/handover_poses.yaml.
+    """
+
+    name = "hand_over"
+
+    def __init__(self, *args, handover_poses: Taught | None = None, **kw):
+        super().__init__(*args, **kw)
+        self.handover_poses = load_handover_poses() if handover_poses is None else handover_poses
+
+    def _taught(self, slot_id: str, arm_id: str) -> motion.TaughtPlace | None:
+        return (self.handover_poses.get(slot_id) or {}).get(arm_id)
+
+    def _step_problem(self, step: PlanStep, world: WorldState) -> str | None:
+        if not any(s.zone == "handover" for s in world.slots.values()):
+            return "STATE_INVALID"
+        return None
+
+    def _dests(
+        self, step: PlanStep, world: WorldState, arm_id: str, hands: bool = True
+    ) -> list[Slot] | str:
+        free = self._free_slots(step, world)
+        if not free:
+            return "SLOT_OCCUPIED"
+        clear = [s for s in free if not (hands and self._hand_near(world, s))]
+        if not clear:
+            return "ARM_CONFLICT"
+        pan = _pan_xy(arm_id)
+        return sorted(clear, key=lambda s: _dist(pan, s.center_mm))
+
+    @staticmethod
+    def _free_slots(step: PlanStep, world: WorldState) -> list[Slot]:
+        return [
+            s
+            for s in world.slots.values()
+            if s.zone == "handover" and s.occupied_by in (None, step.object_id)
+        ]
+
+    @staticmethod
+    def _hand_near(world: WorldState, slot: Slot) -> bool:
+        """그 전달 칸 가운데에서 HAND_CLEAR_MM 안에 손이 보이나 (구역 상관없이).
+
+        시작 전 확인만 한다. 움직이는 도중 들어오는 손은 [R6-hand] 보류 (danger · 비상 정지).
+        """
+        return any(_dist(h.pose_mm, slot.center_mm) < HAND_CLEAR_MM for h in (world.hands or []))
