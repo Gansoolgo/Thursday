@@ -1,0 +1,536 @@
+# ruff: noqa: F811, F401  (test_brain_v2 · test_assembly 의 fixture 를 가져다 쓴다)
+"""건넨 뒤 흐름 (docs/plan/hanbang-v2/next-piece-flow.md) — 작업대 모듈 · 전달 칸에 놓기 · 쓴 순서.
+
+팔은 움직이지 않는다 (Skill 은 가짜, 허브는 mock 팔).
+"""
+
+import time
+
+import numpy as np
+import pytest
+from test_assembly import COUNTS, LEFT_HAND, SETTINGS, STORAGE, Skills, next_pieces, two
+from test_brain_v2 import Clock, clock, hub, make, said, voice, wait_until
+from test_brain_v2 import world as world_fixture
+
+from app.core import assembly as asm
+from app.core import soma
+from app.core import workbench as wb
+from app.core.types import SkillResult
+from app.skills import band_handover as bh
+from app.skills import motion
+
+world = world_fixture
+GEOM = {"q_grasp": [0.0] * 5, "corners": [[0.0, 0.0, 0.0]]}
+
+
+# ---------------- 작업대 모듈 ----------------
+def test_soma_bench_gives_the_same_candidates_as_soma():
+    b = wb.SomaBench()
+    assert b.items == tuple(sorted(COUNTS)) and not b.fixed_order
+    assert b.candidates(()) == soma.next_pieces(())
+    assert b.candidates(("soma_l",)) == soma.next_pieces(("soma_l",))
+
+
+def test_sequence_bench_is_the_first_unused_in_order():
+    b = wb.SequenceBench(["tweezers", "driver", "oiler"])
+    assert b.fixed_order
+    assert b.candidates([]) == {"tweezers": 1}
+    assert b.candidates(["tweezers"]) == {"driver": 1}
+    assert b.candidates(["driver"]) == {"tweezers": 1}  # 건너뛰어도 남은 것 중 가장 앞
+    assert b.candidates(["tweezers", "driver", "oiler"]) == {}
+    with pytest.raises(ValueError):
+        wb.SequenceBench(["a", "a"])
+
+
+class Bench:
+    """가짜 자유 순서 작업대: seq → 후보 표 (없으면 남은 것 전부)."""
+
+    fixed_order = False
+    items = ("A", "B", "C", "D")
+
+    def __init__(self, table=None):
+        self.table = table or {}
+
+    def candidates(self, seq):
+        got = self.table.get(tuple(seq))
+        return dict(got) if got is not None else {p: 1 for p in self.items if p not in seq}
+
+
+def test_chain_skips_what_does_not_follow():
+    b = Bench({("B", "C"): {"D": 1}})
+    line, skipped = wb.chain(b, ["B", "C"], ["A", "D"])
+    assert line == ["B", "C", "D"] and skipped == ["A"]
+
+
+def test_skipped_asks_tells_or_stays_quiet():
+    given = [("A", "H1", 0), ("B", "H2", 0), ("C", "hand", 0)]
+    # 사람이 A(전달 칸 1) 를 두고 B · C 를 먼저 씀
+    stuck = Bench({("B", "C"): {"D": 1}})  # A 는 더 이을 수 없음 → 묻기
+    assert wb.skipped(stuck, ["B", "C"], given) == [wb.Skip("A", "H1", "ask")]
+    fine = Bench()  # A 도 아직 후보 → 말 안 함
+    assert wb.skipped(fine, ["B", "C"], given) == [wb.Skip("A", "H1", "none")]
+    fixed = wb.SequenceBench(["A", "B", "C", "D"])
+    assert wb.skipped(fixed, ["B", "C"], given) == [wb.Skip("A", "H1", "tell")]
+
+
+def test_using_an_earlier_given_piece_first_is_not_a_skip():
+    """B(전달 칸 2) 를 먼저 건넨 뒤 A(전달 칸 1) 를 건넴 → 사람이 B 를 쓰는 것은 건너뛰기가 아님."""
+    given = [("B", "H2", 0), ("A", "H1", 0)]
+    assert wb.skipped(Bench(), ["B"], given) == []
+    assert wb.skipped(Bench(), [], given) == []
+
+
+def test_slot_word():
+    assert wb.slot_word("H1") == "전달 칸 1" and wb.slot_word("X") == "전달 칸 X"
+
+
+# ---------------- 전달 칸에 놓기 (가짜 Skill) ----------------
+class DropSkills(Skills):
+    """Skills + place_held · go_wait (부른 기록 · 정한 결과)."""
+
+    def __init__(self, ok_arms=("follower_1", "follower_2")):
+        super().__init__(ok_arms)
+        self.pick = lambda arm, obj: ("SUCCESS", None, {"held": dict(GEOM)})
+        self.drop = lambda arm, slot, held, hand_ok: ("SUCCESS", None, {"stage": "run"})
+        self.back = lambda arm, hand_ok: ("SUCCESS", None, {"stage": "run"})
+        self.hand_oks: list = []
+
+    def make(self, arms):
+        f = super().make(arms)
+        box = self
+
+        def place_held(arm, slot, held, hand_ok=None):
+            box.calls.append(("drop", arm, slot, held))
+            box.hand_oks.append(hand_ok)
+            box.go.wait(3)
+            t = time.time()
+            st, code, obs = box.drop(arm, slot, held, hand_ok)
+            return SkillResult(st, code, obs, t, t)
+
+        def go_wait(arm, hand_ok=None):
+            box.calls.append(("back", arm))
+            box.go.wait(3)
+            t = time.time()
+            st, code, obs = box.back(arm, hand_ok)
+            return SkillResult(st, code, obs, t, t)
+
+        f.place_held, f.go_wait = place_held, go_wait
+        return f
+
+
+def wsh(*pieces, h1=None, h2=None):
+    """조각 (종류, 칸) 들 + 전달 칸 H1 · H2 (든 것) 가 보이는 World State."""
+    objs = [
+        {
+            "id": f"{c}_0",
+            "cls": c,
+            "confidence": 0.9,
+            "pose_mm": [150.0, 330.0, 12.5],
+            "yaw_deg": 0.0,
+            "slot_id": s,
+        }  # fmt: skip
+        for c, s in pieces
+    ]
+    slots = {
+        sid: {
+            "id": sid,
+            "zone": "handover",
+            "center_mm": [x, 130.0, 0.0],
+            "size_mm": [50.0, 50.0],
+            "occupied_by": occ,
+        }  # fmt: skip
+        for sid, x, occ in (("H1", 60.0, h1), ("H2", 520.0, h2))
+    }
+    safety = {"estop": False, "human_in_zone": False}
+    return {"scene_id": "t", "timestamp": 1.0, "objects": objs, "slots": slots, "robots": {},
+            "hands": [], "safety": safety, "valid": True}  # fmt: skip
+
+
+def flow(hub, sk, state, clock, used=None, bench=None, views=None):
+    seen = {"views": [] if views is None else views, "ws": state}
+    a = asm.Assembly(
+        hub,
+        sk.make,
+        SETTINGS,
+        world_state=lambda: seen["ws"],
+        storage_arm=STORAGE,
+        gate=lambda oid, ws: None,
+        hands=lambda: seen["views"],
+        clock=clock,
+        heartbeat_s=None,
+        next_pieces=next_pieces,
+        bench=bench,
+        used=used,
+        handover_slot={"follower_1": "H1", "follower_2": "H2"},
+    )
+    a.seen = seen
+    return a
+
+
+def settle(a, hub):
+    assert wait_until(lambda: not hub.busy())
+    return a.tick(True, set())
+
+
+def holding_left(two, sk, clock, **kw):
+    """팔 1 이 P 를 집어 쥐고 기다리는 상태 (팔 2 는 확인 전이라 안 씀)."""
+    a = flow(two, sk, wsh(("soma_p", "S1"), ("soma_t", "S2")), clock, **kw)
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    assert a.holding == {"follower_1": ("soma_p", "soma_p_0")}
+    assert "전달 칸 1이 빌 때" in said[0]
+    assert a.held_geom["follower_1"] == GEOM
+    return a
+
+
+def test_no_hand_for_three_seconds_puts_the_piece_in_the_empty_handover_slot(two):
+    clock = Clock()
+    sk = DropSkills(ok_arms=("follower_1",))
+    a = holding_left(two, sk, clock)
+    clock.t += asm.DROP_WAIT_S - 0.1
+    a.tick(True, set())
+    assert [c[0] for c in sk.calls] == ["pick"]  # 아직 손을 기다린다
+    clock.t += 0.2
+    a.tick(True, set())
+    assert sk.calls[-1] == ("drop", "follower_1", "H1", GEOM)
+    assert a.band_arms() == set()  # 전달 칸에 놓는 팔은 전달 칸 손 표시를 본다 (두뇌 손 정지)
+    said = settle(a, two)
+    assert "P 조각을 전달 칸 1에 놓았어요." in said
+    assert a.placed == ["soma_p"] and a.given == [("soma_p", "H1", 0)] and a.holding == {}
+    assert a.slot_wait == {"H1": "placed"}
+
+
+def test_a_just_used_slot_stays_full_until_the_camera_sees_it_filled_and_emptied(two):
+    clock = Clock()
+    sk = DropSkills(ok_arms=("follower_1",))
+    a = holding_left(two, sk, clock)
+    clock.t += asm.DROP_WAIT_S
+    a.tick(True, set())
+    settle(a, two)  # P → H1, 그다음 T 집기 시작
+    settle(a, two)
+    assert a.holding == {"follower_1": ("soma_t", "soma_t_0")}
+    clock.t += asm.DROP_WAIT_S
+    said = a.tick(True, set())  # 카메라는 아직 H1 이 빈 것으로 봄 (늦음) → 놓지 않는다
+    assert [c[0] for c in sk.calls].count("drop") == 1
+    assert any("앞 조각이 아직 있어서" in w for w in said)
+    a.seen["ws"] = wsh(h1="soma_p_0")  # 카메라가 P 를 봄
+    a.tick(True, set())
+    assert a.slot_wait == {"H1": "seen"} and [c[0] for c in sk.calls].count("drop") == 1
+    a.seen["ws"] = wsh()  # 사람이 P 를 가져감
+    a.tick(True, set())
+    assert sk.calls[-1][:3] == ("drop", "follower_1", "H1")
+
+
+def test_holds_while_the_slot_is_full_and_gives_to_a_still_band_hand(two):
+    clock = Clock()
+    sk = DropSkills(ok_arms=("follower_1",))
+    a = holding_left(two, sk, clock)
+    a.seen["ws"] = wsh(("soma_t", "S2"), h1="soma_v_0")
+    clock.t += 10
+    said = a.tick(True, set())
+    assert "drop" not in [c[0] for c in sk.calls]
+    assert said == ["기다릴게요. 전달 칸 1에 앞 조각이 아직 있어서 P 조각을 들고 있을게요. "
+                    "가져가시거나 건넴 띠에 손을 멈추면 드릴게요."]  # fmt: skip
+    assert a.tick(True, set()) == []  # 되풀이하지 않는다
+    a.seen["views"] = [dict(LEFT_HAND)]
+    a.tick(True, set())
+    assert sk.calls[-1][:2] == ("give", "follower_1")
+
+
+def test_unknown_slot_state_does_not_drop(two):
+    clock = Clock()
+    sk = DropSkills(ok_arms=("follower_1",))
+    a = holding_left(two, sk, clock)
+    a.seen["ws"] = dict(wsh(), slots={})
+    clock.t += 10
+    a.tick(True, set())
+    assert "drop" not in [c[0] for c in sk.calls]
+
+
+def test_a_hand_near_the_slot_or_a_robot_hand_blocks_the_drop(two):
+    clock = Clock()
+    sk = DropSkills(ok_arms=("follower_1",))
+    a = holding_left(two, sk, clock)
+    near = {"x_mm": 60.0, "y_mm": 130.0, "zone": "human", "arm": "follower_1",
+            "handover_arm": "follower_1", "still": False}  # fmt: skip
+    a.seen["views"] = [near]
+    clock.t += 10
+    said = a.tick(True, set())
+    assert "drop" not in [c[0] for c in sk.calls] and "가까이 손이 있어서" in said[0]
+    assert a.slot_ok("follower_1") == "전달 칸 가까이 손이 보임"
+    a.seen["views"] = [dict(near, zone="robot", handover_arm=None, y_mm=300.0)]
+    assert a.slot_ok("follower_1") == "로봇 구역에 손이 보임"
+    a.seen["views"] = None
+    assert a.slot_ok("follower_1") == "손 위치를 모름"
+    a.seen["views"] = []
+    a.tick(True, {"follower_1"})  # 두뇌가 본 로봇 구역 손 (그 팔)
+    assert "drop" not in [c[0] for c in sk.calls]
+    a.tick(False, set())  # 손 감지가 오래됨
+    assert "drop" not in [c[0] for c in sk.calls]
+    a.tick(True, set())
+    assert sk.calls[-1][0] == "drop"
+    assert sk.hand_oks[-1]() == ""  # 놓는 중에도 같은 손 검사를 본다
+    a.seen["views"] = [near]
+    assert sk.hand_oks[-1]() == "전달 칸 가까이 손이 보임"
+
+
+def test_a_global_stop_while_holding_keeps_the_piece_and_moves_nothing(two):
+    clock = Clock()
+    sk = DropSkills(ok_arms=("follower_1",))
+    a = holding_left(two, sk, clock)
+    two.stop_all()
+    clock.t += 10
+    said = a.tick(True, set())
+    assert not a.active and "정지가 있어서 조립을 멈췄어요" in said[-1]
+    assert a.holding == {"follower_1": ("soma_p", "soma_p_0")}
+    two.release_all()
+    a.tick(True, set())
+    assert [c[0] for c in sk.calls] == ["pick"]  # 풀어도 "조립 시작" 전에는 안 움직인다
+
+
+def test_a_single_arm_stop_while_holding_blocks_the_drop(two):
+    clock = Clock()
+    sk = DropSkills(ok_arms=("follower_1",))
+    a = holding_left(two, sk, clock)
+    assert two.stop_arm("follower_1", "손")
+    clock.t += 10
+    a.tick(True, set())
+    assert "drop" not in [c[0] for c in sk.calls]
+
+
+def test_a_hand_stopped_drop_parks_the_arm_and_goes_back_after_the_hand_leaves(two):
+    clock = Clock()
+    sk = DropSkills(ok_arms=("follower_1",))
+    sk.drop = lambda arm, slot, held, hand_ok: (
+        "HOLD", "ESTOP", {"stage": "run", "hand_gone": "전달 칸 가까이 손이 보임"})  # fmt: skip
+    a = holding_left(two, sk, clock)
+    clock.t += asm.DROP_WAIT_S
+    a.tick(True, set())
+    said = settle(a, two)
+    assert "follower_1" in two.arm_stops and not two.estop
+    assert any("손을 빼면 P 조각을 들고 대기 자리로 돌아갈게요" in w for w in said)
+    assert a.astray == {"follower_1"} and a.holding == {"follower_1": ("soma_p", "soma_p_0")}
+    a.tick(True, set())
+    assert sk.calls[-1][0] == "drop"  # 팔이 서 있는 동안은 아무것도 시작하지 않는다
+    two.release_arm("follower_1")
+    a.seen["views"] = [{"x_mm": 60.0, "y_mm": 130.0, "zone": "human", "arm": "follower_1",
+                        "handover_arm": "follower_1", "still": False}]  # fmt: skip
+    a.tick(True, set())
+    assert sk.calls[-1][0] == "drop"  # 손이 아직 전달 칸 가까이 → 돌아가지 않는다
+    a.seen["views"] = []
+    sk.drop = lambda arm, slot, held, hand_ok: ("SUCCESS", None, {"stage": "run"})
+    a.tick(True, set())
+    assert sk.calls[-1] == ("back", "follower_1")
+    settle(a, two)  # 돌아온 뒤 다시 놓는다
+    assert a.astray == set()
+    assert wait_until(lambda: [c[0] for c in sk.calls].count("drop") == 2)
+    settle(a, two)
+    assert a.given == [("soma_p", "H1", 0)]
+
+
+def test_a_drop_refused_while_planning_is_not_retried_and_says_so(two):
+    clock = Clock()
+    sk = DropSkills(ok_arms=("follower_1",))
+    sk.drop = lambda arm, slot, held, hand_ok: (
+        "FAILED", "OUT_OF_REACH", {"stage": "plan", "reason": "가르친 자세 없음"})  # fmt: skip
+    a = holding_left(two, sk, clock)
+    clock.t += asm.DROP_WAIT_S
+    a.tick(True, set())
+    said = settle(a, two)
+    assert any("전달 칸 1에 놓지 못해요" in w and "손에 드릴게요" in w for w in said)
+    assert a.astray == set() and "follower_1" in a.no_drop and not two.estop
+    clock.t += 10
+    a.tick(True, set())
+    assert [c[0] for c in sk.calls].count("drop") == 1
+
+
+def test_a_released_drop_counts_even_if_coming_back_stops(two):
+    clock = Clock()
+    sk = DropSkills(ok_arms=("follower_1",))
+    sk.drop = lambda arm, slot, held, hand_ok: (
+        "HOLD", "ESTOP", {"stage": "run", "released": True, "hand_gone": "손"})  # fmt: skip
+    a = holding_left(two, sk, clock)
+    clock.t += asm.DROP_WAIT_S
+    a.tick(True, set())
+    said = settle(a, two)
+    assert a.placed == ["soma_p"] and a.given == [("soma_p", "H1", 0)]
+    assert "P 조각을 전달 칸 1에 놓았어요." in said[0] and a.astray == {"follower_1"}
+    assert "follower_1" in two.arm_stops and not two.estop
+
+
+# ---------------- 쓴 순서 다시 보기 ----------------
+def test_choosing_follows_what_the_person_used_not_what_was_given(two):
+    """사람이 쓴 순서(used)로 줄을 세워 다음 조각을 고른다."""
+    clock = Clock()
+    sk = DropSkills(ok_arms=("follower_1",))
+    used = {"v": ["soma_z"]}  # 사람이 로봇이 안 준 Z 를 먼저 씀
+    seen: list = []
+
+    def np_(seq):
+        seen.append(tuple(seq))
+        return next_pieces(seq)
+
+    a = flow(two, sk, wsh(("soma_p", "S1")), clock, used=lambda: used["v"])
+    a.next_pieces = np_
+    a.start()
+    a.tick(True, set())
+    assert ("soma_z",) in seen and sk.calls[-1][:3] == ("pick", "follower_1", "soma_p")
+
+
+def test_a_skipped_slot_piece_asks_once_and_yes_sets_it_aside(two):
+    clock = Clock()
+    sk = DropSkills(ok_arms=())
+    used = {"v": []}
+    a = flow(two, sk, wsh(h1="soma_l_0"), clock, used=lambda: used["v"])
+    a.active = True
+    a.placed = ["soma_l", "soma_p", "soma_t"]
+    a.given = [("soma_l", "H1", 0), ("soma_p", "H2", 0), ("soma_t", "H2", 0)]
+    a.next_pieces = lambda seq: {"soma_v": 1} if tuple(seq[:2]) == ("soma_p", "soma_t") else {
+        p: 1 for p in COUNTS if p not in seq}  # fmt: skip
+    used["v"] = ["soma_p", "soma_t"]  # L(전달 칸 1) 를 두고 P · T 를 먼저 씀 → L 은 더 못 이음
+    a.tick(True, set())
+    q = a.take_ask()
+    assert q == {"piece": "soma_l", "slot": "H1",
+                 "prompt": "전달 칸 1에 있는 L 조각은 안 쓰시나요? 정리할까요?"}  # fmt: skip
+    a.tick(True, set())
+    assert a.take_ask() is None  # 한 번만
+    words = a.answer("soma_l", True)
+    assert "빼고 이어 갈게요" in words and a.tidy == ["soma_l"]
+    assert "soma_l" not in a.placed and all(g[0] != "soma_l" for g in a.given)
+    assert a.status()["tidy"] == ["soma_l"]
+
+
+def test_a_skipped_piece_that_still_fits_says_nothing(two):
+    clock = Clock()
+    sk = DropSkills(ok_arms=())
+    used = {"v": ["soma_p"]}
+    a = flow(two, sk, wsh(h1="soma_l_0"), clock, used=lambda: used["v"])
+    a.active = True
+    a.placed = ["soma_l", "soma_p"]
+    a.given = [("soma_l", "H1", 0), ("soma_p", "hand", 0)]
+    said = a.tick(True, set())
+    assert all("전달 칸 1" not in w for w in said) and a.take_ask() is None
+
+
+def test_a_fixed_order_bench_tells_to_use_the_slot_piece_first(two):
+    clock = Clock()
+    sk = DropSkills(ok_arms=())
+    used = {"v": ["driver"]}
+    bench = wb.SequenceBench(["tweezers", "driver", "oiler"])
+    a = flow(two, sk, wsh(h1="tweezers_0"), clock, used=lambda: used["v"], bench=bench)
+    a.active = True
+    a.placed = ["tweezers", "driver"]
+    a.given = [("tweezers", "H1", 0), ("driver", "H2", 0)]
+    said = a.tick(True, set())
+    assert "전달 칸 1에 있는 TWEEZERS 조각을 먼저 하셔야 해요." in said
+    assert all("먼저 하셔야" not in w for w in a.tick(True, set()))  # 한 번만
+    assert a.take_ask() is None
+
+
+def test_a_held_piece_that_no_longer_fits_stays_held_and_the_other_arm_fetches(two):
+    """쥔 조각이 지금 순서로 못 이어지면 건네지 않고, 다른 팔이 이어지는 조각을 집는다."""
+    clock = Clock()
+    sk = DropSkills()
+    used = {"v": ["soma_t"]}
+    a = flow(two, sk, wsh(("soma_v", "S5")), clock, used=lambda: used["v"])
+    a.next_pieces = lambda seq: {"soma_v": 1} if tuple(seq) == ("soma_t",) else {}
+    a.active = True
+    a.holding = {"follower_1": ("soma_p", "soma_p_0")}
+    a.held_t = {"follower_1": clock.t - 10}
+    a.order = ["soma_p"]
+    a.seen["views"] = [dict(LEFT_HAND)]
+    said = a.tick(True, set())
+    assert ("give", "follower_1") not in [c[:2] for c in sk.calls]
+    assert "drop" not in [c[0] for c in sk.calls]
+    assert sk.calls[-1][:3] == ("pick", "follower_2", "soma_v")
+    assert any("들고 있는 P 조각은 지금 순서로는 놓을 수 없어요" in w for w in said)
+
+
+def test_without_a_used_list_given_counts_as_used(two):
+    clock = Clock()
+    a = flow(two, DropSkills(), wsh(), clock)
+    a.placed = ["soma_p"]
+    assert a._used() == ["soma_p"]
+    a.used_fn = lambda: None
+    assert a._used() == ["soma_p"]
+    a.used_fn = lambda: 1 / 0
+    assert a._used() == ["soma_p"]  # 깨져도 건넨 순서로
+
+
+# ---------------- 두뇌 연결 ----------------
+def test_brain_asks_the_assembly_question_and_takes_the_answer(two, world, clock, said):
+    b = make(two, world, clock, said)
+    sk = DropSkills(ok_arms=())
+    a = b.attach_assembly(sk.make, SETTINGS, STORAGE, {"follower_1": "H1"})
+    world.ws = wsh(h1="soma_l_0")
+    b.used_pieces = lambda: ["soma_p", "soma_t"]
+    a.next_pieces = lambda seq: {"soma_v": 1}
+    a.active = True
+    a.placed = ["soma_l", "soma_p", "soma_t"]
+    a.given = [("soma_l", "H1", 0), ("soma_p", "H2", 0), ("soma_t", "H2", 0)]
+    b.tick()
+    assert b.question["kind"] == "assembly" and "정리할까요" in said[-1]
+    assert voice(b, "응", clock) == "answer"
+    assert b.question is None and a.tidy == ["soma_l"] and "빼고 이어 갈게요" in said[-1]
+
+
+def test_brain_new_words_drop_the_assembly_question(two, world, clock, said):
+    b = make(two, world, clock, said)
+    a = b.attach_assembly(DropSkills(ok_arms=()).make, SETTINGS, STORAGE, {"follower_1": "H1"})
+    a.asking = {"piece": "soma_l", "slot": "H1", "prompt": "?"}
+    b.question = b._new_q("assembly", "?", piece="soma_l")
+    assert b.cancel_question()
+    assert a.asking is None and b.question is None and "그대로 둘게요" in said[-1]
+
+
+# ---------------- place_held · go_wait 계산 (가짜 IK) ----------------
+def tip(q):
+    """가짜 손끝: 관절 자리에 매트 좌표 (x, y, z) 를 그대로 쓴다."""
+    return np.array([float(q[0]), float(q[1]), float(q[2])])
+
+
+def low(q):
+    t = tip(q)
+    return np.array([t[0], t[1], t[2] - 20.0])  # 쥔 조각 바닥 = 손끝 − 20mm
+
+
+SLOT = ((35.0, 85.0), (105.0, 155.0))
+BOX = SETTINGS.side_box("follower_1", (0.0, 600.0))
+PLACE = motion.TaughtPlace(above=(60.0, 130.0, 80.0, 0.0, 0.0), release=(60.0, 130.0, 25.0, 0, 0))
+
+
+def test_plan_place_held_goes_over_the_slot_releases_and_returns():
+    start = (150.0, 235.0, 150.0, 0.0, 0.0, 20.0)
+    plan = bh.plan_place_held(tip, start, PLACE, SLOT, 50.0, low, (150, 235, 150), BOX, limits=None)
+    names = [s.name for s in plan.steps]
+    assert names == ["전달 칸 위 (가르친 자세, 쥔 채)", "놓는 자세 (가르친 자세)", "집게 열기",
+                     "전달 칸 위로 빠지기", "대기 자리로 돌아가기"]  # fmt: skip
+    assert plan.steps[0].joints[5] == 20.0 and plan.steps[2].kind == "open"
+    assert plan.steps[0].guard_tip is low and plan.steps[1].guard_floor_rel
+    assert np.allclose(tip(plan.steps[-1].joints), (150, 235, 150), atol=1.0)
+
+
+@pytest.mark.parametrize(
+    ("place", "start", "why"),
+    [
+        (motion.TaughtPlace((60, 130, 80, 0, 0), (200, 130, 25, 0, 0)), None, "전달 칸 밖"),
+        (motion.TaughtPlace((60, 130, 80, 0, 0), (60, 130, 10, 0, 0)), None, "매트를 누름"),
+        (motion.TaughtPlace((60, 130, 40, 0, 0), (60, 130, 25, 0, 0)), None, "보다 낮음"),
+        (PLACE, (150.0, 235.0, 150.0, 0.0, 0.0, 60.0), "쥔 조각 없음"),
+    ],
+)
+def test_plan_place_held_refuses_bad_places(place, start, why):
+    start = start or (150.0, 235.0, 150.0, 0.0, 0.0, 20.0)
+    with pytest.raises(ValueError, match=why):
+        bh.plan_place_held(tip, start, place, SLOT, 50.0, low, (150, 235, 150), BOX, limits=None)
+
+
+def test_plan_go_wait_moves_only_the_tip_back_and_keeps_the_grip():
+    wide = motion.cover_area(BOX, SLOT)
+    plan = bh.plan_go_wait(tip, (60.0, 160.0, 80.0, 0.0, 0.0, 20.0), (150, 235, 150), wide, None)
+    (st,) = plan.steps
+    assert st.joints[5] == 20.0 and st.guard_floor_rel
+    assert np.allclose(tip(st.joints), (150, 235, 150), atol=1.0)
+    with pytest.raises(ValueError, match="네모 밖"):
+        bh.plan_go_wait(tip, (60.0, 160.0, 80.0, 0, 0, 20.0), (700, 235, 150), wide, None)

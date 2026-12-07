@@ -266,22 +266,38 @@ def attach_assembly(brain: br.Brain) -> None:
     try:
         from app.core import hand_zone as hz
         from app.core.layout import load_soma_slots
+        from app.core.types import Slot
         from app.skills import band_handover as bh
         from app.skills import pick_place as pk
 
         settings = bh.load_settings()
         band_x = hz.load().band_x_mm
-        storage, storage_arm = load_soma_slots()[:2]
+        storage, storage_arm, cfg = load_soma_slots()
         slots = {sl.id: sl for sl in storage}
+        # 전달 칸 (손이 없을 때 쥔 조각을 놓는 곳, next-piece-flow.md 2장) · 가르친 놓는 자세
+        size = tuple(float(v) for v in cfg["slot_mm"])
+        hand_slots = {
+            str(hid): Slot(str(hid), "handover", (*map(float, h["center_mm"]), 0.0), size, None)
+            for hid, h in (cfg.get("handover") or {}).items()
+        }
+        handover_slot = {h["arm"]: str(hid) for hid, h in (cfg.get("handover") or {}).items()}
+        poses = pk.load_handover_poses()
     except Exception as e:
         brain.assembly_error = f"{type(e).__name__}: {e}"
         return
     brain.attach_assembly(
         lambda arms: bh.BandHandover(
-            arms, settings, band_x, posture=pk.canonical_posture, slots=slots
+            arms,
+            settings,
+            band_x,
+            posture=pk.canonical_posture,
+            slots=slots,
+            handover_slots=hand_slots,
+            handover_poses=poses,
         ),
         settings,
         storage_arm,
+        handover_slot,
     )
 
 

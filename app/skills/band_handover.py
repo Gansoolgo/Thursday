@@ -282,6 +282,161 @@ def plan_hand_over(
     return motion.Plan(steps, notes)
 
 
+def plan_place_held(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    start: Sequence[float],
+    place: motion.TaughtPlace,
+    slot_area: Box,
+    open_pct: float,
+    held: Callable[[Sequence[float]], np.ndarray],
+    wait_mm: Sequence[float],
+    box: Box,
+    center: Callable[[Sequence[float]], np.ndarray] | None = None,
+    limits=motion.JOINT_LIMITS,
+    rolls: Sequence[float] = (0.0,),
+    obstacle_top_mm: float = 25.0,
+) -> motion.Plan:
+    """쥔 채 (대기 자리) 가르친 자세로 전달 칸(slot_area)에 놓고 대기 자리로 돌아오는 자세 목록.
+
+    plan_pick_taught 의 놓는 쪽과 같은 검사를 한다 (next-piece-flow.md 2-1):
+    - 놓는 손끝 · 쥔 조각 가운데(center) 는 칸 안, 칸 위 손끝은 칸 ± AREA_MARGIN_MM 안.
+    - 놓는 자세에서 쥔 조각 가장 낮은 점 ≥ 0, 칸 위 자세에서 ≥ carry_z.
+    - 대기 자리 → 칸 위 (쥔 채): box 와 칸을 함께 덮는 네모 안, 쥔 조각 가장 낮은 점 ≥ carry_z.
+    - 칸 위 ↔ 놓는 자세 · 집게 열기: 칸 ± 여유 안, 가장 낮은 점 ≥ 0 (처짐은 rel).
+    - 놓은 뒤 칸 위로 빠지고 (놓는 손끝 − 5mm 까지) 대기 자리로 돌아온다 (carry_z 위로).
+    held(q): 관절 → 쥔 조각 가장 낮은 점 (motion.held_low). start: 지금 관절 6개 (집게 값은 쥔
+    값 그대로 쓴다 — 닫기값까지 다시 밀지 않게). 못 풀면 ValueError.
+    """
+    bad = motion.taught_problem(place, limits)
+    if bad:
+        raise ValueError(bad)
+    if len(start) < 6:
+        raise ValueError("지금 관절값 6개 (집게 포함) 가 필요합니다")
+    q0 = tuple(float(v) for v in start[:5])
+    grip = float(start[motion.GRIPPER])
+    if open_pct <= grip:
+        raise ValueError(
+            f"집게가 이미 열려 있습니다 ({grip:.1f}, 열기 {open_pct:.1f}) — 쥔 조각 없음"
+        )
+    carry_z = max(float(obstacle_top_mm), 25.0) + motion.CARRY_MARGIN_MM
+    wide = motion.cover_area(box, slot_area)
+
+    def build(t_up: tuple[float, ...], t_rel: tuple[float, ...], droll: float) -> motion.Plan:
+        tip_up, tip_rel = tip(t_up), tip(t_rel)
+        low_up, low_rel = float(held(t_up)[2]), float(held(t_rel)[2])
+        if not motion.inside(slot_area, tip_rel[0], tip_rel[1]):
+            raise ValueError(
+                f"가르친 놓는 자세의 손끝 ({tip_rel[0]:.0f}, {tip_rel[1]:.0f}) 이 전달 칸 밖입니다"
+            )
+        if center is not None:
+            c = np.asarray(center(t_rel), float)
+            if not motion.inside(slot_area, c[0], c[1]):
+                raise ValueError(f"놓을 때 조각 가운데 ({c[0]:.0f}, {c[1]:.0f}) 가 전달 칸 밖")
+        if not motion.inside(slot_area, tip_up[0], tip_up[1], motion.AREA_MARGIN_MM):
+            raise ValueError(
+                f"가르친 칸 위 자세의 손끝 ({tip_up[0]:.0f}, {tip_up[1]:.0f}) 이 전달 칸에서 "
+                f"{motion.AREA_MARGIN_MM:.0f}mm 넘게 벗어납니다"
+            )
+        if low_rel < 0.0:
+            raise ValueError(f"놓는 자세에서 쥔 조각 최저 {low_rel:.1f}mm — 매트를 누름")
+        if low_up < carry_z:
+            raise ValueError(
+                f"칸 위 자세에서 쥔 조각 최저 {low_up:.1f}mm — {carry_z:.1f}mm 보다 낮음"
+            )
+        q_back = motion.reach_pose(tip, t_up, wait_mm, limits)
+        carry = {"guard_area": wide, "guard_floor_mm": carry_z, "guard_tip": held}
+        near = {
+            "guard_area": slot_area,
+            "guard_floor_mm": 0.0,
+            "guard_tip": held,
+            "guard_floor_rel": True,
+        }
+        leave = {
+            "guard_area": slot_area,
+            "guard_floor_mm": float(tip_rel[2]) - 5.0,
+            "guard_floor_rel": True,
+        }
+        back = {"guard_area": wide, "guard_floor_mm": max(motion.MIN_PATH_Z_MM, carry_z)}
+        notes = [
+            f"칸 위 조각 최저 {low_up:.0f}mm · 놓는 자세 조각 최저 {low_rel:.0f}mm"
+            + (f" · 손목 {droll:+.0f}° 돌려 놓음" if droll else "")
+        ]
+        for name, a, b, g in (
+            ("대기 자리→전달 칸 위 (쥔 채)", q0, t_up, carry),
+            ("전달 칸 위→놓는 자세", t_up, t_rel, near),
+            ("놓는 자세→전달 칸 위 (빈 집게)", t_rel, t_up, leave),
+            ("전달 칸 위→대기 자리", t_up, q_back, back),
+        ):
+            pts = motion.path_tips(g.get("guard_tip") or tip, a, b)
+            floor = g["guard_floor_mm"]
+            if g.get("guard_floor_rel") and float(pts[0][2]) < floor:
+                floor = float(pts[0][2])  # 실행 때와 같음 (처진 출발점에서 더 내려가지만 않게)
+            bad = motion.area_problem(pts, g["guard_area"]) or motion.floor_problem(pts, floor)
+            if bad:
+                raise ValueError(f"{name}: {bad}")
+            notes.append(f"{name}: 가장 낮은 곳 {min(p[2] for p in pts):.0f}mm")
+
+        def j(q: Sequence[float], g: float) -> tuple[float, ...]:
+            return (*(float(v) for v in q[:5]), float(g))
+
+        steps = [
+            motion.Step("전달 칸 위 (가르친 자세, 쥔 채)", j(t_up, grip), **carry),
+            motion.Step("놓는 자세 (가르친 자세)", j(t_rel, grip), **near),
+            motion.Step("집게 열기", j(t_rel, open_pct), "open", **near),
+            motion.Step("전달 칸 위로 빠지기", j(t_up, open_pct), **leave),
+            motion.Step("대기 자리로 돌아가기", j(q_back, open_pct), **back),
+        ]
+        return motion.Plan(steps, notes)
+
+    errors: list[str] = []
+    lo, hi = (None, None) if limits is None else limits
+    for droll in rolls:
+        t_up = tuple(float(v) for v in place.above)
+        t_rel = tuple(float(v) for v in place.release)
+        if droll:
+            t_up = (*t_up[:4], t_up[4] + float(droll))
+            t_rel = (*t_rel[:4], t_rel[4] + float(droll))
+            if lo is not None and not (lo[4] <= t_up[4] <= hi[4] and lo[4] <= t_rel[4] <= hi[4]):
+                errors.append(f"손목 {droll:+.0f}°: 관절 5 범위 밖")
+                continue
+        try:
+            return build(t_up, t_rel, float(droll))
+        except ValueError as e:
+            errors.append(f"손목 {droll:+.0f}°: {e}" if droll else str(e))
+    raise ValueError(" / ".join(errors))
+
+
+def plan_go_wait(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    start: Sequence[float],
+    wait_mm: Sequence[float],
+    box: Box,
+    limits=motion.JOINT_LIMITS,
+) -> motion.Plan:
+    """지금 자리에서 대기 자리로 손끝만 옮긴다 (집게 값 그대로 — 쥔 조각이 있으면 쥔 채).
+
+    전달 칸에 놓다가 손 때문에 선 팔을 되돌릴 때 쓴다. 길은 box 안, 지금 손끝 − 5mm 아래로
+    내려가지 않는다 (대기 자리는 높다).
+    """
+    if len(start) < 6:
+        raise ValueError("지금 관절값 6개 (집게 포함) 가 필요합니다")
+    q0 = tuple(float(v) for v in start[:5])
+    grip = float(start[motion.GRIPPER])
+    if not motion.inside(box, wait_mm[0], wait_mm[1]):
+        raise ValueError(f"대기 자리 ({wait_mm[0]:.0f}, {wait_mm[1]:.0f}) 가 네모 밖입니다")
+    q_w = motion.reach_pose(tip, q0, wait_mm, limits)
+    floor = min(float(tip(q0)[2]), float(wait_mm[2])) - 5.0
+    g = {"guard_area": box, "guard_floor_mm": floor, "guard_floor_rel": True}
+    pts = motion.path_tips(tip, q0, q_w)
+    bad = motion.area_problem(pts, box) or motion.floor_problem(pts, floor)
+    if bad:
+        raise ValueError(f"대기 자리로 돌아가기: {bad}")
+    return motion.Plan(
+        [motion.Step("대기 자리로 돌아가기", (*q_w, grip), **g)],
+        [f"가장 낮은 곳 {min(p[2] for p in pts):.0f}mm"],
+    )
+
+
 # ---------------- 실행 ----------------
 class _HandChecked:
     """팔 감싸기: 움직이라는 명령을 보내기 바로 직전에 받을 손을 한 번 더 본다 (Codex F2).
@@ -310,6 +465,8 @@ class BandHandover:
     slots: 수납칸 {칸 ID: Slot} (config/slots_soma.yaml). 칸별 확인 값(`ArmSetup.slot_grips`)이
         있는 팔(팔 2)은 집는 곳이 확인한 칸 · 방향일 때만 집는다 (pick_place 와 같은 `_measured`).
         없으면 그 팔은 어디서도 집지 않는다.
+    handover_slots · handover_poses: 전달 칸과 가르친 놓는 자세 (config/slots_soma.yaml handover ·
+        config/handover_poses.yaml). 쥔 조각을 전달 칸에 놓을 때 (place_held) 쓴다.
     """
 
     def __init__(
@@ -323,8 +480,13 @@ class BandHandover:
         clock: Callable[[], float] = time.time,
         posture: pk.Posture = pk.flat_posture,
         slots: Mapping[str, Slot] | None = None,
+        handover_slots: Mapping[str, Slot] | None = None,
+        handover_poses: Mapping[str, Mapping[str, motion.TaughtPlace]] | None = None,
     ):
         self.arms = dict(arms)
+        # 전달 칸 {칸 ID: Slot} · 칸 → 팔 → 가르친 놓는 자세 (place_held, 없으면 전달 칸에 안 놓음)
+        self.handover_slots = dict(handover_slots or {})
+        self.handover_poses = {k: dict(v) for k, v in (handover_poses or {}).items()}
         self.settings = settings
         self.band_x = (float(band_x[0]), float(band_x[1]))
         self.setups = dict(pk.DEFAULT_SETUPS if setups is None else setups)
@@ -480,6 +642,11 @@ class BandHandover:
                 reasons.append(f"{g.cells}: {e}")
                 continue
             obs.update(stage="run", grasp_cells=[list(c) for c in g.cells], notes=plan.notes)
+            # 쥔 조각 모양: 전달 칸에 놓을 때 (place_held) 쥔 조각의 가장 낮은 점 · 가운데를 본다
+            obs["held"] = {
+                "q_grasp": [float(v) for v in down.joints[:5]],
+                "corners": [[float(v) for v in c] for c in corners],
+            }
             box = motion.cover_area(s.area, wait_box)
             return self._run(arm_id, plan, obs, t0, box)
         code = "GRASP_FAILED" if not grasps else "OUT_OF_REACH"
@@ -535,3 +702,108 @@ class BandHandover:
             return r
         obs["released"] = True
         return self._run(arm_id, back, obs, t0, box)
+
+    # ---------- 전달 칸에 놓기 · 대기 자리로 돌아가기 (next-piece-flow.md 2-1) ----------
+    def _wide(self, arm_id: str) -> Box | None:
+        """그 팔이 대기 자리 ↔ 전달 칸 사이에서 지나도 되는 네모 (그 팔 쪽 띠 네모 + 전달 칸)."""
+        boxes = [self.settings.side_box(arm_id, self.band_x)]
+        boxes += [
+            pk.slot_box(sl)
+            for sid, sl in sorted(self.handover_slots.items())
+            if arm_id in self.handover_poses.get(sid, {})
+        ]
+        return motion.cover_area(*boxes)
+
+    def place_held(
+        self,
+        arm_id: str,
+        slot_id: str,
+        held: Mapping | None,
+        hand_ok: Callable[[], str] | None = None,
+    ) -> SkillResult:
+        """쥔 조각을 전달 칸 slot_id 에 가르친 자세로 놓고 대기 자리로 돌아온다.
+
+        held: pick_hold 결과의 observations["held"] (잡은 자세 관절 q_grasp · 조각 모서리 corners).
+        hand_ok(): 전달 칸 가까이 손이 없으면 "", 있거나 모르면 이유. 명령 직전마다 · 움직이는
+        동안 본다 (놓은 뒤 돌아올 때도). 걸리면 그 자리에 서고 observations["hand_gone"] 에 이유.
+        집게를 연 뒤에는 observations["released"] = True (조각은 전달 칸에 놓았다).
+        """
+        t0 = self.clock()
+        obs: dict = {"arm": arm_id, "slot": slot_id, "stage": "plan"}
+        why = self.usable(arm_id)
+        if why:
+            return self._result("FAILED", "OUT_OF_REACH", {**obs, "reason": why}, t0)
+        slot = self.handover_slots.get(slot_id)
+        taught = self.handover_poses.get(slot_id, {}).get(arm_id)
+        if slot is None or taught is None:
+            reason = f"{slot_id} 에 {arm_id} 로 놓는 가르친 자세 없음"
+            return self._result("FAILED", "OUT_OF_REACH", {**obs, "reason": reason}, t0)
+        kin = self.kinematics(arm_id)
+        if kin.frame is None:
+            return self._result(
+                "FAILED", "STATE_INVALID", {**obs, "reason": "집게 축 계산 없음"}, t0
+            )
+        try:
+            q_grasp = [float(v) for v in held["q_grasp"]]  # type: ignore[index]
+            corners = [[float(v) for v in c] for c in held["corners"]]  # type: ignore[index]
+            if len(q_grasp) != 5 or not corners or any(len(c) != 3 for c in corners):
+                raise ValueError("모양 틀림")
+        except Exception:
+            return self._result(
+                "FAILED", "STATE_INVALID", {**obs, "reason": "쥔 조각 모양 모름"}, t0
+            )
+        start = self.arms[arm_id].read_joints()
+        if start is None:
+            return self._result("HOLD", "STATE_INVALID", {**obs, "reason": "관절 읽기 실패"}, t0)
+        low = motion.held_low(kin.tip, kin.frame, q_grasp, corners)
+        mid = np.mean(np.asarray(corners, float), axis=0)
+        mids = motion.held_points(kin.tip, kin.frame, q_grasp, [mid])
+        wide = self._wide(arm_id)
+        try:
+            plan = plan_place_held(
+                kin.tip,
+                start,
+                taught,
+                pk.slot_box(slot),
+                self.setups[arm_id].open_pct,
+                low,
+                self.settings.wait_mm[arm_id],
+                self.settings.side_box(arm_id, self.band_x),
+                center=lambda q: mids(q)[0],
+                limits=kin.limits,
+                rolls=pk.RELEASE_ROLLS,
+            )
+        except Exception as e:
+            return self._result("FAILED", "OUT_OF_REACH", {**obs, "reason": str(e)}, t0)
+        obs.update(stage="run", notes=plan.notes)
+        give = motion.Plan(plan.steps[:3], plan.notes)  # 칸 위 · 놓는 자세 · 집게 열기
+        back = motion.Plan(plan.steps[3:], [])  # 칸 위로 빠지기 · 대기 자리로
+        r = self._run(arm_id, give, obs, t0, wide, hand_ok)
+        if r.status != "SUCCESS":
+            if obs.get("run_at") == give.steps[2].name and self._opened(arm_id, start):
+                obs["released"] = True  # 여는 중에 멈춤 — 조각은 전달 칸에 놓았거나 떨어졌다
+            return r
+        obs["released"] = True
+        return self._run(arm_id, back, obs, t0, wide, hand_ok)
+
+    def go_wait(self, arm_id: str, hand_ok: Callable[[], str] | None = None) -> SkillResult:
+        """지금 자리에서 대기 자리로 돌아온다 (쥔 조각이 있으면 쥔 채).
+
+        hand_ok 는 place_held 와 같다.
+        """
+        t0 = self.clock()
+        obs: dict = {"arm": arm_id, "stage": "plan"}
+        why = self.usable(arm_id)
+        if why:
+            return self._result("FAILED", "OUT_OF_REACH", {**obs, "reason": why}, t0)
+        kin = self.kinematics(arm_id)
+        start = self.arms[arm_id].read_joints()
+        if start is None:
+            return self._result("HOLD", "STATE_INVALID", {**obs, "reason": "관절 읽기 실패"}, t0)
+        wide = self._wide(arm_id)
+        try:
+            plan = plan_go_wait(kin.tip, start, self.settings.wait_mm[arm_id], wide, kin.limits)
+        except Exception as e:
+            return self._result("FAILED", "OUT_OF_REACH", {**obs, "reason": str(e)}, t0)
+        obs.update(stage="run", notes=plan.notes)
+        return self._run(arm_id, plan, obs, t0, wide, hand_ok)

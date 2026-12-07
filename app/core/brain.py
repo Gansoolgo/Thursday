@@ -473,6 +473,10 @@ class Brain:
 
     def _answer(self, q: dict, kind: str) -> None:
         self.question = None
+        if q["kind"] == "assembly":  # 조립 흐름의 "안 쓰시나요? 정리할까요?" (팔은 안 움직임)
+            self.t_active = self.clock()
+            self._say(self.assembly.answer(q["piece"], kind == "yes"))
+            return
         if q["kind"] == "app":
             r = self.app.confirm() if kind == "yes" else self.app.cancel()
             if r is not None:
@@ -488,6 +492,9 @@ class Brain:
     def _drop_question(self) -> None:
         q, self.question = self.question, None
         if q is None:
+            return
+        if q["kind"] == "assembly":
+            self.assembly.drop_ask()  # 그 조각은 다시 묻지 않는다
             return
         if q["kind"] == "app":
             self.app.cancel()
@@ -596,7 +603,7 @@ class Brain:
             return "손 위치를 몰라 모든 팔", None
         if _odd_zone(views):
             return "손 구역을 몰라 모든 팔", None
-        band = set() if self.assembly is None else self.assembly.arms_in_jobs()
+        band = set() if self.assembly is None else self.assembly.band_arms()
         near = {a for k, a in _danger_marks(views) if not (k == "handover" and a in band)}
         if not near:
             return None, None  # 사람 구역 · 건넴 띠 손만 (전달 칸에서 먼 손) → 계속 (12/07)
@@ -1289,6 +1296,11 @@ class Brain:
                         job["stopped"] = "assembly"
                 for text in said:
                     self._say(text, self.log.fsm)
+                if self.question is None and self.assembly.active:
+                    ask = self.assembly.take_ask()
+                    if ask is not None:
+                        self.question = self._new_q("assembly", ask["prompt"], piece=ask["piece"])
+                        self._ask(ask["prompt"])
             r = self.app.expire()
             if r is not None:
                 if self.question is not None and self.question["kind"] == "app":
@@ -1297,10 +1309,13 @@ class Brain:
             self._maybe_nudge()
 
     # ---------- 조립 (건넴 띠 건네기, D-14 · D-20) ----------
-    def attach_assembly(self, make_skill, settings, storage_arm) -> asm.Assembly:
+    def attach_assembly(
+        self, make_skill, settings, storage_arm, handover_slot=None, bench=None
+    ) -> asm.Assembly:
         """조립 흐름을 끼운다 (runtime). settings = band_handover.Settings.
 
         멈춘 손 기준(still) · 팔 하나 정지 자동 풀림 횟수(release_frames)도 이 설정으로 바꾼다.
+        handover_slot: 팔 → 전달 칸 id (손이 없으면 놓는 곳). bench: 다음 것 고르기 (기본 소마).
         """
         self.still = hz.StillTracker(settings.still_window_s, settings.still_tol_mm)
         self.release_frames = settings.release_frames
@@ -1315,8 +1330,23 @@ class Brain:
             hands=lambda: self.hand_seen[1] if self._hand_fresh() else None,  # 오래되면 모름
             clock=self.clock,
             heartbeat_s=self.cfg.heartbeat_s,
+            bench=bench,
+            used=self._assembly_used,
+            handover_slot=handover_slot,
         )
         return self.assembly
+
+    def _assembly_used(self) -> list[str] | None:
+        """사람이 쓴 조각 순서 — 조립 흐름에 넘기는 얇은 층 (next-piece-flow.md 3-1).
+
+        가정: 두뇌의 "쓴 조각" 목록(전달 칸에서 사라짐 · 손에 건넴)이 `used_pieces()` 로
+        조각 종류(soma_*)를 쓴 순서대로 돌려준다. 아직 없으면 None (→ 건넨 것 = 쓴 것).
+        """
+        fn = getattr(self, "used_pieces", None)
+        if not callable(fn):
+            return None
+        got = fn()
+        return None if got is None else list(got)
 
     def _start_assembly(self, text: str) -> None:
         """ "조립 시작": 이 말이 확인이다 (D-01). 팔은 tick() 에서 조립 흐름이 움직인다."""
@@ -1442,6 +1472,9 @@ class Brain:
             if q["kind"] == "app":
                 r = self.app.cancel()
                 self._app_say(r.say if r else "취소했어요.")
+            elif q["kind"] == "assembly":
+                self.assembly.drop_ask()
+                self._say("알겠어요, 그대로 둘게요.")
             else:
                 self._say("알겠어요, 안 할게요.")
                 self._event(q["text"], "CANCEL", q["lat"], 1)
