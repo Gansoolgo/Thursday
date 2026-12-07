@@ -13,6 +13,8 @@
     - 클릭 모드: 위 · 측면 화면을 누르면 그 자리 위 50mm 가 목표
     - 물체 모드: 고른 소마 블록 위 50mm 를 따라감. 위 카메라로 찾고, 팔에 가려 안 보이면 측면
       카메라로 찾는다. 블록 높이(--block-mm, 기본 25)만큼 시차 보정
+    - 화면 표시는 실제 높이에 그린다: 목표 = 그리퍼가 갈 높이, 블록 = 윗면, 보라 + = 그리퍼 끝.
+      회색 선 · 점은 그 아래 매트 바닥 점. 인식 결과(위 · 측면 좌표 · 차이)는 logs/arm_follow/*.csv
 필요한 것: config/robot_calibration.yaml (robot_calib.py fit --save), 카메라 보정, 소마 모델
 (config/devices.yaml models.soma_seg → models/soma_seg/…).
 """
@@ -412,7 +414,6 @@ def main(argv=None) -> None:
 
     cams = tool.parse_ids(args.cams)
     hs = {c: tool.camera_h(c)[0] for c in cams}
-    cam_cs: dict = {}  # 카메라 위치 (시차 보정), 처음 화면 크기로 계산
 
     def obj_xy_of(cam, d):
         """인식 결과 → 작업대 (x, y). 블록 높이만큼 시차 보정."""
@@ -425,6 +426,12 @@ def main(argv=None) -> None:
         return at_height(cam_cs[cam], xy, args.block_mm)
 
     win = tool.CalibWindow(f"arm_follow {args.arm}", {c: cal.Source(c, None) for c in cams}, hs)
+    cam_cs = win.cam_cs  # 카메라 위치 (시차 보정 · 높이 표시), 처음 화면 크기로 계산
+    log_path = ROOT / "logs" / "arm_follow" / f"{time.strftime('%Y%m%d_%H%M%S')}_{args.arm}.csv"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_f = log_path.open("w", encoding="utf-8", newline="")
+    log_f.write("t,cls,cam,x,y,conf,top_x,top_y,side_x,side_y,diff_mm,used\n")
+
     tq = tool.Torque(args.arm)
     mover = Mover(tq, solver)
     mover.height = args.height_mm
@@ -468,6 +475,10 @@ def main(argv=None) -> None:
                     else:
                         msg = f"작업 영역 밖이라 무시 ({tx:.0f}, {ty:.0f})"
             # 물체 인식: 위 카메라 먼저, 가려서 안 보이면 측면 카메라 (블록 높이 시차 보정)
+            for cam in cams:  # 높이 표시용 카메라 위치 (화면이 들어오면 한 번)
+                if cam not in cam_cs and win.last[cam] is not None:
+                    f = win.last[cam]
+                    cam_cs[cam] = camera_center(hs[cam], (f.shape[1], f.shape[0]))
             if mode == "object" and time.time() - last_det_t > DETECT_EVERY_S:
                 last_det_t = time.time()
                 if detector is None:
@@ -488,10 +499,26 @@ def main(argv=None) -> None:
                 else:
                     cam = next(c for c in cams if c in found)  # 앞 순서(위) 우선
                     xy, d = found[cam]
-                    diff = ""
+                    diff, dmm = "", None
                     if len(found) > 1:
                         a, b = (found[c][0] for c in cams if c in found)
-                        diff = f" · 위·측면 차이 {np.hypot(a[0] - b[0], a[1] - b[1]):.0f}mm"
+                        dmm = float(np.hypot(a[0] - b[0], a[1] - b[1]))
+                        diff = f" · 위·측면 차이 {dmm:.0f}mm"
+                    tp = found.get(cams[0], ((None, None), None))[0]
+                    sp = (
+                        found.get(cams[1], ((None, None), None))[0]
+                        if len(cams) > 1
+                        else (None, None)
+                    )
+                    vals = [time.time(), CLASSES[cls], cam, xy[0], xy[1], d["conf"], *tp, *sp, dmm]
+                    log_f.write(
+                        ",".join(
+                            "" if v is None else (f"{v:.1f}" if isinstance(v, float) else str(v))
+                            for v in vals
+                        )
+                        + f",{'top' if cam == cams[0] else 'side'}\n"
+                    )
+                    log_f.flush()
                     src = tool.CAM_NAMES.get(cam, str(cam))
                     if moved_enough(obj_xy, xy):
                         obj_xy = xy
@@ -508,12 +535,13 @@ def main(argv=None) -> None:
             tgt = mover.target
             marks = {}
             if tgt is not None:
-                marks["T"] = tgt  # 목표 (빨간 원으로 그림)
+                marks["T"] = (*tgt, mover.height)  # 목표 = 그리퍼가 갈 높이에 그림 (빨간 원)
             if mode == "object" and isinstance(dets, dict):
                 for cam, cd in dets.items():
                     for i, d in enumerate(cd):
                         if d["cls"] == cls and d["conf"] >= CONF:
-                            marks[f"{'t' if cam == cams[0] else 's'}{i}"] = obj_xy_of(cam, d)
+                            bx, by = obj_xy_of(cam, d)
+                            marks[f"{'t' if cam == cams[0] else 's'}{i}"] = (bx, by, args.block_mm)
             lines = [
                 f"{args.arm} · 토크 {tool.TORQUE_TEXT.get(tq.torque_on, '?')} · "
                 f"움직이기 {'켜짐' if mover.enabled else '꺼짐'} · 속도 {mover.speed}% · 높이 {mover.height:.0f}mm · "
@@ -571,6 +599,8 @@ def main(argv=None) -> None:
         mover.quit()
         win.close()
         tq.close()  # 토크는 그대로 (팔이 떨어지지 않게)
+        log_f.close()
+        print(f"인식 기록: {log_path}")
 
 
 if __name__ == "__main__":

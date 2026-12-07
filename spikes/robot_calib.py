@@ -419,6 +419,8 @@ class CalibWindow:
         self.width = TILE_W * len(self.cams)
         self.btn_y0 = TILE_H + TEXT_H
         self.last = {c: None for c in self.cams}
+        # 카메라 위치 (x, y, z) mm. 있으면 (x, y, z) 표시 · 그리퍼 끝을 실제 높이에 그린다 (#154)
+        self.cam_cs: dict = {}
         self.click: str | None = None
         self.rects: list = []
         self.keys: list[str] = []
@@ -445,7 +447,15 @@ class CalibWindow:
             return np.zeros((TILE_H, TILE_W, 3), np.uint8)
         img = rgb[:, :, ::-1].copy()
         inv = np.linalg.inv(self.hs[cam])
-        for i, (x, y) in marks.items():
+        cc = self.cam_cs.get(cam)
+        for i, m in marks.items():
+            x, y = m[0], m[1]
+            if cc is not None and len(m) > 2 and m[2] > 0:  # 높이 있는 점: 바닥 점과 선으로 잇기
+                u0, v0 = _cal_apply(inv, x, y)
+                x, y = floor_point(cc, m[0], m[1], m[2])
+                u, v = _cal_apply(inv, x, y)
+                cv2.line(img, (u0, v0), (u, v), (200, 200, 200), 1)
+                cv2.circle(img, (u0, v0), 2, (200, 200, 200), -1)
             u, v = _cal_apply(inv, x, y)
             if i == highlight:
                 cv2.circle(img, (u, v), 14, (0, 0, 255), 3)
@@ -458,7 +468,10 @@ class CalibWindow:
                 img, str(i), (u + 9, v - 9), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1
             )
         if tip is not None:
-            u, v = _cal_apply(inv, tip[0], tip[1])
+            tx, ty = tip[0], tip[1]
+            if cc is not None and len(tip) > 2 and tip[2] > 0:
+                tx, ty = floor_point(cc, tip[0], tip[1], tip[2])
+            u, v = _cal_apply(inv, tx, ty)
             cv2.drawMarker(img, (u, v), (255, 0, 255), cv2.MARKER_CROSS, 22, 2)
         return cv2.resize(img, (TILE_W, TILE_H))
 
@@ -515,6 +528,31 @@ class CalibWindow:
         self.cv2.destroyAllWindows()
         for s in self.srcs.values():
             s.close()
+
+
+def floor_point(cam_c, x: float, y: float, z: float) -> tuple[float, float]:
+    """높이 z 인 점 (x, y, z) 이 그 카메라 화면에서 겹쳐 보이는 바닥 점. 바닥 H 로 그리면 제자리에 찍힌다.
+    (arm_follow.at_height 의 반대. 카메라보다 높은 점은 그대로)"""
+    c = np.asarray(cam_c, float)
+    if z >= c[2] - 1:
+        return float(x), float(y)
+    s = c[2] / (c[2] - z)
+    fx, fy = c[:2] + (np.array([x, y], float) - c[:2]) * s
+    return float(fx), float(fy)
+
+
+def slot_marks(arm: str, path: Path | None = None) -> dict[str, tuple[float, float]]:
+    """config/slots_soma.yaml 에서 그 팔이 닿는 칸 (수납 · 전달) 중심. {칸 ID: (x, y)}"""
+    import yaml
+
+    p = path or ROOT / "config" / "slots_soma.yaml"
+    cfg = yaml.safe_load(p.read_text(encoding="utf-8"))
+    out = {}
+    for group in ("storage", "handover"):
+        for sid, s in (cfg.get(group) or {}).items():
+            if s.get("arm") == arm:
+                out[str(sid)] = (float(s["center_mm"][0]), float(s["center_mm"][1]))
+    return out
 
 
 def _cal_apply(inv, x, y) -> tuple[int, int]:
@@ -689,9 +727,16 @@ def cmd_check(args) -> None:
     hs = {c: camera_h(c)[0] for c in cams}
     win = CalibWindow(f"robot_calib check {args.arm}", {c: cal.Source(c, None) for c in cams}, hs)
     tq = Torque(args.arm)  # 팔은 [팔 연결] 을 누를 때 연결
-    marks: dict[int, tuple[float, float]] = {}
+    marks: dict = slot_marks(args.arm) if args.slots else {}
+    if args.slots and not marks:
+        sys.exit(f"config/slots_soma.yaml 에 {args.arm} 칸이 없습니다")
+    what = "칸" if args.slots else "마커"
     rows: list[dict] = []
-    msg = "① 팔을 치운 채 [마커 찍기] → 그리퍼 끝을 마커 중심에 대고 [오차 기록]"
+    msg = (
+        f"칸 {len(marks)}개 ({', '.join(marks)}) → 그리퍼 끝을 칸 중심에 대고 [오차 기록]"
+        if args.slots
+        else "① 팔을 치운 채 [마커 찍기] → 그리퍼 끝을 마커 중심에 대고 [오차 기록]"
+    )
     try:
         while not win.closed():
             q = mean_joints([tq.joints()])
@@ -703,12 +748,12 @@ def cmd_check(args) -> None:
                 f"{args.arm} 그리퍼 끝: "
                 + (f"({tip[0]:.0f}, {tip[1]:.0f}, {tip[2]:.0f}) mm" if tip is not None else "?")
                 + f" · 토크 {TORQUE_TEXT.get(tq.torque_on, '?')}",
-                f"가까운 마커 {near} · 기록 {len(rows)}개",
+                f"가까운 {what} {near} · 기록 {len(rows)}개",
                 msg,
-                "빨간 원 = 가장 가까운 마커 · 보라 + = 보정값으로 계산한 그리퍼 끝",
+                f"빨간 원 = 가장 가까운 {what} · 보라 + = 보정값으로 계산한 그리퍼 끝",
             ]
             buttons = [
-                ("m", "마커 찍기 [m]", not marks),
+                ("m", "마커 찍기 [m]", not marks and not args.slots),
                 ("t", tq.label(), tq.arm is None),
                 (" ", "오차 기록 [Space]", near is not None),
                 ("q", "끝 [q]", False),
@@ -716,7 +761,7 @@ def cmd_check(args) -> None:
             k = win.show(lines, buttons, marks, set(r["id"] for r in rows), near, tip)
             if k == "q":
                 break
-            if k == "m":
+            if k == "m" and not args.slots:
                 marks, cam_rows, _ = _snapshot_all(cal, win.srcs, ids, args.max_diff_mm)
                 msg = cams_text(cam_rows)
             elif k == "t":
@@ -725,8 +770,18 @@ def cmd_check(args) -> None:
                 qq = read_q(tq.arm) if tq.arm else None
                 t = calib.tcp_table(qq, fk)
                 d = t - np.array([*marks[near], 0.0])
-                rows.append({"id": near, "xy": float(np.hypot(d[0], d[1])), "z": float(d[2])})
-                msg = f"마커 {near}: 평면 {rows[-1]['xy']:.1f} mm, 높이 {d[2]:+.1f} mm"
+                rows = [r for r in rows if r["id"] != near]  # 같은 곳 다시 대면 새 값
+                rows.append(
+                    {
+                        "id": near,
+                        "kind": what,
+                        "target": list(marks[near]),
+                        "tip": [float(v) for v in t],
+                        "xy": float(np.hypot(d[0], d[1])),
+                        "z": float(d[2]),
+                    }
+                )
+                msg = f"{what} {near}: 평면 {rows[-1]['xy']:.1f} mm, 높이 {d[2]:+.1f} mm"
     finally:
         win.close()
         tq.close()
@@ -734,9 +789,10 @@ def cmd_check(args) -> None:
         xy = [r["xy"] for r in rows]
         print(f"확인 {len(rows)}점: 평면 평균 {np.mean(xy):.1f} · 최대 {np.max(xy):.1f} mm")
         for r in rows:
-            print(f"  마커 {r['id']}: 평면 {r['xy']:.1f}, 높이 {r['z']:+.1f}")
+            print(f"  {what} {r['id']}: 평면 {r['xy']:.1f}, 높이 {r['z']:+.1f}")
         LOG_DIR.mkdir(parents=True, exist_ok=True)
-        p = LOG_DIR / f"{datetime.now():%Y%m%d_%H%M%S}_{args.arm}_check.json"
+        tag = "_slots" if args.slots else ""
+        p = LOG_DIR / f"{datetime.now():%Y%m%d_%H%M%S}_{args.arm}_check{tag}.json"
         p.write_text(json.dumps(rows, indent=1), encoding="utf-8")
         print(f"저장: {p}")
 
@@ -759,6 +815,9 @@ def main(argv=None) -> None:
     k = sub.add_parser("check", help="보정 확인: 끝을 마커에 대고 오차 재기")
     k.add_argument("--ik-py", help="순운동학 파일 (PR #126 병합 전)")
     k.add_argument("--arm", default="follower_1")
+    k.add_argument(
+        "--slots", action="store_true", help="마커 대신 칸 중심 (config/slots_soma.yaml, 그 팔 칸)"
+    )
     for s in (c, k):
         s.add_argument(
             "--cams", default="0,1", help="HP60C 번호, 첫 번째가 화면 (0 = 위, 1 = 측면)"

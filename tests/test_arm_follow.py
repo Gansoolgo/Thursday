@@ -3,6 +3,7 @@
 import numpy as np
 
 from spikes import arm_follow as af
+from spikes import robot_calib as tool
 
 
 def test_pixel_to_table_identity_and_scale():
@@ -110,3 +111,19 @@ def test_camera_center_and_parallax_roundtrip():
     assert np.hypot(floor[0] - 400, floor[1] - 200) > 10  # 보정 없으면 크게 어긋남
     fixed = af.at_height(got, floor, 25.0)
     assert np.allclose(fixed, (400, 200), atol=0.5)
+
+
+def test_floor_point_is_inverse_of_at_height():
+    # 높이 표시: 높이 50mm 점을 그 카메라 화면에 겹치는 바닥 점으로 → 시차 보정하면 원래 점
+    cam = (760.0, 198.0, 468.0)
+    fx, fy = tool.floor_point(cam, 300.0, 250.0, 50.0)
+    assert np.hypot(fx - 300, fy - 250) > 20  # 비스듬한 측면 카메라라 크게 밀림
+    assert np.allclose(af.at_height(cam, (fx, fy), 50.0), (300, 250), atol=1e-6)
+    assert tool.floor_point(cam, 300.0, 250.0, 0.0) == (300.0, 250.0)
+
+
+def test_slot_marks_for_each_arm():
+    m2 = tool.slot_marks("follower_2")
+    assert set(m2) == {"S4", "S5", "S6", "S7", "H2"}
+    assert m2["S4"] == (385.0, 365.0)
+    assert set(tool.slot_marks("follower_1")) == {"S1", "S2", "S3", "H1"}
