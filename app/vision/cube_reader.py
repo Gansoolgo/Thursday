@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 
+import cv2
 import numpy as np
 
 from app.core import soma
@@ -101,6 +103,46 @@ def _levels(asm: dict[str, frozenset]) -> tuple[np.ndarray, list]:
     return hts, top
 
 
+@lru_cache(maxsize=16)
+def _blur_matrix(blur_mm: float, inner: float = 0.6, step: float = 1.0) -> np.ndarray:
+    """흐린 깊이에서 기둥 가운데 평균이 어느 칸 높이에서 얼마씩 오는지 (9×9).
+
+    실제 HP60C 위 카메라는 높이가 약 7 mm(가우스 시그마) 흐리게 나온다 (12/07 실측). 그래서
+    기둥 가운데에도 이웃 칸 높이가 섞인다. 예상 높이도 같은 만큼 흐려서 비교한다.
+    """
+    pad = 4 * blur_mm + CUBE_MM
+    xs = np.arange(-pad, 3 * CUBE_MM + pad, step) + step / 2
+    U, V = np.meshgrid(xs, xs, indexing="ij")
+    m = (1 - inner) / 2 * CUBE_MM
+    W = np.zeros((9, 9))
+    for a in range(9):
+        i, j = divmod(a, 3)
+        src = (
+            (U >= i * CUBE_MM)
+            & (U < (i + 1) * CUBE_MM)
+            & (V >= j * CUBE_MM)
+            & (V < (j + 1) * CUBE_MM)
+        ).astype(float)
+        src = cv2.GaussianBlur(src, (0, 0), blur_mm / step)
+        for b in range(9):
+            row, col = divmod(b, 3)
+            sel = (
+                (U >= row * CUBE_MM + m)
+                & (U < (row + 1) * CUBE_MM - m)
+                & (V >= col * CUBE_MM + m)
+                & (V < (col + 1) * CUBE_MM - m)
+            )
+            W[b, a] = src[sel].mean()
+    return W
+
+
+def _expect(hts: np.ndarray, blur_mm: float) -> np.ndarray:
+    """칸 높이 → 카메라에 보일 기둥 높이 (흐림 반영)."""
+    if not blur_mm:
+        return hts
+    return (_blur_matrix(round(float(blur_mm), 1)) @ hts.reshape(9)).reshape(3, 3)
+
+
 @dataclass
 class Guess:
     piece: str | None
@@ -122,11 +164,15 @@ def read_placement(
     max_score: float = 6.0,
     still_mm: float = 6.0,
     seat_mm: float = 6.0,
+    blur_mm: float = 0.0,
 ) -> Guess:
     """놓기 전 조립 상태 + 지금 본 지도 → 새로 놓인 조각과 자리.
 
     후보: 남은 조각 × (겹치지 않고 받침 있는 자리). only_solutions=True 면 해답과 맞는 자리만.
     점수: 기둥마다 |측정 높이 − 예상 높이| 의 평균 (mm) + 색이 다른 기둥 수 × color_weight / 9.
+    blur_mm > 0 (실물 카메라): 예상 높이도 그만큼 흐려 비교하고, 층 사이 높이 검사 대신
+    가장 잘 맞는 후보와 어느 기둥이든 seat_mm + 2 * still_mm / 3 넘게 다르면
+    '덜 끼움 · 걸침'으로 본다.
     """
     left = left if left is not None else [p for p in soma.SHAPES if p not in before]
     filled = frozenset().union(*before.values()) if before else frozenset()
@@ -142,19 +188,22 @@ def read_placement(
             None, None, math.inf, 0.0, 0, "큐브 위가 잘 안 보여요 (깊이 못 잰 기둥이 많음)"
         )
     bh, _ = _levels(before)
+    bh = _expect(bh, blur_mm)
     if float(np.abs(hts - bh)[ok].mean()) < still_mm / 3:
         return Guess(None, None, 0.0, 0.0, 0, "새로 놓인 조각이 없어요")
     if float(np.nanmax(hts)) > 3 * CUBE_MM + 20:
         return Guess(None, None, math.inf, 0.0, 0, "큐브 위에 손 · 다른 물건이 있어요")
     off = np.abs(hts - np.round(hts / CUBE_MM) * CUBE_MM)  # 층(25 mm) 사이에 뜬 기둥
-    if ok.any() and float(np.nanmax(np.where(ok, off, 0))) > seat_mm:
+    if not blur_mm and ok.any() and float(np.nanmax(np.where(ok, off, 0))) > seat_mm:
         return Guess(None, None, math.inf, 0.0, 0, "조각이 덜 들어갔거나 걸쳐 있어요 — 눌러 주세요")
     scored = []
     for p, c in cand:
         eh, et = _levels({**before, p: c})
-        err = float(np.abs(hts - eh)[ok].mean()) if ok.any() else 0.0
+        e = _expect(eh, blur_mm)
+        d = np.abs(hts - e)[ok]
+        err = float(d.mean()) if ok.any() else 0.0
         bad = sum(1 for i in range(3) for j in range(3) if cols[i][j] and cols[i][j] != et[i][j])
-        scored.append((err + bad * color_weight / 9, p, c))
+        scored.append((err + bad * color_weight / 9, p, c, float(d.max())))
     if not scored:
         return Guess(None, None, math.inf, 0.0, 0, "놓을 수 있는 조각 · 자리가 없어요")
     scored.sort(key=lambda t: (t[0], t[1], sorted(t[2])))
@@ -169,6 +218,15 @@ def read_placement(
             len(scored),
             "어느 조각 하나로도 설명이 안 돼요 (둘 이상 · 덜 끼움?)",
         )
+    if blur_mm and best[3] > seat_mm + 2 * still_mm / 3:
+        return Guess(
+            None,
+            None,
+            best[0],
+            margin,
+            len(scored),
+            "조각이 덜 들어갔거나 걸쳐 있어요 — 눌러 주세요",
+        )
     if margin < min_margin:
         return Guess(None, None, best[0], margin, len(scored), "두 가지 이상으로 보여요")
     return Guess(best[1], best[2], best[0], margin, len(scored))
@@ -181,6 +239,7 @@ def track_pose(
     yaw_span: float = 15.0,
     shift_span: float = 12.0,
     min_gain: float = 3.0,
+    blur_mm: float = 0.0,
 ) -> CubePose:
     """큐브가 밀리거나 돌았을 때 자리 다시 찾기 (실물에서 꼭짓점 · 테두리가 할 일을 높이로 대신).
 
@@ -189,7 +248,7 @@ def track_pose(
     """
     if not before:
         return pose
-    bh, _ = _levels(before)
+    bh = _expect(_levels(before)[0], blur_mm)
 
     def err(p: CubePose) -> float:
         h, _ = columns(view, p)
@@ -228,7 +287,7 @@ def read_with_tracking(before, view, pose, **kw) -> Guess:
     # 것이라 자리를 옮기지 않는다 (track_pose 의 min_gain) — 옮겨 보면 뜬 기둥을 피해 걸침을 놓쳤음.
     if g.piece is not None or not g.reason.startswith(("어느 조각", "두 가지", "조각이 덜")):
         return g
-    moved = track_pose(before, view, pose)
+    moved = track_pose(before, view, pose, blur_mm=kw.get("blur_mm", 0.0))
     if moved == pose:
         return g
     # 자리를 새로 찾은 뒤엔 더 확실할 때만 받는다 (12° 에서 1/140 틀림 → 2등과 차이를 두 배로)

@@ -10,6 +10,7 @@ import random
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
+import cv2
 import numpy as np
 
 from app.core import soma
@@ -42,6 +43,9 @@ class Look:
     hand: tuple[float, float, float, float] | None = None  # 손 네모 (x0, y0, x1, y1) 작업대 mm
     color_swap: float = 0.0  # 비슷한 색을 바꿔 보는 비율 (기둥마다)
     edge_mm: float = 0.0  # 칸 경계 근처 깊이 튐 (mm, 경계 3 mm 안)
+    blur_mm: float = 0.0  # 높이 흐림 (가우스 시그마 mm) — 실제 HP60C 위 카메라는 약 7 mm
+    shadow_mm: float = 0.0  # 높은 턱 한쪽 옆에 깊이 없는 띠 (mm) — 실물에서 보임
+    height_scale: float = 1.0  # 높이 비율 오차 (실물 두 층이 50~65 mm 로 읽힘)
 
 
 def render(asm: dict[str, frozenset], look: Look, rng: random.Random) -> TopView:
@@ -74,6 +78,16 @@ def render(asm: dict[str, frozenset], look: Look, rng: random.Random) -> TopView
         color[sel] = shown
         if p in DARK and look.dark_holes:
             height[sel & (nrs.random(sel.shape) < look.dark_holes)] = np.nan
+    height *= look.height_scale
+    if look.blur_mm:
+        height = cv2.GaussianBlur(height, (0, 0), look.blur_mm / MM_PER_PX)
+    if look.shadow_mm:
+        k = max(1, int(round(look.shadow_mm / MM_PER_PX)))
+        nb = np.full_like(height, 0.0)
+        nb[:, :-k] = height[:, k:]  # 오른쪽 이웃이 15 mm 넘게 높으면 깊이 없음
+        dark = (nb - height) > 15
+        for s in range(1, k):
+            dark[:, :-s] |= (nb - height)[:, s:] > 15
     if look.edge_mm:
         near = (np.abs(u / CUBE_MM - np.round(u / CUBE_MM)) * CUBE_MM < 3) | (
             np.abs(v / CUBE_MM - np.round(v / CUBE_MM)) * CUBE_MM < 3
@@ -81,6 +95,8 @@ def render(asm: dict[str, frozenset], look: Look, rng: random.Random) -> TopView
         height[near] += nrs.normal(0, look.edge_mm, near.sum())
     height = height + nrs.normal(0, look.noise_mm, height.shape)
     height[nrs.random(height.shape) < look.holes] = np.nan
+    if look.shadow_mm:
+        height[dark] = np.nan
     if look.hand:
         a, b, c, d = look.hand
         height[(X >= a) & (X <= c) & (Y >= b) & (Y <= d)] = 120.0  # 손등 높이
@@ -169,6 +185,10 @@ SCENARIOS: dict[str, Case] = {
     "큐브 12° 돌아감": _turned(0, 0, 12),
     "덜 끼움 (9 mm 뜸, 눌러 달라고 해야 함)": _not_seated,
     "비슷한 색 헷갈림 30%": _plain(Look(color_swap=0.3)),
+    "실물 위 카메라처럼 흐림 7 mm": _plain(Look(blur_mm=7.0)),
+    "실물처럼 흐림 7 mm + 턱 옆 구멍 + 높이 +10%": _plain(
+        Look(blur_mm=7.0, shadow_mm=6.0, height_scale=1.1)
+    ),
     "[예상 밖] 손이 아직 위에": _hand,
     "[예상 밖] 두 조각 한꺼번에": _two_at_once,
     "[예상 밖] 다른 조각 아래로 밀어 넣음": _slid_under,

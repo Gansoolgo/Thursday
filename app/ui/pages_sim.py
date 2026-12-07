@@ -314,7 +314,7 @@ def camera_read(S: dict, before: dict, piece: str, scenario: str) -> str:
     T = S["table"]
     rng = random.Random(len(S["say"]))
     after, look, truth = sd.SCENARIOS[scenario](before, piece, T.assembly()[piece], rng)
-    g = cr.read_with_tracking(before, sd.render(after, look, rng), sd.POSE)
+    g = cr.read_with_tracking(before, sd.render(after, look, rng), sd.POSE, blur_mm=look.blur_mm)
     if g.piece is None:
         mark = "✔ 맞게 되물음" if truth is None else "△ 모름"
         return f"카메라({scenario}): 모름 — {g.reason} {mark}"
