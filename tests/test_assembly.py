@@ -230,6 +230,86 @@ def test_a_piece_that_fails_twice_is_left_out(two):
     assert [c[2] for c in sk.calls] == ["soma_p", "soma_p", "soma_t"]
 
 
+def test_a_pick_refused_while_planning_waits_for_the_piece_to_move(two):
+    """팔이 움직이기 전 계획에서 거절(확인 안 한 칸 · 방향)은 못 쥔 것이 아니다 (Codex 리뷰).
+
+    같은 자리 · 방향이면 다시 집지 않고 이유를 말하며 기다리고, 사람이 옮기면 다시 집는다.
+    """
+    sk = Skills(ok_arms=("follower_1",))
+    refuse = (
+        "FAILED",
+        "OUT_OF_REACH",
+        {"stage": "plan", "piece_pose_refused": True, "reasons": ["집는 곳 S1: 닫는 방향"]},
+    )
+    sk.pick = lambda arm, obj: refuse if obj.pose_mm[0] == 150.0 else "SUCCESS"
+    world = {"ws": ws(("soma_p", "S1"))}
+    a = flow(two, sk, lambda: world["ws"])
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    assert "지금 자리 · 방향으로는 못 집어요" in said[0] and "닫는 방향" in said[0]
+    assert a.fails == {} and a.excluded == set()
+    assert any("기다릴게요" in w and "옮기거나 돌려 주세요" in w for w in said[1:])
+    said = settle(a, two)  # 그대로면 다시 집지 않는다 (같은 기다리는 말도 되풀이 안 함)
+    assert len(sk.calls) == 1 and said == []
+    moved = ws(("soma_p", "S1"))
+    moved["objects"][0]["pose_mm"] = [160.0, 330.0, 12.5]
+    world["ws"] = moved
+    a.tick(True, set())
+    settle(a, two)
+    assert len(sk.calls) == 2 and sk.calls[1][2] == "soma_p"
+
+
+def test_a_piece_with_unknown_direction_is_not_counted_as_a_failed_grip(two):
+    """방향 미확인(yaw_deg None)으로 계획에서 거절돼도 못 쥠으로 세지 않는다.
+
+    방향이 보이면 다시 집는다 (Codex 재리뷰).
+    """
+    sk = Skills(ok_arms=("follower_1",))
+    refuse = (
+        "FAILED",
+        "GRASP_FAILED",
+        {"stage": "plan", "piece_pose_refused": True, "reason": "자세 · 방향 모름"},
+    )
+    sk.pick = lambda arm, obj: refuse if obj.yaw_deg is None else "SUCCESS"
+    unknown = ws(("soma_p", "S1"))
+    unknown["objects"][0]["yaw_deg"] = None
+    world = {"ws": unknown}
+    a = flow(two, sk, lambda: world["ws"])
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    assert "못 집어요" in said[0] and a.fails == {} and a.excluded == set()
+    for _ in range(3):  # 계속 모르면 다시 집지도, 빼지도 않는다
+        settle(a, two)
+    assert len(sk.calls) == 1 and a.fails == {} and a.excluded == set()
+    world["ws"] = ws(("soma_p", "S1"))  # 방향이 보임 (0°)
+    a.tick(True, set())
+    settle(a, two)
+    assert len(sk.calls) == 2
+
+
+def test_a_joint_read_failure_while_planning_is_not_remembered_as_a_piece_problem(two):
+    """관절 읽기 실패(STATE_INVALID, stage plan)는 조각 탓이 아니다 → 기억하지 않고 다시 해 본다."""
+    sk = Skills(ok_arms=("follower_1",))
+    tries = {"n": 0}
+
+    def pick(arm, obj):
+        tries["n"] += 1
+        if tries["n"] == 1:
+            return ("HOLD", "STATE_INVALID", {"stage": "plan", "reason": "관절 읽기 실패"})
+        return "SUCCESS"
+
+    sk.pick = pick
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    assert a.unpickable == {}
+    settle(a, two)
+    assert len(sk.calls) == 2 and "soma_p" in {p for p, _ in a.holding.values()}
+
+
 def test_gate_rejection_means_no_pick(two):
     sk = Skills(ok_arms=("follower_1",))
     a = flow(two, sk, lambda: ws(("soma_p", "S1")), gate=lambda oid, ws: "전달 칸이 찼어요")

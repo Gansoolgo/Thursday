@@ -761,9 +761,12 @@ def main(argv=None) -> None:
         # 잡는 높이는 조각 모양, 놓는 자세는 가르친 자세, IK 는 Skill 기본값으로 정한다
         if args.no_down_bias or heights_given:
             sys.exit("--to-slot 은 --no-down-bias · --grasp-z · --place-z 를 쓰지 않습니다")
-        if args.arm not in CHECKED_AREA and not (args.allow_outside or args.plan_only):
+        # 팔 2 는 칸 · 방향마다 확인한 값이 따로 있는데 이 도구는 그 제한 없이 계획한다
+        # → 확인 범위가 있어도 동의 없이는 연결하지 않는다
+        unchecked = args.arm not in CHECKED_AREA or args.arm in LOW_Z_UNCHECKED_MM
+        if unchecked and not (args.allow_outside or args.plan_only):
             sys.exit(
-                f"{args.arm} 는 확인 범위가 없습니다 — 시험 범위 (try_handover.TRY_AREA) 로 "
+                f"{args.arm} 는 이 도구로 아무 자리에서나 잡을 만큼 확인하지 않았습니다 — "
                 "움직이려면 --allow-outside 를 붙이세요"
             )
         min_z = LOW_Z_UNCHECKED_MM.get(args.arm)

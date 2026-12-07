@@ -33,6 +33,8 @@ START_WORDS = frozenset(
     | {f"조립{e}" for e in _ENDS}
 )
 TRIES = 2  # 한 조각을 집어 보는 횟수 (실패 1번은 다시 해 본다)
+# 계획에서 거절된 조각을 다시 집어 볼 만큼 옮겼나 (비전 흔들림보다 크게)
+MOVED_MM, MOVED_DEG = 5.0, 5.0
 
 
 def is_start(text: str) -> bool:
@@ -108,6 +110,10 @@ class Assembly:
         self.jobs: dict[str, Job] = {}
         self.fails: dict[str, int] = {}
         self.excluded: set[str] = set()  # 두 번 못 집어 뺀 조각 (사람이 직접 놓음)
+        # 계획에서 거절된 조각 → (그때 자리 x, y, 방향, 이유). 팔이 움직이지 않았으므로 실패로
+        # 세지 않고, 사람이 조각을 옮기거나 돌릴 때까지 다시 집지 않는다.
+        self.unpickable: dict[str, tuple[float, float, float | None, str]] = {}
+        self.pick_pose: dict[str, tuple[float, float, float | None]] = {}  # 집기 시작한 조각 자리
         self.wait_clear: set[str] = (
             set()
         )  # 건네기가 안 된 팔: 띠 그쪽 손이 한 번 빠질 때까지 기다림
@@ -149,6 +155,7 @@ class Assembly:
         if len(self.placed) >= len(self.pieces):
             self.placed, self.order = [], []
         self.fails, self.excluded = {}, set()  # 사람이 조각을 다시 놓았을 수 있다
+        self.unpickable = {}
         self.active = True
         self.waiting = None
         self.wait_clear.clear()
@@ -375,6 +382,12 @@ class Assembly:
                 and p not in self.excluded
                 and self.storage_arm[here[p]["slot_id"]] == arm
             ]
+            for p in [p for p in pick if self._still_unpickable(p, here[p])]:
+                pick.remove(p)
+                notes.append(
+                    f"{arm_name(arm)}이 {piece_name(p)}을 지금 자리 · 방향으로는 못 집어요 "
+                    f"({self.unpickable[p][3]}). 조각을 옮기거나 돌려 주세요."
+                )
             for p in pick:
                 bad = self.gate(here[p]["id"], ws)
                 if bad:
@@ -404,6 +417,22 @@ class Assembly:
             return ["남은 조각은 집지 못해 뺐어요. 사람이 직접 놓아 주세요. 조립을 멈출게요."]
         return self._wait(" ".join(dict.fromkeys(notes)) or "다음 조각을 집을 수 없어요.")
 
+    def _still_unpickable(self, piece: str, obj: dict) -> bool:
+        """계획에서 거절된 그 자리 · 방향 그대로인가 (옮기거나 돌렸으면 잊고 다시 집어 본다)."""
+        got = self.unpickable.get(piece)
+        now = _pose(obj)
+        if got is None or now is None:
+            return False
+        x, y, yaw, _ = got
+        if yaw is None or now[2] is None:  # 방향을 모름 — 둘 다 모를 때만 그대로로 본다
+            same_turn = yaw is None and now[2] is None
+        else:
+            same_turn = abs((now[2] - yaw + 180.0) % 360.0 - 180.0) <= MOVED_DEG
+        if abs(now[0] - x) <= MOVED_MM and abs(now[1] - y) <= MOVED_MM and same_turn:
+            return True
+        del self.unpickable[piece]
+        return False
+
     def _start_pick(self, arm: str, piece: str, obj: dict, ws: dict) -> bool:
         from app.skills import registry
 
@@ -422,6 +451,9 @@ class Assembly:
             return self.make_skill(arms).pick_hold(arm, info)
 
         label = f"조립: {piece_name(piece)} 집기 ({arm_name(arm)})"
+        pose = _pose(obj)
+        if pose is not None:
+            self.pick_pose[piece] = pose
         return self._start(arm, "pick", piece, label, work, info.id)
 
     def _wait(self, why: str) -> list[str]:
@@ -455,6 +487,21 @@ class Assembly:
             self.order = [x for x in self.order if x != j.piece]
             if stopped:
                 return []  # 정지는 두뇌가 말한다. 조각 실패로 세지 않는다
+            pose = self.pick_pose.get(j.piece)
+            if (
+                r is not None
+                and obs.get("stage") == "plan"  # 계획에서 거절 — 팔은 움직이지 않았다
+                # 조각 자리 · 방향 때문인 거절만 (관절 읽기 실패 · 팔 자리 · 연결은 조각을 옮겨도
+                # 안 풀리므로 예전처럼 다시 해 본다)
+                and obs.get("piece_pose_refused")
+                and pose is not None
+            ):
+                reason = "; ".join(map(str, obs.get("reasons") or [])) or why
+                self.unpickable[j.piece] = (*pose, reason)
+                return [
+                    f"{arm_name(arm)}이 {name}을 지금 자리 · 방향으로는 못 집어요 ({reason}). "
+                    "조각을 옮기거나 돌려 주세요."
+                ]
             if latched and obs.get("run_status") != "MISSED":
                 return self._halt(f"{name}을 집다가 {arm_name(arm)}이 멈췄어요 ({why}).")
             # 못 쥠: 빈 집게로 그 자리에 섰다 → 팔 하나 정지로 hub 에 알린다. 가까이 로봇 구역
@@ -513,6 +560,19 @@ class Assembly:
         if failed:
             words += f" {', '.join(failed)} 정지 명령이 실패했어요. 멀티탭을 꺼 주세요."
         return [words]
+
+
+def _pose(obj: dict) -> tuple[float, float, float | None] | None:
+    """World State 물건 → (x, y, 방향). 자리를 모르면 None, 방향만 모르면 방향 None."""
+    try:
+        x, y = (float(v) for v in obj["pose_mm"][:2])
+    except (KeyError, TypeError, ValueError):
+        return None
+    try:
+        yaw = None if obj.get("yaw_deg") is None else float(obj["yaw_deg"])
+    except (TypeError, ValueError):
+        yaw = None
+    return x, y, yaw
 
 
 def _why(r: SkillResult | None) -> str:

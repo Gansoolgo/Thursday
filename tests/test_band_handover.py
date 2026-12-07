@@ -281,3 +281,83 @@ def test_hand_leaving_while_the_gripper_opens_still_counts_as_released():
     )
     assert r.failure_code == "ESTOP" and r.observations["hand_gone"]
     assert r.observations["released"] is True
+
+
+# ---------------- 팔 2 칸별 확인 값 (PR #203) 을 조립 흐름 집기에도 ----------------
+def _arm2_skill(slots=True):
+    from app.core.layout import load_soma_slots
+
+    s2 = pk.ArmSetup(
+        90.0,
+        5.0,
+        WHOLE,
+        grasp_shift=(0.0, 0.0),
+        mat_bias=(0.0, 0.0),
+        slot_grips=pk.FOLLOWER_2_GRIPS,
+    )
+    arms = {
+        "follower_1": MockJointArm(START),
+        "follower_2": MockJointArm([450.0, 330.0, 80.0, 0.0, 0.0, 90.0]),
+    }
+    storage = {sl.id: sl for sl in load_soma_slots()[0]} if slots else None
+    return bh.BandHandover(
+        arms,
+        settings(),
+        BAND_X,
+        setups={"follower_1": setup(), "follower_2": s2},
+        kinematics=fake_kin,
+        danger=lambda _a: lambda: "",
+        posture=pk.canonical_posture,
+        slots=storage,
+    )
+
+
+def test_pick_hold_refuses_arm2_at_s7_it_never_picked_from():
+    sk = _arm2_skill()
+    r = sk.pick_hold("follower_2", piece(x=465.0, y=295.0, yaw=0.0))
+    assert r.status == "FAILED"
+    assert any("S7" in m and "집어 본 적 없음" in m for m in r.observations["reasons"])
+    assert sk.arms["follower_2"].sent == []
+    assert r.observations["piece_pose_refused"] is True  # 조립은 옮길 때까지 다시 집지 않음
+
+
+def test_pick_hold_refuses_arm2_without_slot_table():
+    """칸 정보를 못 받으면 팔 2 는 확인한 칸인지 모르므로 집지 않는다."""
+    sk = _arm2_skill(slots=False)
+    r = sk.pick_hold("follower_2", piece(x=385.0, y=365.0, yaw=0.0))
+    assert r.status == "FAILED" and sk.arms["follower_2"].sent == []
+
+
+@pytest.mark.parametrize("yaw", [0.0, 90.0, 180.0, 270.0])
+def test_pick_hold_arm2_at_s4_uses_only_the_checked_direction_and_height(yaw):
+    """S4 는 앞뒤(90°) · 잡는 높이 9mm 만, 집어 본 자리 (390, 370) ±10mm 에서 확인했다.
+
+    T 조각을 (409, 370) 에 두면 잡는 칸 하나가 그 자리에 온다 → 집으면 그 방향 · 높이, 아니면 거절.
+    """
+    sk = _arm2_skill()
+    r = sk.pick_hold("follower_2", piece(x=409.0, y=370.0, yaw=yaw))
+    sent = sk.arms["follower_2"].sent
+    if r.status != "SUCCESS":
+        assert sent == []
+        assert all("S4" in m or "범위" in m or ":" in m for m in r.observations["reasons"])
+        return
+    low = min(sent, key=lambda q: q[2])
+    # 9mm 는 S4 의 앞뒤(90°) 확인 값에서만 나온다 (12.5mm 칸 높이가 아님 = 칸별 값을 썼음)
+    assert low[2] == pytest.approx(9.0, abs=0.5)
+
+
+def test_pick_hold_arm2_at_s4_can_pick_some_direction():
+    oks = [
+        _arm2_skill().pick_hold("follower_2", piece(x=409.0, y=370.0, yaw=y)).status
+        for y in (0.0, 45.0, 90.0)
+    ]
+    assert "SUCCESS" in oks
+    assert oks[1] == "FAILED"  # 45° 는 어느 칸을 잡아도 확인한 방향(90°)이 아님 → 거절
+
+
+def test_pick_hold_arm2_refuses_s4_center_away_from_the_measured_spot():
+    """칸 가운데 (385, 365) 에 둔 T 는 잡는 칸이 모두 집어 본 자리 ±10mm 밖 → 움직이지 않음."""
+    sk = _arm2_skill()
+    r = sk.pick_hold("follower_2", piece(x=385.0, y=365.0, yaw=90.0))
+    assert r.status == "FAILED" and sk.arms["follower_2"].sent == []
+    assert any("집어 본 자리" in m for m in r.observations["reasons"])

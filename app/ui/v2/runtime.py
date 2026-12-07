@@ -271,12 +271,15 @@ def attach_assembly(brain: br.Brain) -> None:
 
         settings = bh.load_settings()
         band_x = hz.load().band_x_mm
-        storage_arm = load_soma_slots()[1]
+        storage, storage_arm = load_soma_slots()[:2]
+        slots = {sl.id: sl for sl in storage}
     except Exception as e:
         brain.assembly_error = f"{type(e).__name__}: {e}"
         return
     brain.attach_assembly(
-        lambda arms: bh.BandHandover(arms, settings, band_x, posture=pk.canonical_posture),
+        lambda arms: bh.BandHandover(
+            arms, settings, band_x, posture=pk.canonical_posture, slots=slots
+        ),
         settings,
         storage_arm,
     )

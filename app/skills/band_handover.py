@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from app.core.types import ObjectInfo, SkillResult
+from app.core.types import ObjectInfo, SkillResult, Slot
 from app.skills import grasp, motion
 from app.skills import pick_place as pk
 
@@ -307,6 +307,9 @@ class BandHandover:
     """건넴 띠 건네기 실행. arms = {보정 id: 팔} (넘겨받은 것만 쓴다).
 
     band_x: 건넴 띠 x 범위 (config/zones.yaml handover_band). settings: config/handover_band.yaml.
+    slots: 수납칸 {칸 ID: Slot} (config/slots_soma.yaml). 칸별 확인 값(`ArmSetup.slot_grips`)이
+        있는 팔(팔 2)은 집는 곳이 확인한 칸 · 방향일 때만 집는다 (pick_place 와 같은 `_measured`).
+        없으면 그 팔은 어디서도 집지 않는다.
     """
 
     def __init__(
@@ -319,6 +322,7 @@ class BandHandover:
         danger: Callable[[object], Callable[[], str]] = motion.danger_check,
         clock: Callable[[], float] = time.time,
         posture: pk.Posture = pk.flat_posture,
+        slots: Mapping[str, Slot] | None = None,
     ):
         self.arms = dict(arms)
         self.settings = settings
@@ -328,6 +332,7 @@ class BandHandover:
         self.danger = danger
         self.clock = clock
         self.posture = posture
+        self.slots = dict(slots or {})
 
     def usable(self, arm_id: str) -> str | None:
         """그 팔로 집어 건넬 수 없는 이유 (쓸 수 있으면 None)."""
@@ -414,6 +419,8 @@ class BandHandover:
             return self._result("FAILED", "OUT_OF_REACH", {**obs, "reason": why}, t0)
         cells = self.posture(obj)
         if cells is None or obj.yaw_deg is None or not pk._height_ok(obj, cells):
+            # 조각을 돌리거나 다시 놓으면 풀린다 (조립은 옮길 때까지 다시 집지 않음)
+            obs["piece_pose_refused"] = True
             return self._result("FAILED", "GRASP_FAILED", {**obs, "reason": "자세 · 방향 모름"}, t0)
         s = self.setups[arm_id]
         kin = self.kinematics(arm_id)
@@ -438,10 +445,13 @@ class BandHandover:
             if not motion.inside(s.area, a.x, a.y):
                 reasons.append(f"집는 곳 ({a.x:.0f}, {a.y:.0f}) 가 확인한 범위 밖")
                 continue
+            try:  # 칸별 확인 값이 있는 팔: 확인한 칸 · 방향만, 잡는 높이 · 닫힘 보정은 그 칸 값
+                gz, shift = pk._measured(s, self.slots, a, gz, "집는 곳")
+            except ValueError as e:
+                reasons.append(str(e))
+                continue
             try:
-                ga = motion.aim_grasp(
-                    kin.solve, kin.axes, a, s.above_mm, None, s.grasp_shift, s.mat_bias
-                )
+                ga = motion.aim_grasp(kin.solve, kin.axes, a, s.above_mm, None, shift, s.mat_bias)
                 plan = plan_pick_hold(
                     kin.solve,
                     kin.tip,
@@ -473,6 +483,8 @@ class BandHandover:
             box = motion.cover_area(s.area, wait_box)
             return self._run(arm_id, plan, obs, t0, box)
         code = "GRASP_FAILED" if not grasps else "OUT_OF_REACH"
+        # 잡는 법마다 자리 · 방향 · 확인 범위로 거절 — 조각을 옮기거나 돌리면 풀릴 수 있다
+        obs["piece_pose_refused"] = True
         return self._result("FAILED", code, {**obs, "reasons": reasons}, t0)
 
     def hand_over(

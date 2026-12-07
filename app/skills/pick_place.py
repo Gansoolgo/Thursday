@@ -43,6 +43,35 @@ RELEASE_ROLLS = (0.0, 90.0, -90.0, 45.0, -45.0)
 
 
 @dataclass(frozen=True)
+class SlotGrip:
+    """한 칸에서 한 닫는 방향으로 실제 팔이 확인한 값."""
+
+    yaw_deg: float  # 손가락이 닫히는 방향: 90 = 앞뒤, 0 = 좌우 (180° 돌려도 같음)
+    close_shift_mm: float  # 닫힘 보정 (grasp_shift 의 집게 y 값을 대신한다)
+    grasp_z_mm: float  # 잡는 손끝 높이
+    at_mm: tuple[float, float]  # 실제로 집어 본 자리 (잡는 점 x, y). 이 근처에서만 쓴다
+
+
+# 칸별 확인 값과 잡는 방향의 차이 허용 (도). 비전 방향 오차를 받기 위한 임시 값.
+SLOT_YAW_TOL_DEG = 10.0
+# 칸별 확인 값을 쓰는 자리: 집어 본 자리에서 x · y 각각 이만큼 안 (12/04 확인 범위와 같은 ±10mm).
+# 칸 전체(50mm)에 쓰면 재지 않은 자리에서 낮게 내려간다 (Codex 리뷰).
+SLOT_GRIP_NEAR_MM = 10.0
+
+# 12/04 팔 2 실물 값 (docs/records/experiments/2026-12-03_4_ik-pick-place.md 12/04 "제안 값").
+# 기록의 칸 5 · 6 · 7 은 옛 번호다 — 지금 칸 ID 로 S4 · S5 · S6 (config/slots_soma.yaml).
+# S6 는 좌우만: 앞뒤로 쥐면 고정 손가락이 조각 윗면에 걸림. S6 가운데 (385, 295) 는 12/04 에 잰
+# 옛 칸 7 (385, 285) 보다 y +10mm 옮겨진 자리다 (12/04 오후 칸 다시 정함, #184).
+# S7 은 팔 2 로 집어 본 적이 없어 넣지 않는다 (2026-12-07 결정: 실물 확인 전까지 거절).
+# at_mm 은 12/04 시험 명령의 자리 (기록 부록: 옛 칸 5 (390, 370) · 6 (470, 370) · 7 (390, 290)).
+FOLLOWER_2_GRIPS: dict[str, tuple[SlotGrip, ...]] = {
+    "S4": (SlotGrip(90.0, -8.0, 9.0, (390.0, 370.0)),),
+    "S5": (SlotGrip(90.0, -8.0, 9.0, (470.0, 370.0)), SlotGrip(0.0, -2.0, 11.0, (470.0, 370.0))),
+    "S6": (SlotGrip(0.0, -2.0, 11.0, (390.0, 290.0)),),
+}
+
+
+@dataclass(frozen=True)
 class ArmSetup:
     """팔 하나를 Skill 에서 쓰는 값. 실제 팔로 확인한 값만 넣는다."""
 
@@ -56,14 +85,23 @@ class ArmSetup:
     grasp_shift: tuple[float, float] = motion.GRASP_SHIFT_MM
     mat_bias: tuple[float, float] = motion.MAT_BIAS_MM
     min_grasp_z: float | None = None  # 매트 가까이를 아직 확인 안 한 팔은 이 높이 아래로 안 감
+    # 칸 ID → 확인한 (방향 · 보정 · 높이). 주면 집는 점 · 놓는 점이 이 칸들 안이고 방향이 맞아야
+    # 하며 바닥층 칸만 잡는다. 닫힘 보정 · 잡는 높이는 여기 값을 쓴다. None = 칸 제한 없음.
+    slot_grips: Mapping[str, tuple[SlotGrip, ...]] | None = None
 
 
-# 12/03 반복 시험 값 (docs/records/experiments/2026-12-03_4_ik-pick-place.md).
-# follower_2 는 집어 옮기기를 아직 확인하지 않았다 → area=None 으로 쓰지 않는다.
+# 실제 팔 반복 시험 값 (docs/records/experiments/2026-12-03_4_ik-pick-place.md).
+# follower_1: 12/03. follower_2: 12/04, 확인한 칸 · 방향만 (FOLLOWER_2_GRIPS).
 DEFAULT_SETUPS: dict[str, ArmSetup] = {
     "follower_1": ArmSetup(40.0, 5.0, motion.CHECKED_AREA["follower_1"]),
     "follower_2": ArmSetup(
-        90.0, 5.0, None, min_grasp_z=motion.LOW_Z_UNCHECKED_MM.get("follower_2")
+        90.0,
+        5.0,
+        motion.CHECKED_AREA["follower_2"],
+        squeeze_pct=5.0,
+        grasp_shift=(0.0, 0.0),  # 옆 0, 닫힘 값은 칸별
+        mat_bias=(0.0, 0.0),
+        slot_grips=FOLLOWER_2_GRIPS,
     ),
 }
 
@@ -200,6 +238,56 @@ def canonical_posture(obj: ObjectInfo) -> Sequence[Cell] | None:
     """사람이 조각을 grasp.SHAPES 기본 자세(뒤집지 않음)로 놓았다고 약속할 때만 쓴다 (데모 준비)."""
     cells = grasp.SHAPES.get(obj.cls)
     return cells if cells is not None and _height_ok(obj, cells) else None
+
+
+def _near(at: tuple[float, float]) -> tuple[tuple[float, float], tuple[float, float]]:
+    d = SLOT_GRIP_NEAR_MM
+    return (at[0] - d, at[0] + d), (at[1] - d, at[1] + d)
+
+
+def _measured(
+    s: ArmSetup, slots: Mapping[str, Slot], p: motion.Spot, layer_z: float, where: str
+) -> tuple[float, tuple[float, float]]:
+    """잡는 점(놓는 점) p → (잡는 손끝 높이, 집게 축 보정).
+
+    칸별 값이 없는 팔은 조각 칸 높이와 setup 값 그대로. 있는 팔은 p 가 든 칸의 확인 값 —
+    칸 밖 · 확인 안 한 칸 · 방향 · 바닥층이 아닌 칸이면 ValueError.
+    """
+    if s.slot_grips is None:
+        return layer_z, s.grasp_shift
+    if abs(layer_z - CUBE_MM / 2) > 1e-6:
+        raise ValueError(f"{where}: 바닥층이 아닌 칸 잡기는 이 팔로 확인 안 함")
+    for slot_id, grips in s.slot_grips.items():
+        slot = slots.get(slot_id)
+        if slot is None or not motion.inside(slot_box(slot), p.x, p.y):
+            continue
+        turned = [
+            gr
+            for gr in grips
+            if abs((p.yaw - gr.yaw_deg + 90.0) % 180.0 - 90.0) <= SLOT_YAW_TOL_DEG
+        ]
+        for gr in turned:
+            if motion.inside(_near(gr.at_mm), p.x, p.y):
+                return gr.grasp_z_mm, (s.grasp_shift[0], gr.close_shift_mm)
+        if turned:
+            at = " · ".join(f"({gr.at_mm[0]:.0f}, {gr.at_mm[1]:.0f})" for gr in turned)
+            raise ValueError(
+                f"{where} {slot_id}: ({p.x:.0f}, {p.y:.0f}) 는 집어 본 자리 {at} "
+                f"±{SLOT_GRIP_NEAR_MM:.0f}mm 밖 (실물 확인 필요)"
+            )
+        known = " · ".join(f"{gr.yaw_deg:.0f}°" for gr in grips)
+        raise ValueError(
+            f"{where} {slot_id}: 닫는 방향 {p.yaw:.0f}° 는 확인 안 함 (확인한 방향 {known})"
+        )
+    known = ", ".join(s.slot_grips)
+    for slot_id, slot in slots.items():
+        if motion.inside(slot_box(slot), p.x, p.y):  # 칸 안이지만 이 팔로 재지 않은 칸
+            raise ValueError(
+                f"{where} {slot_id}: 이 팔로 집어 본 적 없음 (실물 확인 필요, 확인한 칸 {known})"
+            )
+    raise ValueError(
+        f"{where} ({p.x:.0f}, {p.y:.0f}) 는 칸 밖 — 이 팔은 확인한 칸 ({known}) 에서만 잡고 놓음"
+    )
 
 
 class _MoveSkill:
@@ -365,7 +453,7 @@ class _MoveSkill:
                 reasons.append(f"{arm_id}: 잡을 자리 없음 (폭 {s.max_open_mm:.0f}mm 이하)")
                 code = "GRASP_FAILED"
                 continue
-            got = self._first_plan(arm_id, s, obj, grasps, dests, top, reasons, starts)
+            got = self._first_plan(arm_id, s, obj, grasps, dests, world.slots, top, reasons, starts)
             if got is not None:
                 return got, {}
         # 갈 수 있는 칸이 모두 안 되면: 손 때문에 뺀 칸으로는 되나 → 되면 손이 비킬 때까지 기다림
@@ -374,7 +462,7 @@ class _MoveSkill:
                 continue
             s = self.setups[arm_id]
             grasps = grasp.plan_grasps(cells, obj.pose_mm[:2], obj.yaw_deg, CUBE_MM, s.max_open_mm)
-            got = self._first_plan(arm_id, s, obj, grasps, dests, top, [])
+            got = self._first_plan(arm_id, s, obj, grasps, dests, world.slots, top, [])
             if got is not None:
                 reasons.append(f"{arm_id} → {got.dest.id}: 칸 가까이 손이 있음 (비키면 됨)")
                 return None, {"code": "ARM_CONFLICT", "reasons": reasons}
@@ -403,13 +491,13 @@ class _MoveSkill:
         ]
 
     def _first_plan(
-        self, arm_id, s, obj, grasps, dests, top, reasons, starts=None
+        self, arm_id, s, obj, grasps, dests, slots, top, reasons, starts=None
     ) -> Choice | None:
         """칸 · 잡는 법을 좋은 순으로 시도해 처음 풀리는 계획. 없으면 None (이유는 reasons 에)."""
         for dest in dests:
             for g in grasps:
                 try:
-                    plan = self._plan(arm_id, s, obj, g, dest, top)
+                    plan = self._plan(arm_id, s, obj, g, dest, slots, top)
                 except motion.StartOutsideArea as e:  # 팔이 범위 밖에서 시작 (다음 후보도 같음)
                     reasons.append(f"{arm_id} → {dest.id} {g.cells}: {e}")
                     if starts is not None:
@@ -431,6 +519,7 @@ class _MoveSkill:
         obj: ObjectInfo,
         g: grasp.Grasp,
         dest: Slot,
+        slots: Mapping[str, Slot],
         top: float = 0.0,
     ):
         """잡는 점 g → 놓는 점 (무게중심이 칸 가운데). 못 풀면 ValueError."""
@@ -440,7 +529,7 @@ class _MoveSkill:
         a = motion.Spot(g.center_mm[0], g.center_mm[1], g.yaw_deg)
         taught = self._taught(dest.id, arm_id)
         if taught is not None:
-            return self._plan_taught(arm_id, s, obj, g, taught, dest, top)
+            return self._plan_taught(arm_id, s, obj, g, taught, dest, slots, top)
         b = motion.Spot(
             dest.center_mm[0] + g.center_mm[0] - obj.pose_mm[0],
             dest.center_mm[1] + g.center_mm[1] - obj.pose_mm[1],
@@ -452,14 +541,19 @@ class _MoveSkill:
                 if self.name == "hand_over":
                     hint = f" (가르친 놓는 자세 {dest.id}.{arm_id} 없음)"
                 raise ValueError(f"{name} ({p.x:.0f}, {p.y:.0f}) 가 확인한 범위 밖{hint}")
+        # 칸별 값이 있는 팔: 집는 점 · 놓는 점 둘 다 확인한 칸 · 방향이어야 한다. 높이는 집는 쪽 값
+        # (쥔 조각 바닥이 매트에 닿는 높이는 잡은 높이로 정해진다).
+        layer_z = gz
+        gz, shift_a = _measured(s, slots, a, layer_z, "집는 곳")
+        _, shift_b = _measured(s, slots, b, layer_z, "놓는 곳")
         solve, axes, tip = self.kinematics(arm_id)[:3]
         start = self.arms[arm_id].read_joints()
         if start is None:
             raise ValueError("관절 읽기 실패")
         # A 는 시작값 없이 푼다: 지금 팔 자세에 따라 손목 해(고정 손가락 쪽)가 바뀌지 않게.
         # B 는 A 의 해에서 푼다: 옮기는 동안 조각이 180° 돌지 않게 (12/04 팔 2).
-        ga = motion.aim_grasp(solve, axes, a, s.above_mm, None, s.grasp_shift, s.mat_bias)
-        gb = motion.aim_grasp(solve, axes, b, s.above_mm, ga.seed, s.grasp_shift, s.mat_bias)
+        ga = motion.aim_grasp(solve, axes, a, s.above_mm, None, shift_a, s.mat_bias)
+        gb = motion.aim_grasp(solve, axes, b, s.above_mm, ga.seed, shift_b, s.mat_bias)
         plan = motion.plan_pick_place(
             solve,
             tip,
@@ -489,6 +583,7 @@ class _MoveSkill:
         g: grasp.Grasp,
         taught: motion.TaughtPlace,
         dest: Slot,
+        slots: Mapping[str, Slot],
         top: float = 0.0,
     ):
         """A 에서 수직으로 집고, 손으로 가르친 자세로 놓는다 (전달 칸). 못 풀면 ValueError."""
@@ -496,13 +591,14 @@ class _MoveSkill:
         gz = float(g.center_mm[2])
         if not motion.inside(s.area, a.x, a.y):
             raise ValueError(f"집는 곳 ({a.x:.0f}, {a.y:.0f}) 가 확인한 범위 밖")
+        gz, shift = _measured(s, slots, a, gz, "집는 곳")
         solve, axes, tip, limits, frame = self.kinematics(arm_id)
         if frame is None:
             raise ValueError("집게 축 계산 (Kinematics.frame) 이 없어 쥔 조각 높이를 못 봅니다")
         start = self.arms[arm_id].read_joints()
         if start is None:
             raise ValueError("관절 읽기 실패")
-        ga = motion.aim_grasp(solve, axes, a, s.above_mm, None, s.grasp_shift, s.mat_bias)
+        ga = motion.aim_grasp(solve, axes, a, s.above_mm, None, shift, s.mat_bias)
         cells = self._cells(obj)
         assert cells is not None and obj.yaw_deg is not None  # choose 가 먼저 확인
         corners = grasp.piece_corners(cells, obj.pose_mm[:2], obj.yaw_deg, CUBE_MM)
