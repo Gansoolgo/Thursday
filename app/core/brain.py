@@ -38,7 +38,7 @@ import json
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.core import app_control as ac
 from app.core import assembly as asm
@@ -1433,8 +1433,10 @@ class Brain:
                 arm, arm_id, goal, cancelled=cancelled, kinematics=kin, obstacle_top_mm=top
             )
             if (r.observations or {}).get("stop_failed"):
-                # 그 팔 정지 명령이 실패 → 모두 정지로 올려 실패를 기록한다 (멀티탭 경고, F2)
+                # 그 팔 정지 명령이 실패 → 모두 정지로 올려 실패를 기록한다 (멀티탭 경고, F2).
+                # 이동 결과(통신 오류 FAILED 등)와 상관없이 정지 결과로 알리게 ESTOP 으로 바꾼다
                 hub.stop_all()
+                r = replace(r, status="HOLD", failure_code="ESTOP")
             return [r]
 
         blocked: list[str] = []

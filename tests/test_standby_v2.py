@@ -678,3 +678,27 @@ def test_f5_connect_all_with_a_failed_camera_still_offers(tmp_path, clock):
         assert b.question is not None and b.question["standby"] == "follower_1"
     finally:
         hub.close()
+
+
+def test_f2_failed_move_with_failed_stop_warns_multitap(tmp_path, clock):
+    # 통신 오류로 move_joints 가 FAILED + 정지 재시도도 실패 → 이동 결과와 상관없이 멀티탭 경고
+    said: list = []
+    hub = make_hub(tmp_path)
+    try:
+        b = make_brain(hub, clock, said)
+        connect(b)
+        arm = hub.arms["follower_a"]
+        arm.fail_next("move_joints")
+
+        def bad_stop():
+            arm.stopped = True
+            arm.error = "버스 오류"
+            return False
+
+        arm.stop = bad_stop
+        answer(b, clock)
+        finish(b, hub)
+        assert hub.estop and hub.stop_failed
+        assert "멀티탭" in said[-1]
+    finally:
+        hub.close()
