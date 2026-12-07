@@ -1303,6 +1303,95 @@ def test_off_center_grasp_is_refused_when_piece_center_leaves_slot():
         plan(60.0)  # 가운데 85 → 칸 밖
 
 
+def _taught_plan(kin, park, start=None, a=(175.0, 320.0), top=25.0):
+    return motion.plan_pick_taught(
+        kin.solve,
+        kin.tip,
+        start,
+        motion.Spot(a[0], a[1], 0.0),
+        TAUGHT_H1,
+        ((20.0, 70.0), (120.0, 170.0)),
+        OPEN,
+        CLOSE,
+        area=CHECKED,
+        limits=None,
+        obstacle_top_mm=top,
+        park=park,
+    )
+
+
+def test_taught_plan_parks_off_the_pick_slot_and_next_start_passes():
+    """놓은 뒤 A 위가 아니라 쉬는 자리로 비킨다 (12/07: A 위에서 쉬면 위 카메라에서 A 를 가림)."""
+    kin = fake_kin("follower_1")
+    plan = _taught_plan(kin, (100.0, 330.0, 120.0))
+    last = plan.steps[-1]
+    assert last.name.startswith("쉬는 자리로")
+    assert tuple(kin.tip(last.joints)) == pytest.approx((100.0, 330.0, 120.0), abs=1.0)
+    assert last.joints[-1] == OPEN
+    assert last.guard_floor_mm == 25.0 + motion.CARRY_MARGIN_MM  # 옆 조각 꼭대기 위
+    assert not any("쉬는 자리 못 감" in n for n in plan.notes)
+    # 다음 명령은 그 자리에서 출발해도 출발 검사를 통과한다
+    _taught_plan(kin, (100.0, 330.0, 120.0), start=list(last.joints[:5]), a=(135.0, 295.0))
+
+
+@pytest.mark.parametrize(
+    "park, why",
+    [
+        ((300.0, 330.0, 120.0), "확인 범위 밖"),  # 팔 1 범위 x 95~255
+        ((100.0, 330.0, 5.0), "내려갑니다"),  # 돌아오는 길 바닥 15mm 아래
+        ((float("nan"), 330.0, 120.0), "숫자"),
+    ],
+)
+def test_taught_plan_falls_back_to_above_a_when_park_is_unusable(park, why):
+    kin = fake_kin("follower_1")
+    plan = _taught_plan(kin, park)
+    last = plan.steps[-1]
+    assert last.name == "확인 범위로 돌아오기 (A 위)"
+    assert tuple(kin.tip(last.joints))[:2] == pytest.approx((175.0, 320.0), abs=1.0)
+    assert any("쉬는 자리 못 감" in n and why in n for n in plan.notes), plan.notes
+
+
+def test_taught_plan_park_stays_above_tallest_piece_on_the_mat():
+    """세운 조각(50mm)이 있으면 쉬는 자리 · 그 길도 그 위여야 한다 (Codex R-park F2)."""
+    kin = fake_kin("follower_1")
+    ok = _taught_plan(kin, (100.0, 330.0, 120.0), top=50.0).steps[-1]
+    assert ok.name.startswith("쉬는 자리로") and ok.guard_floor_mm == 50.0 + motion.CARRY_MARGIN_MM
+    plan = _taught_plan(kin, (100.0, 330.0, 40.0), top=50.0)
+    assert plan.steps[-1].name == "확인 범위로 돌아오기 (A 위)"
+    assert any("쉬는 자리 못 감" in n and "내려갑니다" in n for n in plan.notes), plan.notes
+
+
+def test_taught_plan_without_park_returns_above_a_as_before():
+    kin = fake_kin("follower_1")
+    last = _taught_plan(kin, None).steps[-1]
+    assert last.name == "확인 범위로 돌아오기 (A 위)"
+
+
+def test_follower_1_park_is_reachable_with_real_kinematics_and_taught_h1():
+    """실제 팔 1 계산 · 저장소 H1 가르친 자세로: S3 에서 집어 H1 에 놓은 뒤 쉬는 자리로 간다."""
+    kin = pk.real_kinematics("follower_1")
+    taught = pk.load_handover_poses()["H1"]["follower_1"]
+    h1 = ((35.0, 85.0), (105.0, 155.0))  # config/slots_soma.yaml H1 (60, 130) ± 25
+    plan = motion.plan_pick_taught(
+        kin.solve,
+        kin.tip,
+        None,
+        motion.Spot(135.0, 295.0, 0.0),
+        taught,
+        h1,
+        OPEN,
+        CLOSE,
+        area=motion.CHECKED_AREA["follower_1"],
+        limits=kin.limits,
+        park=pk.FOLLOWER_1_PARK_MM,
+    )
+    last = plan.steps[-1]
+    assert last.name.startswith("쉬는 자리로"), plan.notes
+    assert tuple(kin.tip(last.joints)) == pytest.approx(pk.FOLLOWER_1_PARK_MM, abs=2.0)
+    assert pk.DEFAULT_SETUPS["follower_1"].park_mm == pk.FOLLOWER_1_PARK_MM
+    assert pk.DEFAULT_SETUPS["follower_2"].park_mm is None  # 팔 2 는 아직 정하지 않음
+
+
 def test_hand_blocked_slot_that_would_work_is_arm_conflict_not_out_of_reach():
     """H1 은 손이 막고 H2 는 가르친 자세가 안 맞으면: 손이 비키면 되니 기다린다 (Codex R8)."""
     bad_h2 = motion.TaughtPlace((535.0, 160.0, 70.0, 0.0, 0.0), (535.0, 150.0, 5.0, 0.0, 0.0))

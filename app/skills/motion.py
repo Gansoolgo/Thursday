@@ -610,6 +610,35 @@ def reach_pose(
     return tuple(float(v) for v in x)
 
 
+def park_pose(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    seed: Sequence[float],
+    q_from: Sequence[float],
+    park: Sequence[float],
+    area,
+    guard: dict,
+    limits=JOINT_LIMITS,
+) -> tuple[float, ...]:
+    """놓은 뒤 쉬는 자세: 손끝을 park (x, y, z) 로 (reach_pose, seed 에서 출발). 못 쓰면 ValueError.
+
+    - park 손끝은 확인 범위 area 안 (여유 없이) → 다음 명령의 출발 검사를 넉넉히 통과한다.
+    - q_from (전달 칸 위) → 쉬는 자세 길이 guard (guard_area · guard_floor_mm) 를 지킨다.
+    """
+    x, y, z = (float(v) for v in park[:3])
+    if not all(math.isfinite(v) for v in (x, y, z)):
+        raise ValueError("쉬는 자리: 숫자가 아닙니다")
+    if area is not None and not inside(area, x, y):
+        raise ValueError(f"쉬는 자리 ({x:.0f}, {y:.0f}) 가 확인 범위 밖")
+    q = reach_pose(tip, seed, (x, y, z), limits)
+    pts = path_tips(tip, q_from, q)
+    bad = area_problem(pts, guard.get("guard_area")) or floor_problem(
+        pts, float(guard.get("guard_floor_mm") or 0.0)
+    )
+    if bad:
+        raise ValueError(f"전달 칸 위→쉬는 자리: {bad}")
+    return q
+
+
 def cover_area(*boxes):
     """네모들 ((x0, x1), (y0, y1)) 을 함께 덮는 네모. 하나라도 None 이면 None (범위 검사 없음)."""
     if any(b is None for b in boxes):
@@ -639,6 +668,7 @@ def plan_pick_taught(
     rolls: Sequence[float] = (0.0,),
     lift_mm: float = LIFT_MM,
     a_seed: Sequence[float] | None = None,
+    park: Sequence[float] | None = None,
 ) -> Plan:
     """A 에서 수직으로 집어, 손으로 가르친 자세(place)로 전달 칸(slot_area)에 놓는 자세 목록.
 
@@ -655,6 +685,10 @@ def plan_pick_taught(
       (obstacle_top_mm: 매트 위 다른 물체 중 가장 높은 꼭대기 — 세운 조각은 50mm).
     - 칸 위 ↔ 놓는 자세 · 집게 열기: 칸 ± AREA_MARGIN_MM 안, 가장 낮은 점 ≥ 0 (매트를 누르지 않게).
     - 놓은 뒤 빈 집게로 칸 위 → A 위 (확인 범위 안) 로 돌아온다 → 다음 명령도 확인 범위에서 출발.
+    park: 매트 (x, y, z) mm. 주면 A 위 대신 이 자리로 돌아온다 — A 위에서 쉬면 팔이
+      위 카메라에서 A 칸을 가려 다음 명령이 조각을 못 본다 (12/07 통합 시험).
+      손끝이 확인 범위 area 안이고, 칸 위 → 그 자리 길이 돌아오는 길 기준을 지킬 때만 쓴다.
+      못 가면 예전처럼 A 위로 돌아오고 notes 에 이유.
     실제로 움직일 때도 같은 기준으로 걸음마다 다시 본다
     (Step.guard_area · guard_floor_mm · guard_tip).
     lift_mm: A 위에서 쥔 채 이만큼 더 들어 올린 뒤 (lift_pose) 칸 위로 옮긴다. A 위 (수직 IK,
@@ -756,12 +790,24 @@ def plan_pick_taught(
             "guard_floor_rel": True,
         }
         back = {"guard_area": wide, "guard_floor_mm": MIN_PATH_Z_MM}
+        rest, rest_name, rest_guard = up, "확인 범위로 돌아오기 (A 위)", back
+        if park is not None:
+            # A 위는 이미 carry_z 위라 옆 조각을 넘는다. 쉬는 자리는 아무 데나 될 수 있으니
+            # 빈 집게도 매트 위 가장 높은 물체(obstacle_top_mm) 위로만 지나고 멈춘다
+            # (Codex R-park F2).
+            park_guard = {"guard_area": wide, "guard_floor_mm": max(MIN_PATH_Z_MM, carry_z)}
+            try:
+                rest = park_pose(tip, up, t_up, park, area, park_guard, limits)
+                rest_name, rest_guard = "쉬는 자리로 비키기 (칸을 가리지 않게)", park_guard
+            except ValueError as e:
+                rest = up
+                notes.append(f"쉬는 자리 못 감 → A 위로 돌아옴: {e}")
         paths = [
             ("A 위→들어 올리기", up, hi_q, lift_guard),
             ("들어 올린 자세→전달 칸 위", hi_q, t_up, carry),
             ("전달 칸 위→놓는 자세", t_up, t_rel, near),
             ("놓는 자세→전달 칸 위 (빈 집게)", t_rel, t_up, leave),
-            ("전달 칸 위→A 위 (돌아오기)", t_up, up, back),
+            ("전달 칸 위→돌아오기", t_up, rest, rest_guard),
         ]
         if start is not None:
             paths.insert(0, ("출발→A 위", tuple(start[:5]), up, out))
@@ -791,7 +837,7 @@ def plan_pick_taught(
             Step("놓는 자세 (가르친 자세)", j(t_rel, close_pct), **near),
             Step("집게 열기", j(t_rel, open_pct), "open", **near),
             Step("전달 칸 위로 빠지기", j(t_up, open_pct), **leave),
-            Step("확인 범위로 돌아오기 (A 위)", j(up, open_pct), **back),
+            Step(rest_name, j(rest, open_pct), **rest_guard),
         ]
         return Plan(steps, notes)
 

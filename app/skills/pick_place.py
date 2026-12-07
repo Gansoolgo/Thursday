@@ -88,12 +88,22 @@ class ArmSetup:
     # 칸 ID → 확인한 (방향 · 보정 · 높이). 주면 집는 점 · 놓는 점이 이 칸들 안이고 방향이 맞아야
     # 하며 바닥층 칸만 잡는다. 닫힘 보정 · 잡는 높이는 여기 값을 쓴다. None = 칸 제한 없음.
     slot_grips: Mapping[str, tuple[SlotGrip, ...]] | None = None
+    # 전달 칸에 놓은 뒤 쉬는 손끝 자리 (매트 x, y, z mm). None = 예전처럼 집은 칸(A) 위로 돌아옴.
+    park_mm: tuple[float, float, float] | None = None
 
+
+# 팔 1 쉬는 자리: S3 왼쪽 바깥. 12/07 통합 시험에서 A(S3) 위로 돌아온 팔이 위 카메라에서
+# S3 의 조각을 가렸다. 계산(받침 축 (51.9, 493.9) · URDF)으로 이 자리에서 팔 몸통 중심선이
+# S1 · S2 · S3 칸에서 15mm 넘게 떨어지는 것을 골랐다 (확인 범위 안 점 중 가장 멀다).
+# 실제 팔 · 카메라로는 확인 전.
+FOLLOWER_1_PARK_MM = (95.0, 330.0, 120.0)
 
 # 실제 팔 반복 시험 값 (docs/records/experiments/2026-12-03_4_ik-pick-place.md).
 # follower_1: 12/03. follower_2: 12/04, 확인한 칸 · 방향만 (FOLLOWER_2_GRIPS).
 DEFAULT_SETUPS: dict[str, ArmSetup] = {
-    "follower_1": ArmSetup(40.0, 5.0, motion.CHECKED_AREA["follower_1"]),
+    "follower_1": ArmSetup(
+        40.0, 5.0, motion.CHECKED_AREA["follower_1"], park_mm=FOLLOWER_1_PARK_MM
+    ),
     "follower_2": ArmSetup(
         90.0,
         5.0,
@@ -630,6 +640,7 @@ class _MoveSkill:
             center_at,
             RELEASE_ROLLS,
             a_seed=ga.seed,
+            park=s.park_mm,
         )
         bad = motion.jaw_problem(axes, plan.steps[1].joints, ga)
         if bad:
