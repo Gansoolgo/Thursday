@@ -25,6 +25,7 @@ v1 파일은 고치지 않는다 (같은 로직이 두 벌, 설계 7절 위험 2
      정리 제안은 "응" 직전에 다시 계산 · 검사한다.
      예외: "조립 시작" (D-01 · D-14) — 이 말이 확인이고, 그 뒤 조각마다 묻지 않는다
      (app/core/assembly.py, 조각마다 Gate 는 거친다).
+     대기 자세로 옮기기(config standby)도 로봇 계획 질문과 같은 자리 · 같은 "응" 으로만 움직인다.
 
 로봇 계획의 "응" 은 말(또는 설정 탭 글자 칸)로만 받는다.
 화면 버튼으로 승인하는 함수는 만들지 않는다.
@@ -325,6 +326,8 @@ class Brain:
         self.nudge_seen: dict | None = None
         self.nudge_judged: list = []
         self.nudge_t = float("-inf")
+        # 대기 자세 계산: 팔 id → Kinematics. None = 실제 (pick_place.real_kinematics)
+        self.standby_kinematics = None
 
     # ---------- 기록 · 말하기 ----------
     def _step(self, k: str, f: str, t: str, ms=None, **kw) -> dict:
@@ -634,6 +637,8 @@ class Brain:
             self._talk(r.say)
             return r
         self._app_say(r.say)
+        if r.ok and r.cmd is not None and r.cmd.kind in ("connect_all", "connect_arm"):
+            self._offer_standby_outside()
         return r
 
     # ---------- 계획 · 검사 ----------
@@ -806,6 +811,9 @@ class Brain:
         # World State 를 읽기 전에 막힌 팔을 적어 둔다. 읽은 뒤 들어온 손은 Skill 이 모르므로
         # 시작 직전(guard)에 새로 막힌 팔이 생겼으면 시작하지 않는다 (Codex F2)
         known = self._known_danger()
+        if p.get("standby"):  # 대기 자세로 옮기기 — Gate · World State 없이 그 팔 하나만
+            self._start_standby(p, asked, known)
+            return
         ws = self.parts.world_state()
         if ws is None:
             self._hold(p, asked, "작업대 칸 상태를 아직 몰라요.")
@@ -834,6 +842,18 @@ class Brain:
             self._hold(p, asked, "쓸 수 있는 팔이 없어요 (다른 동작 · 정지 중).")
             return
 
+        guard = self._start_guard(p, known, blocked)
+        started, m = self.hub.start_job(
+            f"v2: {p['text']}",
+            lambda cancelled, arms: run_steps(steps, ws, arms, cancelled),
+            pick=self.hub.skill_arms,
+            heartbeat_s=self.cfg.heartbeat_s,
+            guard=guard,
+            arms=free,
+        )
+        self._job_started(p, asked, steps, started, m, blocked)
+
+    def _start_guard(self, p: dict, known: set, blocked: list[str]) -> Callable[[], str | None]:
         def guard() -> str | None:
             # World State 를 다시 읽고 검사하는 사이 손이 들어왔을 수 있다 →
             # hub 가 자리 잡기와 같은 잠금 안에서 마지막으로 다시 본다 (안전 2 · 3)
@@ -845,14 +865,9 @@ class Brain:
                 blocked.append("작업대를 읽은 뒤 손이 들어왔어요. 다시 말해 주세요.")
             return blocked[-1] if blocked else None
 
-        started, m = self.hub.start_job(
-            f"v2: {p['text']}",
-            lambda cancelled, arms: run_steps(steps, ws, arms, cancelled),
-            pick=self.hub.skill_arms,
-            heartbeat_s=self.cfg.heartbeat_s,
-            guard=guard,
-            arms=free,
-        )
+        return guard
+
+    def _job_started(self, p: dict, asked: int, steps, started: str, m, blocked) -> None:
         if started == "BLOCKED":
             self._hold(p, asked, blocked[-1])
             return
@@ -1273,6 +1288,7 @@ class Brain:
                 self._talk(self._stopped_words("손 감지가 멈춰서 팔을 세웠어요.", failed))
             if job is not None and job["m"]["done"]:
                 self._finish_skills()
+                self._offer_standby_after(job)
             if self.assembly is not None:
                 fresh = self._hand_fresh()
                 was = self.hub.estop
@@ -1295,6 +1311,153 @@ class Brain:
                     self.question = None
                 self._app_say(r.say)
             self._maybe_nudge()
+
+    # ---------- 대기 자세 (config standby) ----------
+    def _standby_kin(self, arm_id: str):
+        if self.standby_kinematics is not None:
+            return self.standby_kinematics(arm_id)
+        from app.skills import pick_place as pk
+
+        return pk.real_kinematics(arm_id)
+
+    def _ask_standby(self, arm_id: str, prompt: str) -> dict:
+        """대기 자세로 옮기기 질문. 로봇 계획 질문과 같은 자리 · 같은 대답(말 · 글자 칸 "응")."""
+        text = f"{_arm_name(arm_id)} 대기 자세로"
+        lat = {"asr": None, "plan": None, "gate": None}
+        self.question = self._new_q("plan", prompt, text=text, plan=None, lat=lat, standby=arm_id)
+        self._ask(prompt)
+        return self.question
+
+    def offer_standby(self, arm_id: str) -> dict:
+        """설정 탭 [대기 자세로]: 묻기만 한다. 움직이는 것은 사람이 "응" 한 뒤 (안전 8)."""
+        with self._lock:
+            goal = self.cfg.standby_mm(arm_id)
+            if goal is None:
+                return {
+                    "ok": False,
+                    "msg": f"{_arm_name(arm_id)} 대기 자세가 설정에 없어요 "
+                    "(config/hanbang_v2.yaml 의 standby).",
+                }
+            self.t_active = self.clock()
+            if self.question is not None:
+                self._drop_question()
+            self.gen += 1
+            self.thinking = None
+            x, y, z = goal
+            prompt = (
+                f"{_arm_name(arm_id)}을 대기 자세 ({x:.0f}, {y:.0f}, 높이 {z:.0f})로 "
+                "천천히 옮길까요?"
+            )
+            self._ask_standby(arm_id, prompt)
+            return {"ok": True, "msg": f"{prompt} 말이나 글자 칸으로 '응' 하면 움직여요."}
+
+    def _standby_outside(self, arm_id: str) -> tuple[float, float, float] | None:
+        """대기 자세가 있는 팔의 지금 손끝이 Skill 출발 범위 밖이면 그 손끝. 모르면 None."""
+        from app.skills import motion
+        from app.skills import standby as sb
+
+        arm = self.hub.skill_arms().get(arm_id)  # 연결됨 · 원격조작 꺼짐 · 정지 아님
+        if arm is None:
+            return None
+        try:
+            q = arm.read_joints()
+            if q is None:
+                return None
+            tip = self._standby_kin(arm_id).tip
+            return sb.start_outside(tip, q, motion.CHECKED_AREA.get(arm_id))
+        except Exception:  # 계산이 깨져도 연결 결과는 그대로 — 묻지 않을 뿐
+            return None
+
+    def _offer_standby_outside(self, arm_ids=None, why: str = "") -> None:
+        """대기 자세가 있는 팔이 출발 범위 밖이면 한 팔만 묻는다 (질문 자리는 하나)."""
+        if self.question is not None or self.hub.busy() or self.hub.estop:
+            return
+        for arm_id, _goal in self.cfg.standby:
+            if arm_ids is not None and arm_id not in arm_ids:
+                continue
+            tip = self._standby_outside(arm_id)
+            if tip is None:
+                continue
+            self._ask_standby(
+                arm_id,
+                f"{why}{_arm_name(arm_id)}이 매트 확인 범위 밖에 있어요 "
+                f"(지금 손끝 {tip[0]:.0f}, {tip[1]:.0f}). 대기 자세로 천천히 옮길까요?",
+            )
+            return
+
+    def _offer_standby_after(self, job: dict) -> None:
+        """Skill 이 출발 범위 밖이라 못 간 팔에 대기 자세가 있으면 옮길지 묻는다."""
+        arms: set[str] = set()
+        for r in job["m"].get("out") or []:
+            arms |= set((getattr(r, "observations", None) or {}).get("start_outside") or {})
+        if arms:
+            self._offer_standby_outside(arms)
+
+    def _start_standby(self, p: dict, asked: int, known: set) -> None:
+        """'응' 뒤: 그 팔 하나만 잡는 hub 작업으로 저속 이동 (■ · 손 정지 · 감시 그대로)."""
+        from app.core.types import SkillResult
+        from app.skills import standby as sb
+
+        arm_id = p["standby"]
+        goal = self.cfg.standby_mm(arm_id)
+        if goal is None:
+            self._hold(p, asked, "대기 자세가 설정에 없어요.")
+            return
+        free = set(self.hub.follower_ids()) - self.hub.busy_arms() - set(self.hub.arm_stops)
+        if self.assembly is not None:
+            free -= self.assembly.holding_arms()
+        if arm_id not in free:
+            self._hold(p, asked, f"{_arm_name(arm_id)}을 지금 쓸 수 없어요 (다른 동작 · 정지 중).")
+            return
+        kin = self._standby_kin
+
+        def work(cancelled, arms):
+            arm = (arms or {}).get(arm_id)
+            if arm is None:
+                t = time.time()
+                why = "쓸 수 있는 팔이 아니에요 (연결 · 원격조작 확인)"
+                return [SkillResult("HOLD", None, {"reason": why}, t, t)]
+            return [sb.go_standby(arm, arm_id, goal, cancelled=cancelled, kinematics=kin)]
+
+        blocked: list[str] = []
+        steps = [{"skill": "standby", "args": {"arm": arm_id}}]
+        started, m = self.hub.start_job(
+            f"v2: {p['text']}",
+            work,
+            pick=self.hub.skill_arms,
+            heartbeat_s=self.cfg.heartbeat_s,
+            guard=self._start_guard(p, known, blocked),
+            arms={arm_id},
+        )
+        self._job_started(p, asked, steps, started, m, blocked)
+
+    def standby_note(self, arm_id: str) -> dict:
+        """설정 탭 [지금 자세 기록]: 지금 손끝을 설정 파일 모양으로 보여 준다 (파일은 안 씀)."""
+        from app.core import config_v2 as cv
+
+        slot = self.hub.follower_ids().get(arm_id)
+        arm = self.hub.arm(slot) if slot else None
+        if arm is None:
+            return {"ok": False, "msg": f"{_arm_name(arm_id)}이 연결돼 있지 않아요."}
+        try:
+            q = self.hub.joints(slot) or arm.read_joints()
+            if q is None:
+                return {"ok": False, "msg": "관절을 읽지 못했어요."}
+            x, y, z = (round(float(v), 1) for v in self._standby_kin(arm_id).tip(q)[:3])
+        except Exception as e:
+            return {"ok": False, "msg": f"손끝 계산 실패: {type(e).__name__}: {e}"}
+        line = f"{arm_id}: [{x}, {y}, {z}]"
+        try:
+            cv.from_dict({"standby": {arm_id: [x, y, z]}})
+            ok_text = "이 값은 쓸 수 있어요."
+        except ValueError as e:
+            ok_text = f"이 값은 지금은 못 써요: {e}"
+        return {
+            "ok": True,
+            "line": line,
+            "msg": f"{line}  ← config/hanbang_v2.yaml 의 standby 에 붙여 넣고 앱을 다시 켜세요. "
+            + ok_text,
+        }
 
     # ---------- 조립 (건넴 띠 건네기, D-14 · D-20) ----------
     def attach_assembly(self, make_skill, settings, storage_arm) -> asm.Assembly:
@@ -1513,6 +1676,8 @@ class Brain:
             "voice": None if self.voice is None else self.voice.status(),
             "gesture": None if self.gesture is None else self.gesture.status(),
             "eyes": None if self.eyes_loop is None else self.eyes_loop.status(),
+            # 설정 파일의 대기 자세 {팔 id: [x, y, z] 또는 None} — 설정 탭 [대기 자세로] 가 쓴다
+            "standby": {a: self.cfg.standby_mm(a) for a in ("follower_1", "follower_2")},
         }
 
 

@@ -266,6 +266,8 @@ def test_no_screen_op_can_approve_a_robot_plan():
         "record_start",
         "record_stop",
         "photo",
+        "standby_go",  # 묻기만 한다 (대답은 말 · 글자 칸)
+        "standby_note",
     }
     for name in ("approve", "yes", "confirm", "confirm_plan", "run", "execute", "start_job"):
         assert name not in server.OPS

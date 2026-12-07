@@ -215,6 +215,11 @@
       <h2 class="group">로봇팔</h2>
       <div id="arm-cards" class="grid"></div>
 
+      <h2 class="group">대기 자세</h2>
+      <p class="hint">[대기 자세로] 는 묻기만 해요. 말이나 글자 칸으로 "응" 하면 천천히 옮겨요. [지금 자세 기록] 은 값을 보여 주기만 해요.</p>
+      <p id="standby-msg" class="result-msg" role="status" hidden></p>
+      <div id="standby-cards" class="grid"></div>
+
       <h2 class="group">원격조작</h2>
       <div id="teleop-cards" class="grid"></div>
 
@@ -255,6 +260,7 @@
 
   <script src="/static/app.js" defer></script>
   <script src="/static/settings.js" defer></script>
+  <script src="/static/standby.js" defer></script>
   <script src="/static/ops.js" defer></script>
   <script src="/static/confirm.js" defer></script>
   <script src="/static/log.js" defer></script>

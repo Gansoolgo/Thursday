@@ -69,8 +69,11 @@ OPS = frozenset(
         "record_start",  # 녹화 시작 (말 "녹화 시작해 줘" 와 같은 길)
         "record_stop",  # 녹화 끝 ("녹화 멈춰" 는 정지 말이라 쓰지 않는다)
         "photo",  # 위 카메라 사진
+        "standby_go",  # {"arm": 팔 id} 대기 자세로 — 묻기만 한다 ("응" 은 말 · 글자 칸으로)
+        "standby_note",  # {"arm": 팔 id} 지금 손끝을 대기 자세 값 모양으로 보여 주기 (파일 안 씀)
     }
 )
+STANDBY_ARMS = ("follower_1", "follower_2")  # config/hanbang_v2.yaml standby 의 팔
 
 
 class OpError(ValueError):
@@ -141,6 +144,11 @@ def run_op(brain: Brain, op: str, args: dict, *, stop_seen: int | None = None) -
         return {"ok": bool(brain.cancel_question(qid))}
     if op in ("connect_all", "disconnect_all", "record_start", "record_stop", "photo"):
         return _app_result(brain.run_app(ac.AppCommand(op)))
+    if op in ("standby_go", "standby_note"):
+        arm = args.get("arm")
+        if arm not in STANDBY_ARMS:
+            raise OpError(f"arm 은 {list(STANDBY_ARMS)} 중 하나여야 합니다")
+        return brain.offer_standby(arm) if op == "standby_go" else brain.standby_note(arm)
     if op == "teleop":
         pair = args.get("pair")
         if pair not in hb.PAIRS:

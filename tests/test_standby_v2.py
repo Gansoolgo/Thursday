@@ -1,0 +1,519 @@
+"""팔 대기 자세 (config/hanbang_v2.yaml standby, app/skills/standby.py · 두뇌 · 설정 탭).
+
+가짜 팔과 실제 FK(app/skills/ik) 로 본다. 실제 로봇은 움직이지 않는다.
+- 값 없음: 기능 꺼짐 (묻지 않음 · 버튼 거절 · 쉬는 자리는 예전 값)
+- 값 있음: 연결 뒤 범위 밖이면 묻기 → "응" → 저속 이동 / 범위 안이면 묻지 않음
+- 범위 밖 값: 설정 로드 때 거절 (이유 표시)
+- 이동 중 ■ 정지 · 손 정지 · 모터 위험 → 그 자리에 멈춤
+"""
+
+import threading
+import time
+
+import numpy as np
+import pytest
+
+from app.core import app_control as ac
+from app.core import brain as br
+from app.core import config_v2 as cv
+from app.core.types import SkillResult
+from app.hw import hub as hb
+from app.hw import robot as rb
+from app.hw.mock_arm import MockSO101Arm
+from app.hw.mock_camera import MockCamera
+from app.hw.mock_robot import MockJointArm
+from app.skills import motion, registry
+from app.skills import pick_place as pk
+from app.skills import standby as sb
+
+GOAL_1 = (175.0, 317.5, 120.0)  # 팔 1 확인 범위 가운데 위 120mm
+INSIDE_1 = [-42.6, 17.3, -13.6, 95.0, 56.1, 0.0]  # runtime.MOCK_START_JOINTS (범위 안)
+ZERO = [0.0, 0.0, 0.0, 0.0, 0.0, 40.0]  # 손끝 (16, 153, 256) — 범위 밖
+
+
+def tip1(q):
+    return pk.real_kinematics("follower_1").tip(q)
+
+
+# ---------------- 설정 ----------------
+def test_repo_config_has_standby_empty_so_feature_is_off():
+    c = cv.load()
+    assert c.standby == ()
+    assert c.standby_mm("follower_1") is None and c.standby_mm("follower_2") is None
+
+
+def test_standby_value_loads():
+    c = cv.from_dict({"standby": {"follower_1": [175, 317.5, 120], "follower_2": None}})
+    assert c.standby_mm("follower_1") == GOAL_1
+    assert c.standby_mm("follower_2") is None
+
+
+@pytest.mark.parametrize(
+    "value, why",
+    [
+        ({"follower_1": [0, 0, 120]}, "follower_1 확인 범위 밖"),
+        ({"follower_2": [175, 317.5, 120]}, "follower_2 확인 범위 밖"),  # 팔 1 범위 = 팔 2 밖
+        ({"follower_1": [175, 317.5, 20]}, "높이 z"),  # 조각 위에서 쉬지 않음
+        ({"follower_1": [175, 317.5]}, r"\[x, y, z\]"),
+        ({"follower_1": "175,317,120"}, r"\[x, y, z\]"),
+        ({"follower_1": [175, "a", 120]}, "숫자"),
+        ({"follower_3": [175, 317.5, 120]}, "모르는 설정 키"),
+    ],
+)
+def test_out_of_range_standby_is_refused_at_load(value, why):
+    with pytest.raises(ValueError, match=why):
+        cv.from_dict({"standby": value})
+
+
+# ---------------- 계산 · 이동 (가짜 팔) ----------------
+def test_start_outside_uses_the_skill_start_rule():
+    area = motion.CHECKED_AREA["follower_1"]
+    out = sb.start_outside(tip1, ZERO, area)
+    assert out is not None and round(out[0]) == 16 and round(out[1]) == 153
+    assert sb.start_outside(tip1, INSIDE_1, area) is None
+    assert sb.start_outside(tip1, ZERO, None) is None  # 범위 없는 팔은 출발 검사도 없음
+
+
+def test_go_standby_moves_slowly_to_the_goal_and_keeps_gripper():
+    arm = MockJointArm(ZERO, piece_grip=None)
+    r = sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "")
+    assert r.status == "SUCCESS" and r.failure_code is None
+    assert len(arm.sent) == 1  # 한 걸음
+    assert arm.sent[0][motion.GRIPPER] == 40.0  # 집게는 그대로
+    np.testing.assert_allclose(tip1(arm.joints), GOAL_1, atol=1.5)
+    # 다음 Skill 의 출발 검사를 통과하는 자리
+    assert sb.start_outside(tip1, arm.joints, motion.CHECKED_AREA["follower_1"]) is None
+
+
+def test_go_standby_uses_slow_speed_and_guard(monkeypatch):
+    seen = {}
+    real = motion.execute
+
+    def spy(arm, plan, speed, *a, **kw):
+        seen["speed"], seen["guard"], seen["step"] = speed, kw.get("guard"), plan.steps[0]
+        return real(arm, plan, speed, *a, **kw)
+
+    monkeypatch.setattr(motion, "execute", spy)
+    arm = MockJointArm(ZERO, piece_grip=None)
+    sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "")
+    assert seen["speed"] == motion.SPEED_PCT == 10.0
+    assert seen["guard"] is not None  # 걸음 직전 step_guard 로 실제 출발점에서 다시 본다
+    assert seen["step"].guard_floor_mm == sb.FLOOR_MM and seen["step"].guard_floor_rel
+
+
+def test_unreachable_goal_fails_without_moving():
+    arm = MockJointArm(ZERO, piece_grip=None)
+    r = sb.go_standby(arm, "follower_1", (175.0, 317.5, 900.0), danger=lambda _a: lambda: "")
+    assert (r.status, r.failure_code) == ("FAILED", "OUT_OF_REACH")
+    assert "대기 자세로 못 감" in r.observations["reason"] and arm.sent == []
+
+
+def test_path_below_floor_is_refused():
+    # 손끝이 기준(FLOOR_MM 27.5) 아래로 가는 길은 거절 (지금 59mm → 20mm)
+    with pytest.raises(ValueError, match="내려갑니다"):
+        sb.plan_standby(tip1, INSIDE_1, (175.0, 317.5, 20.0), motion.CHECKED_AREA["follower_1"])
+
+
+def test_already_low_start_may_only_go_up():
+    # 이미 기준보다 낮게 처진 팔: 지금 높이보다 더 내려가지만 않으면 된다 (guard_floor_rel 과 같음)
+    low = [*motion.reach_pose(tip1, INSIDE_1, (175.0, 317.5, 15.0)), 40.0]
+    assert tip1(low)[2] < sb.FLOOR_MM
+    plan = sb.plan_standby(tip1, low, GOAL_1, motion.CHECKED_AREA["follower_1"])
+    assert plan.steps[0].guard_floor_rel
+    with pytest.raises(ValueError, match="내려갑니다"):
+        sb.plan_standby(tip1, low, (175.0, 317.5, 10.0), motion.CHECKED_AREA["follower_1"])
+
+
+def test_cancelled_or_stopped_arm_does_not_move():
+    arm = MockJointArm(ZERO, piece_grip=None)
+    r = sb.go_standby(arm, "follower_1", GOAL_1, cancelled=lambda: True)
+    assert (r.status, r.failure_code) == ("HOLD", "ESTOP") and arm.sent == []
+    arm.stop()  # ■ 정지가 이미 걸린 팔
+    r = sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "")
+    assert (r.status, r.failure_code) == ("HOLD", "ESTOP") and arm.sent == []
+
+
+def test_motor_danger_stops_the_move():
+    arm = MockJointArm(ZERO, piece_grip=None)
+    r = sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "2 shoulder 부하 90%")
+    assert (r.status, r.failure_code) == ("HOLD", "ESTOP") and "부하" in r.observations["reason"]
+    assert arm.sent == [] and arm.stopped
+
+
+def test_stop_during_move_halts_in_place():
+    arm = MockSO101Arm("P1", "follower", "follower_1", step_s=0.01, joints=ZERO)
+    arm.connect()
+    out = {}
+    th = threading.Thread(
+        target=lambda: out.update(
+            r=sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "")
+        )
+    )
+    th.start()
+    time.sleep(0.15)
+    arm.stop()  # ■ 정지 · 손 정지는 hub 가 arm.stop() 을 부른다
+    th.join(5)
+    r = out["r"]
+    assert (r.status, r.failure_code) == ("HOLD", "ESTOP")
+    q = arm.read_joints()
+    assert q != ZERO  # 움직이다가
+    assert np.linalg.norm(tip1(q) - np.array(GOAL_1)) > 5  # 목표 전에 멈춤
+
+
+# ---------------- 쉬는 자리 (Skill park) ----------------
+def test_setups_with_standby_replaces_park_only_for_set_arms():
+    assert pk.DEFAULT_SETUPS["follower_1"].park_mm == pk.FOLLOWER_1_PARK_MM  # 값 없음 = 예전
+    s = pk.setups_with_standby({"follower_1": GOAL_1})
+    assert s["follower_1"].park_mm == GOAL_1
+    assert s["follower_2"] == pk.DEFAULT_SETUPS["follower_2"]  # 팔 2 는 그대로 (쉬는 자리 없음)
+    s = pk.setups_with_standby({"follower_2": (430.0, 330.0, 120.0)})
+    assert s["follower_1"].park_mm == pk.FOLLOWER_1_PARK_MM
+    assert s["follower_2"].park_mm == (430.0, 330.0, 120.0)
+
+
+def test_registry_passes_setups_to_skill():
+    setups = pk.setups_with_standby({"follower_1": GOAL_1})
+    sk = registry.make_skill("hand_over", {}, None, setups=setups)
+    assert sk.setups["follower_1"].park_mm == GOAL_1
+    plain = registry.make_skill("hand_over", {})
+    assert plain.setups["follower_1"].park_mm == pk.FOLLOWER_1_PARK_MM
+
+
+def test_runtime_uses_standby_as_park(monkeypatch, tmp_path):
+    from app.ui.v2 import runtime as rt
+
+    made = {}
+
+    def fake_run_steps(steps, ws, arms, cancelled, observe=None, make=None):
+        made["skill"] = make("hand_over", {}, None)
+        return []
+
+    monkeypatch.setattr(registry, "run_steps", fake_run_steps)
+    for cfg, want in (
+        (cv.from_dict({"standby": {"follower_1": list(GOAL_1)}}), GOAL_1),
+        (cv.from_dict(None), pk.FOLLOWER_1_PARK_MM),
+    ):
+        hub = rt.build_mock_hub(cfg)
+        try:
+            b = rt.build_brain(cfg, hub, log_dir=None, record_dir=tmp_path)
+            b.parts.run_steps([], {}, {}, lambda: False)
+            assert made["skill"].setups["follower_1"].park_mm == want
+        finally:
+            hub.close()
+
+
+# ---------------- 두뇌 (연결 뒤 묻기 · "응" · 정지) ----------------
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+class World:
+    def __init__(self):
+        self.out: list = []
+
+    def run_steps(self, steps, ws, arms, cancelled):
+        t = time.time()
+        return self.out or [SkillResult("SUCCESS", None, {}, t, t) for _ in steps]
+
+    def parts(self):
+        return br.Parts(
+            plan=lambda text, ctx: {"plan": {"decision": "act", "steps": []}, "raw": "", "ms": 0},
+            gate=lambda *a, **kw: {"v": "OK", "at": 0, "code": None, "msg": ""},
+            run_steps=self.run_steps,
+            context=lambda: {
+                "world_name": "soma",
+                "objects": [],
+                "skills": br.SKILL_NAMES,
+                "slots": [],
+                "reachable": {},
+            },
+            world_state=lambda: {"objects": [], "slots": {}, "valid": True},
+            layout=None,
+            system_command=lambda text: None,
+        )
+
+
+def make_hub(tmp_path, joints=ZERO, step_s=0.0):
+    return hb.Hub(
+        arm_factory=lambda port, role, arm_id: MockSO101Arm(
+            port, role, arm_id, joints=joints if role == "follower" else None, step_s=step_s
+        ),
+        cam_factory=lambda src: MockCamera(),
+        find_ports=lambda: [rb.PortInfo("P1", "가짜")],
+        devices={"robots": {"follower_a": {"port": "P1", "id": "follower_1"}}, "cameras": {}},
+        names_path=tmp_path / "names.yaml",
+        pairs_path=tmp_path / "pairs.yaml",
+        arm_hz=100.0,
+        temp_s=0.05,
+    )
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+def make_brain(hub, clock, said, standby=GOAL_1, world=None):
+    cfg = {"standby": {"follower_1": list(standby)}} if standby else None
+    b = br.Brain(
+        hub,
+        (world or World()).parts(),
+        config=cv.from_dict(cfg),
+        speak=said.append,
+        clock=clock,
+        spawn=lambda fn: fn(),
+    )
+    b.eyes([], t=clock.t)  # 손 감지가 방금 돌았음
+    return b
+
+
+def connect(b):
+    return b.run_app(ac.AppCommand("connect_arm", target="follower_a"))
+
+
+def answer(b, clock, text="응"):
+    clock.t += 0.5
+    return b.hear(br.Utterance(text, "voice", started_at=clock.t))
+
+
+def finish(b, hub):
+    end = time.time() + 5
+    while time.time() < end and not (hub.motion is None or hub.motion["done"]):
+        time.sleep(0.01)
+    b.tick()
+
+
+def arm_tip(hub):
+    return tip1(hub.arms["follower_a"].read_joints())
+
+
+def test_no_standby_value_never_asks(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path)
+    try:
+        b = make_brain(hub, clock, said, standby=None)
+        assert connect(b).ok
+        assert b.question is None  # 범위 밖이어도 묻지 않는다 (예전 동작)
+        r = b.offer_standby("follower_1")
+        assert r["ok"] is False and "설정에 없어요" in r["msg"]
+        assert b.question is None and not hub.busy()
+        assert b.snapshot()["standby"] == {"follower_1": None, "follower_2": None}
+    finally:
+        hub.close()
+
+
+def test_connect_outside_asks_and_yes_moves_to_standby(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path)
+    try:
+        b = make_brain(hub, clock, said)
+        assert connect(b).ok
+        q = b.question
+        assert q is not None and q["standby"] == "follower_1" and q["kind"] == "plan"
+        assert "확인 범위 밖" in q["prompt"] and "대기 자세로" in q["prompt"]
+        assert b.snapshot()["question"]["voice_only"] is True  # 화면 버튼으로 대답하지 않음
+        assert not hub.busy()  # 묻기만 — 아직 안 움직임
+        assert answer(b, clock) == "answer"
+        finish(b, hub)
+        assert said[-1] == "다 했어요."
+        np.testing.assert_allclose(arm_tip(hub), GOAL_1, atol=1.5)
+        assert b.log.events()[-1]["res"] == "OK"
+    finally:
+        hub.close()
+
+
+def test_connect_inside_does_not_ask(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path, joints=INSIDE_1)
+    try:
+        b = make_brain(hub, clock, said)
+        assert connect(b).ok and b.question is None
+    finally:
+        hub.close()
+
+
+def test_no_answer_means_no_move(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path)
+    try:
+        b = make_brain(hub, clock, said)
+        connect(b)
+        answer(b, clock, "아니")
+        assert b.question is None and not hub.busy()
+        assert hub.arms["follower_a"].read_joints() == ZERO
+    finally:
+        hub.close()
+
+
+def test_settings_button_only_asks(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path, joints=INSIDE_1)
+    try:
+        b = make_brain(hub, clock, said)
+        connect(b)
+        r = b.offer_standby("follower_1")
+        assert r["ok"] and "'응'" in r["msg"]
+        assert b.question["standby"] == "follower_1" and not hub.busy()
+        answer(b, clock)
+        finish(b, hub)
+        np.testing.assert_allclose(arm_tip(hub), GOAL_1, atol=1.5)
+    finally:
+        hub.close()
+
+
+def test_without_hand_detection_does_not_start(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path)
+    try:
+        b = make_brain(hub, clock, said)
+        connect(b)
+        clock.t += 5.0  # 손 감지가 4초 넘게 안 돎
+        answer(b, clock)
+        assert not hub.busy() and "손 감지" in said[-1]
+        assert hub.arms["follower_a"].read_joints() == ZERO
+    finally:
+        hub.close()
+
+
+def test_screen_stop_during_standby_move(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path, step_s=0.01)
+    try:
+        b = make_brain(hub, clock, said)
+        connect(b)
+        answer(b, clock)
+        assert hub.busy()
+        time.sleep(0.1)
+        b.stop("screen")  # ■ 정지
+        finish(b, hub)
+        arm = hub.arms["follower_a"]
+        assert arm.stopped and hub.estop
+        assert b.log.events()[-1]["res"] == "ESTOP"
+        assert np.linalg.norm(arm_tip(hub) - np.array(GOAL_1)) > 5
+    finally:
+        hub.close()
+
+
+def test_hand_seen_during_standby_move_stops(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path, step_s=0.01)
+    try:
+        b = make_brain(hub, clock, said)
+        connect(b)
+        answer(b, clock)
+        assert hub.busy()
+        time.sleep(0.1)
+        b.eyes([{"u": 100, "v": 120, "depth_mm": None}], t=clock.t)  # 구역 모름 → 모두 정지
+        finish(b, hub)
+        assert hub.arms["follower_a"].stopped
+        assert b.log.events()[-1]["res"] == "ESTOP"
+        assert np.linalg.norm(arm_tip(hub) - np.array(GOAL_1)) > 5
+    finally:
+        hub.close()
+
+
+def test_stop_after_question_drops_it(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path)
+    try:
+        b = make_brain(hub, clock, said)
+        connect(b)
+        b.stop("screen")
+        b.tick()
+        assert b.question is None
+        b.release()
+        answer(b, clock)  # 질문이 없으니 새 말 — 옛 대기 자세 질문이 되살아나지 않는다
+        assert b.question is None or not b.question.get("standby")
+        assert not hub.busy() and hub.arms["follower_a"].read_joints() == ZERO
+    finally:
+        hub.close()
+
+
+def test_skill_start_outside_offers_standby(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path)
+    world = World()
+    t = time.time()
+    world.out = [
+        SkillResult(
+            "FAILED",
+            "OUT_OF_REACH",
+            {"start_outside": {"follower_1": {"tip_mm": [16.3, 153.0, 256.5]}}},
+            t,
+            t,
+        )
+    ]
+    try:
+        b = make_brain(hub, clock, said, world=world)
+        hub.connect_arm("follower_a", "P1", "follower_1")  # 앱 조작 없이 연결 (묻지 않음)
+        assert b.question is None
+        q = b._new_q("plan", "x", text="T 줘", plan={"steps": []}, lat={})
+        job_steps = [{"skill": "hand_over", "object_id": "T", "slot_id": "H1"}]
+        started, m = hub.start_job("t", lambda c, a: world.run_steps(job_steps, None, a, c))
+        b.job = {"m": m, "p": q, "asked": 1, "steps": job_steps, "t0": clock.t}
+        finish(b, hub)
+        assert b.question is not None and b.question["standby"] == "follower_1"
+        assert "대기 자세로" in said[-1]
+    finally:
+        hub.close()
+
+
+def test_standby_note_shows_line_to_copy(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path, joints=INSIDE_1)
+    try:
+        b = make_brain(hub, clock, said, standby=None)
+        assert b.standby_note("follower_1")["ok"] is False  # 연결 전
+        connect(b)
+        r = b.standby_note("follower_1")
+        assert r["ok"] and r["line"].startswith("follower_1: [174.")
+        assert "standby" in r["msg"] and "쓸 수 있어요" in r["msg"]
+        assert not hub.busy() and b.question is None  # 보여 주기만
+    finally:
+        hub.close()
+    hub = make_hub(tmp_path)  # 범위 밖 자세 → 그 값은 설정 로드 때 거절된다고 미리 알림
+    try:
+        b = make_brain(hub, clock, said, standby=None)
+        connect(b)
+        r = b.standby_note("follower_1")
+        assert r["ok"] and "못 써요" in r["msg"]
+    finally:
+        hub.close()
+
+
+def test_server_ops_validate_arm(tmp_path, clock):
+    from app.ui.v2 import server
+
+    said: list = []
+    hub = make_hub(tmp_path)
+    try:
+        b = make_brain(hub, clock, said)
+        with pytest.raises(server.OpError, match="arm"):
+            server.run_op(b, "standby_go", {"arm": "leader_1"})
+        assert server.run_op(b, "standby_go", {"arm": "follower_1"})["ok"] is True
+        assert b.question["standby"] == "follower_1" and not hub.busy()
+        assert server.run_op(b, "standby_note", {"arm": "follower_2"})["ok"] is False
+    finally:
+        hub.close()
+
+
+def test_settings_screen_has_standby_card_without_approve_button():
+    import re
+    from pathlib import Path
+
+    from app.ui.v2 import server
+
+    static = Path(server.STATIC_DIR)
+    js = (static / "standby.js").read_text(encoding="utf-8")
+    html = (static / "index.html").read_text(encoding="utf-8")
+    assert "/static/standby.js" in html and 'id="standby-cards"' in html
+    ops = set(re.findall(r'act\(\w+, "(\w+)"', js))
+    assert ops == {"standby_go", "standby_note"} and ops <= server.OPS
+    labels = re.findall(r'button\("([^"]+)"', js)
+    assert labels == ["대기 자세로", "지금 자세 기록"]
+    for label in labels:
+        assert not re.search(r"승인|실행|응\b|예\b|허락", label)

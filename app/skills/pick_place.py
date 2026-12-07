@@ -23,7 +23,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -114,6 +114,22 @@ DEFAULT_SETUPS: dict[str, ArmSetup] = {
         slot_grips=FOLLOWER_2_GRIPS,
     ),
 }
+
+
+def setups_with_standby(
+    standby: Mapping[str, Sequence[float]], base: Mapping[str, ArmSetup] | None = None
+) -> dict[str, ArmSetup]:
+    """대기 자세(config/hanbang_v2.yaml standby)가 있는 팔은 그것을 쉬는 자리(park_mm)로 쓴다.
+
+    없는 팔은 base 그대로 — 팔 1 은 계산값 FOLLOWER_1_PARK_MM, 팔 2 는 쉬는 자리 없음 (A 위).
+    대기 자세는 사람이 실물로 정한 값이라 계산값보다 앞선다. 쉬는 자리는 전달 칸에 놓은 뒤
+    (plan_pick_taught) 에만 쓴다 — 칸 사이 옮기기(plan_pick_place)는 지금처럼 B 위에서 끝난다.
+    """
+    out = dict(DEFAULT_SETUPS if base is None else base)
+    for arm_id, mm in standby.items():
+        if arm_id in out:
+            out[arm_id] = replace(out[arm_id], park_mm=tuple(float(v) for v in mm[:3]))
+    return out
 
 
 @dataclass
