@@ -1,5 +1,7 @@
 """팔이 확인 범위 밖에서 시작해 못 움직일 때, 사람이 할 일을 말로 알려 준다 (가짜 팔)."""
 
+from dataclasses import replace
+
 from app.core import brain as br
 from app.core.types import ObjectInfo, PlanStep, RobotState, SafetyState, Slot, WorldState
 from app.hw.mock_robot import MockJointArm
@@ -70,8 +72,10 @@ def test_far_slot_out_of_reach_is_not_start_outside():
 
 
 def test_arm2_only_says_no_checked_area():
+    # 팔 2 도 #203 부터 확인 범위가 있다 → 범위 없는 팔 안내는 범위를 일부러 지워서 본다
     arm2 = MockJointArm(START_1204)
-    sk = _skill({"follower_2": arm2}, {"follower_2": pk.DEFAULT_SETUPS["follower_2"]})
+    no_area = replace(pk.DEFAULT_SETUPS["follower_2"], area=None)
+    sk = _skill({"follower_2": arm2}, {"follower_2": no_area})
     r = sk.execute(STEP, _world())
     assert r.failure_code == "OUT_OF_REACH" and arm2.sent == []
     assert r.observations["no_area_arms"] == ["follower_2"]
