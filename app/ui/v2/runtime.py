@@ -230,14 +230,13 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
     def make(brain) -> EyesLoop:
         # 구역 판단 (D-20). --mock 은 위 카메라 보정이 없어 판단하지 않는다 (손이 보이면 다 멈춤).
         motion = ArmMotion(hub)
+
+        def new_judge() -> Callable:
+            return load_hand_judge(frame_size=lambda: seen.get("size"))
+
         if brain is not None:  # (두뇌 없이 손 감지 스레드만 만드는 시험)
             if not mock:
-
-                def reload_judge() -> None:  # 켤 때 · 위 카메라를 다시 맞춘 뒤
-                    brain.judge_hands = load_hand_judge(frame_size=lambda: seen.get("size"))
-
-                reload_judge()
-                brain.reload_hand_judge = reload_judge
+                brain.judge_hands = new_judge()
             brain.moving_arms = lambda: motion.poll() | motion.recent(HAND_MOVING_S)
         find = (lambda _rgb: []) if mock else detect
 
@@ -247,13 +246,31 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
             motion.poll()
             return find(rgb)
 
-        return EyesLoop(
+        loop = EyesLoop(
             brain,
             frame=frame,
             detect=detect_and_track,
             period_s=cfg.eyes_period_s,
             max_age_s=max(cfg.hand_fresh_s / 2, cfg.eyes_period_s * 2),
         )
+
+        def reload_judge() -> None:
+            """위 카메라를 다시 맞춘 뒤: 판단기를 바꾸고 옛 H 로 한 판단은 버린다.
+
+            보이던 손의 구역은 '모름'(다음 손 감지까지 움직임을 막는 쪽), 멈춘 손 기록은 처음부터.
+            """
+            judge = new_judge()  # 파일 읽기는 잠금 밖에서 (손 감지를 오래 막지 않게)
+            with loop.report_lock:
+                brain.judge_hands = judge
+                hands, _ = brain.hand_seen
+                if hands:
+                    brain.hand_seen = (hands, None)
+                old = brain.still
+                brain.still = type(old)(old.window_s, old.tol_mm, old.gap_s)
+
+        if brain is not None and not mock:
+            brain.reload_hand_judge = reload_judge
+        return loop
 
     return make
 

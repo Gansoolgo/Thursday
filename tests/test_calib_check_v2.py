@@ -317,3 +317,134 @@ def test_world_state_seen_before_calibration_change_is_not_executed():
     assert loop.step()
     assert "보정" in loop.check(before)
     assert loop.check(loop.latest()) is None
+
+
+# ---------------- Codex 리뷰(6e399f5) 회귀 ----------------
+def test_f1_fit_refuses_frozen_camera_feed(view, hub, monitor, paths):
+    """화면이 멈춘 카메라(마지막 프레임만 남음)로는 맞추지 않는다."""
+    connect_top(hub)
+    worker = hub.cam_workers["top"]
+    worker.stop()
+    worker.join(timeout=2.0)
+    assert hub.frame("top")[0] is not None
+    ack = monitor.fit("top")
+    assert ack["ok"] is False and "화면" in ack["msg"] and not paths["local"].exists()
+    assert monitor.check("top")["status"] == "unknown"
+
+
+def test_f2_fit_refuses_inconsistent_markers(view, hub, monitor, paths, changed):
+    """마커끼리 안 맞는 검출(찍는 사이 카메라가 밀림)은 맞춘 오차가 커서 저장하지 않는다."""
+    connect_top(hub)
+    markers = fake_markers()
+    markers[2] = markers[2] + np.array([40.0, 25.0])
+    view["markers"] = markers
+    ack = monitor.fit("top")
+    assert ack["ok"] is False and "오차" in ack["msg"]
+    assert not paths["local"].exists() and changed == []
+
+
+def test_f3_fit_refuses_during_teleop(view, hub, monitor, paths):
+    hub.connect_all()
+    assert wait_until(lambda: hub.frame_time("top") > 0)
+    assert hub.teleop_set("a", True).ok
+    try:
+        assert monitor.fit("top")["ok"] is False and not paths["local"].exists()
+    finally:
+        hub.teleop_set("a", False)
+
+
+def test_f3_no_motion_can_start_while_applying_but_stop_works(view, hub, paths):
+    hub.connect_all()
+    assert wait_until(lambda: hub.frame_time("top") > 0)
+    seen = {}
+
+    def apply(slot):
+        seen["job"] = hub.start_job("시험", lambda cancelled, picked: [], heartbeat_s=None)[0]
+        seen["teleop"] = hub.teleop_set("a", True)
+        hub.stop_all()  # ■ 정지는 적용 중에도 된다
+        seen["estop"] = hub.estop
+
+    monitor = cal.CalibMonitor(hub, on_change=apply, grab_s=1.0, **paths)
+    assert monitor.fit("top")["ok"]
+    assert seen["job"] == "BUSY" and seen["estop"] is True
+    assert seen["teleop"].ok is False and "보정" in seen["teleop"].msg
+    assert hub.release_all().ok  # 끝나면 다시 움직일 수 있다
+    assert hub.start_job("시험", lambda cancelled, picked: [], heartbeat_s=None)[0] == "STARTED"
+
+
+def test_f4_hand_judgement_from_old_calibration_is_not_reused(hub, monkeypatch):
+    """새 보정을 적용하면 옛 H 로 한 구역 판단은 '모름'이 되고, 판단 중이던 것도 남지 않는다."""
+    import threading
+
+    from test_server_v2 import parts
+
+    from app.core import brain as br
+
+    monkeypatch.setattr(vw, "load_top_h", lambda: (np.eye(3), (640, 480), "시험"))
+    brain = br.Brain(hub, parts(), config=CFG)
+    eyes = runtime.build_eyes(CFG, hub, mock=False)(brain)
+    brain.eyes_loop = eyes
+    view_ = {"x_mm": 100.0, "y_mm": 300.0, "zone": "human", "arm": "follower_1"}
+    brain.judge_hands = lambda hands: [dict(view_)]
+    brain.eyes([(100, 300)])
+    still = brain.still
+    assert brain.hand_seen[1] is not None
+    brain.reload_hand_judge()
+    assert brain.hand_seen == ([(100, 300)], None) and brain.still is not still
+
+    entered, release = threading.Event(), threading.Event()
+
+    def slow_old_judge(hands):
+        entered.set()
+        release.wait(3.0)
+        return [dict(view_)]
+
+    brain.judge_hands = slow_old_judge
+    eyes.detect = lambda rgb: [(100, 300)]
+    connect_top(hub)
+    looking = threading.Thread(target=eyes.step)
+    looking.start()
+    assert entered.wait(3.0)
+    reloading = threading.Thread(target=brain.reload_hand_judge)
+    reloading.start()
+    reloading.join(timeout=0.3)
+    release.set()
+    looking.join(3.0)
+    reloading.join(3.0)
+    assert brain.hand_seen[1] is None
+
+
+def test_f5_frame_from_before_calibration_change_is_not_published():
+    t, now = [100.0], [100.0]
+
+    def build(rgb, *, timestamp, slot_filter):
+        return SimpleNamespace(world={"valid": True, "timestamp": timestamp}, notes=[])
+
+    loop = WorldLoop(frame=lambda: ("rgb", t[0]), build=build, wall=lambda: now[0])
+    assert loop.step()
+    now[0] = 101.0
+    loop.invalidate("바뀜")
+    assert loop.step()
+    assert loop.latest() is None
+    t[0] = now[0] = 101.5
+    assert loop.step()
+    assert loop.latest() is not None
+
+
+def test_f6_fit_refuses_value_the_app_cannot_load(view, hub, paths, changed):
+    """팀 파일이 없어 옛 마커 좌표로 맞춰지는 값은 저장하지 않는다."""
+    paths["team"].unlink()
+    monitor = cal.CalibMonitor(hub, on_change=changed.append, grab_s=1.0, **paths)
+    connect_top(hub)
+    ack = monitor.fit("top")
+    assert ack["ok"] is False and "12/03" in ack["msg"]
+    assert not paths["local"].exists() and changed == []
+
+
+def test_f7_swap_override_is_only_for_the_connection_that_warned(view, hub, monitor, paths):
+    view["markers"] = fake_markers(h=np.asarray(TEAM["cameras"]["side"]["H"], float))
+    connect_top(hub)
+    assert monitor.fit("top", force=True)["swap"]  # 경고를 본 적 없는 연결
+    connect_top(hub)  # 다른 카메라로 바뀜
+    assert monitor.fit("top", force=True)["swap"] and not paths["local"].exists()
+    assert monitor.fit("top", force=True)["ok"]

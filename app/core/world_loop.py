@@ -219,6 +219,9 @@ class WorldLoop:
         if self.wall() - t > self.max_age_s:
             self._drop("위 카메라 화면이 멈췄어요 (오래된 화면은 쓰지 않아요)")
             return True
+        if t <= self._changed_at:  # 보정이 바뀌기 전 화면은 새 값으로도 내지 않는다
+            self._drop("카메라 보정이 바뀌어 새 화면을 기다려요")
+            return True
         if t == self._last_t:
             return True  # 같은 화면은 다시 보지 않는다 (결과는 화면 시각으로 낡아 간다)
         if self._saw_moving() or t <= self._moved_at + self.settle_s:

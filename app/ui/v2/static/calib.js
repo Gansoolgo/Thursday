@@ -132,7 +132,7 @@
     const why = c.busy ? "하는 중이에요" : cam.connected ? "" : "카메라가 연결돼 있지 않아요";
     c.check.disabled = Boolean(why);
     c.check.title = why;
-    const fitWhy = why || (working ? "작업 중에는 바꿀 수 없어요" : "");
+    const fitWhy = why || (working ? "작업 · 원격조작 중에는 바꿀 수 없어요" : "");
     c.fit.disabled = Boolean(fitWhy);
     c.fit.title = fitWhy;
   }
@@ -181,7 +181,8 @@
     const calib = HB.calib;
     if (!calib) return;
     renderWarn(calib);
-    const working = Boolean(s && s.devices && s.devices.busy);
+    const d = (s && s.devices) || {};
+    const working = Boolean(d.busy) || Object.values(d.teleop || {}).some((t) => t.on);
     for (const slot of SLOTS) renderCard(slot, calib.cameras[slot], working);
     if (HB.tab === "settings" && calib.seq !== loadedSeq) loadHistory(calib.seq);
   }

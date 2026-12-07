@@ -28,6 +28,29 @@ NAMES = {"top": "위 카메라", "side": "측면 카메라"}
 HISTORY_NAME = "calibration_history.jsonl"
 HISTORY_ROWS = 20
 SETTLE_S = 1.0  # 첫 화면이 온 뒤 이만큼 지나 검사 (켜자마자는 밝기가 흔들린다)
+MIN_FRESH_FRAMES = 3  # 다시 맞추기에 필요한 새 화면 수 (v1 보정 창과 같음)
+# 새 값을 받아들이는 한도 (mm). 12/07 팀 값: 맞춘 오차 최대 2.0 · 마커 빼고 평균 4.11 · 최대 8.55.
+MAX_FIT_ERR_MM = tc.WARN_MM  # 맞춘 점 최대 오차
+MAX_HOLDOUT_MEAN_MM = 10.0  # spikes/calibration.py GO 기준 (Issue #5)
+MAX_HOLDOUT_MAX_MM = 20.0
+
+
+def quality_problem(res: dict) -> str | None:
+    """다시 계산한 값이 쓸 만한가. 아니면 이유."""
+    limits = (
+        ("fit_err_max_mm", "맞춘 오차 최대", MAX_FIT_ERR_MM),
+        ("holdout_err_mean_mm", "마커 빼고 잰 오차 평균", MAX_HOLDOUT_MEAN_MM),
+        ("holdout_err_max_mm", "마커 빼고 잰 오차 최대", MAX_HOLDOUT_MAX_MM),
+    )
+    if not np.all(np.isfinite(np.asarray(res["H"], float))):
+        return "계산 결과가 이상해요"
+    for key, label, limit in limits:
+        if not res[key] <= limit:  # nan 도 거절
+            return (
+                f"{label}가 {res[key]}mm 로 커요 (한도 {limit:g}mm). "
+                "카메라가 흔들리지 않게 두고 다시"
+            )
+    return None
 
 
 def corner_shift_mm(old_h, new_h, markers: dict) -> list[float] | None:
@@ -77,6 +100,7 @@ class CalibMonitor:
         self._last: dict[str, tuple[object, dict]] = {}  # 자리 → (그때 카메라, 결과)
         self._seen: dict[str, tuple[object, float]] = {}  # 자리 → (카메라, 첫 화면 본 시각)
         self._done: dict[str, object] = {}  # 자리 → 자동 검사를 마친 카메라
+        self._swap_seen: dict[str, object] = {}  # 자리 → 바뀜 경고를 보여 준 카메라
         self.seq = 0  # 기록이 늘 때마다 (화면이 다시 받게)
         self.error: str | None = None
         self._stop = threading.Event()
@@ -123,10 +147,14 @@ class CalibMonitor:
                 self.check(slot)
 
     # ---------- 화면 읽기 ----------
-    def _grab(self, slot: str) -> tuple[dict, tuple[int, int] | None]:
-        """새로 들어온 화면 여러 장의 마커 검출 평균, 화면 크기 (너비, 높이). 화면이 없으면 None."""
-        last = [0.0]
+    def _grab(self, slot: str) -> tuple[dict, tuple[int, int] | None, int]:
+        """부른 뒤 새로 들어온 화면들의 마커 검출 평균, 화면 크기 (너비, 높이), 새 화면 수.
+
+        이미 들고 있던 화면은 쓰지 않는다 (멈춘 bridge 의 마지막 화면으로 맞추지 않게).
+        """
+        last = [self.hub.frame_time(slot)]
         size: list = [None]
+        count = [0]
 
         def read():
             t = self.hub.frame_time(slot)
@@ -137,21 +165,22 @@ class CalibMonitor:
                 return None
             last[0] = t
             size[0] = (int(rgb.shape[1]), int(rgb.shape[0]))
+            count[0] += 1
             return rgb
 
-        return tc.grab(read, timeout_s=self.grab_s), size[0]
+        return tc.grab(read, timeout_s=self.grab_s), size[0], count[0]
 
-    def _measure(self, slot: str) -> tuple[object, dict, dict, tuple | None, dict]:
-        """(카메라, 설정, 마커 검출, 화면 크기, 검사 결과)."""
+    def _measure(self, slot: str) -> tuple[object, dict, dict, tuple | None, int, dict]:
+        """(카메라, 설정, 마커 검출, 화면 크기, 새 화면 수, 검사 결과)."""
         cam = self.hub.cam(slot)
         cfg = tc.load(self.team, self.local)
-        detected, size = self._grab(slot)
+        detected, size, frames = self._grab(slot)
         r = tc.check(detected, cfg, slot)
-        r["no_frame"] = size is None
+        r["no_frame"] = frames == 0
         # 위 카메라: 앱(작업대 보기 · 손 판단)이 이 값을 못 쓰는 이유가 있으면 같이 알린다
         r["problem"] = vw.calibration_problem(cfg) if slot == "top" else None
         r["time"] = time.strftime("%H:%M:%S")
-        return cam, cfg, detected, size, r
+        return cam, cfg, detected, size, frames, r
 
     # ---------- 검사 ----------
     def check(self, slot: str) -> dict:
@@ -159,7 +188,7 @@ class CalibMonitor:
         if self.hub.cam(slot) is None:
             return {"ok": False, "msg": f"{NAMES[slot]}가 연결돼 있지 않아요"}
         with self._op:
-            cam, _, _, _, r = self._measure(slot)
+            cam, _, _, _, _, r = self._measure(slot)
             if cam is None or self.hub.cam(slot) is not cam:
                 return {"ok": False, "msg": f"{NAMES[slot]} 연결이 검사 중에 바뀌었어요"}
             self._keep(slot, cam, r)
@@ -178,15 +207,19 @@ class CalibMonitor:
     def fit(self, slot: str, *, force: bool = False) -> dict:
         """코너 마커 4개가 보이면 다시 계산해 이 PC 값에 저장하고 앱이 쓰는 H 를 바꾼다.
 
-        force: 위 · 측면이 바뀐 것 같다는 경고를 사람이 확인했다.
+        force: 위 · 측면이 바뀐 것 같다는 경고를 사람이 확인했다. 그 경고를 본 연결에만 통한다.
+        작업 · 원격조작 중에는 바꾸지 않고, 바꾸는 동안은 새로 시작하지 못하게 잡는다.
         """
         name = NAMES[slot]
         if self.hub.cam(slot) is None:
             return {"ok": False, "msg": f"{name}가 연결돼 있지 않아요"}
-        if self.hub.busy():
-            return {"ok": False, "msg": "작업 중에는 보정을 바꾸지 않아요. 끝난 뒤 눌러 주세요"}
+        if self.hub.busy() or any(self.hub.teleop.values()):
+            return {
+                "ok": False,
+                "msg": "작업 · 원격조작 중에는 보정을 바꾸지 않아요. 끝낸 뒤 눌러 주세요",
+            }
         with self._op:
-            cam, cfg, detected, size, before = self._measure(slot)
+            cam, cfg, detected, size, frames, before = self._measure(slot)
 
             def refuse(why: str, **extra) -> dict:
                 self._log(slot, "recalibrate", "refused", before, reason=why)
@@ -194,30 +227,49 @@ class CalibMonitor:
 
             if cam is None or self.hub.cam(slot) is not cam:
                 return refuse("카메라 연결이 바뀌었어요")
-            if size is None:
-                return refuse("화면이 안 와요 (브리지 · 케이블 확인)")
+            if frames < MIN_FRESH_FRAMES or size is None:
+                return refuse("새 화면이 안 들어와요 (브리지 · 케이블 확인)")
             res = tc.recalibrate(detected, cfg["markers"])
             if not res["ok"]:
                 self._keep(slot, cam, before)
                 return refuse(res["reason"])
+            why = quality_problem(res)
+            if why:
+                return refuse(why)
+            res["image_size"] = list(size)
+            if slot == "top":  # 앱(작업대 보기 · 손 판단)이 못 읽을 값은 저장하지 않는다
+                new_cam = {**res, "source": "이 PC"}
+                why = vw.calibration_problem(
+                    {"markers": cfg["markers"], "cameras": {tc.CAM_KEY[slot]: new_cam}}
+                )
+                if why:
+                    return refuse(
+                        "마커 좌표가 12/03 작업대 좌표가 아니라 앱이 쓸 수 없어요 "
+                        "(팀 파일 config/camera_calibration.yaml 확인)"
+                    )
             swap = tc.swap_check(res, tc.team_only(self.team), slot)
-            if swap and not force:
+            if swap and not (force and self._swap_seen.get(slot) is cam):
+                self._swap_seen[slot] = cam
                 return refuse(swap, swap=True)
-            if self.hub.busy():  # 화면을 읽는 사이 작업이 시작됨
-                return refuse("작업이 시작됐어요")
             old = (cfg["cameras"].get(tc.CAM_KEY[slot]) or {}).get("H")
             shift = corner_shift_mm(old, res["H"], cfg["markers"])
-            res["image_size"] = list(size)
-            try:
-                tc.save_local(slot, res, local=self.local)
-            except OSError as e:
-                return refuse(f"파일을 못 썼어요 ({type(e).__name__}: {e})")
             applied = ""
-            if self.on_change is not None:
+            # 저장 · 적용하는 동안 작업 · 원격조작이 새로 시작하지 못하게 (■ 정지는 그대로 된다)
+            with self.hub.hold_motion("카메라 보정을 바꾸는 중입니다") as free:
+                if not free:  # 화면을 읽는 사이 시작됨
+                    return refuse("작업 · 원격조작이 시작됐어요")
                 try:
-                    self.on_change(slot)
-                except Exception as e:  # 저장은 됐다 — 다시 켜면 새 값을 읽는다
-                    applied = f" · 바로 적용 실패, 앱을 다시 켜 주세요 ({type(e).__name__}: {e})"
+                    tc.save_local(slot, res, local=self.local)
+                except OSError as e:
+                    return refuse(f"파일을 못 썼어요 ({type(e).__name__}: {e})")
+                if self.on_change is not None:
+                    try:
+                        self.on_change(slot)
+                    except Exception as e:  # 저장은 됐다 — 다시 켜면 새 값을 읽는다
+                        applied = (
+                            f" · 바로 적용 실패, 앱을 다시 켜 주세요 ({type(e).__name__}: {e})"
+                        )
+            self._swap_seen.pop(slot, None)
             after_cfg = tc.load(self.team, self.local)
             after = tc.check(detected, after_cfg, slot)
             after.update(no_frame=False, time=time.strftime("%H:%M:%S"))
