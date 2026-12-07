@@ -131,7 +131,9 @@ class Assembly:
         self.held_t: dict[str, float] = {}  # 팔 → 조각을 쥔 시각 (두뇌 시계)
         self.held_geom: dict[str, dict] = {}  # 팔 → 쥔 조각 모양 (pick_hold observations["held"])
         self.astray: set[str] = set()  # 대기 자리 밖에 선 팔 (전달 칸 쪽) — 돌아온 뒤 다른 일
-        self.no_drop: dict[str, str] = {}  # 전달 칸에 놓기가 계획에서 거절된 팔 → 이유
+        # 전달 칸에 놓기가 계획에서 거절된 팔 → (그 조각, 이유). 조각이 None 이면 팔 전체
+        # (가르친 자세 없음 등). 조각 모양 때문이면 그 조각을 놓아 보낸 뒤 풀린다 (P2-6)
+        self.no_drop: dict[str, tuple[str | None, str]] = {}
         # 전달 칸 → "placed" (놓았고 아직 카메라가 못 봄) | "seen" (봄). 카메라가 빈 칸으로 다시
         # 볼 때까지 그 칸은 찬 것으로 본다 (카메라가 늦어 놓은 칸에 또 놓지 않게)
         self.slot_wait: dict[str, str] = {}
@@ -139,6 +141,12 @@ class Assembly:
         self.ask: dict | None = None  # 두뇌가 가져갈 질문 {"piece", "slot", "prompt"}
         self.asking: dict | None = None  # 두뇌가 가져가 답을 기다리는 질문
         self.tidy: list[str] = []  # "정리할까요?" 에 "응" 한 조각 (정리 흐름이 가져감)
+        # "응" 한 조각: 건넨 기록(placed · given)은 그대로 두고 (두뇌가 건넨 순서로 쓴 조각을
+        # 적는다) 다음 조각 고르기 · 전달 칸 판단에서만 뺀다. 다시 건네면 풀린다
+        self.aside: set[str] = set()
+        # 지난 조립에서 쓴 조각 — 두뇌의 쓴 조각 목록에 아직 남아 있다 (로봇이 다시 집을 때
+        # 빠짐). 목록에서 한 번 빠질 때까지 이번 조립에서는 쓴 것으로 세지 않는다
+        self.stale: set[str] = set()
         self.active = False
         self.placed: list[str] = []  # 사람 손에 건넨 조각 (순서대로)
         self.holding: dict[str, tuple[str, str]] = {}  # 팔 → (조각, 물건 id) 쥐고 기다리는 중
@@ -167,7 +175,11 @@ class Assembly:
         두뇌 손 정지는 이 팔들만 전달 칸 손 표시를 보지 않는다. 전달 칸에 놓거나 그쪽에서
         돌아오는 팔(drop · back)은 전달 칸 가까이 손이 보이면 선다.
         """
-        return {a for a, j in self.jobs.items() if not j.m["done"] and j.kind in ("pick", "give")}
+        return {
+            a
+            for a, j in self.jobs.items()
+            if not j.m["done"] and j.kind in ("pick", "give") and a not in self.astray
+        }
 
     def job_starts(self) -> dict[int, float]:
         """도는 조립 작업 {id(hub 작업): 두뇌 시계로 시작한 시각}."""
@@ -200,12 +212,18 @@ class Assembly:
     # ---------- 시작 · 멈춤 ----------
     def start(self) -> str:
         """조립을 시작(또는 이어서)한다. 할 말을 돌려준다. 팔은 tick() 에서 움직인다."""
-        if len(self.placed) >= len(self.pieces):
+        if self._all_given():
             self.placed, self.order, self.given, self.told = [], [], [], set()
+            self.aside = set()
+            self.stale = set(self._used_list() or ())
         self.fails, self.excluded = {}, set()  # 사람이 조각을 다시 놓았을 수 있다
         self.unpickable = {}
         self.no_drop = {}
-        self.astray.clear()  # 사람이 확인한 뒤 다시 시작한다 (선 팔은 손으로 옮겼을 수 있다)
+        # 전달 칸 쪽에 선 팔(astray)은 지우지 않는다 — 돌아온 것을 확인할 때까지 다른 일을
+        # 시키지 않고 먼저 대기 자리로 돌린다 (Codex P1-2)
+        # 놓았는데 카메라가 한 번도 못 본 칸: 사람이 "조립 시작" 으로 확인했으니, 이제 믿을 수
+        # 있는 빈 칸을 한 번 보면 잊는다 (P2-3)
+        self.slot_wait = {sid: "seen" for sid in self.slot_wait}
         self.ask = self.asking = None
         self.active = True
         self.waiting = None
@@ -263,9 +281,11 @@ class Assembly:
             self.active = False
             say.append("정지가 있어서 조립을 멈췄어요. 다시 하려면 조립 시작이라고 말해 주세요.")
             return say
-        if len(self.placed) >= len(self.pieces):
+        if self._all_given() and not self.astray and not self.jobs:
+            # 전달 칸 쪽에 선 팔이 돌아온 뒤에 끝낸다 (P2-1)
             self.active = False
-            say.append("조각을 다 건넸어요. 조립 끝!")
+            handed = len(set(self.placed) - self.aside) >= len(self.pieces)
+            say.append(f"조각을 다 {'건넸' if handed else '썼'}어요. 조립 끝!")
             return say
         say += self._review()
         views = self.hands()
@@ -308,17 +328,34 @@ class Assembly:
     def _cand(self, seq) -> dict[str, int]:
         return self.bench.candidates(tuple(seq))
 
+    def _used_list(self) -> list[str] | None:
+        """두뇌의 쓴 조각 목록 그대로 (모르면 None)."""
+        if self.used_fn is None:
+            return None
+        try:
+            got = self.used_fn()
+        except Exception:  # 쓴 조각 목록이 깨져도 조립은 건넨 순서로 이어 간다
+            return None
+        return None if got is None else list(got)
+
     def _used(self) -> list[str]:
-        """사람이 쓴 조각 순서. 모르면 건넨 순서 (12/07 동작: 건넨 것 = 쓴 것)."""
-        got = None
-        if self.used_fn is not None:
-            try:
-                got = self.used_fn()
-            except Exception:  # 쓴 조각 목록이 깨져도 조립은 건넨 순서로 이어 간다
-                got = None
+        """사람이 쓴 조각 순서. 모르면 건넨 순서 (12/07 동작: 건넨 것 = 쓴 것).
+
+        지난 조립에서 쓴 조각(stale)은 목록에서 한 번 빠진 뒤 다시 들어와야 센다.
+        """
+        got = self._used_list()
         if got is None:
             return list(self.placed)
-        return [p for p in dict.fromkeys(got) if p in self.pieces]
+        self.stale &= set(got)
+        return [p for p in dict.fromkeys(got) if p in self.pieces and p not in self.stale]
+
+    def _all_given(self) -> bool:
+        """조각을 다 건넸거나 사람이 썼나 ("정리할까요?" 에 "응" 한 조각은 안 건넨 것으로 센다).
+
+        사람이 수납칸에서 직접 가져다 쓴 조각(used 에만 있음)도 센다 (P2-7).
+        """
+        done = (set(self.placed) - self.aside) | set(self._used())
+        return len(done) >= len(self.pieces)
 
     def _picking(self) -> bool:
         return any(j.kind == "pick" for j in self.jobs.values())
@@ -336,7 +373,7 @@ class Assembly:
         (workbench.chain). 다음 조각은 이 줄 끝에서 고른다.
         """
         used = self._used()
-        out = [p for p in self.placed if p not in used]
+        out = [p for p in self.placed if p not in used and p not in self.aside]
         busy = self._busy()
         line, skipped = wb.chain(self.bench, used, out + busy)
         return used, line, [p for p in busy if p in skipped]
@@ -371,7 +408,7 @@ class Assembly:
         say: list[str] = []
         for sk in wb.skipped(self.bench, self._used(), self.given):
             key = (sk.piece, sk.action)
-            if sk.action == "none" or key in self.told:
+            if sk.action == "none" or key in self.told or sk.piece in self.aside:
                 continue
             where, name = wb.slot_word(sk.slot), piece_name(sk.piece)
             if sk.action == "tell":
@@ -389,9 +426,17 @@ class Assembly:
     def take_ask(self) -> dict | None:
         """두뇌가 물을 질문을 가져간다 (없으면 None). 답은 answer() 로."""
         q, self.ask = self.ask, None
+        if q is not None and not self._still_out(q["piece"]):
+            return None  # 그새 사람이 썼다 — 묻지 않는다 (P2-5)
         if q is not None:
             self.asking = q
         return q
+
+    def _still_out(self, piece: str) -> bool:
+        """그 조각이 아직 전달 칸에 건넨 채 안 쓰였나 ("응" 으로 뺀 것 빼고)."""
+        if piece in self._used() or piece in self.aside:
+            return False
+        return any(p == piece and w != "hand" for p, w, _ in self.given)
 
     def drop_ask(self) -> None:
         """두뇌가 질문을 버렸다 (새 말 · 정지 · 취소). 그 조각은 다시 묻지 않는다."""
@@ -402,14 +447,15 @@ class Assembly:
         q, self.asking = self.asking, None
         slot = q["slot"] if q and q.get("piece") == piece else ""
         name = piece_name(piece)
+        if not self._still_out(piece):
+            return f"{name}은 이미 쓰셨네요. 그대로 이어 갈게요."  # 묻는 사이 씀 (P2-5)
         if not yes:
             return (
                 f"알겠어요. {name}은 {wb.slot_word(slot) if slot else '전달 칸'}에 그대로 둘게요."
             )
-        # 건넨 기록에서 뺀다 → 다음 조각을 고를 때 이 조각을 쓸 것으로 보지 않는다.
+        # 다음 조각을 고를 때 이 조각을 쓸 것으로 보지 않는다 (건넨 기록은 그대로).
         # 전달 칸은 팔이 집지 않으므로 (의도 1절) 사람이 옮긴 뒤 정리 흐름이 가져간다.
-        self.given = [g for g in self.given if g[0] != piece]
-        self.placed = [p for p in self.placed if p != piece]
+        self.aside.add(piece)
         if piece not in self.tidy:
             self.tidy.append(piece)
         return (
@@ -419,8 +465,11 @@ class Assembly:
 
     # ---------- 전달 칸 (next-piece-flow.md 2장) ----------
     def _note_slots(self, ws) -> None:
-        """놓은 전달 칸을 카메라가 찬 칸으로 본 뒤 빈 칸으로 다시 보면 잊는다."""
-        if ws is None:
+        """놓은 전달 칸을 카메라가 찬 칸으로 본 뒤 빈 칸으로 다시 보면 잊는다.
+
+        믿을 수 없는 World State (valid=False) 로는 바꾸지 않는다 (Codex P1-1).
+        """
+        if not _valid(ws):
             return
         slots = ws.get("slots") or {}
         for sid, st in list(self.slot_wait.items()):
@@ -449,21 +498,29 @@ class Assembly:
         return ""
 
     def _slot_full(self, slot: str, ws) -> str | None:
-        """전달 칸이 찼거나 모르면 이유, 비었으면 None."""
-        sl = None if ws is None else (ws.get("slots") or {}).get(slot)
+        """전달 칸이 찼거나 모르면 이유, 비었으면 None.
+
+        믿을 수 없는 World State (valid=False) 는 모름이다 — 비어 보여도 놓지 않는다 (P1-1).
+        """
+        sl = (ws.get("slots") or {}).get(slot) if _valid(ws) else None
         if sl is None:
             return "칸 상태를 모름"
-        if sl.get("occupied_by") or slot in self.slot_wait:
+        if sl.get("occupied_by"):
+            return "앞 조각이 아직 있음"
+        if self.slot_wait.get(slot) == "placed":
+            return "놓은 조각을 카메라가 아직 못 봄"
+        if slot in self.slot_wait:
             return "앞 조각이 아직 있음"
         used = set(self._used())
-        if any(w == slot and p not in used for p, w, _ in self.given):
+        if any(w == slot and p not in used and p not in self.aside for p, w, _ in self.given):
             return "앞 조각이 아직 있음"
         return None
 
     def _maybe_drop(self, arm: str, piece: str, views, ws) -> tuple[bool, list[str]]:
         """손 없이 기다린 지 drop_wait_s 가 지났고 그 팔 전달 칸이 비었으면 놓기 시작한다."""
         slot = self.handover_slot.get(arm)
-        if slot is None or arm in self.no_drop:
+        refused = self.no_drop.get(arm)
+        if slot is None or (refused is not None and refused[0] in (None, piece)):
             return False, []
         t = self.held_t.get(arm)
         if t is None or self.clock() - t < self.drop_wait_s:
@@ -473,6 +530,11 @@ class Assembly:
         if full:
             if full == "칸 상태를 모름":
                 return False, []
+            if full == "놓은 조각을 카메라가 아직 못 봄":
+                return False, self._wait(
+                    f"{where}에 놓은 조각을 카메라가 아직 못 봤어요. {name}을 들고 있을게요. "
+                    "이미 가져가셨으면 조립 시작이라고 다시 말해 주세요."
+                )
             return False, self._wait(
                 f"{where}에 앞 조각이 아직 있어서 {name}을 들고 있을게요. "
                 "가져가시거나 건넴 띠에 손을 멈추면 드릴게요."
@@ -570,12 +632,17 @@ class Assembly:
 
     def _start_back(self, arm: str) -> bool:
         piece = self.holding.get(arm, ("", ""))[0]
+        slot = self.handover_slot.get(arm)
+        # 쥔 채면 쥔 조각 모양으로 길을 본다 (P1-3). 모양을 모르면 빈 집게로 보지 않고 거절되게
+        held = (self.held_geom.get(arm) or {"q_grasp": None}) if piece else None
 
         def work(cancelled, arms):
             if cancelled():
                 t = time.time()
                 return SkillResult("HOLD", "ESTOP", {"reason": "정지 — 실행 안 함"}, t, t)
-            return self.make_skill(arms).go_wait(arm, hand_ok=lambda: self.slot_ok(arm))
+            return self.make_skill(arms).go_wait(
+                arm, hand_ok=lambda: self.slot_ok(arm), slot_id=slot, held=held
+            )
 
         return self._start(arm, "back", piece, f"조립: {arm_name(arm)} 대기 자리로", work)
 
@@ -587,6 +654,8 @@ class Assembly:
 
     def _pick_next(self, blocked: set) -> list[str]:
         """쉬는 팔마다 다음 조각을 골라 집기 시작한다. 할 일이 없으면 기다리는 이유를 말한다."""
+        if self._all_given():
+            return []  # 다 건넸다 — 선 팔이 돌아오면 tick 이 끝낸다 (P2-1 · P2-7)
         ws = self.world_state()
         if ws is None:
             return self._wait("작업대 칸 상태를 몰라 다음 조각을 집지 못해요.")
@@ -795,6 +864,9 @@ class Assembly:
         return [f"손 위로 가지 못했어요 ({why}). 손을 띠 가운데 쪽으로 옮겨 주세요."]
 
     def _let_go(self, arm: str, piece: str) -> None:
+        refused = self.no_drop.get(arm)
+        if refused is not None and refused[0] == piece:
+            del self.no_drop[arm]  # 그 조각 때문인 거절은 그 조각과 함께 잊는다 (P2-6)
         self.holding.pop(arm, None)
         self.held_t.pop(arm, None)
         self.held_geom.pop(arm, None)
@@ -804,6 +876,7 @@ class Assembly:
         """건넸다 (손 또는 전달 칸). 그때 쓴 조각 수를 같이 적는다 (건너뛰기 판단, 3-3)."""
         n = len(self._used())
         self._let_go(arm, piece)
+        self.aside.discard(piece)
         self.placed.append(piece)
         self.given.append((piece, where, n))
 
@@ -813,6 +886,13 @@ class Assembly:
         name, slot = piece_name(j.piece), j.oid
         where = wb.slot_word(slot)
         moved = obs.get("stage") == "run"
+        if obs.get("release_unknown"):
+            # 열기 명령은 보냈는데 열렸는지 못 읽음 — 쥐었는지 모른다 (P2-2). 칸은 찬 것으로 본다
+            self.astray.add(arm)
+            self.slot_wait[slot] = "placed"
+            return self._halt(
+                f"{name}을 {where}에 놓았는지 몰라요 ({why}). 팔과 전달 칸을 확인해 주세요."
+            )
         if ok or obs.get("released"):
             self._gave(arm, j.piece, slot)
             self.slot_wait[slot] = "placed"
@@ -842,8 +922,12 @@ class Assembly:
             if r is not None and r.failure_code == "PLACE_MISMATCH":
                 return self._halt(f"{arm_name(arm)} 집게가 열리지 않았어요.")
             return self._halt(f"{name}을 {where}에 놓다가 {arm_name(arm)}이 멈췄어요 ({why}).")
-        # 계획에서 거절 — 팔은 안 움직였다. 이번 조립에서는 이 팔로 전달 칸에 놓지 않는다
-        self.no_drop[arm] = why
+        if "쥔 조각 없음" in str(obs.get("reason", "")):
+            self._let_go(arm, j.piece)
+            return [f"{name}을 놓친 것 같아요. 수납칸에 다시 놓아 주세요."]
+        # 계획에서 거절 — 팔은 안 움직였다. 조각 모양 때문이면 그 조각만, 아니면 이 팔은
+        # 이번 조립에서 전달 칸에 놓지 않는다 (P2-6)
+        self.no_drop[arm] = (j.piece if obs.get("piece_refused") else None, why)
         return [
             f"{name}을 {where}에 놓지 못해요 ({why}). 건넴 띠에 손을 멈춰 주시면 손에 드릴게요."
         ]
@@ -863,7 +947,13 @@ class Assembly:
         if latched or obs.get("stage") == "run":
             return self._halt(f"{arm_name(arm)}이 대기 자리로 돌아가다 멈췄어요 ({why}).")
         self.active = False
-        self.astray.discard(arm)
+        if obs.get("away_from_slot"):
+            # 손끝이 전달 칸에서 멀다 (사람이 옮겨 둠) — 전달 칸 쪽에 선 팔이 아니다 (P1-2)
+            self.astray.discard(arm)
+            return [
+                f"{arm_name(arm)}이 대기 자리 쪽 길 밖에 있어요 ({why}). "
+                "팔을 대기 자리 쪽으로 옮긴 뒤 조립 시작이라고 말해 주세요."
+            ]
         return [
             f"{arm_name(arm)}을 대기 자리로 돌리지 못했어요 ({why}). "
             "팔을 확인한 뒤 조립 시작이라고 말해 주세요."
@@ -881,6 +971,11 @@ class Assembly:
         if failed:
             words += f" {', '.join(failed)} 정지 명령이 실패했어요. 멀티탭을 꺼 주세요."
         return [words]
+
+
+def _valid(ws) -> bool:
+    """믿을 수 있는 World State 인가 (없거나 valid=False 면 아니다)."""
+    return isinstance(ws, dict) and ws.get("valid", True) is True
 
 
 def _pose(obj: dict) -> tuple[float, float, float | None] | None:

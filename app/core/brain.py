@@ -1296,7 +1296,13 @@ class Brain:
                         job["stopped"] = "assembly"
                 for text in said:
                     self._say(text, self.log.fsm)
-                if self.question is None and self.assembly.active:
+                q = self.question
+                if self.assembly.asking is not None and (q is None or q["kind"] != "assembly"):
+                    # 묻던 질문이 다른 질문에 덮였다 — 묻는 중 표시를 풀어
+                    # 다른 조각을 물을 수 있게 (P2-4)
+                    self.assembly.drop_ask()
+                if q is None and self.thinking is None and self.assembly.active:
+                    # 계획을 만드는 중에는 묻지 않는다 — 곧 나올 계획 질문과 겹친다 (P2-4)
                     ask = self.assembly.take_ask()
                     if ask is not None:
                         self.question = self._new_q("assembly", ask["prompt"], piece=ask["piece"])
@@ -1339,8 +1345,8 @@ class Brain:
     def _assembly_used(self) -> list[str] | None:
         """사람이 쓴 조각 순서 — 조립 흐름에 넘기는 얇은 층 (next-piece-flow.md 3-1).
 
-        가정: 두뇌의 "쓴 조각" 목록(전달 칸에서 사라짐 · 손에 건넴)이 `used_pieces()` 로
-        조각 종류(soma_*)를 쓴 순서대로 돌려준다. 아직 없으면 None (→ 건넨 것 = 쓴 것).
+        두뇌의 "쓴 조각" 목록 `used_pieces()` (전달 칸에서 사라짐 · 손에 건넴, 조각 종류를 쓴
+        순서대로, v2-nudge-fix 7e27c42) 를 그대로 넘긴다. 없으면 None (→ 건넨 것 = 쓴 것).
         """
         fn = getattr(self, "used_pieces", None)
         if not callable(fn):
@@ -1416,6 +1422,8 @@ class Brain:
             q, self.question = self.question, None
             if q is not None and q["kind"] == "app":
                 self.app.cancel()
+            elif q is not None and q["kind"] == "assembly":
+                self.assembly.drop_ask()  # 계획 질문이 아니라 기록할 계획이 없다 (Codex P1-4)
             elif q is not None:
                 self._event(q["text"], "CANCEL", q["lat"], 0)
             job = self.job

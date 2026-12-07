@@ -94,6 +94,7 @@ class DropSkills(Skills):
         self.drop = lambda arm, slot, held, hand_ok: ("SUCCESS", None, {"stage": "run"})
         self.back = lambda arm, hand_ok: ("SUCCESS", None, {"stage": "run"})
         self.hand_oks: list = []
+        self.back_args: list = []  # go_wait 에 넘긴 (칸, 쥔 조각 모양)
 
     def make(self, arms):
         f = super().make(arms)
@@ -107,8 +108,9 @@ class DropSkills(Skills):
             st, code, obs = box.drop(arm, slot, held, hand_ok)
             return SkillResult(st, code, obs, t, t)
 
-        def go_wait(arm, hand_ok=None):
+        def go_wait(arm, hand_ok=None, slot_id=None, held=None):
             box.calls.append(("back", arm))
+            box.back_args.append((slot_id, held))
             box.go.wait(3)
             t = time.time()
             st, code, obs = box.back(arm, hand_ok)
@@ -213,7 +215,7 @@ def test_a_just_used_slot_stays_full_until_the_camera_sees_it_filled_and_emptied
     clock.t += asm.DROP_WAIT_S
     said = a.tick(True, set())  # 카메라는 아직 H1 이 빈 것으로 봄 (늦음) → 놓지 않는다
     assert [c[0] for c in sk.calls].count("drop") == 1
-    assert any("앞 조각이 아직 있어서" in w for w in said)
+    assert any("카메라가 아직 못 봤어요" in w for w in said)  # Codex P2-3: 확인 방법도 알림
     a.seen["ws"] = wsh(h1="soma_p_0")  # 카메라가 P 를 봄
     a.tick(True, set())
     assert a.slot_wait == {"H1": "seen"} and [c[0] for c in sk.calls].count("drop") == 1
@@ -397,8 +399,10 @@ def test_a_skipped_slot_piece_asks_once_and_yes_sets_it_aside(two):
     assert a.take_ask() is None  # 한 번만
     words = a.answer("soma_l", True)
     assert "빼고 이어 갈게요" in words and a.tidy == ["soma_l"]
-    assert "soma_l" not in a.placed and all(g[0] != "soma_l" for g in a.given)
-    assert a.status()["tidy"] == ["soma_l"]
+    # 건넨 기록은 그대로 (두뇌가 건넨 순서로 쓴 조각을 적는다), 고르기에서만 뺀다
+    assert a.placed == ["soma_l", "soma_p", "soma_t"] and a.aside == {"soma_l"}
+    assert "soma_l" not in a._line()[1] and a.status()["tidy"] == ["soma_l"]
+    assert not a._all_given()
 
 
 def test_a_skipped_piece_that_still_fits_says_nothing(two):
