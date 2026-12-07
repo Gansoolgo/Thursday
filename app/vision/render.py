@@ -174,6 +174,19 @@ def _draw_notes(bgr: np.ndarray, notes: list[dict]) -> None:
     h, w = bgr.shape[:2]
     font = _load_font(max(12, round(w / 40)))
     if font is None:
+        # 한글 글꼴이 없으면 안내가 조용히 빠지지 않게 영어 한 줄이라도 남긴다
+        cv2 = _cv2()
+        cv2.rectangle(bgr, (0, 0), (w, 22), (0, 0, 0), -1)
+        cv2.putText(
+            bgr,
+            "NOTE: status/calibration notes omitted (no Korean font)",
+            (6, 16),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            (60, 146, 251),
+            1,
+            cv2.LINE_AA,
+        )
         return
     from PIL import Image, ImageDraw
 
@@ -237,7 +250,7 @@ def render_video(
     """
     cv2 = _cv2()
     video_path, out_path = Path(video_path), Path(out_path)
-    if out_path.resolve() in (video_path.resolve(), Path(jsonl_path).resolve()):
+    if _same_file(out_path, video_path) or _same_file(out_path, Path(jsonl_path)):
         raise ValueError("원본 파일에는 쓰지 않아요")
     lines = read_lines(jsonl_path, camera)
     cap = cv2.VideoCapture(str(video_path))
@@ -267,11 +280,21 @@ def render_video(
     return n
 
 
+def _same_file(a: Path, b: Path) -> bool:
+    """같은 파일인가 (경로가 달라도 바로가기 · 하드링크로 같은 파일이면 True)."""
+    if a.resolve() == b.resolve():
+        return True
+    try:
+        return a.exists() and b.exists() and a.samefile(b)
+    except OSError:
+        return False
+
+
 def render_photo(png_path: Path, json_path: Path, builder, out_path: Path) -> None:
     """사진 원본 PNG 에 그림을 넣어 out_path 에 새로 쓴다 (원본은 그대로)."""
     cv2 = _cv2()
     png_path, out_path = Path(png_path), Path(out_path)
-    if out_path.resolve() in (png_path.resolve(), Path(json_path).resolve()):
+    if _same_file(out_path, png_path) or _same_file(out_path, Path(json_path)):
         raise ValueError("원본 파일에는 쓰지 않아요")
     img = cv2.imdecode(np.frombuffer(png_path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
     if img is None:

@@ -71,6 +71,8 @@ def build_mock_hub(cfg: V2Config) -> hb.Hub:
 def build_hub(cfg: V2Config, *, mock: bool) -> hb.Hub:
     if mock:
         return build_mock_hub(cfg)
+    # 손짓 카메라는 허브의 gesture 자리가 한 번만 연다 (설정 탭 미리보기도 그 자리를 본다).
+    # 손짓 스레드는 build_gesture 의 HubCamera 로 그 자리의 화면을 읽는다 — 직접 열지 않는다.
     return hb.Hub(gesture_source=cfg.gesture_camera)
 
 
@@ -203,8 +205,11 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
     from app.core.eyes_loop import EyesLoop
 
     def frame() -> tuple:
+        # 시각을 화면보다 먼저 읽는다: 읽는 사이 새 화면이 와도 화면은 그 시각보다 같거나 새롭다.
+        # (화면을 먼저 읽으면 옛 화면에 새 시각이 붙어 낡은 손을 신선하다고 믿는다)
+        t = hub.frame_time("top")
         rgb, _ = hub.frame("top")
-        return rgb, (hub.frame_time("top") or None)
+        return rgb, (t or None)
 
     def detect(rgb):
         from app.ui import ai
@@ -438,8 +443,48 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
     return make
 
 
+GESTURE_STALE_S = 2.0  # 손짓 카메라의 마지막 화면이 이만큼 낡으면 화면이 안 오는 것으로 본다
+
+
+class HubCamera:
+    """허브의 손짓 카메라 자리("gesture")를 GestureLoop 의 카메라처럼 쓰게 한다.
+
+    카메라를 직접 열지 않는다 — 허브가 한 번만 연다 (손짓 스레드와 "모두 연결"이 같은 usb 를
+    두 번 열지 않고, 설정 탭 미리보기도 같은 자리를 본다).
+    """
+
+    status, error = "연결됨", ""
+
+    def __init__(self, hub: hb.Hub, source: str):
+        self.hub, self.source = hub, source
+
+    def open(self) -> str:
+        if self.hub.cam("gesture") is None:
+            r = self.hub.connect_cam("gesture", self.source)
+            if not r.ok:
+                self.error = r.msg
+                return "연결 실패"
+        self.error = ""
+        return "연결됨"
+
+    def read(self):
+        t = self.hub.frame_time("gesture")  # 시각을 먼저 읽는다 (옛 화면에 새 시각이 붙지 않게)
+        rgb, _ = self.hub.frame("gesture")
+        if rgb is None or time.time() - t > GESTURE_STALE_S:
+            return None, None
+        return rgb, None
+
+    def close(self) -> None:
+        # 연달아 안 오면 손짓 스레드가 닫고 다시 연다 — 허브 자리를 끊어 다시 연결하게 한다
+        self.hub.disconnect_cam("gesture")
+
+
 def build_gesture(
-    cfg: V2Config, *, mock: bool, mock_hand: tuple[float, float] | None = None
+    cfg: V2Config,
+    *,
+    mock: bool,
+    mock_hand: tuple[float, float] | None = None,
+    hub: hb.Hub | None = None,
 ) -> Callable:
     """손짓 스레드를 만드는 함수 (두뇌를 받아 GestureLoop 을 돌려준다).
 
@@ -458,10 +503,11 @@ def build_gesture(
                 detect=ScriptedHands(*mock_hand),
                 label=f"mock:{mock_hand[0]},{mock_hand[1]}",
             )
-        kind, _, num = cfg.gesture_camera.partition(":")
+        kind = cfg.gesture_camera.partition(":")[0]
         if kind != "usb":
             return GestureLoop()
-        from app.hw.camera import USBCamera
+        if hub is None:
+            return GestureLoop(off_reason="손짓 카메라를 열 허브가 없어요")
 
         def detect(rgb):
             from app.ui import ai  # 모델 위치는 v1 과 같다 (처음 쓸 때 확인)
@@ -472,7 +518,8 @@ def build_gesture(
                 raise FileNotFoundError("hand_landmarker.task")
             return gesture.detect(path, rgb)
 
-        return GestureLoop(camera=USBCamera(int(num)), detect=detect, label=cfg.gesture_camera)
+        camera = HubCamera(hub, cfg.gesture_camera)
+        return GestureLoop(camera=camera, detect=detect, label=cfg.gesture_camera)
 
     return make
 

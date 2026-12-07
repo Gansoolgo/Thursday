@@ -88,6 +88,18 @@ class _Writer:
         self.tainted: str | None = None  # MP4 에 쓰다 실패했다 — 파일이 온전한지 알 수 없다
         self._vw = None
 
+    def probe(self) -> None:
+        """MP4 를 열 수 있는지 시작할 때 미리 본다 (코덱이 없으면 첫 박자에서 깨지지 않게)."""
+        cv2 = _cv2()
+        vw = cv2.VideoWriter(str(self.path), cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (64, 48))
+        try:
+            opened = bool(vw.isOpened())
+        finally:
+            vw.release()
+            self.path.unlink(missing_ok=True)
+        if not opened:
+            raise OSError(f"{self.path.name} 을 열 수 없어요 (MP4 코덱을 확인해 주세요)")
+
     def write(self, rgb) -> int:
         """화면 한 장을 쓰고 그 프레임 번호(0부터)를 돌려준다. 실패하면 예외."""
         cv2 = _cv2()
@@ -116,6 +128,26 @@ class _Writer:
         if self._vw is not None:
             self._vw.release()
             self._vw = None
+
+
+def _check_mp4(w: _Writer) -> str | None:
+    """닫은 MP4 가 열리고 프레임 수가 쓴 수와 같은가. 아니면 이유 글을 돌려준다."""
+    if w.count == 0:
+        return None
+    try:
+        cv2 = _cv2()
+        cap = cv2.VideoCapture(str(w.path))
+        try:
+            if not cap.isOpened():
+                return f"{w.path.name} 을 다시 열 수 없어요 (파일이 깨졌을 수 있어요)"
+            n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        finally:
+            cap.release()
+    except Exception as e:  # 확인하지 못하면 온전하다고 하지 않는다
+        return f"{w.path.name} 을 확인하지 못했어요: {type(e).__name__}: {e}"
+    if n != w.count:
+        return f"{w.path.name} 에 실제로 든 프레임 {n}장, 쓴 프레임 {w.count}장이 안 맞아요"
+    return None
 
 
 class _Session:
@@ -207,13 +239,17 @@ class Recorder:
                     f"(하한 {self.min_free / 1e9:.1f}GB)",
                     "dir": None,
                 }
+            made: Path | None = None  # 이번 시작에서 새로 만든 폴더 (실패하면 이것만 치운다)
             try:
-                self._dir = self._new_dir()
+                made = self._new_dir()
+                self._dir = made
                 self._writers = {c: _Writer(self._dir / f"{c}.mp4", self.fps) for c in cams}
+                for w in self._writers.values():
+                    w.probe()
                 self._jsonl = (self._dir / "frames.jsonl").open("a", encoding="utf-8")
             except OSError as e:
-                self._cleanup()
-                return {"ok": False, "msg": f"녹화 폴더를 만들 수 없어요: {e}", "dir": None}
+                self._abort_start(made)
+                return {"ok": False, "msg": f"녹화를 시작할 수 없어요: {e}", "dir": None}
             self._t0 = self.clock()
             self._wall0 = self.wall()
             self._lines = 0
@@ -231,8 +267,11 @@ class Recorder:
                 "complete": False,  # 정상으로 마감하기 전까지는 완전하다고 하지 않는다
                 "broken": None,
             }
-            self._write_meta()
             self.error = None
+            if not self._write_meta():  # 시작 meta 를 못 쓰면 녹화 폴더가 알아볼 수 없다
+                why = self.error
+                self._abort_start(made)
+                return {"ok": False, "msg": f"meta.json 을 쓸 수 없어요: {why}", "dir": None}
             self._session = sess = _Session()
             self.recording = True
             if self._use_thread:
@@ -294,6 +333,12 @@ class Recorder:
                 if w.tainted:
                     self._broken = w.tainted
                     break
+        if self._broken is None:  # 쓴 횟수가 아니라 실제 MP4 를 열어 프레임 수를 본다
+            for w in self._writers.values():
+                why = _check_mp4(w)
+                if why:
+                    self._broken = why
+                    break
         if self._broken is None:  # 프레임마다 JSON 줄이 짝으로 있는지 확인한다
             for c, w in self._writers.items():
                 n_line = self._lined.get(c, 0)
@@ -304,6 +349,8 @@ class Recorder:
         self._meta["reason"] = reason
         self._meta["lines"] = self._lines
         self._meta["seconds"] = round(self.clock() - self._t0, 1)
+        if not self._write_meta():  # 마감 meta 를 못 쓰면 정상으로 마감했다고 하지 않는다
+            self._broken = self._broken or f"meta.json 을 저장하지 못했어요: {self.error}"
         self._meta["complete"] = self._broken is None
         self._meta["broken"] = self._broken
         self._write_meta()
@@ -312,6 +359,17 @@ class Recorder:
             self._session.meta = dict(self._meta)
         self._writers = {}
         return dict(self.last)
+
+    def _abort_start(self, made: Path | None) -> None:
+        """시작하다 실패했다 — 열었던 것을 닫고, 이번에 새로 만든 (아직 빈) 폴더만 치운다.
+
+        made 가 None 이면(폴더를 만들기 전에 실패) 아무것도 지우지 않는다.
+        지난 녹화 폴더(self._dir 에 남아 있을 수 있다)는 건드리지 않는다.
+        """
+        self._cleanup()
+        if made is not None:
+            shutil.rmtree(made, ignore_errors=True)
+        self._dir = None
 
     def _cleanup(self) -> None:
         for w in self._writers.values():
@@ -346,13 +404,17 @@ class Recorder:
                 continue
         raise OSError("같은 이름의 녹화 폴더가 너무 많아요")
 
-    def _write_meta(self) -> None:
+    def _write_meta(self) -> bool:
+        """meta.json 을 임시 이름으로 다 쓴 뒤 바꿔 넣는다. 못 쓰면 error 에 이유를 남기고 False."""
+        tmp = self._dir / ".meta.json.tmp"
         try:
-            (self._dir / "meta.json").write_text(
-                json.dumps(self._meta, ensure_ascii=False, indent=2), encoding="utf-8"
-            )
+            tmp.write_text(json.dumps(self._meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self._dir / "meta.json")
+            return True
         except OSError as e:
             self.error = str(e)
+            tmp.unlink(missing_ok=True)
+            return False
 
     # ---------- 박자 ----------
     def _loop(self, sess: _Session) -> None:
@@ -406,7 +468,8 @@ class Recorder:
         frames: dict[str, int | None] = {}
         seen: dict[str, float | None] = {}
         for c, w in self._writers.items():
-            rgb, _ = self.hub.frame(c)
+            # 멈춘 카메라의 마지막 화면을 새 프레임처럼 쓰지 않는다 (다른 카메라가 살아 있어도)
+            rgb, t_seen = self._pair(c) if self._cam_alive(c) else (None, None)
             if rgb is None:  # 이 박자에는 화면이 없다 — 빈칸으로 두고 지어내지 않는다
                 frames[c], seen[c] = None, None
                 continue
@@ -416,7 +479,7 @@ class Recorder:
                 self.error = f"{c}: {e}"
                 self._finish(R_WRITE)
                 return False
-            seen[c] = round(self.hub.frame_time(c), 3)
+            seen[c] = round(t_seen, 3)
         line = {"i": self._lines, "t": round(t, 3), "frames": frames, "frame_t": seen}
         line.update(self._detections())
         try:
@@ -434,6 +497,13 @@ class Recorder:
             if n is not None:
                 self._lined[c] += 1
         return True
+
+    def _pair(self, c: str) -> tuple:
+        """(화면, 그 화면을 받은 시각). 시각을 먼저 읽는다 — 읽는 사이 새 화면이 와도
+        화면은 그 시각보다 같거나 새롭다 (옛 화면에 새 시각이 붙지 않는다)."""
+        t = self.hub.frame_time(c)
+        rgb, _depth = self.hub.frame(c)
+        return rgb, float(t or 0.0)
 
     def _cam_alive(self, c: str) -> bool:
         """연결돼 있고 새 화면이 오고 있는가.
@@ -471,9 +541,16 @@ class Recorder:
 
         {"ok", "msg", "png", "json"}.
         """
-        rgb, _ = self.hub.frame(PHOTO_CAMERA)
+        rgb, t_seen = self._pair(PHOTO_CAMERA)
         if rgb is None:
             return {"ok": False, "msg": "위 카메라 화면이 없어요", "png": None, "json": None}
+        if self.wall() - t_seen > self.stale_s:  # 멈춘 카메라의 마지막 화면은 지금 사진이 아니다
+            return {
+                "ok": False,
+                "msg": "위 카메라 화면이 멈춰 있어서 사진을 찍지 않아요",
+                "png": None,
+                "json": None,
+            }
         try:  # 사진 폴더가 아직 없으면 가장 가까운 있는 상위 폴더의 남은 디스크를 본다
             free = self._free(self._existing_parent(self.photos_dir))
         except OSError as e:  # 확인하지 못하면 안전 쪽으로 거절한다
@@ -517,7 +594,7 @@ class Recorder:
                 "camera": PHOTO_CAMERA,
                 "size": [w, h],
                 "taken": self.now().isoformat(timespec="seconds"),
-                "frame_t": round(self.hub.frame_time(PHOTO_CAMERA), 3),
+                "frame_t": round(t_seen, 3),
                 **self._detections(),
             }
             tmp_js.write_text(dumps(record), encoding="utf-8")

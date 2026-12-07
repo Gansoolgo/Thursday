@@ -107,10 +107,11 @@ def dumps(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, default=_json_default, allow_nan=False)
 
 
-def run_op(brain: Brain, op: str, args: dict) -> dict:
+def run_op(brain: Brain, op: str, args: dict, *, stop_seen: int | None = None) -> dict:
     """조작 하나를 두뇌 · 장치 모음에 넘긴다 (동기 — 서버가 스레드에서 부른다).
 
     돌려주는 dict 는 ack 에 합쳐진다. 모양이 틀리면 OpError.
+    stop_seen: 풀기를 받아들인 순간의 ■ 정지 횟수 (그 뒤 정지가 있었으면 풀지 않는다).
     """
     if op not in OPS:
         raise OpError(f"모르는 조작: {op!r}")
@@ -118,7 +119,7 @@ def run_op(brain: Brain, op: str, args: dict) -> dict:
         failed = brain.stop("screen")
         return {"ok": True, "failed": failed}
     if op == "release":
-        r = brain.release()
+        r = brain.release(stop_seen)
         return {"ok": bool(r.ok), "msg": r.msg}
     if op == "beat":
         brain.beat()
@@ -265,6 +266,8 @@ class ScreenServer:
         self.mjpeg_max_frames = mjpeg_max_frames  # 시험용 (None = 끝없이)
         # 정지 · 풀기는 전용 스레드. 다른 조작이 스레드를 다 써도 정지는 바로 간다.
         self.stop_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="screen-stop")
+        # 풀기는 정지와 일꾼을 나눈다 (느린 풀기가 ■ 정지를 줄 세우지 않게)
+        self.release_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="screen-release")
         self.op_pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="screen-op")
         # 화면이 살아 있다는 신호(beat)도 전용 스레드. 다른 조작에 밀리면 감시기가 팔을 세운다.
         self.beat_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="screen-beat")
@@ -315,8 +318,17 @@ class ScreenServer:
         """서버를 끄기 시작한다 — 열린 미리보기 응답이 끝나 uvicorn 이 기다리지 않게."""
         self.closing.set()
 
+    SHUTDOWN_JOIN_S = 3.0  # 끄기 전에 이미 돌던 조작을 기다리는 시간
+
     def shutdown(self) -> None:
-        self.begin_close()
+        self.begin_close()  # 이 뒤로는 새 조작을 받지 않는다 (정지 · 풀기 · beat 만)
+        # 줄 서 있던 조작은 버리고, 이미 도는 조작은 잠시 기다린다 — 그다음에 녹화기를 닫아야
+        # 늦게 들어온 녹화 시작이 닫힌 뒤에 녹화를 다시 켜지 못한다
+        self.op_pool.shutdown(wait=False, cancel_futures=True)
+        self.dl_pool.shutdown(wait=False, cancel_futures=True)
+        waiter = threading.Thread(target=self._drain_ops, daemon=True, name="screen-drain")
+        waiter.start()
+        waiter.join(timeout=self.SHUTDOWN_JOIN_S)
         voice = getattr(self.brain, "voice", None)
         if voice is not None:
             voice.stop()
@@ -338,8 +350,12 @@ class ScreenServer:
             t.join(timeout=2.0)
         if self.pico is not None:
             self.pico.close()
-        for pool in (self.stop_pool, self.beat_pool, self.op_pool, self.dl_pool):
+        for pool in (self.stop_pool, self.release_pool, self.beat_pool):
             pool.shutdown(wait=False)
+
+    def _drain_ops(self) -> None:
+        self.op_pool.shutdown(wait=True)
+        self.dl_pool.shutdown(wait=True)
 
     # ---------- 상태 ----------
     def state_message(self) -> str:
@@ -357,7 +373,16 @@ class ScreenServer:
             "pico": self.pico_status(),
         }
         msg["overlay"] = self.overlay_shapes()
-        return dumps(msg)
+        try:
+            return dumps(msg)
+        except (TypeError, ValueError) as e:  # NaN 등 — 상태 소식이 끊기지 않게 이유만 보낸다
+            fallback = {
+                "type": "state_error",
+                "error": f"snapshot 을 JSON 으로 바꾸지 못했어요: {type(e).__name__}: {e}",
+                "server": msg["server"],
+                "overlay": [],
+            }
+            return dumps(fallback)
 
     def overlay_builder(self):
         """도형 만드는 것. 처음 쓸 때 설정 파일로 만든다 (보정이 없으면 안내 글만 그리는 빌더)."""
@@ -415,18 +440,43 @@ class ScreenServer:
             return {"connected": False, "state": "?", "error": f"{type(e).__name__}: {e}"}
 
     # ---------- 조작 ----------
-    async def run_op(self, op: str, args: dict) -> dict:
-        if op in ("stop", "release"):
+    SAFE_WHILE_CLOSING = ("stop", "release", "beat")
+
+    async def run_op(self, op: str, args: dict, alive: Callable[[], bool] | None = None) -> dict:
+        """alive: 이 조작을 보낸 연결이 아직 있는가 (끊긴 연결의 뒤늦은 beat 는 하지 않는다)."""
+        if self.closing.is_set() and op not in self.SAFE_WHILE_CLOSING:
+            return {"ok": False, "error": "서버를 끄는 중이에요"}
+        stop_seen = None
+        if op == "stop":
             pool = self.stop_pool
+        elif op == "release":
+            pool = self.release_pool
+            done = self.hub.stop_done_seq  # 끝낸 횟수를 먼저 읽는다 (hub.release_all 과 같은 순서)
+            stop_seen = self.hub.stop_seq  # 받아들인 순간 — 그 뒤 정지가 있었으면 풀지 않는다
+            if stop_seen != done:  # 정지를 보내는 중에 받은 풀기는 정지가 끝난 뒤에도 풀지 않는다
+                return {
+                    "ok": False,
+                    "msg": "정지 명령을 보내는 중입니다. 끝난 뒤 다시 풀어 주세요",
+                }
         elif op == "beat":
             pool = self.beat_pool
         else:
             pool = self.op_pool
+
+        def work() -> dict:
+            if op == "beat" and alive is not None and not alive():
+                return {"ok": False, "error": "연결이 끊겼어요"}
+            if self.closing.is_set() and op not in self.SAFE_WHILE_CLOSING:
+                return {"ok": False, "error": "서버를 끄는 중이에요"}
+            return run_op(self.brain, op, args, stop_seen=stop_seen)
+
         loop = asyncio.get_running_loop()
         try:
-            res = await loop.run_in_executor(pool, run_op, self.brain, op, args)
+            res = await loop.run_in_executor(pool, work)
         except OpError as e:
             return {"ok": False, "error": str(e)}
+        except RuntimeError as e:  # 끄는 중에 풀이 닫혔다
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
         except Exception as e:  # 장치 · 두뇌 오류 — 서버는 계속 돈다
             return {"ok": False, "error": f"{type(e).__name__}: {e}"}
         return res
@@ -472,8 +522,10 @@ class ScreenServer:
     async def api_log(self, request: Request) -> Response:
         if _cross_site(request):
             return Response("다른 사이트에서는 열 수 없어요", status_code=403)
-        try:
-            return Response(dumps(self.log_data()), media_type="application/json")
+        loop = asyncio.get_running_loop()
+        try:  # 기록 읽기가 느려도 이벤트 루프(정지 · beat 받기)를 막지 않게 스레드에서
+            text = await loop.run_in_executor(self.op_pool, lambda: dumps(self.log_data()))
+            return Response(text, media_type="application/json")
         except Exception as e:  # 기록 때문에 서버가 죽지 않게
             return JSONResponse({"error": f"{type(e).__name__}: {e}"}, status_code=500)
 
@@ -572,6 +624,7 @@ class ScreenServer:
         await websocket.accept()
         send_lock = asyncio.Lock()
         pending: set[asyncio.Task] = set()
+        open_ = [True]  # 이 연결이 열려 있는가 (끊긴 뒤의 뒤늦은 beat 를 거르려고)
         self.clients += 1
 
         async def send(text: str) -> None:
@@ -582,7 +635,10 @@ class ScreenServer:
             loop = asyncio.get_running_loop()
             period = 1.0 / self.snapshot_hz
             while True:
-                text = await loop.run_in_executor(self.op_pool, self.state_message)
+                try:
+                    text = await loop.run_in_executor(self.op_pool, self.state_message)
+                except RuntimeError:  # 끄는 중 — 풀이 닫혔다
+                    return
                 await send(text)
                 await asyncio.sleep(period)
 
@@ -598,7 +654,7 @@ class ScreenServer:
                 if not isinstance(op, str) or not isinstance(args, dict):
                     op = None
                     raise OpError("op 는 글자, args 는 묶음이어야 합니다")
-                res = await self.run_op(op, args)
+                res = await self.run_op(op, args, alive=lambda: open_[0])
             except (json.JSONDecodeError, OpError) as e:
                 res = {"ok": False, "error": f"{type(e).__name__}: {e}"}
             try:
@@ -620,6 +676,7 @@ class ScreenServer:
         except WebSocketDisconnect:
             pass
         finally:
+            open_[0] = False
             self.clients -= 1
             pusher.cancel()
             # 이미 시작한 조작(특히 정지)은 연결이 끊겨도 끝까지 간다 — 취소하지 않는다

@@ -275,3 +275,48 @@ def test_r5_recent_steps_returns_only_the_tail_without_changing_results():
         log.step("k", "f", str(i))
     assert [r["t"] for r in log.steps(last=3)] == ["47", "48", "49"]
     assert log.steps(last=0) == [] and len(log.steps()) == 50
+
+
+def test_r5_line_end_is_rechecked_after_a_failed_partial_write(tmp_path, monkeypatch):
+    """[R5-F14'] 쓰기가 일부만 되고 실패한 뒤의 다음 기록도 잘린 줄에 붙지 않는다."""
+    import json
+    import time
+    from pathlib import Path
+
+    path = tmp_path / f"{time.strftime('%Y-%m-%d')}.jsonl"
+    log = EventLog(tmp_path)
+    log.step("k", "f", "첫째")
+
+    real_open = Path.open
+    state = {"fail": True}
+
+    class Half:
+        def __init__(self, fh):
+            self.fh = fh
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            self.fh.close()
+            return False
+
+        def write(self, text):
+            if state["fail"]:
+                self.fh.write(text[: len(text) // 2])  # 일부만 쓰고
+                self.fh.flush()
+                raise OSError("디스크 가득")
+            return self.fh.write(text)
+
+    def fake_open(self, *a, **kw):
+        fh = real_open(self, *a, **kw)
+        return Half(fh) if self == path and "a" in (a[0] if a else kw.get("mode", "")) else fh
+
+    monkeypatch.setattr(Path, "open", fake_open)
+    log.step("k", "f", "깨질 줄")
+    assert log.write_error
+    state["fail"] = False
+    log.step("k", "f", "다음 줄")
+    monkeypatch.undo()
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert json.loads(lines[-1])["t"] == "다음 줄"

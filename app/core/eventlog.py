@@ -174,6 +174,7 @@ class EventLog:
                 fh.write(line + "\n")
         except (OSError, ValueError, TypeError) as exc:
             self.write_error = str(exc)
+            self._checked.clear()  # 일부만 쓰였을 수 있다 — 다음 쓰기 전에 줄 끝을 다시 확인한다
 
 
 def _lacks_final_newline(path: Path) -> bool:

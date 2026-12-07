@@ -410,6 +410,7 @@ def test_cancel_question_op(brain, hub, client):
 
 def test_teleop_op(brain, hub, client):
     hub.connect_all()
+    brain.eyes([])  # 손 감지가 돌고 있어야 원격조작을 켠다 (B6 F5)
     with connect(client) as ws:
         assert call(ws, "teleop", {"pair": "a", "on": True})["ok"]
         assert hub.teleop.get("a") is True

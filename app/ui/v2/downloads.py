@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 import threading
 from pathlib import Path
 
@@ -49,14 +50,19 @@ def _inside(path: Path, root: Path) -> bool:
 
 
 def _plain_file(path: Path, root: Path) -> bool:
-    return _inside(path, root) and path.is_file()
+    """링크가 아니고 root 안의 보통 파일인가 (하드 링크는 원본 밖 파일과 같을 수 있어 뺀다)."""
+    try:
+        return _inside(path, root) and path.is_file() and path.stat().st_nlink <= 1
+    except OSError:
+        return False
 
 
 def _read_json(path: Path) -> dict | None:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+    return data if isinstance(data, dict) else None
 
 
 class Downloads:
@@ -71,8 +77,11 @@ class Downloads:
         for d in sorted(self.recordings.glob("*"), reverse=True):
             if not valid_name(d.name) or not d.is_dir() or not _inside(d, self.recordings):
                 continue
-            meta = _read_json(d / "meta.json") or {}
-            cams = meta.get("cameras") or {}
+            mp = d / "meta.json"
+            meta = (_read_json(mp) if _plain_file(mp, self.recordings) else None) or {}
+            cams = meta.get("cameras")
+            if not isinstance(cams, dict):
+                cams = {}
             rows.append(
                 {
                     "name": d.name,
@@ -172,11 +181,16 @@ class Downloads:
     def _atomic(self, out: Path, make) -> None:
         """임시 이름으로 만든 뒤 바꿔 넣는다 (반쯤 쓴 파일을 내려받지 않게)."""
         out.parent.mkdir(parents=True, exist_ok=True)
-        tmp = out.with_name(f".tmp-{os.getpid()}-{out.name}")
+        tmp: Path | None = None
         try:
+            # 임시 파일은 새로 만들어(이미 있는 이름 · 링크를 따라가지 않는다) 쓴다
+            fd, name = tempfile.mkstemp(prefix=".tmp-", suffix=out.suffix, dir=out.parent)
+            os.close(fd)
+            tmp = Path(name)
             make(tmp)
             tmp.replace(out)
         except (OSError, ValueError) as e:
             raise DownloadError(f"파일을 만들지 못했어요: {e}", 500) from e
         finally:
-            tmp.unlink(missing_ok=True)
+            if tmp is not None:
+                tmp.unlink(missing_ok=True)
