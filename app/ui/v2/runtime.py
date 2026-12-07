@@ -137,7 +137,17 @@ def build_brain(
         if why is not None:
             t = time.time()
             return [SkillResult("HOLD", "STATE_INVALID", {"reason": why}, t, t)]
-        return registry.run_steps(steps, ws, arms, cancelled, observe=observe)
+        return registry.run_steps(steps, ws, arms, cancelled, observe=observe, make=make)
+
+    # 대기 자세(config standby)가 있는 팔은 놓은 뒤 그 자리에서 쉰다 (없으면 Skill 기본값)
+    standby = dict(cfg.standby)
+
+    def make(name, arms, obs):
+        from app.skills import pick_place as pk
+        from app.skills import registry
+
+        setups = pk.setups_with_standby(standby) if standby else None
+        return registry.make_skill(name, arms, obs, setups=setups)
 
     parts = dataclasses.replace(br.default_parts(cfg, world_state=world_state), run_steps=run_steps)
     brain = br.Brain(
