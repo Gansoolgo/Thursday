@@ -739,6 +739,32 @@ def test_d18_standby_button_moves_without_asking(tmp_path, clock):
         hub.close()
 
 
+def test_d18_standby_button_reports_a_blocked_start(tmp_path, clock):
+    """D-18 바로 실행이 막히면 (손 감지가 안 돎 등) 버튼 결과도 ok 가 아니다 (Codex C12)."""
+    said: list = []
+    hub = make_hub(tmp_path)
+    try:
+        b = br.Brain(
+            hub,
+            World().parts(),
+            config=cv.from_dict(
+                {"standby": {"follower_1": list(GOAL_1)}, "confirm_commands": False}
+            ),
+            speak=said.append,
+            clock=clock,
+            spawn=lambda fn: fn(),
+        )
+        b.eyes([], t=clock.t)
+        connect(b)
+        b.question = None
+        clock.t += 60  # 손 감지가 오래 안 돎 → 시작하지 않는다
+        r = b.offer_standby("follower_1")
+        assert not r["ok"] and not hub.busy()
+        assert "움직이지 않을게요" in said[-1]
+    finally:
+        hub.close()
+
+
 class LazyArm(MockJointArm):
     """명령은 SUCCESS 인데 실제로는 안 움직인 팔 (토크 꺼짐 등)."""
 

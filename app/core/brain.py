@@ -55,6 +55,7 @@ from app.core.estop import is_stop_command
 from app.core.eventlog import EventLog
 from app.core.planner import is_handover_id
 from app.core.recorder import RecorderControl
+from app.hw import hub as hb
 
 STAGES = ("듣기", "계획", "안전", "확인", "실행", "결과")
 _STAGE_OF = {"hear": 0, "plan": 1, "gate": 2, "ask": 3, "act": 4, "say": 5}
@@ -1028,6 +1029,10 @@ class Brain:
                 blocked.append(why)
             elif not self._known_danger() <= known:
                 blocked.append("작업대를 읽은 뒤 손이 들어왔어요. 다시 말해 주세요.")
+            elif p.get("resumed") and self._known_danger():
+                # 묻지 않고 이어 가는 일은 위험한 손이 하나라도 보이면 시작하지 않는다 (F13).
+                # hub 잠금 안이라 eyes 가 두뇌 잠금을 기다리며 막 적은 손도 여기서 본다.
+                blocked.append("이어 가려는데 손이 다시 보여요. 필요하면 다시 말해 주세요.")
             return blocked[-1] if blocked else None
 
         return guard
@@ -1168,7 +1173,9 @@ class Brain:
             left = tuple(
                 a for a, st in zip(arms, statuses, strict=False) if st != "SUCCESS"
             ) + tuple(arms[len(statuses) :])
-            if not left:
+            # 손 때문에 멈춘 팔 하나만 못 갔을 때만 (F16). 같이 가던 팔은 halt 로 arm.stop() 이
+            # 걸린 채 남고 손이 비켜도 저절로 풀리지 않아, 이어 가도 바로 ESTOP 으로 끝난다.
+            if left != (arm,):
                 return False
             nxt = dict(p, **{kind: left})
         else:
@@ -1235,11 +1242,21 @@ class Brain:
         # 손이 비킨 뒤에 찍은 화면이어야 한다 (F11). 손이 로봇 구역에 있던 때 화면에는 그 손이
         # 옮기거나 바꾼 조각이 안 보인다. 화면 시각(timestamp)과 두뇌 시계는 둘 다 time.time()
         # (runtime 이 clock 을 따로 주지 않는다). 시각을 모르면 기다린다 (시간이 지나면 버림).
+        if r.get("dirty") and r.get("clear_t") is None:
+            return  # 기다리는 사이 손이 다시 들어왔다 — 다시 비킬 때까지 (F13)
+        clear = max(self.auto_freed[arm], r.get("clear_t") or float("-inf"))
         ts = ws.get("timestamp") if isinstance(ws, dict) else None
-        if not isinstance(ts, (int, float)) or ts < self.auto_freed[arm]:
+        if not isinstance(ts, (int, float)) or ts <= clear:
+            return
+        if self._known_danger():
+            # eyes 는 hand_seen 을 두뇌 잠금 없이 먼저 적는다. 작업대를 읽는 사이 손이 다시
+            # 들어왔는데 _watch_resume 이 이 잠금을 기다리는 중일 수 있다 → 여기서도 본다 (F13)
+            r["dirty"], r["clear_t"], r["clear_n"] = True, None, 0  # dirty 먼저
             return
         self.resume = None
-        p = dict(r["p"], stop_seq=self._stop_seq())
+        # 작업을 시작할 때의 정지 횟수를 그대로 넘긴다 (지금 값으로 새로 찍지 않는다, F14).
+        # 위에서 본 뒤 작업대를 읽는 사이 ■ 정지 · 풀기가 끝나도 _start_skills 가 막는다.
+        p = dict(r["p"], stop_seq=r["stop_seq"])
         self.t_active = self.clock()
         self._step("act", "EXECUTE", f"손이 비켜서 이어서 해요 ({r['p']['resumed']}번째)")
         self._talk("손이 비켜서 하던 것을 이어서 할게요.")
@@ -1550,7 +1567,6 @@ class Brain:
         pts = [] if views is None else [(v.get("x_mm"), v.get("y_mm")) for v in views]
         for v, still in zip(views or [], self.still.update(self.hand_at, pts), strict=False):
             v["still"] = still
-        self._log_hands(views)
         # 손을 먼저 적고 busy() 를 본다 (start_job 의 guard 와 틈 없음)
         self.hand_seen = (hands, views)
         self.hands = hands
@@ -1560,6 +1576,30 @@ class Brain:
             if why is not None:
                 self._stop_for_hand(why, arms, teleop, _robot_only(views, arms))
         self._auto_release(views)
+        # 두뇌 잠금을 잡지 않는다 — tick 이 잠금을 쥔 사이 이 스레드가 멈추면 다음 손 프레임을
+        # 못 읽어 다시 들어온 손을 놓친다 (F13). 시작 직전 검사 · hub guard 가 hand_seen 을 본다.
+        self._watch_resume(hands, views)
+        self._log_hands(views)  # 기록은 맨 뒤 — 파일 쓰기가 느려도 정지 판단을 늦추지 않게 (F17)
+
+    def _watch_resume(self, hands: list, views: list[dict] | None) -> None:
+        """이어 가기를 기다리는 사이 위험한 손이 다시 보이면 앞의 '손 비킴' 을 무효로 한다 (F13).
+
+        팔이 이미 풀려 작업이 없으면 손이 들어와도 팔을 세우지 않으므로 (_auto_release 도 안 셈)
+        여기서 따로 센다. 어느 팔 가까이든 로봇 구역 · 전달 칸 손 · 구역 모르는 손이 보이면
+        다시 release_frames 번 연속 안 보여야 하고, 그 뒤 찍은 작업대 화면이 와야 이어 간다.
+        손 감지 스레드에서 두뇌 잠금 없이 부른다 (dict 값 하나씩 바꿈). tick 과 엇갈려도
+        hand_seen 을 먼저 적었으므로 _try_resume 의 시작 직전 검사와 hub guard 가 그 손을 본다.
+        """
+        r = self.resume
+        if r is None:
+            return
+        risky = bool(hands) and (views is None or bool(_danger_marks(views)))
+        if risky:
+            r["dirty"], r["clear_t"], r["clear_n"] = True, None, 0  # dirty 먼저
+        elif r.get("dirty") and r.get("clear_t") is None:
+            r["clear_n"] = r.get("clear_n", 0) + 1
+            if r["clear_n"] >= self.release_frames:
+                r["clear_t"] = self.clock()
 
     HAND_LOG_GAP_S = 0.5  # 손 좌표 기록 간격 (12/08 건넴 띠 위치 맞추기)
 
@@ -1701,8 +1741,15 @@ class Brain:
                 self.arm_clear[a] = 0
                 continue
             n = self.arm_clear[a] = self.arm_clear.get(a, 0) + 1
-            if n >= self.release_frames and self.hub.release_arm(a).ok:
-                self.arm_clear.pop(a, None)
+            if n < self.release_frames:
+                continue
+            done = self.hub.release_arm(a)
+            if not done.ok:
+                continue  # 작업이 아직 끝나지 않음 · 정지 중 — 다음 손 감지에서 다시
+            self.arm_clear.pop(a, None)
+            # 이번 부름으로 정말 풀었을 때만 '손이 비켜 풀림' 으로 적는다. 그사이 화면에서 먼저
+            # 풀었으면 ok 여도 msg 가 다르다 (화면 풀기 뒤에는 이어 가지 않음, F5 · F15)
+            if done.msg == hb.ARM_RELEASED:
                 self.auto_freed[a] = self.clock()
                 freed.append(a)
         if freed:
@@ -1824,7 +1871,8 @@ class Brain:
             x, y, z = goal
             if not self.cfg.confirm_commands:  # 사람이 누른 버튼 — 바로 (D-18)
                 self._say(f"{_arm_name(arm_id)}을 대기 자세로 천천히 옮길게요.")
-                self._go_now("standby", (arm_id,), f"{_arm_name(arm_id)} 대기 자세로")
+                if not self._go_now("standby", (arm_id,), f"{_arm_name(arm_id)} 대기 자세로"):
+                    return {"ok": False, "msg": "지금은 움직이지 않아요 (이유는 말로 알려요)."}
                 return {"ok": True, "msg": "대기 자세로 옮겨요."}
             prompt = (
                 f"{_arm_name(arm_id)}을 대기 자세 ({x:.0f}, {y:.0f}, 높이 {z:.0f})로 "
@@ -2065,7 +2113,8 @@ class Brain:
             together = " 같이" if len(arms) > 1 else ""
             if not self.cfg.confirm_commands:  # 사람이 시킨 일 — 바로 (D-18)
                 self._say(f"{names}을 접힌 자세로{together} 천천히 옮길게요.")
-                self._go_now("fold", tuple(arms), f"{names} 접힌 자세로")
+                if not self._go_now("fold", tuple(arms), f"{names} 접힌 자세로"):
+                    return {"ok": False, "msg": "지금은 움직이지 않아요 (이유는 말로 알려요)."}
                 return {"ok": True, "msg": "접힌 자세로 옮겨요."}
             prompt = f"{names}을 접힌 자세로{together} 천천히 옮길까요?"
             lat = {"asr": None, "plan": None, "gate": None}
@@ -2075,12 +2124,17 @@ class Brain:
             self._ask(prompt)
             return {"ok": True, "msg": f"{prompt} 말이나 글자 칸으로 '응' 하면 움직여요."}
 
-    def _go_now(self, kind: str, arm_ids: tuple, text: str) -> None:
-        """묻지 않고 대기 자세 · 접힌 자세로 (사람이 시킨 일, D-18). 두뇌 잠금 안에서 부른다."""
+    def _go_now(self, kind: str, arm_ids: tuple, text: str) -> bool:
+        """묻지 않고 대기 자세 · 접힌 자세로 (사람이 시킨 일, D-18). 두뇌 잠금 안에서 부른다.
+
+        작업을 시작했으면 True. 막혔으면 (정지 · 손 감지 · 다른 작업) False — 이유는 _hold 가
+        말한다.
+        """
         lat = {"asr": None, "plan": None, "gate": None}
         q = self._new_q("plan", "", text=text, plan=None, lat=lat, **{kind: tuple(arm_ids)})
         self.t_active = self.clock()
         self._start_skills(q, 0)
+        return self.job is not None and self.job["p"] is q
 
     def _start_fold(self, p: dict, asked: int, known: set) -> None:
         """'응' 뒤: 묻던 팔들을 접힌 자세로 같이 옮긴다 (_start_pose)."""

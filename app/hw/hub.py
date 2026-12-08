@@ -59,6 +59,11 @@ LOST_STOP_WAIT_S = 10.0  # 소식이 끊겨 보내는 정지를 작업 끝 표�
 TEMP_PERIOD_S = 2.0
 
 
+# release_arm 이 이번 부름으로 정말 정지를 풀었을 때의 msg. ok 만 보면 "이미 풀려 있음"
+# (화면에서 먼저 풀었음)과 구별이 안 된다 — 두뇌의 손 정지 뒤 이어 가기가 이 둘을 가른다.
+ARM_RELEASED = "풀림"
+
+
 @dataclass
 class Done:
     """조작 결과. ok 가 False 면 msg 가 사람에게 보일 이유."""
@@ -506,7 +511,7 @@ class Hub:
                 self.arm_stops.pop(arm_id, None)
             finally:
                 self.estop_lock.release()
-        return Done(True, "풀림")
+        return Done(True, ARM_RELEASED)
 
     # ---------- ■ 정지 · 토크 ----------
     def stop_all(self) -> dict[str, str]:

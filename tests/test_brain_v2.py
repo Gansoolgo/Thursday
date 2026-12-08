@@ -4,6 +4,7 @@ import dataclasses
 import json
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -1302,6 +1303,166 @@ def test_r_resume_f11_waits_for_a_frame_taken_after_the_hand_left(b, hub, world,
     b.tick()
     finish(b, hub)
     assert len(world.run_calls) == 2
+
+
+@pytest.mark.parametrize("again", [_view("robot", "follower_1"), _view("robot", "follower_2")])
+def test_r_resume_f13_a_hand_coming_back_needs_a_new_clearance(b, hub, world, clock, said, again):
+    """F13: 이어 가기를 기다리는 사이 로봇 구역에 손이 다시 들어오면 앞의 '비킴' 은 무효.
+
+    다시 release_frames 번 연속 안 보이고, 그 뒤 찍은 작업대 화면이 와야 이어 간다.
+    """
+    _hand_stop_worker_done(b, hub, world, clock)
+    b.tick()
+    world.ws = dict(world.ws, timestamp=clock.t - 1)  # 아직 새 화면 없음 → 기다림
+    _clear(b, clock)
+    assert b.resume is not None and "follower_1" not in hub.arm_stops
+    b.judge_hands = lambda hands: [dict(again)][: len(hands)]
+    clock.t += 1
+    b.eyes([HAND], t=clock.t)  # 손이 다시 들어옴 (팔은 이미 풀려 있고 작업은 없음)
+    clock.t += 1
+    world.ws = dict(world.ws, timestamp=clock.t)  # 손이 다시 들어온 동안 찍은 화면
+    b.eyes([], t=clock.t)  # 한 번만 안 보임
+    b.tick()
+    assert len(world.run_calls) == 1 and b.resume is not None  # 움직이지 않음
+    clock.t += 1
+    for _ in range(2):
+        b.eyes([], t=clock.t)  # 모두 3번 연속 안 보임 → 다시 비킴
+    b.tick()
+    assert len(world.run_calls) == 1  # 비킨 뒤 찍은 화면이 아직 없다
+    clock.t += 1
+    _fresh(world, clock)
+    b.tick()
+    finish(b, hub)
+    assert len(world.run_calls) == 2
+
+
+def _eyes_in_thread(b, clock, view):
+    """다른 스레드의 손 감지: hand_seen 을 먼저 적고 두뇌 잠금을 기다린다 (실제 eyes 순서)."""
+    b.judge_hands = lambda hands: [dict(view)][: len(hands)]
+    th = threading.Thread(target=lambda: b.eyes([HAND], t=clock.t))
+    th.start()
+    th.join(0.5)
+    return th
+
+
+def test_r_resume_f13_a_hand_seen_while_reading_the_table_blocks(b, hub, world, clock, said):
+    """F13 경합: tick 이 작업대를 읽는 사이 손이 다시 들어오면 (eyes 는 잠금 대기 중) 시작 안 함."""
+    _hand_stop_worker_done(b, hub, world, clock)
+    b.tick()
+    ws = dict(world.ws, timestamp=clock.t + 1)
+    th = []
+
+    def read():
+        if not th:
+            th.append(_eyes_in_thread(b, clock, _view("robot", "follower_2")))
+        return ws
+
+    b.parts = dataclasses.replace(b.parts, world_state=read)
+    _clear(b, clock)
+    th[0].join(2)
+    assert len(world.run_calls) == 1 and b.resume is not None and b.resume["dirty"]
+
+
+def test_r_resume_f13_eyes_thread_is_not_held_by_the_brain_lock(b, hub, world, clock, said):
+    """F13 경합: tick 이 작업대를 읽는 사이 같은 손 감지 스레드가 '손 없음' 다음 '손' 을 낸다.
+
+    이어 가기를 기다리는 동안 eyes 가 두뇌 잠금에 막히면 둘째 프레임(손)을 못 읽어 놓친다.
+    """
+    _hand_stop_worker_done(b, hub, world, clock)
+    b.tick()
+    ws = dict(world.ws, timestamp=clock.t + 1)
+    th = []
+
+    def frames():
+        b.eyes([], t=clock.t)  # 손 없음
+        b.judge_hands = lambda hands: [_view("robot", "follower_2")][: len(hands)]
+        b.eyes([HAND], t=clock.t)  # 손이 다시 들어옴
+
+    def read():
+        if not th:  # tick 이 두뇌 잠금을 쥔 채 작업대를 읽는 중
+            t = threading.Thread(target=frames)
+            t.start()
+            t.join(1.0)
+            th.append(t)
+        return ws
+
+    b.parts = dataclasses.replace(b.parts, world_state=read)
+    _clear(b, clock)
+    th[0].join(2)
+    assert len(world.run_calls) == 1 and b.resume is not None
+
+
+def test_r_resume_f13_a_hand_seen_at_job_start_blocks(b, hub, world, clock, said, monkeypatch):
+    """F13 경합: 이어 가기 검사를 지난 뒤 시작 전에 보인 손 — hub 시작 guard 가 막는다.
+
+    손이 작업대를 읽기 전(known)에 보였으므로 '읽은 뒤 들어온 손' 검사로는 못 막는다.
+    """
+    _hand_stop_worker_done(b, hub, world, clock)
+    b.tick()
+    real = b._hand_block
+    th = []
+
+    def block_with_hand(*a, **kw):
+        if not th:  # _start_skills 첫 손 확인 직전 (known 을 적기 전)
+            th.append(_eyes_in_thread(b, clock, _view("robot", "follower_2")))
+        return real(*a, **kw)
+
+    monkeypatch.setattr(b, "_hand_block", block_with_hand)
+    _clear(b, clock, world=world)
+    for t in th:
+        t.join(2)
+    assert len(world.run_calls) == 1
+    assert any("손이 다시 보여요" in s for s in said)
+
+
+def test_r_resume_f14_a_stop_while_reading_the_table_cancels(b, hub, world, clock, said):
+    """F14: 이어 가려고 작업대를 읽는 사이 ■ 정지 · 풀기가 끝나도 옛 명령을 시작하지 않는다."""
+    _hand_stop_worker_done(b, hub, world, clock)
+    b.tick()
+    ws = dict(world.ws, timestamp=clock.t + 1)
+    calls = []
+
+    def read():
+        if not calls:  # 처음 읽는 사이 정지 · 풀기가 hub 에서 끝남 (두뇌 잠금 밖)
+            hub.stop_seq += 1
+            hub.stop_done_seq = hub.stop_seq
+        calls.append(1)
+        return ws
+
+    b.parts = dataclasses.replace(b.parts, world_state=read)
+    _clear(b, clock)
+    assert len(world.run_calls) == 1  # 움직이지 않음
+    assert "정지가 눌렸어요" in said[-1]
+
+
+def test_r_resume_f15_screen_release_racing_the_auto_release(
+    b, hub, world, clock, said, monkeypatch
+):
+    """F15: 자동 풀기 직전에 화면에서 먼저 풀었으면 이어 가지 않는다.
+
+    release_arm 은 ok 지만 이미 풀려 있던 것 (msg 가 ARM_RELEASED 가 아님).
+    """
+    _hand_stop_worker_done(b, hub, world, clock)
+    b.tick()
+    real = hub.release_arm
+
+    def screen_first(arm_id):
+        hub.arm_stops.clear()  # 화면 풀기가 먼저 끝남
+        return real(arm_id)
+
+    monkeypatch.setattr(hub, "release_arm", screen_first)
+    _clear(b, clock, world=world)
+    assert len(world.run_calls) == 1 and b.resume is None
+
+
+def test_r_resume_f16_pose_with_a_halted_companion_arm_does_not_resume(b, clock):
+    """F16: 같이 가던 팔이 halt 로 멈췄으면 (저절로 안 풀림) 대기 · 접기를 이어 가지 않는다."""
+    p = {"fold": ("follower_1", "follower_2"), "text": "접기", "lat": {}}
+    b.arm_cause = {"follower_2": (True, clock.t)}
+    m = {"arms": frozenset({"follower_1", "follower_2"})}
+    job = {"p": p, "m": m, "asked": 1, "steps": [], "t0": clock.t - 1,
+           "gen": b.gen, "seq": b._stop_seq()}  # fmt: skip
+    assert not b._keep_resume(job, ["ESTOP", "ESTOP"])
 
 
 def _stopped_at(run_at, status="HOLD", code="ESTOP"):
