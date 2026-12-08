@@ -127,6 +127,99 @@ def measure_blocks(cal: Calib, depth: np.ndarray, truth: np.ndarray, blurs: tupl
     }
 
 
+def _block_err(
+    view: cr.TopView, pose: cr.CubePose, truth: np.ndarray, near_mm: float, blur_mm: float
+) -> float:
+    """이 큐브 자리라면 블록 높이 지도가 잰 높이와 얼마나 다른가 (mm 평균, 비율은 맞춰서).
+
+    카메라 깊이는 모서리가 흐리게 나오므로 예상 지도도 같은 만큼(blur_mm) 흐려서 비교한다.
+    흐리지 않으면 키 큰 블록 쪽으로 자리가 몇 mm 끌려간다 (가짜 깊이로 확인).
+    """
+    import cv2
+
+    X, Y = view.grid()
+    u, v = pose.to_cube(X, Y)
+    i = np.floor(u / cr.CUBE_MM).astype(int)
+    j = np.floor(v / cr.CUBE_MM).astype(int)
+    inside = (i >= 0) & (i < 3) & (j >= 0) & (j < 3)
+    exp = np.zeros(u.shape, np.float32)
+    exp[inside] = truth[i[inside], j[inside]]
+    if blur_mm > 0:
+        exp = cv2.GaussianBlur(exp, (0, 0), blur_mm / view.mm_per_px)
+    near = (u > -near_mm) & (u < 75 + near_mm) & (v > -near_mm) & (v < 75 + near_mm)
+    sel = near & ~np.isnan(view.height)
+    e = exp[sel].astype(float)
+    h = view.height[sel]
+    k = float(np.dot(h, e) / max(np.dot(e, e), 1e-9))  # 높이 비율 (아직 안 잰 값)
+    return float(np.abs(h - k * e).mean())
+
+
+def refine_pose(
+    cal: Calib,
+    depth: np.ndarray,
+    truth: np.ndarray,
+    span_mm: float = 10.0,
+    span_deg: float = 5.0,
+    near_mm: float = 15.0,
+    blur_mm: float | None = None,
+) -> dict:
+    """높이를 아는 블록 깊이로 큐브 자리(자로 잰 --origin · --yaw)를 다듬는다.
+
+    blur_mm: 예상 지도를 흐릴 양 (기본 0 — 흐려도 가짜 흐림 깊이에서 나아지지 않음, 12/08 확인).
+
+    자로 잰 자리에서 ±span_mm · ±span_deg 안을 찾아, 블록 높이 지도가 잰 깊이와 가장 잘 맞는
+    자리를 고른다 (2 mm · 1° 로 넓게 → 0.5 mm · 0.5° 로 좁게). 범위 끝에 걸리면 자가 많이
+    틀렸거나 받침이 밀린 것이라 ok False. 돌려주는 값: pose [x, y, yaw], moved_mm, turned_deg,
+    err_before_mm, err_mm, ok, reason.
+    """
+    x0, y0, a0 = (float(v) for v in cal.pose)
+    blur_mm = 0.0 if blur_mm is None else blur_mm
+    out = {"pose": list(cal.pose), "moved_mm": 0.0, "turned_deg": 0.0, "ok": False}
+    if np.count_nonzero(truth) < 2:
+        return {**out, "reason": "블록이 두 개 이상 있어야 자리를 다듬을 수 있어요"}
+    view = cal.topview(depth, use_scale=False)  # 지도는 넉넉해서(대각선 + 30 mm) 다시 안 만든다
+
+    def err(dx, dy, da):
+        return _block_err(view, cr.CubePose(x0 + dx, y0 + dy, a0 + da), truth, near_mm, blur_mm)
+
+    before = err(0.0, 0.0, 0.0)
+    best = (before, 0.0, 0.0, 0.0)
+    for da in np.arange(-span_deg, span_deg + 0.01, 1.0):
+        for dx in np.arange(-span_mm, span_mm + 0.01, 2.0):
+            for dy in np.arange(-span_mm, span_mm + 0.01, 2.0):
+                e = err(dx, dy, da)
+                if e < best[0]:
+                    best = (e, dx, dy, da)
+    _, bx, by, ba = best
+    for da in np.arange(-1.0, 1.01, 0.5):
+        for dx in np.arange(-1.5, 1.51, 0.5):
+            for dy in np.arange(-1.5, 1.51, 0.5):
+                cx, cy = (
+                    float(np.clip(bx + dx, -span_mm, span_mm)),
+                    float(np.clip(by + dy, -span_mm, span_mm)),
+                )
+                ca = float(np.clip(ba + da, -span_deg, span_deg))
+                e = err(cx, cy, ca)
+                if e < best[0]:
+                    best = (e, cx, cy, ca)
+    e, bx, by, ba = best
+    edge = max(abs(bx), abs(by)) >= span_mm - 0.25 or abs(ba) >= span_deg - 0.25
+    return {
+        "pose": [round(x0 + bx, 2), round(y0 + by, 2), round(a0 + ba, 2)],
+        "moved_mm": round(float(np.hypot(bx, by)), 2),
+        "turned_deg": round(float(ba), 2),
+        "err_before_mm": round(before, 2),
+        "err_mm": round(e, 2),
+        "ok": not edge,
+        "reason": (
+            f"다듬는 범위(±{span_mm:.0f} mm · ±{span_deg:.0f}°) 끝에 걸렸어요 — "
+            "받침 · 모서리 자 · --origin 을 다시 확인하세요"
+            if edge
+            else ""
+        ),
+    }
+
+
 @dataclass
 class Session:
     folder: Path

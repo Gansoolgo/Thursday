@@ -4,7 +4,7 @@
 
     python spikes/soma_real_test.py check                          # 카메라 · 깊이가 들어오는지
     python spikes/soma_real_test.py start --origin 262.5 92.5      # 빈 받침 보정 → 세션 폴더
-    python spikes/soma_real_test.py blocks "0,0=25 2,0=50 1,2=75"   # 높이 아는 블록 → 비율 · 흐림
+    python spikes/soma_real_test.py blocks "0,0=25 2,0=50 1,2=75"   # 높이 아는 블록 → 비율 · 흐림 (+ 자리 제안)
     python spikes/soma_real_test.py run                            # 조각을 하나씩 놓으며 읽기 · 기록
     python spikes/soma_real_test.py summary                        # 상황별 맞음 · 모름 · 틀림 표
 
@@ -177,6 +177,18 @@ def cmd_blocks(args) -> None:
     s = session(args)
     truth = sr.parse_blocks(args.layout)
     color, d = grab_still(args)
+    # 큐브 자리 제안 (저장은 자로 잰 값 그대로). 흐린 깊이에서 몇 mm 비켜 갈 수 있어
+    # 실물 블록 사진으로 맞는지 확인하기 전에는 바꾸지 않는다 (12/08 가짜 흐림 시험).
+    f = sr.refine_pose(s.cal, d, truth)
+    if "err_mm" in f:
+        x, y, yaw = f["pose"]
+        print(
+            f"큐브 자리 제안 (적용 안 함): {f['moved_mm']:.1f} mm · {f['turned_deg']:+.1f}° 옮기면 "
+            f"높이 차 {f['err_before_mm']:.1f} → {f['err_mm']:.1f} mm"
+            f"  (--origin {x:.1f} {y:.1f} --yaw {yaw:.1f})"
+        )
+        if not f["ok"] or f["moved_mm"] > 8 or abs(f["turned_deg"]) > 4:
+            print("※ 자로 잰 값과 많이 달라 보여요 — 받침 · 모서리 자 · --origin 을 확인하세요")
     r = sr.measure_blocks(s.cal, d, truth)
     save_pics(s.folder, "01_blocks", s.cal, color, d, np.array(r["measured"]))
     print("잰 높이 (mm):\n", np.array(r["measured"]))
@@ -187,7 +199,7 @@ def cmd_blocks(args) -> None:
         print("※ 비율이 많이 달라요 — 블록 자리 · 높이를 다시 확인하세요 (저장 안 함)")
         return
     s.cal.scale, s.cal.blur_mm = r["scale"], r["blur_mm"]
-    s.cal.blocks = r
+    s.cal.blocks = {**r, "pose_hint": f}
     s.save()
     print("저장했어요. 블록을 치우고 run")
 

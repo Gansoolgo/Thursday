@@ -53,6 +53,44 @@ def test_blocks_give_scale_near_one(cam, sess):
     assert r["err_mm"] < 3
 
 
+# ---------------- 블록으로 큐브 자리 다듬기 (자로 잰 --origin 오차 줄이기) ----------------
+TRUTH = "0,0=25 2,0=50 1,2=75"
+
+
+def _wrong(sess, dx, dy, dyaw):
+    """자로 잘못 잰 자리 (진짜 POSE 에서 dx · dy mm, dyaw 도 틀림)."""
+    sess.cal.pose = [POSE.x + dx, POSE.y + dy, POSE.yaw_deg + dyaw]
+    return sess.cal
+
+
+@pytest.mark.parametrize("dx, dy, dyaw", [(6, -5, 3), (-4, 7, -2), (0, 0, 0)])
+def test_refine_pose_finds_the_true_place(cam, sess, dx, dy, dyaw):
+    K, R, t, _ = cam
+    truth = sr.parse_blocks(TRUTH)
+    d = _render(K, R, t, _boxes(truth))
+    r = sr.refine_pose(_wrong(sess, dx, dy, dyaw), d, truth)
+    x, y, yaw = r["pose"]
+    assert r["ok"], r
+    assert np.hypot(x - POSE.x, y - POSE.y) < 1.5, r
+    assert abs(yaw - POSE.yaw_deg) <= 1.0, r
+    assert r["moved_mm"] == pytest.approx(np.hypot(x - POSE.x - dx, y - POSE.y - dy), abs=0.01)
+    assert r["err_mm"] <= r["err_before_mm"]
+
+
+def test_refine_pose_says_when_the_origin_is_too_far(cam, sess):
+    """다듬는 범위(±10 mm) 밖으로 틀리면 끝에 걸림 → ok False (받침 · 자 다시 확인)."""
+    K, R, t, _ = cam
+    truth = sr.parse_blocks(TRUTH)
+    r = sr.refine_pose(_wrong(sess, 18, 0, 0), _render(K, R, t, _boxes(truth)), truth)
+    assert not r["ok"] and r["reason"]
+
+
+def test_refine_pose_needs_blocks(cam, sess):
+    K, R, t, _ = cam
+    r = sr.refine_pose(sess.cal, _render(K, R, t, []), np.zeros((3, 3)))
+    assert not r["ok"] and r["pose"] == list(sess.cal.pose)
+
+
 def test_read_step_and_record_roundtrip(cam, sess):
     K, R, t, Hm = cam
     sess.cal.blur_mm = 2.0  # 가짜 카메라는 흐림이 거의 없다
