@@ -1029,6 +1029,12 @@ def test_d20_robot_zone_hand_stops_only_its_near_arm_and_releases_it(b, hub, wor
 
 
 # ---------------- 손 정지가 풀리면 이어 가기 (12/08 사용자 결정: 묻지 않고) ----------------
+def _fresh(world, clock):
+    """손이 비킨 뒤 찍은 작업대 화면 (이어 가기는 이 화면을 기다린다, F11)."""
+    if world.ws is not None:
+        world.ws = dict(world.ws, timestamp=clock.t + 1)
+
+
 def _hand_stop_then_clear(b, hub, world, clock, n_clear=3):
     _zones(b, _view("robot", "follower_1"), moving=("follower_1",))
     _running_job(b, hub, world, clock)
@@ -1036,6 +1042,7 @@ def _hand_stop_then_clear(b, hub, world, clock, n_clear=3):
     finish(b, hub)
     world.wait_cancel = False  # 이어 가는 실행은 끝까지 간다
     b.beat()  # 화면이 살아 있다
+    _fresh(world, clock)
     for _ in range(n_clear):
         b.eyes([], t=clock.t)
 
@@ -1119,6 +1126,7 @@ def test_resume_stops_after_max_tries(b, hub, world, clock, said):
         b.eyes([HAND], t=clock.t)
         finish(b, hub)
         b.beat()
+        _fresh(world, clock)
         for _ in range(3):
             b.eyes([], t=clock.t)
         b.tick()
@@ -1136,8 +1144,10 @@ def _hand_stop_worker_done(b, hub, world, clock, view=None):
     world.wait_cancel = False
 
 
-def _clear(b, clock, n=3):
+def _clear(b, clock, n=3, world=None):
     b.beat()
+    if world is not None:
+        _fresh(world, clock)
     for _ in range(n):
         b.eyes([], t=clock.t)
     b.tick()
@@ -1174,6 +1184,7 @@ def test_r_resume_f2_no_screen_beat_waits(b, hub, world, clock, said):
     b.tick()
     assert len(world.run_calls) == 1 and b.resume is not None
     b.beat()
+    _fresh(world, clock)
     b.tick()
     finish(b, hub)
     assert len(world.run_calls) == 2
@@ -1208,6 +1219,7 @@ def test_r_resume_f6_waits_for_a_fresh_world_state(b, hub, world, clock, said):
     _clear(b, clock)
     assert len(world.run_calls) == 1 and b.resume is not None
     world.ws = ws
+    _fresh(world, clock)
     b.tick()
     finish(b, hub)
     assert len(world.run_calls) == 2
@@ -1218,7 +1230,7 @@ def test_r_resume_f4_a_moved_piece_is_not_picked(b, hub, world, clock, said):
     _hand_stop_worker_done(b, hub, world, clock)
     b.tick()
     world.ws = dict(WS, objects=[{"id": "T", "slot_id": "S2"}])
-    _clear(b, clock)
+    _clear(b, clock, world=world)
     assert len(world.run_calls) == 1
     assert "조각 자리가 바뀌어" in said[-1]
 
@@ -1247,7 +1259,7 @@ def test_r_resume_f10_gate_rejects_the_changed_table(b, hub, world, clock, said)
     b.tick()
     n = len(world.gate_calls)
     world.reject_if = lambda ws: True
-    _clear(b, clock)
+    _clear(b, clock, world=world)
     assert len(world.gate_calls) == n + 1 and len(world.run_calls) == 1
     assert "다시 검사했더니" in said[-1]
 
@@ -1270,6 +1282,74 @@ def test_r_resume_f3_two_arms_stopped_does_not_resume(b, clock):
     job = {"p": p, "m": {"arms": None}, "asked": 1, "steps": PLAN["steps"], "t0": clock.t - 1,
            "gen": b.gen, "seq": b._stop_seq(), "ws": WS}  # fmt: skip
     assert not b._keep_resume(job, ["ESTOP"])
+
+
+def test_r_resume_f11_waits_for_a_frame_taken_after_the_hand_left(b, hub, world, clock, said):
+    """F11: 손이 로봇 구역에 있던 때 찍은 작업대 화면으로는 이어 가지 않는다.
+
+    그 손이 조각을 옮기거나 바꿨을 수 있다. 손이 비킨 뒤 찍은 화면이 오면 이어 간다.
+    """
+    _hand_stop_worker_done(b, hub, world, clock)
+    b.tick()
+    world.ws = dict(world.ws, timestamp=clock.t - 1)  # 손이 있던 때 화면 (풀리기 전)
+    _clear(b, clock)
+    assert len(world.run_calls) == 1 and b.resume is not None  # 움직이지 않고 기다림
+    assert "작업대를 다시 보고 이어서 할게요" in said[-1]  # 곧 움직인다는 것을 미리 말함
+    world.ws = dict(world.ws, timestamp=None)  # 시각을 모르는 화면도 쓰지 않는다
+    b.tick()
+    assert len(world.run_calls) == 1 and b.resume is not None
+    _fresh(world, clock)  # 손이 비킨 뒤 찍은 화면
+    b.tick()
+    finish(b, hub)
+    assert len(world.run_calls) == 2
+
+
+def _stopped_at(run_at, status="HOLD", code="ESTOP"):
+    t = time.time()
+    obs = {} if run_at is None else {"run_at": run_at, "run_status": "ESTOP"}
+    return SkillResult(status, code, obs, t, t)
+
+
+def _plan_job(b, clock, out):
+    p = {"plan": PLAN, "text": ROBOT, "lat": {}}
+    b.arm_cause = {"follower_1": (True, clock.t)}
+    m = {"arms": None, "out": out}
+    return {"p": p, "m": m, "asked": 1, "steps": PLAN["steps"], "t0": clock.t - 1,
+            "gen": b.gen, "seq": b._stop_seq(), "ws": WS}  # fmt: skip
+
+
+@pytest.mark.parametrize("run_at", [None, "A 위 (집게 열기)", "A 로 내려감"])
+def test_r_resume_f12_resumes_a_step_stopped_before_the_grip(b, clock, run_at):
+    """F12: 집게를 닫기 전에 멈춘 단계는 처음부터 다시 해도 된다 (조각을 쥐지 않았다)."""
+    assert b._keep_resume(_plan_job(b, clock, [_stopped_at(run_at)]), ["ESTOP"])
+
+
+@pytest.mark.parametrize(
+    "run_at", ["집게 닫기", "A 위로 들기", "B 위", "대기 자리 (쥔 채)", "그 자리에서 들기"]
+)
+def test_r_resume_f12_does_not_resume_once_the_piece_may_be_held(b, clock, said, run_at):
+    """F12: 집게를 닫은 뒤 멈췄으면 이어 가지 않는다.
+
+    다시 하면 첫 동작 "A 위 (집게 열기)" 가 쥔 조각을 떨어뜨린다.
+    """
+    assert not b._keep_resume(_plan_job(b, clock, [_stopped_at(run_at)]), ["ESTOP"])
+    assert b.resume is None
+
+
+def test_r_resume_f12_other_failures_are_not_retried(b, clock):
+    """F12: 정지가 아닌 실패(못 잡음 등)는 손이 비켜도 조용히 다시 하지 않는다."""
+    out = [_stopped_at(None, status="FAILED", code="GRASP_FAILED")]
+    assert not b._keep_resume(_plan_job(b, clock, out), ["FAILED"])
+
+
+def test_r_resume_timeout_is_told(b, hub, world, clock, said):
+    """이어 간다고 말한 뒤 시간이 지나 그만두면 그것도 말한다."""
+    _hand_stop_worker_done(b, hub, world, clock)
+    b.tick()
+    assert b.resume is not None
+    clock.t += br.RESUME_WINDOW_S + 1
+    b.tick()
+    assert b.resume is None and "이어 가지 않았어요" in said[-1]
 
 
 def test_d20_robot_zone_hand_near_the_idle_arm_lets_the_far_arm_work(b, hub, world, clock, said):

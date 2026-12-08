@@ -252,6 +252,19 @@ def _step_sig(steps) -> list:
 
 
 RESUME_SAME_MM = 15.0  # 이어 갈 때 집을 조각이 처음 확인한 자리에서 이만큼 안에 있어야 한다
+# 집게를 닫기 전 동작 단계 이름 (motion.plan_pick_place · band_handover). 여기서 멈췄으면 조각을
+# 쥐지 않았다. 그 뒤 단계에서 멈췄으면 조각을 쥐었을 수 있어 처음부터 다시 하면 첫 단계
+# "A 위 (집게 열기)" 에서 조각을 떨어뜨린다 → 이어 가지 않는다 (R-resume F12).
+_BEFORE_GRIP = frozenset({"A 위 (집게 열기)", "A 로 내려감", "A 위"})
+
+
+def _maybe_holding(r) -> bool:
+    """멈춘 단계 결과(r)로 보아 팔이 조각을 쥐고 있을 수 있나. 모르면 True (안전한 쪽)."""
+    if r is None:
+        return True
+    obs = getattr(r, "observations", None) or {}
+    at = obs.get("run_at")  # 움직이다 멈춘 동작 이름 (움직이기 전에 멈췄으면 없음)
+    return at is not None and at not in _BEFORE_GRIP
 
 
 def _sources(steps, ws) -> list | None:
@@ -1133,6 +1146,7 @@ class Brain:
         - 작업을 시작한 뒤 새 말 · ■ 정지가 있었으면 안 한다 (F1).
         - 로봇 계획(Gate 거친 단계) · 대기 자세 · 접기만. 정리 제안(layout)은 뺀다 (다시 계산 필요).
         - 남은 단계 = 처음으로 성공하지 못한 단계부터 (앞에서 끝난 단계는 다시 하지 않는다).
+          그 단계가 정지(ESTOP)로 끝났고 집게를 닫기 전에 멈췄을 때만 (F12).
           대기 자세 · 접기는 아직 도착하지 못한 팔만 (F7).
         - 시간은 팔을 세운 때부터 잰다 (F9). 한 명령은 RESUME_MAX 번까지.
         """
@@ -1160,7 +1174,12 @@ class Brain:
         else:
             steps = list((p.get("plan") or {}).get("steps") or [])
             i = next((k for k, st in enumerate(statuses) if st != "SUCCESS"), len(statuses))
-            if not steps or i >= len(steps):
+            if not steps or i >= len(steps) or i >= len(statuses):
+                return False
+            # 멈춘 단계가 정지(ESTOP)로 끝났고 집게를 닫기 전에 멈췄을 때만 (F12).
+            # 다른 실패(못 잡음 등)를 조용히 다시 하지 않고, 쥔 조각을 떨어뜨리지 않게.
+            outs = job["m"].get("out") or []
+            if statuses[i] != "ESTOP" or _maybe_holding(outs[i] if i < len(outs) else None):
                 return False
             src = _sources(job["steps"][i:], job.get("ws"))
             if src is None:
@@ -1181,7 +1200,8 @@ class Brain:
         """손이 비켜 멈춘 팔이 저절로 풀렸으면 기억한 명령을 묻지 않고 이어 간다 (12/08 결정).
 
         버림: 그사이 새 말 · ■ 정지 · 다른 질문 · RESUME_WINDOW_S 지남 · 화면에서 풀기 (F5).
-        기다림: 아직 멈춘 팔 · 도는 작업 · 화면 신호 끊김 (F2) · 작업대를 아직 모름 (F6).
+        기다림: 아직 멈춘 팔 · 도는 작업 · 화면 신호 끊김 (F2) · 작업대를 아직 모름 (F6) ·
+        손이 비킨 뒤 찍은 작업대 화면이 아직 없음 (F11).
         이어 갈 때도 _start_skills 가 지금 작업대로 다시 검사한다 (Gate · 손 · 단계 · 조각 자리).
         두뇌 잠금 안에서 부른다.
         """
@@ -1193,10 +1213,13 @@ class Brain:
             r["gen"] != self.gen
             or r["stop_seq"] != self._stop_seq()
             or self.hub.estop
-            or self.clock() - r["t"] > RESUME_WINDOW_S
             or self.question is not None
         ):
-            self.resume = None
+            self.resume = None  # 사람이 새로 한 일이 있다 — 그 일이 이미 말해졌다
+            return
+        if self.clock() - r["t"] > RESUME_WINDOW_S:
+            self.resume = None  # "이어서 할게요" 라고 했으니 그만둔 것도 말한다
+            self._talk("시간이 지나서 하던 것을 이어 가지 않았어요. 필요하면 다시 말해 주세요.")
             return
         if self.hub.arm_stops or self.job is not None or self.hub.busy():
             return  # 아직 멈춘 팔이 있거나 작업이 도는 중 — 다음에 다시 본다
@@ -1209,6 +1232,12 @@ class Brain:
         ws = self.parts.world_state()
         if ws is None or (isinstance(ws, dict) and ws.get("valid") is False):
             return  # 멈춘 뒤 작업대를 아직 못 봤다 — 새 화면을 기다린다
+        # 손이 비킨 뒤에 찍은 화면이어야 한다 (F11). 손이 로봇 구역에 있던 때 화면에는 그 손이
+        # 옮기거나 바꾼 조각이 안 보인다. 화면 시각(timestamp)과 두뇌 시계는 둘 다 time.time()
+        # (runtime 이 clock 을 따로 주지 않는다). 시각을 모르면 기다린다 (시간이 지나면 버림).
+        ts = ws.get("timestamp") if isinstance(ws, dict) else None
+        if not isinstance(ts, (int, float)) or ts < self.auto_freed[arm]:
+            return
         self.resume = None
         p = dict(r["p"], stop_seq=self._stop_seq())
         self.t_active = self.clock()
@@ -1686,10 +1715,18 @@ class Brain:
                 )
                 told = [a for a in freed if a in self.hand_stopped]
                 self.hand_stopped -= set(freed)
-                if told and self.resume is None:
+                had = self.resume is not None
+                self._try_resume()  # 바로 이어 가면 그쪽이 말한다
+                if told:
                     names = " · ".join(_arm_name(a) for a in told)
-                    self._talk(f"손이 비켜서 {names} 정지를 풀었어요.")
-                self._try_resume()
+                    if not had:
+                        self._talk(f"손이 비켜서 {names} 정지를 풀었어요.")
+                    elif self.resume is not None:
+                        # 새 화면을 기다리는 동안에도 곧 움직인다는 것을 미리 알린다 (F11)
+                        self._talk(
+                            f"손이 비켜서 {names} 정지를 풀었어요. "
+                            "작업대를 다시 보고 이어서 할게요."
+                        )
 
     def tick(self) -> None:
         """주기적으로: 실행 결과 기록 · 손 감지 멈춤 정지 · 토크 확인 시간 · 먼저 말 걸기."""
