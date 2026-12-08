@@ -155,3 +155,38 @@ def test_height_row_has_diff_and_joints():
     assert cols[10] == "1.00 2.00 3.00 4.00 5.00"
     empty = af.height_row(1.0, "follower_2", None, 50.0, None, 46.0, None).strip().split(",")
     assert empty[2] == "" and empty[9] == ""
+
+
+def test_elbow_min_limits_ik_but_still_reaches():
+    """12/08 실측: 팔로워 2 팔꿈치는 -49° 넘게 못 굽힘 → 제한하면 기울여서 닿는다."""
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    from app.vision import robot_calib as rc
+
+    path = Path(__file__).resolve().parents[1] / "app" / "skills" / "ik.py"
+    spec = importlib.util.spec_from_file_location("ik_ext", path)
+    ik = importlib.util.module_from_spec(spec)
+    sys.modules["ik_ext"] = ik
+    spec.loader.exec_module(ik)
+    calib = rc.load("follower_2")
+    tgt, seed = (517.4, 133.5, 50.0), [4.0, 50.0, -49.3, 66.2, 5.9]
+    free, _ = af.Solver(calib, ik).joints(tgt, seed)
+    assert abs(af.elbow_min_raw(calib) - (-71.0 + 22.23)) < 0.05  # 팔로워 2 영점 -22.23°
+    lim = af.Solver(calib, ik, elbow_min=-49.0)
+    q, msg = lim.joints(tgt, seed)
+    assert free[2] < -49.5  # 제한 없으면 더 굽힘 (실제로는 못 감)
+    assert msg == "ok" and q[2] >= -49.0 - 1e-6
+    assert abs(lim.tip(q)[2] - 50.0) <= af.MAX_POS_ERR_MM
+
+
+def test_elbow_min_raw_is_common_urdf_angle():
+    """12/08: 두 팔이 멈춘 읽은 각도(-49 · -66.5)는 영점 보정을 더하면 같은 URDF 각도."""
+    from types import SimpleNamespace
+
+    f1 = SimpleNamespace(offsets_deg=(0.0, -8.785, -4.76, 4.167, 0.0))
+    f2 = SimpleNamespace(offsets_deg=(0.0, 3.621, -22.23, 9.14, 0.0))
+    assert abs(af.elbow_min_raw(f1) - (-66.24)) < 0.01
+    assert abs(af.elbow_min_raw(f2) - (-48.77)) < 0.01
+    assert af.elbow_min_raw(f1, None) is None

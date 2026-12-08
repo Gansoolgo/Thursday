@@ -71,6 +71,19 @@ MAX_POS_ERR_MM, MAX_TILT_DEG = 3.0, 5.0
 # 따라가기는 집지 않으므로 그리퍼가 기울어도 된다 (수직만 쓰면 받침에서 약 29cm 까지만 닿음).
 # 수직에 가까울수록 좋게 풀고, 안 닿으면 이 각도까지 기울인다.
 MAX_TILT_FOLLOW_DEG = 60.0
+# 팔꿈치(3번 관절)를 이보다 더 굽히는 답은 쓰지 않는다. 범위 끝이라 보내도 덜 굽어 그리퍼가 목표보다
+# 낮게 내려감 (12/08 높이 실측: 팔로워 2 는 읽은 각도 -49.1~-49.8° · 팔로워 1 은 -66.5~-68° 에서 멈춤,
+# 실측이 목표보다 최대 20mm 낮음). 읽은 각도 + 영점 보정(URDF 각도) 으로 보면 두 팔 모두 약 -71.4° →
+# 팔 공통 URDF 각도로 두고, 팔마다 영점 보정을 빼서 읽은 각도 한계로 바꾼다 (팔로워 1 ≈ -66.2°, 2 ≈ -48.8°).
+# 서보 설정은 바꾸지 않고 IK 에서만 막는다. --elbow-min 으로 바꿈 (URDF 각도).
+ELBOW_MIN_URDF_DEG = -71.0
+
+
+def elbow_min_raw(calib: rc.ArmCalibration, urdf_min: float | None = ELBOW_MIN_URDF_DEG):
+    """팔 공통 팔꿈치 한계(URDF 각도) → 이 팔의 읽은 각도 한계. URDF = 읽은 값 + 영점 보정."""
+    return None if urdf_min is None else urdf_min - float(calib.offsets_deg[2])
+
+
 DETECT_EVERY_S = 0.3
 CONF = 0.5
 
@@ -224,8 +237,11 @@ class Solver:
     vertical=False (기본): 위치만 맞추는 IK — 수직에 가깝게, 안 닿으면 MAX_TILT_FOLLOW_DEG 까지 기울임.
     """
 
-    def __init__(self, calib: rc.ArmCalibration, ik_mod, roll_range=None, vertical=False):
+    def __init__(
+        self, calib: rc.ArmCalibration, ik_mod, roll_range=None, vertical=False, elbow_min=None
+    ):
         self.calib, self.ik, self.roll_range, self.vertical = calib, ik_mod, roll_range, vertical
+        self.elbow_min = elbow_min  # 팔꿈치 최소각 (°), None = ik.QMIN 그대로
         self.last_tilt = 0.0
 
     def _fk(self, q5) -> np.ndarray:
@@ -233,7 +249,9 @@ class Solver:
 
     def solve_position(self, target_base, seed5=None, max_tilt=MAX_TILT_FOLLOW_DEG):
         """(관절 5개, 위치 오차 mm, 기울기 °) 또는 None. 손목 돌리기는 지금 값 그대로."""
-        lo = np.asarray(self.ik.QMIN, float)[:4]
+        lo = np.asarray(self.ik.QMIN, float)[:4].copy()
+        if self.elbow_min is not None:
+            lo[2] = max(lo[2], self.elbow_min)
         hi = np.asarray(self.ik.QMAX, float)[:4]
         roll = float(seed5[4]) if seed5 is not None else 0.0
         tgt = np.asarray(target_base, float)
@@ -289,9 +307,18 @@ class Solver:
         if not self.vertical:
             got = self.solve_position(self.calib.table_to_base(p_table), seed5)
             if got is None:
-                return None, f"팔이 닿지 않음 (기울여도, {MAX_TILT_FOLLOW_DEG:.0f}°까지)"
+                lim = "" if self.elbow_min is None else f", 팔꿈치 {self.elbow_min:.0f}° 까지"
+                return None, f"팔이 닿지 않음 (기울여도 {MAX_TILT_FOLLOW_DEG:.0f}°{lim})"
             q5, _err, self.last_tilt = got
             return q5, "ok"
+        r = self._vertical_ik(p_table, seed5, yaw_table_deg)
+        if isinstance(r, str):
+            return None, r
+        if self.elbow_min is not None and r[2] < self.elbow_min - 0.05:
+            return None, f"팔꿈치 범위 밖 ({r[2]:.1f}° < {self.elbow_min:.0f}°)"
+        return r, "ok"
+
+    def _vertical_ik(self, p_table, seed5, yaw_table_deg):
         r = self.ik.solve_ik(
             self.calib.table_to_base(p_table),
             self.calib.yaw_to_base(yaw_table_deg),
@@ -300,10 +327,10 @@ class Solver:
             roll_range_deg=self.roll_range,
         )
         if r is None:
-            return None, "팔이 닿지 않음 (IK 실패)"
+            return "팔이 닿지 않음 (IK 실패)"
         if r.pos_err_mm > MAX_POS_ERR_MM or r.tilt_deg > MAX_TILT_DEG:
-            return None, f"IK 오차 큼 (위치 {r.pos_err_mm:.1f}mm · 기울기 {r.tilt_deg:.1f}°)"
-        return tuple(float(v) for v in r.q_deg), "ok"
+            return f"IK 오차 큼 (위치 {r.pos_err_mm:.1f}mm · 기울기 {r.tilt_deg:.1f}°)"
+        return tuple(float(v) for v in r.q_deg)
 
 
 # ---------------- 움직이는 일꾼 (팔 하나) ----------------
@@ -443,6 +470,12 @@ def main(argv=None) -> None:
     ap.add_argument(
         "--vertical", action="store_true", help="그리퍼를 수직으로만 (집기용 IK, 닿는 범위 좁음)"
     )
+    ap.add_argument(
+        "--elbow-min",
+        type=float,
+        default=None,
+        help=f"팔꿈치 최소각 (URDF °, 두 팔 공통). 기본 {ELBOW_MIN_URDF_DEG:g}",
+    )
     args = ap.parse_args(argv)
     if args.height_mm < MIN_HEIGHT_MM:
         sys.exit(f"높이는 {MIN_HEIGHT_MM:.0f}mm 이상으로 (그리퍼가 매트에 닿지 않게)")
@@ -459,7 +492,16 @@ def main(argv=None) -> None:
     sys.modules["ik_ext"] = ik
     spec.loader.exec_module(ik)
     ik_cal = getattr(ik, "CALIB_MAT", {}).get(args.arm)
-    solver = Solver(calib, ik, getattr(ik_cal, "roll_range_deg", None), vertical=args.vertical)
+    elbow_min = elbow_min_raw(
+        calib, args.elbow_min if args.elbow_min is not None else ELBOW_MIN_URDF_DEG
+    )
+    solver = Solver(
+        calib,
+        ik,
+        getattr(ik_cal, "roll_range_deg", None),
+        vertical=args.vertical,
+        elbow_min=elbow_min,
+    )
 
     from spikes import calibration as cal
 
