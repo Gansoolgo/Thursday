@@ -108,3 +108,57 @@ def test_neighbors_use_real_cells_with_vision_posture():
     new = pk.PickPlaceSkill({}, {}, posture=runtime.vision_posture(lp))._obstacles(ws, v)
     assert len(old) == 1 and len(new) == len(L_CELLS)
     assert max(o.top_mm for o in new) == 25.0
+
+
+def loop_frames(results):
+    """화면마다 다른 비전 결과를 내는 작업대 보기. 화면 시각은 next_frame() 으로 넘긴다."""
+    it = iter(results)
+    now = [NOW]
+    lp = wl.WorldLoop(
+        frame=lambda: (np.zeros((4, 4, 3), np.uint8), now[0]),
+        build=lambda rgb, **kw: next(it),
+        wall=lambda: now[0],
+    )
+
+    def next_frame():
+        now[0] += 0.5
+        assert lp.step()
+
+    return lp, next_frame
+
+
+def test_posture_survives_newer_frame_with_jitter():
+    """#212 검증 1: Skill 이 받은 World State 뒤에 새 화면(2mm 흔들림)이 들어와도
+    그 자세를 찾는다."""
+    o = obj("soma_l_0", "soma_l", (175.0, 325.0), 30.0)
+    o_new = dict(o, pose_mm=[177.0, 325.0, 12.5])  # 같은 조각, 다음 화면에서 2mm 흔들림
+    other = tuple(reversed(L_CELLS))  # 다음 화면 자세는 칸 순서를 달리해 구분
+    lp, next_frame = loop_frames(
+        [
+            VisionResult(
+                world([o]), fits={"soma_l_0": fit("soma_l", L_CELLS, (175.0, 325.0), 30.0)}
+            ),
+            VisionResult(
+                world([o_new]), fits={"soma_l_0": fit("soma_l", other, (177.0, 325.0), 30.0)}
+            ),
+        ]
+    )
+    assert lp.step()
+    next_frame()
+    assert lp.posture(o) == L_CELLS  # Gate 가 본 앞 화면의 자세
+    assert lp.posture(o_new) == other  # 새 화면은 새 자세
+    assert lp.posture(dict(o, pose_mm=[190.0, 325.0, 12.5])) is None  # 어느 화면과도 다른 자리
+
+
+def test_posture_history_is_forgotten_with_result():
+    """결과를 버리는 때(보정 바뀜 · 멈춤)는 기억한 자세도 버린다 (옛 화면 자세를 쓰지 않게)."""
+    o = obj("soma_l_0", "soma_l", (175.0, 325.0), 30.0)
+    res = VisionResult(world([o]), fits={"soma_l_0": fit("soma_l", L_CELLS, (175.0, 325.0), 30.0)})
+    lp, _ = loop_frames([res])
+    assert lp.step()
+    lp.invalidate("보정 바뀜")
+    assert lp.posture(o) is None
+    lp2, _ = loop_frames([res])
+    assert lp2.step()
+    lp2.stop()
+    assert lp2.posture(o) is None

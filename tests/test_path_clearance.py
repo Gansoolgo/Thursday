@@ -222,3 +222,15 @@ def test_shapes_problem_uses_real_cells_not_circle():
     assert motion.shapes_problem(qs, lambda q: [(cell_far, 30.0)], tall) == ""
     assert "세운 조각" in motion.shapes_problem(qs, lambda q: [(cell_on, 30.0)], tall)
     assert motion.shapes_problem(qs, lambda q: [(cell_on, 53.0)], tall) == ""
+
+
+def test_low_start_relief_only_for_obstacles_near_start():
+    """#212 검증 2: 낮게 출발해도 멀리 있는 높은 조각 위를 그 높이로 지나가면 막는다."""
+    far = box(100.0, 0.0, 10.0, 50.0, "먼 조각")
+    pts = [(float(x), 0.0, 20.0) for x in range(0, 201, 20)]
+    assert "먼 조각" in motion.clear_problem(pts, [far], 31.0, from_start=True)
+    # 출발점 바로 옆 조각 (손이 닿는 거리 안) 은 예전처럼: 더 내려가지만 않으면 통과
+    near = box(-35.0, 0.0, 10.0, 50.0, "옆 조각")
+    assert motion.clear_problem(pts, [near], 31.0, from_start=True) == ""
+    down = [(0.0, 0.0, 20.0), (0.0, 0.0, 16.0)]  # 옆 조각 곁에서 더 내려가면 막음
+    assert "옆 조각" in motion.clear_problem(down, [near], 31.0, from_start=True)

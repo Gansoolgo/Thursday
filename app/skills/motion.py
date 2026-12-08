@@ -234,15 +234,25 @@ def clear_problem(
 
     점에서 reach_mm (쥔 조각 · 손가락이 수평으로 뻗는 만큼) + CLEAR_XY_MM 안에 물체가 있으면
     그 점의 가장 낮은 높이가 물체 꼭대기 + CARRY_MARGIN_MM 이상이어야 한다.
-    from_start=True (지금 자세에서 떠나는 빈 집게 걸음): 출발점이 이미 기준보다 낮으면 그
-    높이보다 더 내려가지만 않으면 된다 (이미 있는 자리 때문에 막지 않음, guard_floor_rel 과 같음).
+    from_start=True (지금 자세에서 떠나는 빈 집게 걸음): 출발점 바로 옆 (reach_mm + CLEAR_XY_MM
+    안) 물체만, 출발점이 이미 기준보다 낮으면 그 높이보다 더 내려가지만 않으면 된다 (이미 있는
+    자리 때문에 막지 않음, guard_floor_rel 과 같음). 출발점에서 먼 물체는 기준 그대로 — 낮게
+    출발해 그 높이로 먼 조각 위를 지나가지 않게 (#212 검증 2).
     """
     z0 = float(pts[0][2]) if pts else 0.0
+    near_start: set[int] = set()
+    if from_start and pts:
+        x0, y0 = float(pts[0][0]), float(pts[0][1])
+        near_start = {
+            i
+            for i, ob in enumerate(obstacles)
+            if point_poly_dist(x0, y0, ob.poly) <= reach_mm + CLEAR_XY_MM
+        }
     for p in pts:
         x, y, z = float(p[0]), float(p[1]), float(p[2])
-        for ob in obstacles:
+        for i, ob in enumerate(obstacles):
             need = ob.top_mm + CARRY_MARGIN_MM
-            if from_start:
+            if i in near_start:
                 need = min(need, z0)
             if z >= need:
                 continue
