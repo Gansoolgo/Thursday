@@ -108,10 +108,21 @@ def test_hand_next_passes_gate_and_moves_to_handover(S):
     assert p is not None and s["table"].where[p] in ("H1", "H2"), s["say"]
 
 
+LOOSE_AT = (175.0, 320.0)  # 팔 1 확인 범위(config/safety.yaml checked_area_mm) 안 매트 자리
+
+
+def test_tidy_skips_piece_in_handover(S):
+    """팀 규칙 (#210): 전달 칸에 둔 조각은 사람에게 준 것이라 정리할 때 옮기지 않는다."""
+    ps, s = S
+    s["table"].human_put("soma_l", "H1")
+    assert not ps.offer_tidy(s), s["say"]
+    assert "옮기지 않아요" in s["say"][-1]
+
+
 def test_tidy_asks_then_moves_on_yes(S):
     ps, s = S
     T = s["table"]
-    T.human_put("soma_l", "H1")  # 사람이 L 을 전달 칸에 둠 → S2 가 빔
+    T.human_put("soma_l", None, at=LOOSE_AT)  # 사람이 L 을 팔 1 이 닿는 매트에 둠 → S2 가 빔
     assert ps.offer_tidy(s), s["say"]
     assert "옮길까요" in s["say"][-1]
     ps.answer(s, True)
@@ -121,15 +132,16 @@ def test_tidy_asks_then_moves_on_yes(S):
 
 def test_tidy_no_cancels(S):
     ps, s = S
-    s["table"].human_put("soma_l", "H1")
+    s["table"].human_put("soma_l", None, at=LOOSE_AT)
     ps.offer_tidy(s)
     ps.answer(s, False)
-    assert s["table"].where["soma_l"] == "H1" and s["pending"] is None
+    assert s["table"].where["soma_l"] is None and s["pending"] is None
 
 
 def test_nudge_after_quiet_and_three_same_views(S, monkeypatch):
     ps, s = S
-    s["table"].human_put("soma_l", "H1")
+    s["table"].human_put("soma_l", None, at=LOOSE_AT)
+    s["table"].human_put("soma_v", "H2")  # 팀 규칙: 전달 칸에 조각이 남아 있을 때만 먼저 묻는다
     s["L"]["t_active"] -= 30  # 30초 조용
     got = [ps.nudge(s) for _ in range(3)]
     assert got == [False, False, True], s["say"]

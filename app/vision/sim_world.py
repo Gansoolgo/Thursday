@@ -46,6 +46,7 @@ class SimTable:
         self.handover_of = dict(ctx.buffer_by_arm)  # 팔 → 전달 칸
         self.where: dict[str, str | None] = dict(START if start is None else start)
         self.cells: dict[str, frozenset] = {}  # 큐브에 놓인 조각 → 차지한 칸 (놓은 순서대로)
+        self.loose_at: dict[str, tuple[float, float]] = {}  # 칸 밖 조각을 둔 매트 자리 (x, y mm)
         self.tick = 0
         self.rng = random.Random(seed)
         self.log: list[str] = []
@@ -88,6 +89,8 @@ class SimTable:
                 (z + 0.5) * CUBE_MM,
             )
         if w is None:
+            if piece in self.loose_at:
+                return (*self.loose_at[piece], CUBE_MM / 2)
             return OUTSIDE_MM
         x, y, _ = self.centers[w]
         return (float(x), float(y), CUBE_MM / 2)
@@ -135,16 +138,18 @@ class SimTable:
     def robot_pick_place(self, object_id: str, slot_id: str) -> str | None:
         """칸 → 칸 옮기기. 못 하면 이유(사람 말), 하면 None."""
         src = self.where.get(object_id)
-        if src not in self.centers:
+        loose = src is None and object_id in self.loose_at  # 팔이 닿는 매트 자리에 둔 조각
+        if src not in self.centers and not loose:
             return f"{object_id} 는 칸에 없어 집을 수 없어요"
         if slot_id not in self.centers:
             return f"없는 칸 {slot_id}"
         if self.occupant(slot_id):
             return f"{slot_id} 에 이미 {self.occupant(slot_id)} 가 있어요"
-        if self.arm_of[src] != self.arm_of[slot_id]:
+        if not loose and self.arm_of[src] != self.arm_of[slot_id]:
             return f"{src} 와 {slot_id} 는 다른 팔 쪽이라 한 팔로 못 옮겨요"
         self.where[object_id] = slot_id
-        self.log.append(f"팔: {object_id} {src} → {slot_id}")
+        self.loose_at.pop(object_id, None)
+        self.log.append(f"팔: {object_id} {src or '칸 밖'} → {slot_id}")
         return None
 
     def hand_over(self, piece: str) -> str | None:
@@ -181,8 +186,13 @@ class SimTable:
         self.log.append(f"사람: {piece} ({src or '칸 밖'}) → 큐브")
         return None
 
-    def human_put(self, piece: str, slot_id: str | None) -> str | None:
-        """사람이 조각을 칸(또는 칸 밖, None)에 내려놓는다. 큐브에서 빼면 그 위 조각도 같이 뺀다."""
+    def human_put(
+        self, piece: str, slot_id: str | None, at: tuple[float, float] | None = None
+    ) -> str | None:
+        """사람이 조각을 칸(또는 칸 밖, None)에 내려놓는다. 큐브에서 빼면 그 위 조각도 같이 뺀다.
+
+        at: 칸 밖에 둘 때 매트 자리 (x, y mm). 없으면 팔이 닿지 않는 OUTSIDE_MM.
+        """
         if slot_id is not None and self.occupant(slot_id):
             return f"{slot_id} 에 이미 {self.occupant(slot_id)} 가 있어요"
         if self.where.get(piece) == "cube":
@@ -194,5 +204,8 @@ class SimTable:
                 self.where[p] = None
             self.cells.pop(piece)
         self.where[piece] = slot_id
+        self.loose_at.pop(piece, None)
+        if slot_id is None and at is not None:
+            self.loose_at[piece] = (float(at[0]), float(at[1]))
         self.log.append(f"사람: {piece} → {slot_id or '칸 밖'}")
         return None
