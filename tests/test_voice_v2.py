@@ -485,3 +485,41 @@ def test_loud_speech_is_not_made_quieter_or_changed():
     loud = array("h", [8000, -8000] * 800)
     assert list(level_up(loud, -24.0, 24.0)) == list(loud)
     assert list(level_up(array("h"), -24.0, 24.0)) == []
+
+
+# ---- 작업 3.4 (4): 자음 · 모음 하나만 다르게 적은 호출어 (사람 목소리 측정) ----
+@pytest.mark.parametrize(
+    ("text", "rest"),
+    [
+        ("소스데이 B 조각 줘", "B 조각 줘"),  # ㅓ → ㅗ
+        ("서스테이, 불 켜", "불 켜"),  # ㄷ → ㅌ
+        ("써스대이. 불 켜", "불 켜"),  # ㅔ → ㅐ
+        ("소스 데이 불 켜", "불 켜"),  # 띄어 써도
+        ("서스데이", ""),  # 호출어만
+    ],
+)
+def test_wake_word_heard_one_sound_off_is_still_the_wake_word(text, rest):
+    turn = VoiceTurn()
+    assert turn.addressed(text)
+    if rest:
+        assert turn.accept(text, 0.0, 1.0) == VoiceInput(rest)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "소스대의 V2 초각초",  # 세 군데 다름
+        "스데이 불 켜",  # 글자가 모자람
+        "오늘 데이터 정리해 줘",
+        "써스데이야 불 켜",  # 호출어 뒤에 글자가 바로 붙음 (다른 낱말)
+        "소스 코드 열어 줘",
+        "그래프 보여 줘",
+    ],
+)
+def test_different_words_are_not_the_wake_word(text):
+    assert not VoiceTurn().addressed(text)
+    assert VoiceTurn().accept(text, 0.0, 1.0) is None
+
+
+def test_fuzzy_wake_word_also_works_for_stop():
+    assert VoiceTurn().is_stop_text("소스데이, 멈춰")

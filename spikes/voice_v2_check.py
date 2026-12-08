@@ -42,10 +42,11 @@ from app.core.voice import (  # noqa: E402
     END_SILENCE_BLOCKS,
     SAMPLE_RATE,
     SpeechSegment,
+    VoiceTurn,
     level_up,
     samples_to_wav,
 )
-from spikes.asr import COMMANDS, character_error_rate, load_commands, normalize  # noqa: E402
+from spikes.asr import COMMANDS, character_error_rate, load_commands  # noqa: E402
 
 BLOCK = BLOCK_SIZE
 PRE_S = 0.3  # 앞 여유 (초)
@@ -118,8 +119,8 @@ def onset_ms(samples: np.ndarray, start: int, threshold_dbfs: float) -> float:
 
 
 def wake_ok(text: str) -> bool:
-    t = normalize(text)
-    return any(t.startswith(normalize(w)) for w in WAKE)
+    """귀(VoiceTurn)와 같은 규칙으로 호출어인지 본다 (띄어쓰기 · 한 소리 차이 포함)."""
+    return VoiceTurn(WAKE).addressed(text)
 
 
 def fixed_text(samples: np.ndarray, threshold_dbfs: float, transcribe: Callable) -> str:

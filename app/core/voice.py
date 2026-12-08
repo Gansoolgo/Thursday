@@ -39,6 +39,33 @@ class VoiceInput:
     stop: bool = False
 
 
+WAKE_FUZZ = 1  # 한글 호출어는 자음 · 모음이 이만큼 달라도 호출어로 본다 ("소스데이" · "서스테이")
+_WAKE_END = " ,!.?"
+
+
+def _is_hangul(ch: str) -> bool:
+    return "가" <= ch <= "힣"
+
+
+def _jamo(word: str) -> list[int]:
+    """한글 낱자 번호: 음절마다 (첫소리, 가운뎃소리, 끝소리). 서로 다른 칸이라 섞이지 않는다."""
+    out = []
+    for ch in word:
+        i = ord(ch) - 0xAC00
+        out += [i // 588, 100 + (i % 588) // 28, 200 + i % 28]
+    return out
+
+
+def _edits(a: list[int], b: list[int]) -> int:
+    """a 를 b 로 바꾸는 가장 적은 고침 수 (넣기 · 빼기 · 바꾸기)."""
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, y in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (x != y))
+    return row[-1]
+
+
 class VoiceTurn:
     """오디오는 받지 않고, 녹음 시작·종료 시각과 인식 결과로 입력을 고른다."""
 
@@ -52,6 +79,13 @@ class VoiceTurn:
             r"^(?:" + "|".join(spaced) + r")(?=$|[\s,!.?])",
             re.IGNORECASE,
         )
+        # 한글 호출어의 낱자 (Whisper 가 한 소리만 다르게 적어도 받으려고, 작업 3.4 측정)
+        self._hangul_wakes = [
+            _jamo(w.replace(" ", ""))
+            for w in wake_words
+            if all(map(_is_hangul, w.replace(" ", "")))
+        ]
+        self._sizes = sorted({len(j) // 3 for j in self._hangul_wakes})
         self._timeout_s = timeout_s
         self.state = Listening.WAKE
         self._question_id = None
@@ -79,9 +113,40 @@ class VoiceTurn:
         if self.state in (Listening.COMMAND, Listening.ANSWER) and now > self._deadline:
             self.reset()
 
+    def _wake_end(self, text: str) -> int | None:
+        """text 가 호출어로 시작하면 호출어가 끝나는 자리, 아니면 None.
+
+        글자 그대로(띄어쓰기 무시) 맞거나, 한글 호출어와 같은 길이의 첫 낱말이 자음 · 모음
+        WAKE_FUZZ 개 이하로 다르면 호출어다. 호출어 뒤에는 끝 · 빈칸 · 문장부호만 온다.
+        """
+        m = self._wake.match(text)
+        if m is not None:
+            return m.end()
+        for size in self._sizes:
+            syllables, end = [], None
+            for i, ch in enumerate(text):
+                if _is_hangul(ch):
+                    syllables.append(ch)
+                    if len(syllables) == size:
+                        end = i + 1
+                        break
+                elif ch != " ":
+                    break
+            if end is None or (end < len(text) and text[end] not in _WAKE_END):
+                continue
+            got = _jamo("".join(syllables))
+            if any(len(w) == len(got) and _edits(got, w) <= WAKE_FUZZ for w in self._hangul_wakes):
+                return end
+        return None
+
+    def _split(self, text: str) -> tuple[bool, str]:
+        """(호출어로 시작하나, 호출어를 뗀 나머지)."""
+        end = self._wake_end(text)
+        return (False, text) if end is None else (True, text[end:].lstrip(_WAKE_END))
+
     def addressed(self, text: str) -> bool:
         """말이 호출어로 시작하는가 (끼어들기 판단용). 대화 상태는 안 바꾼다."""
-        return self._wake.match(text.strip()) is not None
+        return self._wake_end(text.strip()) is not None
 
     def open_follow_up(self, now: float, seconds: float) -> None:
         """이어 말하기 창 (작업 3.4): 대기 상태일 때만 seconds 동안 호출어 없이 받는다.
@@ -96,9 +161,7 @@ class VoiceTurn:
 
     def is_stop_text(self, text: str) -> bool:
         """말 전체가 정지 말("멈춰" 류)인가. 호출어가 붙어도 된다. 대화 상태는 안 바꾼다."""
-        text = text.strip()
-        wake = self._wake.match(text)
-        addressed = text[wake.end() :].lstrip(" ,!.?") if wake else text
+        _, addressed = self._split(text.strip())
         return addressed.lower().rstrip(".!?").strip() in STOP
 
     def accept(self, text: str, started_at: float, finished_at: float) -> VoiceInput | None:
@@ -106,8 +169,7 @@ class VoiceTurn:
         if started_at > finished_at:
             return None
         text = text.strip()
-        wake = self._wake.match(text)
-        addressed = text[wake.end() :].lstrip(" ,!.?") if wake else text
+        wake, addressed = self._split(text)
         if addressed.lower().rstrip(".!?").strip() in STOP:
             self.reset()
             return VoiceInput(addressed, stop=True)
@@ -131,7 +193,7 @@ class VoiceTurn:
             self.reset()
             return VoiceInput(addressed, question_id)  # 호출어는 떼고 넘긴다
 
-        if wake is None:
+        if not wake:
             return None
         if addressed:
             return VoiceInput(addressed)
