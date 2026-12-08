@@ -385,24 +385,6 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 /* 대답: 원이 숨 쉬듯 일렁인다 */
 .scene[data-scene="대답"] { --ring: var(--busy); }
 
-/* 부른 동안 화면 가운데에 크게. 맨 위 줄(■ 정지, z-index 10)과 확인 창(5)보다 아래다.
-   누르기는 여기서 끝난다 — 가려져 안 보이는 버튼이 눌리지 않게 */
-.scene[data-big="1"] {
-  position: fixed;
-  inset: var(--topbar-h, 68px) 0 0 0;
-  z-index: 4;
-  flex-direction: column;
-  justify-content: center;
-  gap: 24px;
-  border: 0;
-  border-radius: 0;
-  background: rgba(2, 12, 14, 0.92);
-  overflow: hidden;
-}
-/* 창이 낮거나 글이 길면 원이 먼저 줄고, 그래도 모자라면 글 칸을 밀어 본다 */
-.scene[data-big="1"] .scene-ring { flex: 0 1000 min(52vh, 70vw); min-height: 0; width: min(52vh, 70vw); height: auto; transform: none; }
-.scene[data-big="1"] .scene-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; width: min(640px, 90vw); text-align: center; }
-
 /* 부름 때 운영 탭 나머지를 살짝 어둡게 */
 #tab-main[data-call="1"] > :not(#call-scene) { opacity: 0.45; }
 
