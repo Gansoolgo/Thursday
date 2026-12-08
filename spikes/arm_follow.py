@@ -2,7 +2,11 @@
 
 ⚠ 실제 팔이 움직인다. AI 는 이 프로그램을 실행하지 않는다 (AGENTS.md 4번).
 - 시작할 때 [움직이기] 는 꺼져 있다. 사람이 켜야 움직인다.
-- 속도 10% (최대 20%), 높이 고정 (기본 50mm), 작업 영역(매트 격자 안쪽) 밖 · IK 실패면 안 움직임.
+- 속도 10% (최대 20%), 작업 영역(매트 격자 안쪽) 밖 · IK 실패면 안 움직임.
+- 목표 높이: 시작 --height-mm (기본 50), 실행 중 [h] 로 25 → 50 → 75mm 순환 (같은 자리에서 다시 감).
+  물체 모드는 블록 윗면 + 15mm 보다 낮은 높이를 건너뛴다 (25mm 블록이면 50 · 75).
+- 실측 높이: [m] → 자로 잰 그리퍼 끝 높이를 cm 로 치고 Enter → logs/arm_follow/..._height.csv 에
+  목표 높이 · 계산 그리퍼 끝(x, y, z) · 실측 · 차이 · 관절값을 한 줄 저장.
 - 먼 곳은 높이 120mm 로 올라갔다가 내려간다 (낮게 쓸고 가지 않게).
 - 소마 조각은 세우면 높이가 50mm 를 넘을 수 있다 → 물체 모드에서는 --height-mm 을 조각보다 높게
   (예 80). 높이는 그리퍼 끝(손가락 끝 사이) 기준.
@@ -56,6 +60,9 @@ CLASS_LABELS = ("V 빨강", "L 주황", "T 노랑", "Z 진파랑", "A 갈색", "
 GRID_W, GRID_H = 580.0, 420.0  # 매트 격자 (작업대 좌표, mm)
 EDGE_MARGIN_MM = 20.0  # 격자 가장자리에서 이만큼 안쪽만 목표로
 HEIGHT_MM = 50.0
+HEIGHT_CHOICES = (25.0, 50.0, 75.0)  # 실행 중 [h] 로 고르는 목표 높이 (그리퍼 끝)
+MIN_HEIGHT_MM = 25.0
+BLOCK_CLEAR_MM = 15.0  # 물체 모드: 그리퍼 끝을 블록 윗면보다 이만큼은 위에
 SAFE_Z_MM = 120.0  # 먼 곳으로 갈 때 지나가는 높이
 FAR_MM = 60.0  # 평면 거리가 이보다 멀면 SAFE_Z 로 올라갔다 내려감
 RETARGET_MM = 15.0  # 물체가 이만큼 넘게 움직였을 때만 새 목표
@@ -64,6 +71,19 @@ MAX_POS_ERR_MM, MAX_TILT_DEG = 3.0, 5.0
 # 따라가기는 집지 않으므로 그리퍼가 기울어도 된다 (수직만 쓰면 받침에서 약 29cm 까지만 닿음).
 # 수직에 가까울수록 좋게 풀고, 안 닿으면 이 각도까지 기울인다.
 MAX_TILT_FOLLOW_DEG = 60.0
+# 팔꿈치(3번 관절)를 이보다 더 굽히는 답은 쓰지 않는다. 범위 끝이라 보내도 덜 굽어 그리퍼가 목표보다
+# 낮게 내려감 (12/08 높이 실측: 팔로워 2 는 읽은 각도 -49.1~-49.8° · 팔로워 1 은 -66.5~-68° 에서 멈춤,
+# 실측이 목표보다 최대 20mm 낮음). 읽은 각도 + 영점 보정(URDF 각도) 으로 보면 두 팔 모두 약 -71.4° →
+# 팔 공통 URDF 각도로 두고, 팔마다 영점 보정을 빼서 읽은 각도 한계로 바꾼다 (팔로워 1 ≈ -66.2°, 2 ≈ -48.8°).
+# 서보 설정은 바꾸지 않고 IK 에서만 막는다. --elbow-min 으로 바꿈 (URDF 각도).
+ELBOW_MIN_URDF_DEG = -71.0
+
+
+def elbow_min_raw(calib: rc.ArmCalibration, urdf_min: float | None = ELBOW_MIN_URDF_DEG):
+    """팔 공통 팔꿈치 한계(URDF 각도) → 이 팔의 읽은 각도 한계. URDF = 읽은 값 + 영점 보정."""
+    return None if urdf_min is None else urdf_min - float(calib.offsets_deg[2])
+
+
 DETECT_EVERY_S = 0.3
 CONF = 0.5
 
@@ -102,6 +122,50 @@ def at_height(cam_c, floor_xy, h: float) -> tuple[float, float]:
     s = (c[2] - h) / c[2]
     x, y = c[:2] + (np.asarray(floor_xy, float) - c[:2]) * s
     return float(x), float(y)
+
+
+def next_height(cur: float, mode: str, block_mm: float) -> float:
+    """[h] 한 번: HEIGHT_CHOICES 에서 다음 높이. 물체 모드는 블록 윗면 + 여유보다 낮은 것을 건너뜀."""
+    low = block_mm + BLOCK_CLEAR_MM if mode == "object" else MIN_HEIGHT_MM
+    ok = [h for h in HEIGHT_CHOICES if h >= low] or [max(HEIGHT_CHOICES)]
+    return next((h for h in ok if h > cur + 0.5), ok[0])
+
+
+def parse_measured_cm(text: str) -> float | None:
+    """실측 높이 입력(cm, 예 '4.6') → mm. 0 초과 40cm 이하만, 아니면 None."""
+    try:
+        v = float(text)
+    except ValueError:
+        return None
+    return v * 10.0 if 0 < v <= 40 else None
+
+
+HEIGHT_LOG_HEADER = "t,arm,target_x,target_y,target_h,tip_x,tip_y,tip_z,measured_mm,diff_mm,q\n"
+
+
+def height_row(t, arm, tgt, target_h, tip, measured_mm, q) -> str:
+    """실측 높이 기록 한 줄. diff = 실측 - 계산(그리퍼 끝 z)."""
+
+    def f(v):
+        return "" if v is None else f"{v:.1f}"
+
+    tx, ty = tgt if tgt else (None, None)
+    px, py, pz = tip[:3] if tip is not None else (None, None, None)
+    diff = measured_mm - pz if pz is not None else None
+    qs = " ".join(f"{v:.2f}" for v in q[:5]) if q is not None else ""
+    vals = [
+        f"{t:.1f}",
+        arm,
+        f(tx),
+        f(ty),
+        f(target_h),
+        f(px),
+        f(py),
+        f(pz),
+        f(measured_mm),
+        f(diff),
+    ]
+    return ",".join(vals) + f",{qs}\n"
 
 
 def in_workspace(x: float, y: float, margin: float = EDGE_MARGIN_MM) -> bool:
@@ -173,8 +237,11 @@ class Solver:
     vertical=False (기본): 위치만 맞추는 IK — 수직에 가깝게, 안 닿으면 MAX_TILT_FOLLOW_DEG 까지 기울임.
     """
 
-    def __init__(self, calib: rc.ArmCalibration, ik_mod, roll_range=None, vertical=False):
+    def __init__(
+        self, calib: rc.ArmCalibration, ik_mod, roll_range=None, vertical=False, elbow_min=None
+    ):
         self.calib, self.ik, self.roll_range, self.vertical = calib, ik_mod, roll_range, vertical
+        self.elbow_min = elbow_min  # 팔꿈치 최소각 (°), None = ik.QMIN 그대로
         self.last_tilt = 0.0
 
     def _fk(self, q5) -> np.ndarray:
@@ -182,7 +249,9 @@ class Solver:
 
     def solve_position(self, target_base, seed5=None, max_tilt=MAX_TILT_FOLLOW_DEG):
         """(관절 5개, 위치 오차 mm, 기울기 °) 또는 None. 손목 돌리기는 지금 값 그대로."""
-        lo = np.asarray(self.ik.QMIN, float)[:4]
+        lo = np.asarray(self.ik.QMIN, float)[:4].copy()
+        if self.elbow_min is not None:
+            lo[2] = max(lo[2], self.elbow_min)
         hi = np.asarray(self.ik.QMAX, float)[:4]
         roll = float(seed5[4]) if seed5 is not None else 0.0
         tgt = np.asarray(target_base, float)
@@ -238,9 +307,18 @@ class Solver:
         if not self.vertical:
             got = self.solve_position(self.calib.table_to_base(p_table), seed5)
             if got is None:
-                return None, f"팔이 닿지 않음 (기울여도, {MAX_TILT_FOLLOW_DEG:.0f}°까지)"
+                lim = "" if self.elbow_min is None else f", 팔꿈치 {self.elbow_min:.0f}° 까지"
+                return None, f"팔이 닿지 않음 (기울여도 {MAX_TILT_FOLLOW_DEG:.0f}°{lim})"
             q5, _err, self.last_tilt = got
             return q5, "ok"
+        r = self._vertical_ik(p_table, seed5, yaw_table_deg)
+        if isinstance(r, str):
+            return None, r
+        if self.elbow_min is not None and r[2] < self.elbow_min - 0.05:
+            return None, f"팔꿈치 범위 밖 ({r[2]:.1f}° < {self.elbow_min:.0f}°)"
+        return r, "ok"
+
+    def _vertical_ik(self, p_table, seed5, yaw_table_deg):
         r = self.ik.solve_ik(
             self.calib.table_to_base(p_table),
             self.calib.yaw_to_base(yaw_table_deg),
@@ -249,10 +327,10 @@ class Solver:
             roll_range_deg=self.roll_range,
         )
         if r is None:
-            return None, "팔이 닿지 않음 (IK 실패)"
+            return "팔이 닿지 않음 (IK 실패)"
         if r.pos_err_mm > MAX_POS_ERR_MM or r.tilt_deg > MAX_TILT_DEG:
-            return None, f"IK 오차 큼 (위치 {r.pos_err_mm:.1f}mm · 기울기 {r.tilt_deg:.1f}°)"
-        return tuple(float(v) for v in r.q_deg), "ok"
+            return f"IK 오차 큼 (위치 {r.pos_err_mm:.1f}mm · 기울기 {r.tilt_deg:.1f}°)"
+        return tuple(float(v) for v in r.q_deg)
 
 
 # ---------------- 움직이는 일꾼 (팔 하나) ----------------
@@ -392,9 +470,15 @@ def main(argv=None) -> None:
     ap.add_argument(
         "--vertical", action="store_true", help="그리퍼를 수직으로만 (집기용 IK, 닿는 범위 좁음)"
     )
+    ap.add_argument(
+        "--elbow-min",
+        type=float,
+        default=None,
+        help=f"팔꿈치 최소각 (URDF °, 두 팔 공통). 기본 {ELBOW_MIN_URDF_DEG:g}",
+    )
     args = ap.parse_args(argv)
-    if args.height_mm < 30:
-        sys.exit("높이는 30mm 이상으로 (그리퍼가 매트 · 블록에 닿지 않게)")
+    if args.height_mm < MIN_HEIGHT_MM:
+        sys.exit(f"높이는 {MIN_HEIGHT_MM:.0f}mm 이상으로 (그리퍼가 매트에 닿지 않게)")
 
     import cv2
 
@@ -408,7 +492,16 @@ def main(argv=None) -> None:
     sys.modules["ik_ext"] = ik
     spec.loader.exec_module(ik)
     ik_cal = getattr(ik, "CALIB_MAT", {}).get(args.arm)
-    solver = Solver(calib, ik, getattr(ik_cal, "roll_range_deg", None), vertical=args.vertical)
+    elbow_min = elbow_min_raw(
+        calib, args.elbow_min if args.elbow_min is not None else ELBOW_MIN_URDF_DEG
+    )
+    solver = Solver(
+        calib,
+        ik,
+        getattr(ik_cal, "roll_range_deg", None),
+        vertical=args.vertical,
+        elbow_min=elbow_min,
+    )
 
     from spikes import calibration as cal
 
@@ -431,6 +524,10 @@ def main(argv=None) -> None:
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_f = log_path.open("w", encoding="utf-8", newline="")
     log_f.write("t,cls,cam,x,y,conf,top_x,top_y,side_x,side_y,diff_mm,used\n")
+    hlog_path = log_path.with_name(log_path.stem + "_height.csv")  # 실측 높이 [m]
+    hlog_f = None
+    typing: str | None = None  # 실측 높이 입력 중인 글자 (None = 입력 안 함)
+    last_meas = ""
 
     tq = tool.Torque(args.arm)
     mover = Mover(tq, solver)
@@ -552,9 +649,12 @@ def main(argv=None) -> None:
                     if tip is not None
                     else "팔 연결 전"
                 )
-                + (f" · 목표 ({tgt[0]:.0f}, {tgt[1]:.0f})" if tgt else " · 목표 없음"),
+                + (f" · 목표 ({tgt[0]:.0f}, {tgt[1]:.0f})" if tgt else " · 목표 없음")
+                + last_meas,
                 f"상태: {mover.status}",
-                msg,
+                f"실측 높이 입력: {typing}▌ cm  (숫자 · Enter 저장 · Backspace 지우기 · m 취소)"
+                if typing is not None
+                else msg,
             ]
             buttons = [
                 ("t", tq.label(), tq.arm is None),
@@ -568,9 +668,39 @@ def main(argv=None) -> None:
                 ),
                 (" ", "■ 정지 [Space]", mover.enabled or mover.moving),
                 ("+", f"속도 {mover.speed}% [+/-]", False),
+                ("h", f"높이 {mover.height:.0f}mm [h]", False),
+                ("m", "실측 입력 [m]", typing is not None),
                 ("q", "끝 [q]", False),
             ]
             k = win.show(lines, buttons, marks, set(), "T" if tgt else None, tip)
+            if typing is not None and k is not None and k not in (" ", "q"):  # 정지 · 끝은 그대로
+                if k in "0123456789.":
+                    typing = (typing + k)[:6]
+                elif k == "\b":
+                    typing = typing[:-1]
+                elif k == "m":
+                    typing, msg = None, "실측 입력 취소"
+                elif k in ("\r", "\n"):
+                    mm = parse_measured_cm(typing)
+                    if mm is None:
+                        msg = f"'{typing}' 은 높이로 못 씀 (cm, 0~40)"
+                    else:
+                        if hlog_f is None:
+                            hlog_f = hlog_path.open("w", encoding="utf-8", newline="")
+                            hlog_f.write(HEIGHT_LOG_HEADER)
+                        hlog_f.write(
+                            height_row(time.time(), args.arm, tgt, mover.height, tip, mm, q)
+                        )
+                        hlog_f.flush()
+                        calc = (
+                            f" · 계산 {tip[2]:.0f} · 차이 {mm - tip[2]:+.0f}"
+                            if tip is not None
+                            else ""
+                        )
+                        last_meas = f" · 실측 {mm:.0f}mm{calc}"
+                        msg = f"실측 {mm:.0f}mm 저장 → {hlog_path.name}"
+                    typing = None
+                k = None
             if k in ("q",):
                 break
             if k == " ":
@@ -581,6 +711,16 @@ def main(argv=None) -> None:
                 mode, msg = "click", "클릭 모드: 위 · 측면 화면을 누르면 목표"
             elif k == "o":
                 mode, obj_xy, msg = "object", None, f"물체 모드: {CLASS_LABELS[cls]} 를 따라감"
+                if mover.height < args.block_mm + BLOCK_CLEAR_MM:  # 블록에 닿지 않게 올림
+                    mover.height = next_height(mover.height, mode, args.block_mm)
+                    msg += f" · 높이 {mover.height:.0f}mm 로 올림"
+            elif k == "m":
+                typing = ""
+            elif k == "h":
+                mover.height = next_height(mover.height, mode, args.block_mm)
+                if mover.target is not None:
+                    mover.set_target(mover.target)  # 같은 자리에서 새 높이로 다시 감
+                msg = f"목표 높이 {mover.height:.0f}mm (그리퍼 끝 · 매트 기준)"
             elif k == "k" or (k and k in "1234567"):
                 cls = (cls + 1) % len(CLASSES) if k == "k" else int(k) - 1
                 obj_xy, msg = None, f"따라갈 블록: {CLASS_LABELS[cls]}"
@@ -601,6 +741,9 @@ def main(argv=None) -> None:
         tq.close()  # 토크는 그대로 (팔이 떨어지지 않게)
         log_f.close()
         print(f"인식 기록: {log_path}")
+        if hlog_f is not None:
+            hlog_f.close()
+            print(f"실측 높이 기록: {hlog_path}")
 
 
 if __name__ == "__main__":
