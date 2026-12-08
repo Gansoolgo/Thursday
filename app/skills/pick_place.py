@@ -674,7 +674,8 @@ class _MoveSkill:
         clear: dict = {}
         if others:
             cells = self._cells(obj)
-            assert cells is not None and obj.yaw_deg is not None  # choose 가 먼저 확인
+            if cells is None or obj.yaw_deg is None:  # choose 가 먼저 확인 (python -O 에서도)
+                raise ValueError("자세 · 방향 모름")
             corners = grasp.piece_corners(cells, obj.pose_mm[:2], obj.yaw_deg, CUBE_MM)
             move = (b.x - a.x, b.y - a.y)
             bad = place_problem(obj, cells, corners, g, gz, move, others)

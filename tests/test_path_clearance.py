@@ -79,6 +79,17 @@ def test_clear_problem_only_near_and_low():
     assert motion.clear_problem(far, ob, 20.0) == ""
 
 
+def test_from_start_relaxes_only_next_to_the_start():
+    """[리뷰 2] 낮게 멈춘 팔: 출발점 곁 물체만 출발 높이로 완화, 떨어진 물체는 기준 그대로."""
+    near = box(100.0, 100.0, 12.5, 50.0, "곁")
+    far = box(200.0, 100.0, 12.5, 50.0, "먼")
+    low = [(x, 100.0, 20.0) for x in range(100, 251, 10)]
+    assert "먼" in motion.clear_problem(low, [near, far], 20.0, from_start=True)
+    only_near = [(x, 100.0, 20.0) for x in range(100, 141, 10)]
+    assert motion.clear_problem(only_near, [near, far], 20.0, from_start=True) == ""
+    assert "곁" in motion.clear_problem(only_near, [near], 20.0)
+
+
 def plan(**kw):
     a = motion.Spot(100.0, 300.0, 0.0)
     b = motion.Spot(260.0, 300.0, 0.0)

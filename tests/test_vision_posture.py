@@ -67,6 +67,33 @@ def test_loop_gives_fitted_cells_only_for_same_place():
     assert lp.posture(dict(o, id="soma_l_1")) is None
 
 
+def test_loop_finds_the_frame_gate_saw_after_new_frames():
+    """[리뷰 1] Gate 뒤 새 화면에서 자세가 1mm 넘게 흔들려도, Gate 가 본 화면의 자세를 찾는다."""
+    o = obj("soma_l_0", "soma_l", (175.0, 325.0), 30.0)
+    results = [
+        VisionResult(world([o]), fits={"soma_l_0": fit("soma_l", L_CELLS, (175.0, 325.0), 30.0)})
+    ]
+    t = [NOW]
+    lp = wl.WorldLoop(
+        frame=lambda: (np.zeros((4, 4, 3), np.uint8), t[0]),
+        build=lambda rgb, **kw: results[-1],
+        wall=lambda: t[0],
+    )
+    assert lp.step()
+    shaky = obj("soma_l_0", "soma_l", (177.3, 324.0), 31.2)
+    results.append(
+        VisionResult(
+            world([shaky]), fits={"soma_l_0": fit("soma_l", L_CELLS, (177.3, 324.0), 31.2)}
+        )
+    )
+    t[0] += 1.0
+    assert lp.step()
+    assert lp.posture(o) == L_CELLS  # Gate 가 본 (앞) 화면
+    assert lp.posture(shaky) == L_CELLS
+    lp.invalidate("보정 바뀜")
+    assert lp.posture(o) is None  # 옛 보정 자세는 버림
+
+
 def test_sample_world_and_no_loop_keep_skill_default():
     assert wl.SampleWorld(world([])).posture(obj("a", "soma_l", (0, 0), 0.0)) is None
     assert runtime.vision_posture(None) is None
