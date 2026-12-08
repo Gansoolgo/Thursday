@@ -1,0 +1,8 @@
+{
+  "_설명": "앱 목소리를 쓸 때만 이 파일을 config.json 으로 복사합니다. 없어도 앱은 켜집니다. UTF-8 로 저장합니다.",
+  "voice": {
+    "name": "F1",
+    "python": "voice/.venv/Scripts/python.exe",
+    "model": "voice/model"
+  }
+}

@@ -16,6 +16,7 @@
   --stop-ink: #ffffff;
   --ok: #34d399;
   --think: #a78bfa; /* 생각 중 (호출 장면, 작업 4.6) */
+  --orb: #35c8cc; /* 일렁이는 원 */
   --tap: 44px; /* 버튼 최소 높이 */
   --radius: 10px;
   color-scheme: dark;
@@ -347,11 +348,19 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 .scene[hidden] { display: none; }
 .scene-ring {
   flex: none;
-  width: 64px;
-  height: 64px;
-  border: 6px solid var(--ring);
-  border-radius: 50%;
+  width: 72px;
+  height: 72px;
+  color: var(--orb);
 }
+.orb { width: 100%; height: 100%; overflow: visible; transform: scale(var(--orb-scale, 1)); }
+.orb-halo { fill: currentColor; opacity: 0.07; }
+.orb-dot { fill: currentColor; }
+.orb-line { fill: none; stroke: currentColor; }
+.orb-line-outer { stroke-width: 3; opacity: 0.85; }
+.orb-line-inner { stroke-width: 1.5; opacity: 0.55; }
+.orb-line-mid { stroke-width: 1; opacity: 0.4; stroke-dasharray: 70 22; }
+.orb-core { stroke: currentColor; stroke-width: 1.2; }
+.orb-line, .orb-core { filter: drop-shadow(0 0 4px currentColor); }
 .scene-body { min-width: 0; flex: 1; display: grid; gap: 2px; }
 .scene-name { margin: 0; color: var(--ring); font-size: 0.85rem; font-weight: 650; }
 .scene-text { margin: 0; font-size: 1.15rem; overflow-wrap: anywhere; }
@@ -362,18 +371,18 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 
 /* 대기: 링 없음, 영역은 작게 */
 .scene[data-scene="대기"] { padding: 8px 16px; }
-.scene[data-scene="대기"] .scene-ring { width: 0; height: 0; border-width: 0; opacity: 0; }
+.scene[data-scene="대기"] .scene-ring { width: 0; height: 0; overflow: hidden; opacity: 0; }
 .scene[data-scene="대기"] .scene-text { color: var(--muted); font-size: 0.95rem; }
-/* 부름: 하늘색 링이 커진다 */
+/* 부름: 원이 커지며 나타난다 */
 .scene[data-scene="부름"] { --ring: var(--accent); border-color: var(--accent); }
 .scene[data-scene="부름"] .scene-ring { transform: scale(1.15); }
-/* 듣는 중: 하늘색 링 + 마이크 소리 막대 */
+/* 듣는 중: 마이크 소리만큼 일렁이는 원 + 소리 막대 */
 .scene[data-scene="듣는 중"] { --ring: var(--accent); }
 .scene[data-scene="듣는 중"] .scene-bars { display: flex; }
-/* 생각 중: 보라색 링이 천천히 돈다 */
+/* 생각 중: 원의 선이 천천히 돈다 */
 .scene[data-scene="생각 중"] { --ring: var(--think); }
-.scene[data-scene="생각 중"] .scene-ring { border-top-color: transparent; }
-/* 대답: 주황색 링 */
+.scene[data-scene="생각 중"] .scene-ring, .scene[data-scene="대답"] .scene-ring { color: var(--ring); }
+/* 대답: 원이 숨 쉬듯 일렁인다 */
 .scene[data-scene="대답"] { --ring: var(--busy); }
 
 /* 부름 때 운영 탭 나머지를 살짝 어둡게 */
@@ -384,17 +393,24 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
   #tab-main > * { transition: opacity 0.3s; }
   .scene-bar { transition: height 0.08s linear; }
   .scene[data-scene="부름"] .scene-ring { animation: scene-grow 0.45s ease-out; }
-  .scene[data-scene="생각 중"] .scene-ring { animation: scene-spin 2.4s linear infinite; }
+  .orb { transition: transform 0.12s linear; }
+  .orb path { transition: d 0.12s linear; }
+  .scene[data-scene="생각 중"] .orb-spin-a { animation: scene-spin 6s linear infinite; }
+  .scene[data-scene="생각 중"] .orb-spin-b { animation: scene-spin 4s linear infinite reverse; }
+  .scene[data-scene="대답"] .orb { animation: orb-breathe 0.7s ease-in-out infinite alternate; }
+  .scene[data-scene="대답"] .orb-spin-a { animation: scene-spin 3.2s linear infinite; }
+  .scene[data-scene="대답"] .orb-spin-b { animation: scene-spin 2.3s linear infinite reverse; }
 }
 
 /* 움직임을 줄이는 설정이면 색만 바꾼다 */
 @media (prefers-reduced-motion: reduce) {
-  .scene, .scene-ring, .scene-bar, #tab-main > * { transition: none; animation: none; }
+  .scene, .scene-ring, .scene-bar, .orb, .orb path, .orb-spin, #tab-main > * { transition: none; animation: none; }
   .scene[data-scene="부름"] .scene-ring { transform: none; }
 }
 
 @keyframes scene-grow { from { transform: scale(0.5); } to { transform: scale(1.15); } }
 @keyframes scene-spin { to { transform: rotate(360deg); } }
+@keyframes orb-breathe { from { transform: scale(0.96); } to { transform: scale(1.05); } }
 .hand-cursor { position: fixed; left: 0; top: 0; z-index: 1000; width: 30px; height: 30px; margin: -15px 0 0 -15px; border: 3px solid var(--accent); border-radius: 50%; background: rgba(56, 189, 248, 0.18); pointer-events: none; transform: translate(var(--hx, 0px), var(--hy, 0px)); transition: transform 0.12s linear, background 0.1s, border-color 0.1s; }
 .hand-cursor[hidden] { display: none; }
 .hand-cursor[data-pinch="1"] { border-color: var(--busy); background: rgba(251, 146, 60, 0.55); }

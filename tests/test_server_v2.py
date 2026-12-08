@@ -622,7 +622,7 @@ def read_static(name):
 def test_index_and_static_files_are_served(brain, hub, client):
     r = client.get("/")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
-    assert "써스데이 한방" in r.text
+    assert "써스데이" in r.text
     assert client.get("/static/app.js").status_code == 200
     assert client.get("/static/style.css").status_code == 200
     assert client.get("/static/없는파일.js").status_code == 404

@@ -1,0 +1,9 @@
+# 각자 컴퓨터에만 두는 것
+node_modules/
+dist*/
+config.json
+last-run.log
+# 시작 음악 (저작권 있는 음원은 올리지 않는다) · 음성 프로그램 · 모델 · 만든 소리
+sounds/
+voice/
+voice-cache/

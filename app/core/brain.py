@@ -565,7 +565,7 @@ class Brain:
         - 원격조작 켜기(teleop): 로봇 구역 손이 있으면 막는다 (어느 팔을 움직일지 사람이 정함).
         """
         if not self._hand_fresh():
-            return "손 감지가 안 돌아요. 위 카메라와 손 모델을 확인해 주세요."
+            return "손 감지가 안 돌아요. 정면 카메라와 손 모델을 확인해 주세요."
         hands, views = self.hand_seen
         if not hands:
             return None
@@ -1688,7 +1688,8 @@ class Brain:
             why = "정지 상태라 조립을 시작하지 않았어요. 화면에서 정지를 풀어 주세요."
         elif not self._hand_fresh():
             why = (
-                "손 감지가 안 돌아서 조립을 시작하지 않았어요. 위 카메라와 손 모델을 확인해 주세요."
+                "손 감지가 안 돌아서 조립을 시작하지 않았어요. "
+                "정면 카메라와 손 모델을 확인해 주세요."
             )
         elif self.parts.world_state() is None:
             why = "작업대 칸 상태를 아직 몰라서 조립을 시작하지 않았어요."
@@ -1897,7 +1898,7 @@ def default_parts(cfg: V2Config, world_state: Callable[[], dict | None] = lambda
     from app.ui import slots as sl
 
     if cfg.world != "soma":
-        raise ValueError(f"한방 v2 는 소마 작업대(soma)만 씁니다: {cfg.world}")
+        raise ValueError(f"이 앱은 소마 작업대(soma)만 씁니다: {cfg.world}")
     objects = list(planner.load_world(cfg.world))
     slots = [s.id for s in sl.soma_slots()]
     reach = sl.soma_reach()

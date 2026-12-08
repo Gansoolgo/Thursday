@@ -391,6 +391,7 @@ Thursday/
 ├── config/          # 물건 목록, 칸 좌표, 보정값, 한방 v2 설정(hanbang_v2.yaml)
 ├── models/          # 우리가 학습한 작은 모델 (예: soma_seg)
 ├── firmware/        # Pico 비상 정지 펌웨어
+├── desktop/         # Windows 바탕화면 앱 (Electron 껍데기, app/ui/v2 를 창으로 띄움)
 ├── spikes/          # 시험용 짧은 스크립트
 ├── tests/           # pytest (하드웨어는 mock)
 ├── docs/            # 이 문서들

@@ -137,6 +137,21 @@ def test_scene_text_is_written_only_when_it_changes():
     assert 'setText($("#scene-text"), text)' in scene_js
 
 
+def test_orb_reacts_to_mic_levels_and_stays_in_its_own_row():
+    html = read_static("index.html")
+    for i in range(4):
+        assert html.count(f'id="orb-p{i}"') == 1
+    js = read_static("ops.js")
+    scene_js = js[js.index("function renderScene") :].split("function render(")[0]
+    assert "v.levels" in scene_js  # 원은 마이크 소리 크기로 일렁인다
+    # 불러도 화면을 덮지 않는다: 카메라 · 조작부가 늘 보이고 눌린다
+    assert "dataset.big" not in js and "inert" not in js
+    css = read_static("style.css")
+    assert "data-big" not in css
+    for rule in re.findall(r"(?:\.scene|#call-scene)[^{}]*\{[^{}]*\}", css):
+        assert "position: fixed" not in rule, rule
+
+
 # ---------------- 서버가 파일을 돌려준다 ----------------
 def test_server_serves_call_scene_and_keeps_csp(client):
     r = client.get("/")

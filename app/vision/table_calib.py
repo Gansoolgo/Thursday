@@ -172,10 +172,10 @@ def swap_check(result: dict, team: dict, slot: str) -> str | None:
     d_mine = float(np.linalg.norm(new - px(mine["H"]), axis=1).mean())
     d_other = float(np.linalg.norm(new - px(theirs["H"]), axis=1).mean())
     if d_other < 0.5 * d_mine:
-        name = {"top": "위", "side": "측면"}
+        name = {"top": "정면", "side": "측면"}
         return (
             f"이 화면은 '{name.get(other, other)}' 카메라처럼 보입니다 "
-            "(마커 배치가 그쪽 팀 보정과 더 닮음). 브리지가 위 · 측면 번호를 바꿔 잡았을 수 "
+            "(마커 배치가 그쪽 팀 보정과 더 닮음). 브리지가 정면 · 측면 번호를 바꿔 잡았을 수 "
             "있어요 — hp60c_ports.txt · 화면을 확인하고 저장하세요"
         )
     return None
