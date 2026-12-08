@@ -10,7 +10,9 @@
 - `WristCameras`: 한방 밖 시험용. 직접 연 카메라 (`read() → (rgb, _)`).
 - `MockWristCameras`: 시험용 가짜.
 
-[확인 필요] 팔 2 손목 사진 180° 돌림 (`config/devices.yaml`) 은 여기서 하지 않는다.
+거꾸로 달린 손목 카메라 (팔 2) 는 `config/devices.yaml` 의 `camera_rotate_deg` 만큼 돌려 준다
+(`rotations()`). 기준 사진을 찍는 쪽과 맞추는 쪽이 같은 감싸개를 써야 한다.
+[확인 필요] 팔 2 카메라가 집게에 달린 위치가 팔 1 과 같은지 — 팔마다 기준 · J 를 따로 잰다.
 """
 
 from __future__ import annotations
@@ -23,6 +25,23 @@ import numpy as np
 Shot = tuple[np.ndarray | None, float | None]
 
 
+def rotations(devices: Mapping) -> dict[str, int]:
+    """devices.yaml 내용 → {카메라 자리: 돌림 각도}. 0 · 180 만 (사진 크기가 안 바뀜)."""
+    got = devices.get("camera_rotate_deg") or {}
+    if not isinstance(got, Mapping):
+        raise ValueError(f"camera_rotate_deg 는 묶음(자리: 각도)이어야 합니다: {got!r}")
+    out = {}
+    for name, deg in got.items():
+        if isinstance(deg, bool) or deg not in (0, 180):
+            raise ValueError(f"camera_rotate_deg.{name} 는 0 또는 180 이어야 합니다: {deg!r}")
+        out[str(name)] = int(deg)
+    return out
+
+
+def _turn(rgb: np.ndarray, deg: int) -> np.ndarray:
+    return np.ascontiguousarray(rgb[::-1, ::-1]) if deg == 180 else rgb
+
+
 class HubWristCameras:
     """한방 v2 hub 의 손목 카메라.
 
@@ -33,9 +52,10 @@ class HubWristCameras:
     [확인 필요] max_latency_s: 찍힘 → 일꾼이 받음 최대 지연. 실물 카메라로 잰다.
     """
 
-    def __init__(self, hub, max_latency_s: float = 0.25):
+    def __init__(self, hub, max_latency_s: float = 0.25, rotate: Mapping[str, int] | None = None):
         self.hub = hub
         self.max_latency_s = float(max_latency_s)
+        self.rotate = dict(rotate or {})
 
     def snapshot(self, name: str) -> Shot:
         t1 = self.hub.frame_time(name)
@@ -44,7 +64,7 @@ class HubWristCameras:
         rgb = got[0] if isinstance(got, tuple) else got
         if rgb is None or not t1 or t1 != t2:
             return None, None
-        return rgb, float(t1) - self.max_latency_s
+        return _turn(rgb, self.rotate.get(name, 0)), float(t1) - self.max_latency_s
 
 
 class WristCameras:
@@ -66,7 +86,9 @@ class WristCameras:
         clock: Callable[[], float] = time.time,
         flush_reads: int = 8,
         max_latency_s: float = 0.1,
+        rotate: Mapping[str, int] | None = None,
     ):
+        self.rotate = dict(rotate or {})
         self.cams = dict(cams)
         self.clock = clock
         self.flush_reads = max(1, int(flush_reads))
@@ -82,7 +104,7 @@ class WristCameras:
             rgb, _ = cam.read()
             if rgb is None:
                 return None, None
-        return rgb, t0 - self.max_latency_s
+        return _turn(rgb, self.rotate.get(name, 0)), t0 - self.max_latency_s
 
 
 class MockWristCameras:

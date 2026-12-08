@@ -103,3 +103,30 @@ def test_r4_duplicate_yaml_key_is_an_error(tmp_path):
     p.write_text("safety:\n  heartbeat_s: 0\n  heartbeat_s: 3\n", encoding="utf-8")
     with pytest.raises(ValueError, match="두 번"):
         cv.load(p)
+
+
+def test_camera_assist_is_off_by_default():
+    """저장소 설정과 기본값 모두 꺼짐 = 지금 방식 그대로."""
+    for c in (cv.from_dict(None), cv.load()):
+        assert c.wrist_align_arms == () and c.side_assist is False
+
+
+def test_camera_assist_turns_on_per_arm():
+    c = cv.from_dict({"camera_assist": {"wrist_align": {"follower_2": True}, "side": True}})
+    assert c.wrist_align_arms == ("follower_2",) and c.side_assist is True
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"side": "false"},
+        {"side": 1},
+        {"side": None},
+        {"wrist_align": {"follower_1": "yes"}},
+        {"wrist_align": {"follower_3": True}},
+        {"wrist_align": True},
+    ],
+)
+def test_camera_assist_bad_values_stop(bad):
+    with pytest.raises(ValueError):
+        cv.from_dict({"camera_assist": bad})

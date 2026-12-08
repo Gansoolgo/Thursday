@@ -40,6 +40,11 @@ DEFAULTS: dict = {
     "record": {"fps": 15, "max_minutes": 10, "min_free_gb": 2.0},
     # 팔마다 대기 자세 = 손끝 매트 좌표 [x, y, z] mm (작업대 좌표 table). null = 끔 (예전 동작)
     "standby": {"follower_1": None, "follower_2": None},
+    # 집을 때 카메라 보조. 모두 꺼짐 = 지금 방식 그대로
+    "camera_assist": {
+        "wrist_align": {"follower_1": False, "follower_2": False},
+        "side": False,
+    },
 }
 # 대기 자세 손끝 높이 범위 (mm). 아래: 세운 조각(50mm) + 여유 2.5mm 위 — 가는 길의 바닥 기준
 # (app/skills/standby.path_floor) 보다 높아야 세운 조각이 있어도 갈 수 있다.
@@ -69,6 +74,10 @@ class V2Config:
     record_min_free_gb: float
     # ((팔 id, (x, y, z) mm), ...) — 값을 넣은 팔만. 비어 있으면 대기 자세 기능 꺼짐
     standby: tuple[tuple[str, tuple[float, float, float]], ...] = ()
+
+    # 손목 맞추기를 켠 팔 id. 비어 있으면 어느 팔도 맞추지 않음
+    wrist_align_arms: tuple[str, ...] = ()
+    side_assist: bool = False  # 측면 카메라 보조 (가림 · 칸 확인 · 각도)
 
     def standby_mm(self, arm_id: str) -> tuple[float, float, float] | None:
         """그 팔의 대기 자세 손끝 (x, y, z) mm. 설정하지 않았으면 None."""
@@ -104,6 +113,13 @@ def _int(value, name: str, lo: int, hi: int) -> int:
     if not n.is_integer():
         raise ValueError(f"{name} 는 정수여야 합니다: {value!r}")
     return int(n)
+
+
+def _bool(value, name: str) -> bool:
+    """켜고 끄는 자리. "false" 같은 글자는 참으로 읽히지 않게 멈춘다."""
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} 는 true 또는 false 여야 합니다: {value!r}")
+    return value
 
 
 def _source(value, name: str) -> str:
@@ -194,6 +210,12 @@ def from_dict(data: dict | None) -> V2Config:
         record_max_minutes=_num(c["record"]["max_minutes"], "record.max_minutes", 0.1, 120),
         record_min_free_gb=_num(c["record"]["min_free_gb"], "record.min_free_gb", 0, 1000),
         standby=_standby(c["standby"]),
+        wrist_align_arms=tuple(
+            arm
+            for arm, on in c["camera_assist"]["wrist_align"].items()
+            if _bool(on, f"camera_assist.wrist_align.{arm}")
+        ),
+        side_assist=_bool(c["camera_assist"]["side"], "camera_assist.side"),
     )
     if cfg.eyes_period_s * 2 > cfg.hand_fresh_s:
         # 손 감지 주기가 신선한 시간의 절반을 넘으면, 멀쩡히 돌아도 작업이 늘 멈춘다

@@ -183,7 +183,7 @@ class _Track:
     first_xy: np.ndarray  # 위 카메라 값으로 정한 첫 보는 자리 (집게 끝 매트 x, y)
     theta: float
     t: np.ndarray
-    sag: np.ndarray = field(default_factory=lambda: np.zeros(2))  # 명령 − 실제 손끝 (x, y)
+    sag: np.ndarray = field(default_factory=lambda: np.zeros(2))  # 가려던 곳 − 실제 손끝 (x, y)
 
 
 def rot(deg: float) -> np.ndarray:
@@ -295,7 +295,7 @@ class WristAligner:
         self._attempt = 0
         self._used_s = 0.0
         self._seg_t0 = self.clock()
-        self._view_q: tuple[float, ...] | None = None  # 마지막 보는 자세 명령 (처짐 재기)
+        self._view_xy: np.ndarray | None = None  # 마지막 보는 자세에서 가려던 x, y (처짐 재기)
         self._move_timeout = ""  # 움직이는 중 시간 초과 이유
         self._may_relocate = False
         self._relocated = False
@@ -455,7 +455,7 @@ class WristAligner:
             g = grasp(obj_c)
         finally:
             self._seg_t0 = self.clock()
-        self._view_q = None
+        self._view_xy = None
         self._check()
         if g.status == "ESTOP":
             raise _Halt("ESTOP", g.message or "집는 중 정지")
@@ -511,7 +511,7 @@ class WristAligner:
         """보는 자리 (명령 x, y) · 방향 · 관절 5개. 범위 밖 · IK 못 풂이면 OUT_OF_REACH."""
         rp = track.rp
         want = rot(track.theta) @ np.asarray(rp.g_ref_xy, float) + track.t
-        # [확인 필요] 처짐 보정: 지난 이동의 (명령 − 실제) 손끝 차이를 더해 명령한다.
+        # [확인 필요] 처짐 보정: 지난 이동의 (가려던 곳 − 실제) 손끝 차이를 더해 명령한다.
         # 목표는 실제 관절로 만들지만 (5절), 그 목표를 그대로 명령하면
         # 처짐이 일정할 때 다시 같은 만큼 처져 남은 양이 줄지 않는다.
         cmd = want + track.sag
@@ -527,10 +527,10 @@ class WristAligner:
         return cmd, yaw, [float(v) for v in q[:5]]
 
     def _goto_view(self, track: _Track, first: bool) -> None:
-        _, _, q = self._view_pose(track)
+        cmd, _, q = self._view_pose(track)
         floor = None if first else track.rp.view_z - self.config.floor_below_mm
         self._move("보는 자세", q, float(self.setup.open_pct), floor=floor)
-        self._view_q = tuple(q)
+        self._view_xy = np.asarray(cmd, float)
 
     def _move(
         self,
@@ -542,7 +542,7 @@ class WristAligner:
         floor: float | None = None,
     ) -> None:
         self._check()
-        self._view_q = None
+        self._view_xy = None
         self._move_timeout = ""
         s = self.setup
         step = motion.Step(
@@ -572,9 +572,10 @@ class WristAligner:
     def _photo(self, track: _Track) -> tuple[np.ndarray | None, list[float]]:
         """멈출 때까지 기다림 → 실제 관절 → 그 뒤 찍힌 손목 사진 → 마스크 (5절)."""
         q, t_set = self._settle()
-        if self._view_q is not None:  # 처짐 = 명령 손끝 − 실제 손끝
-            cmd_tip = np.asarray(self.tip(self._view_q), float)[:2]
-            track.sag = cmd_tip - np.asarray(self.tip(q), float)[:2]
+        # 처짐 = 가려던 곳(solve 에 넘긴 x, y) − 실제 손끝. 명령 관절의 손끝으로 재면 안 된다:
+        # 팔 2 명령에는 처짐 상쇄값(hold_bias_deg)이 이미 들어 있어 두 번 보정된다 (12/08).
+        if self._view_xy is not None:
+            track.sag = self._view_xy - np.asarray(self.tip(q), float)[:2]
         self._check()
         img = self._fresh(t_set)
         if img is None:

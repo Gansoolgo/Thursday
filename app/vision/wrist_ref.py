@@ -45,6 +45,11 @@ MAX_OPEN_MM = CUBE + 5  # 집게 최대 벌림 (soma_codex.top_layer_grasp 와 �
 BOX_GROW = 0.5
 # 조각 밖 살색이 사진의 이만큼 넘으면 손이 있다고 본다 (12/07 실물 10장: 손 4.8~13%, 없음 0~0.6%).
 HAND_MAX = 0.02
+# 보는 자세: 12/07 팔 1 · L 정답 촬영의 집게 끝 ↔ 조각 관계를 모든 조각에 그대로 쓴다.
+# (wrist_ruler_ui: 모서리 (100, 265) · 집게 끝 (137.5, 292.5) · 방향 90°)
+# 값 = 보는 방향(solve 에 넘기는 yaw)을 x 축으로 한 좌표에서 "조각 칸 무게중심 − 손끝" (mm).
+VIEW_CENTER_MM = (-8.75, 6.25)
+VIEW_ABOVE_MM = 20.0  # 보는 높이 = 조각 꼭대기 + 이만큼 (설계 4절)
 
 
 # ---------------- 정답 세트 ----------------
@@ -69,9 +74,27 @@ class RefSet:
     posture: int = 0
 
 
-def ref_path(arm: str, piece: str, folder: Path = REF_DIR) -> Path:
-    """조각 세트 파일 `<팔>_<조각>.npz` (설계 Q4)."""
-    return Path(folder) / f"{arm}_{piece}.npz"
+def ref_path(arm: str, piece: str, folder: Path = REF_DIR, posture: int | None = None) -> Path:
+    """조각 세트 파일. 기본 자세는 `<팔>_<조각>.npz` (설계 Q4), 다른 자세는 `…_p<번호>.npz`."""
+    tail = "" if posture is None or int(posture) == canonical_index(piece) else f"_p{int(posture)}"
+    return Path(folder) / f"{arm}_{piece}{tail}.npz"
+
+
+def find_ref(arm: str, piece: str, posture: int, folder: Path = REF_DIR) -> Path | None:
+    """그 팔 · 조각 · 바닥 자세의 정답 세트 파일. 없으면 None.
+
+    자세 번호를 파일 안의 값으로 확인한다 (spike 가 만든 기본 이름 파일은 0번일 수 있다).
+    """
+    for path in (ref_path(arm, piece, folder, posture), ref_path(arm, piece, folder)):
+        if not path.exists():
+            continue
+        with np.load(path) as d:
+            m = json.loads(str(d["meta"]))
+        if (m.get("arm"), m.get("piece")) == (arm, piece) and int(m.get("posture", 0)) == int(
+            posture
+        ):
+            return path
+    return None
 
 
 def j_path(arm: str, layer: int, folder: Path = REF_DIR) -> Path:
@@ -79,10 +102,39 @@ def j_path(arm: str, layer: int, folder: Path = REF_DIR) -> Path:
     return Path(folder) / f"{arm}_J_{layer}.npz"
 
 
-def save_j(path: Path, J: np.ndarray, k_yaw: float) -> None:
+def save_j(
+    path: Path,
+    J: np.ndarray,
+    k_yaw: float,
+    view_yaw: float | None = None,
+    yaw_checked: bool = False,
+) -> None:
+    """J · k_yaw 저장.
+
+    view_yaw: J 를 잰 방향. J 는 매트 좌표 값이라 이 방향의 정답 세트에만 같이 쓴다.
+    yaw_checked: 돌림까지 고쳐도 되는지 (사람이 확인 숫자를 보고 정한다).
+    """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(path, J=np.asarray(J, float), k_yaw=float(k_yaw))
+    extra = {} if view_yaw is None else {"view_yaw": float(view_yaw)}
+    np.savez_compressed(
+        path,
+        J=np.asarray(J, float),
+        k_yaw=float(k_yaw),
+        yaw_checked=bool(yaw_checked),
+        **extra,
+    )
+
+
+def load_j(path: Path) -> dict:
+    """save_j 파일 → {J, k_yaw, view_yaw(없으면 None), yaw_checked}."""
+    with np.load(Path(path)) as d:
+        return {
+            "J": d["J"],
+            "k_yaw": float(d["k_yaw"]),
+            "view_yaw": float(d["view_yaw"]) if "view_yaw" in d.files else None,
+            "yaw_checked": bool(d["yaw_checked"]) if "yaw_checked" in d.files else False,
+        }
 
 
 def save_ref(rs: RefSet, path: Path, j_name: str | None = None) -> None:
@@ -169,25 +221,56 @@ def cell_centers(cells, yaw_deg: float, center_xy) -> np.ndarray:
     return sp._cube_corners(cells, yaw_deg, tuple(center_xy), CUBE).mean(axis=1)[:, :2]
 
 
-def piece_center_from_corner(piece: str, corner_xy, yaw_deg: float = 0.0) -> np.ndarray:
-    """모서리 A 를 이 자리에 둘 때 칸 무게중심 (바닥 자세 0번, yaw 0 은 SHAPES 그대로)."""
+def _ref_cells(piece: str, cells=None):
+    """cells 를 안 주면 바닥 자세 0번 (spike 와 같음)."""
     from app.skills.grasp import SHAPES
     from app.vision import soma_pose as sp
 
-    cells = sp.resting_postures(SHAPES[piece])[0].cells
+    return sp.resting_postures(SHAPES[piece])[0].cells if cells is None else cells
+
+
+def canonical_index(piece: str) -> int:
+    """grasp.SHAPES 기본 자세 (pick_place.canonical_posture) 의 바닥 자세 번호."""
+    from app.skills.grasp import SHAPES
+    from app.vision import soma_pose as sp
+
+    def norm(cells):
+        low = [min(c[i] for c in cells) for i in range(3)]
+        return sorted(tuple(int(round(c[i] - low[i])) for i in range(3)) for c in cells)
+
+    want = norm(SHAPES[piece])
+    for i, posture in enumerate(sp.resting_postures(SHAPES[piece])):
+        if norm(posture.cells) == want:
+            return i
+    raise ValueError(f"{piece}: 기본 자세가 바닥 자세 목록에 없습니다")
+
+
+def view_tip(center_xy, view_yaw: float) -> np.ndarray:
+    """조각 칸 무게중심 · 보는 방향 → 보는 자세 손끝 (x, y). 조각이 사진의 같은 자리에 온다."""
+    return np.asarray(center_xy, float) - rot(view_yaw) @ np.asarray(VIEW_CENTER_MM, float)
+
+
+def view_height(cells) -> float:
+    """보는 높이 (손끝, mm) = 조각 꼭대기 + VIEW_ABOVE_MM."""
+    zs = [c[2] for c in cells]
+    return (max(zs) - min(zs) + 1) * CUBE + VIEW_ABOVE_MM
+
+
+def piece_center_from_corner(piece: str, corner_xy, yaw_deg: float = 0.0, cells=None) -> np.ndarray:
+    """모서리 A 를 이 자리에 둘 때 칸 무게중심 (yaw 0 은 SHAPES 그대로)."""
+    from app.vision import soma_pose as sp
+
+    cells = _ref_cells(piece, cells)
     boxes = sp._cube_corners(cells, yaw_deg, (0.0, 0.0), CUBE).reshape(-1, 3)
     bottom = boxes[boxes[:, 2] == 0]
     a = bottom[np.argmin(bottom[:, 0] + bottom[:, 1])]
     return np.asarray(corner_xy, float) - a[:2]
 
 
-def ref_footprint(piece: str, corner_xy, yaw_deg: float = 0.0):
-    """모서리 A 를 corner 에 둔 바닥 자세 0번 → (칸들, 칸 가운데 (N, 2), 무게중심)."""
-    from app.skills.grasp import SHAPES
-    from app.vision import soma_pose as sp
-
-    cells = sp.resting_postures(SHAPES[piece])[0].cells
-    center = piece_center_from_corner(piece, corner_xy, yaw_deg)
+def ref_footprint(piece: str, corner_xy, yaw_deg: float = 0.0, cells=None):
+    """모서리 A 를 corner 에 둔 조각 → (칸들, 칸 가운데 (N, 2), 무게중심)."""
+    cells = _ref_cells(piece, cells)
+    center = piece_center_from_corner(piece, corner_xy, yaw_deg, cells)
     return cells, cell_centers(cells, yaw_deg, center), center
 
 
@@ -244,11 +327,11 @@ def match_ref(
 
 
 # ---------------- 보는 자리 · 집을 자리 ----------------
-def ref_grasp(piece: str, corner_xy) -> tuple[np.ndarray, float]:
+def ref_grasp(piece: str, corner_xy, cells=None) -> tuple[np.ndarray, float]:
     """정답 조각에서 집을 칸: plan_grasps 의 첫 후보 (무게중심에 가까운 순) → (x, y), 닫힘 방향."""
     from app.skills.grasp import plan_grasps
 
-    cells, _, center = ref_footprint(piece, corner_xy)
+    cells, _, center = ref_footprint(piece, corner_xy, cells=cells)
     gs = plan_grasps(cells, tuple(center), 0.0, CUBE, MAX_OPEN_MM)
     if not gs:
         raise ValueError(f"{piece}: 집을 자리가 없습니다")

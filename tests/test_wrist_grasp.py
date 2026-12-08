@@ -8,20 +8,23 @@
 
 import math
 from dataclasses import replace
+from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
+import yaml
 
 from app.core.types import ObjectInfo
 from app.hw.mock_robot import MockJointArm
 from app.hw.robot import MotorStatus
-from app.hw.wrist_camera import HubWristCameras, MockWristCameras, WristCameras
+from app.hw.wrist_camera import HubWristCameras, MockWristCameras, WristCameras, rotations
 from app.skills import pick_place as pk
 from app.skills import wrist_grasp as wg
 from app.vision import wrist_align as wa
 from app.vision import wrist_ref as wr
 
+DEVICES = Path(__file__).resolve().parents[1] / "config" / "devices.yaml"
 OPEN, CLOSE = 40.0, 5.0
 WHOLE = ((0.0, 600.0), (0.0, 450.0))
 J = np.array([[3.0, 0.0], [0.0, -3.0]])  # 집게 1mm → 사진 3픽셀 (거울상)
@@ -274,6 +277,23 @@ def test_sag_uses_actual_joints_and_still_converges():
     # 기록한 관절은 읽은 실제 관절 (명령 − 2)
     last_cmd = arm.inner.sent[-1]
     assert photos(r)[-1]["joints_actual"][1] == pytest.approx(last_cmd[1] - 2.0)
+
+
+@pytest.mark.parametrize("droop", [2.0, 3.0, 0.0])
+def test_command_bias_in_solver_is_not_counted_twice(droop):
+    """팔 2: 명령 관절에 처짐 상쇄값(hold_bias_deg)이 이미 들어 있다 (ik.mat_to_joints).
+
+    가짜: solve 가 y 에 −2 를 더해 명령하고, 팔은 droop 만큼 처진다 (droop 2 = 딱 상쇄).
+    """
+
+    def biased(x, y, z, yaw, seed, down):
+        return (x, y - 2.0, z, yaw, 0.0)
+
+    sc = Scene()
+    al, arm, _, _ = make(sc, sag=(0.0, droop, 0.0, 0.0, 0.0, 0.0), solve=biased)
+    r = al.run(piece(158.0, 330.0))
+    assert r.status == "SUCCESS", r.reason
+    assert near(r.obj_corrected, sc.center(), 1.0)
 
 
 def test_rotated_piece_fixes_position_and_yaw():
@@ -867,3 +887,35 @@ def test_attempt_ended_by_hand_is_not_counted_as_retry():
     r = al.run(piece(158.0, 330.0), grasp=g)
     assert (r.status, r.code) == ("FAILED", "ARM_CONFLICT")
     assert r.attempts == 2 and r.retries == 0
+
+
+def test_arm2_wrist_picture_is_turned_by_config():
+    """팔 2 손목 사진은 devices.yaml 값만큼 돌려 준다. 팔 1 · 설정 없음은 그대로."""
+    rgb = np.arange(2 * 3 * 3, dtype=np.uint8).reshape(2, 3, 3)
+
+    class Cam:
+        def read(self):
+            return rgb, None
+
+    class Hub:
+        def frame(self, slot):
+            return rgb, None
+
+        def frame_time(self, slot):
+            return 100.0
+
+    rot = rotations(yaml.safe_load(DEVICES.read_text(encoding="utf-8")))
+    assert rot == {"right": 180}
+    for w in (
+        HubWristCameras(Hub(), rotate=rot),
+        WristCameras({"left": Cam(), "right": Cam()}, rotate=rot),
+    ):
+        assert np.array_equal(w.snapshot("left")[0], rgb)
+        assert np.array_equal(w.snapshot("right")[0], np.rot90(rgb, 2))
+    assert np.array_equal(HubWristCameras(Hub()).snapshot("right")[0], rgb)
+
+
+@pytest.mark.parametrize("bad", [{"right": 90}, {"right": "180"}, {"right": True}, 180])
+def test_bad_wrist_rotation_stops(bad):
+    with pytest.raises(ValueError):
+        rotations({"camera_rotate_deg": bad})
