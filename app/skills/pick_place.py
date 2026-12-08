@@ -412,6 +412,7 @@ class _MoveSkill:
             "grasp_yaw_deg": choice.grasp.yaw_deg,
             "grasp_cells": [list(c) for c in choice.grasp.cells],
             "taught_place": self._taught(choice.dest.id, choice.arm_id) is not None,
+            "notes": list(choice.notes),  # 계획 메모 (가르친 자세를 올려 맞췄는지 등)
         }
         arm = self.arms[choice.arm_id]
         s = choice.setup

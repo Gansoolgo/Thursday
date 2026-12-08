@@ -417,3 +417,29 @@ def test_restart_after_a_full_round_ignores_last_rounds_used_pieces(two):
     assert a._used() == [] and "soma_p" not in a.stale
     used["v"] = [*used["v"], "soma_p"]  # 이번 조립에서 P 를 씀
     assert a._used() == ["soma_p"]
+
+
+# ---------------- Codex 12/08 F4: 올려 맞춘 칸 위 자세로 되돌아오기 ----------------
+def test_f4_go_wait_reuses_the_above_pose_the_place_plan_actually_used():
+    """가르친 칸 위가 낮아 놓기 계획이 칸 위 자세를 올렸으면, 멈춘 뒤 복귀도 그 자세를 먼저 거친다.
+
+    새로 계산한 자세(옮기는 높이 + 0.5mm)는 실제 팔이 조금만 처져도 옆 이동 검사에 걸린다.
+    """
+    low_above = {"H1": {"follower_1": motion.TaughtPlace((60, 130, 35, 0, 0), (60, 130, 25, 0, 0))}}
+
+    def skill(arm):
+        sk = drop_skill(arm)
+        sk.handover_poses = low_above
+        return sk
+
+    # 놓기: 가르친 칸 위(쥔 조각 최저 22.5mm < 27.5)를 올려 맞춰 놓는다
+    place_arm = MockJointArm([150.0, 235.0, 150.0, 0.0, 0.0, 15.0])
+    r = skill(place_arm).place_held("follower_1", "H1", HELD)
+    assert r.status == "SUCCESS", r.observations
+    used = place_arm.sent[0][:5]  # 첫 걸음 = 놓기 계획이 쓴 칸 위 자세
+    assert used[2] > 35.0 and any("계산으로 올림" in n for n in r.observations["notes"])
+    # 놓다가 낮게 섬 (쥔 채) → 복귀는 실제 앱처럼 새 Skill 객체로 (runtime 이 매번 새로 만든다)
+    arm = MockJointArm([60.0, 130.0, 30.0, 0.0, 0.0, 15.0])
+    back = skill(arm).go_wait("follower_1", slot_id="H1", held=HELD)
+    assert back.status == "SUCCESS", back.observations
+    assert arm.sent[0][:5] == pytest.approx(list(used))  # 같은 칸 위 자세로 거슬러 올라감

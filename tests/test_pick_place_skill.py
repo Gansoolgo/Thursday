@@ -1,6 +1,7 @@
 """#10 pick_place · hand_over Skill — 팔 고르기 · 놓는 자리 · 실패 코드 · 결과 확인 (가짜 팔)."""
 
 import math
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -789,12 +790,20 @@ def test_tilted_taught_release_checks_held_piece_corner_not_just_tip():
             held_at=held_at,
         )
 
+    # 기울면 손끝이 아니라 쥔 조각 모서리로 높이를 본다 → 모서리가 매트 위가 되게 올려 놓는다
+    # (12/08: 거절하지 않고 계산으로 올림)
     for tilt in (60, -60):
-        with pytest.raises(ValueError, match="쥔 조각의 가장 낮은 곳"):
-            plan((45, 150, 30, 0, tilt))
+        p = plan((45, 150, 30, 0, tilt))
+        rel = _step(p, "놓는 자세 (가르친 자세)")
+        assert float(rel.guard_tip(rel.joints)[2]) == pytest.approx(
+            motion.RELEASE_CLEAR_MM, abs=0.5
+        )
+        assert float(kin.tip(rel.joints)[2]) > 30.0 + 5.0  # 손끝은 가르친 30mm 보다 높음
+        assert any("계산으로 올림" in n for n in p.notes)
     p = plan((45, 150, 30, 0, 0))
     rel = _step(p, "놓는 자세 (가르친 자세)")
     assert round(float(rel.guard_tip(rel.joints)[2]), 3) == 17.5
+    assert not any("계산으로 올림" in n for n in p.notes)  # 맞는 자세는 그대로
 
 
 def test_held_low_pivots_on_computed_tip_at_grasp():
@@ -813,10 +822,19 @@ def test_carry_height_clears_tallest_other_object():
     give = piece(cls="soma_t", x=175.0, y=320.0)
     tall = piece(cls="soma_v", x=400.0, y=330.0, z=25.0, oid="V0")  # 높이 50mm
     sk = taught_skill(place=low_above)
+    # 가르친 칸 위(60mm)는 세운 조각 기준(52.5mm)보다 낮다 → 칸 위 자세를 계산으로 올린다 (12/08)
     r = sk.execute(GIVE, world(objs=[give, tall]))
-    assert r.failure_code == "OUT_OF_REACH" and sk.arms["follower_1"].sent == []
-    assert any("52.5mm 보다 낮으면" in x for x in r.observations["reasons"])
-    assert taught_skill(place=low_above).execute(GIVE, world(objs=[give])).status == "SUCCESS"
+    assert r.status == "SUCCESS"
+    assert any("계산으로 올림" in n for n in r.observations["notes"])
+    # 올린 상한(MAX_TAUGHT_RAISE_MM)을 넘으면 예전처럼 움직이지 않고 거절
+    with mock.patch.object(motion, "MAX_TAUGHT_RAISE_MM", 1.0):
+        sk2 = taught_skill(place=low_above)
+        r2 = sk2.execute(GIVE, world(objs=[give, tall]))
+    assert r2.failure_code == "OUT_OF_REACH" and sk2.arms["follower_1"].sent == []
+    assert any("52.5mm 보다 낮으면" in x for x in r2.observations["reasons"])
+    plain = taught_skill(place=low_above).execute(GIVE, world(objs=[give]))
+    assert plain.status == "SUCCESS"
+    assert not any("계산으로 올림" in n for n in plain.observations["notes"])
     ok = taught_skill().execute(GIVE, world(objs=[give, tall]))  # 칸 위 70mm → 조각 최저 57.5
     assert ok.status == "SUCCESS"
 
@@ -885,19 +903,34 @@ def test_hand_near_handover_slot_waits_in_any_zone():
     assert sk.execute(GIVE, w2).status == "SUCCESS"
 
 
-def test_taught_release_too_low_is_refused_without_motion():
+def test_taught_release_too_low_is_raised_to_clear_the_mat():
+    """가르친 놓는 자세에서 쥔 조각이 매트를 누르면, 손끝 x, y 그대로 올려 놓는다 (12/08)."""
     low = motion.TaughtPlace(TAUGHT_H1.above, (45.0, 150.0, 5.0, 0.0, 0.0))
     sk = taught_skill(place=low)
     r = sk.execute(GIVE, world(objs=[piece(cls="soma_t", x=175.0, y=320.0)]))
+    assert r.status == "SUCCESS"
+    assert any("계산으로 올림" in n for n in r.observations["notes"])
+
+
+def test_taught_release_far_too_low_is_refused_without_motion():
+    """올려야 하는 높이가 상한(MAX_TAUGHT_RAISE_MM)을 넘으면 예전처럼 움직이지 않고 거절한다."""
+    low = motion.TaughtPlace(TAUGHT_H1.above, (45.0, 150.0, -60.0, 0.0, 0.0))
+    sk = taught_skill(place=low)
+    r = sk.execute(GIVE, world(objs=[piece(cls="soma_t", x=175.0, y=320.0)]))
     assert (r.status, r.failure_code) == ("FAILED", "OUT_OF_REACH")
-    assert any("매트를 누릅니다" in x for x in r.observations["reasons"])
+    assert any("상한" in x for x in r.observations["reasons"])
     assert sk.arms["follower_1"].sent == []
 
 
-def test_taught_above_too_low_is_refused():
+def test_taught_above_too_low_is_raised_or_refused_past_the_cap():
     low_above = motion.TaughtPlace((45.0, 160.0, 30.0, 0.0, 0.0), TAUGHT_H1.release)
-    sk = taught_skill(place=low_above)
-    r = sk.execute(GIVE, world(objs=[piece(cls="soma_t", x=175.0, y=320.0)]))
+    ok = taught_skill(place=low_above).execute(
+        GIVE, world(objs=[piece(cls="soma_t", x=175.0, y=320.0)])
+    )
+    assert ok.status == "SUCCESS" and any("계산으로 올림" in n for n in ok.observations["notes"])
+    with mock.patch.object(motion, "MAX_TAUGHT_RAISE_MM", 1.0):
+        sk = taught_skill(place=low_above)
+        r = sk.execute(GIVE, world(objs=[piece(cls="soma_t", x=175.0, y=320.0)]))
     assert r.failure_code == "OUT_OF_REACH" and sk.arms["follower_1"].sent == []
     assert any("다른 칸의 조각" in x for x in r.observations["reasons"])
 
@@ -1399,7 +1432,8 @@ def test_follower_1_park_is_reachable_with_real_kinematics_and_taught_h1():
 
 def test_hand_blocked_slot_that_would_work_is_arm_conflict_not_out_of_reach():
     """H1 은 손이 막고 H2 는 가르친 자세가 안 맞으면: 손이 비키면 되니 기다린다 (Codex R8)."""
-    bad_h2 = motion.TaughtPlace((535.0, 160.0, 70.0, 0.0, 0.0), (535.0, 150.0, 5.0, 0.0, 0.0))
+    # 놓는 손끝이 H2 칸 밖 (올려 맞춰도 풀리지 않는 문제)
+    bad_h2 = motion.TaughtPlace((535.0, 160.0, 70.0, 0.0, 0.0), (600.0, 150.0, 25.0, 0.0, 0.0))
     a1 = MockJointArm([175.0, 320.0, 80.0, 0.0, 0.0, OPEN])
     sk = skill(
         pk.HandOverSkill,
@@ -1586,9 +1620,12 @@ def test_tilted_release_turns_wrist_so_long_piece_stays_above_mat():
             rolls=rolls,
         )
 
-    with pytest.raises(ValueError, match="쥔 조각의 가장 낮은 곳"):
-        plan((0.0,))
+    # 손목 후보가 0° 뿐이면 올려 맞춘다 (12/08)
+    p0 = plan((0.0,))
+    assert any("계산으로 올림" in n for n in p0.notes)
+    # 가르친 높이 그대로 되는 손목이 있으면 그것을 먼저 쓴다 (올리지 않음)
     p = plan((0.0, 90.0))
+    assert not any("계산으로 올림" in n for n in p.notes)
     rel, top = _step(p, "놓는 자세 (가르친 자세)"), _step(p, "전달 칸 위 (가르친 자세)")
     assert rel.joints[4] == 90.0 and top.joints[4] == 90.0  # 칸 위부터 돌림
     assert float(rel.guard_tip(rel.joints)[2]) >= 0.0
@@ -1599,7 +1636,11 @@ def test_wrist_roll_skips_angles_outside_joint_limit():
     kin = _roll_kin("follower_1")
     lim = ((-1e3, -1e3, -1e3, -1e3, -70.0), (1e3, 1e3, 1e3, 1e3, 163.0))
     corners = [(175.0 + dx, 320.0, z) for dx in (-12.5, 62.5) for z in (0.0, 25.0)]
-    with pytest.raises(ValueError, match="관절 5 범위"):
+    # 올려 맞추기 상한을 0 으로 두어 손목 후보만 본다 (범위 밖 -90° 는 건너뜀)
+    with (
+        mock.patch.object(motion, "MAX_TAUGHT_RAISE_MM", 0.0),
+        pytest.raises(ValueError, match="관절 5 범위"),
+    ):
         motion.plan_pick_taught(
             kin.solve,
             kin.tip,

@@ -122,8 +122,10 @@ def _source(value, name: str) -> str:
 def _standby(table: dict) -> tuple[tuple[str, tuple[float, float, float]], ...]:
     """standby 묶음 → ((팔 id, (x, y, z)), ...). 손끝이 그 팔의 확인 범위 밖이면 멈춘다.
 
-    확인 범위 = 집어 옮기기를 실제 팔로 확인한 매트 네모 (motion.CHECKED_AREA, 여유 없이).
-    그 밖에 쉬면 다음 명령의 출발 검사(OUT_OF_REACH)에 걸린다.
+    확인 범위 = 집어 옮기기를 실제 팔로 확인한 매트 네모 (motion.CHECKED_AREA) ± AREA_MARGIN_MM.
+    Skill 출발 검사(motion._start_area_problem)와 같은 기준이다. 그 밖에 쉬면 다음 명령의
+    출발 검사(OUT_OF_REACH)에 걸린다. 여유를 주는 까닭: 칸 바로 옆(칸 밖)에 쉬어 위 카메라에서
+    칸을 가리지 않게 (12/08 실물 시험).
     """
     out = []
     for arm_id, v in table.items():
@@ -137,11 +139,13 @@ def _standby(table: dict) -> tuple[tuple[str, tuple[float, float, float]], ...]:
         from app.skills import motion  # 확인 범위는 motion 에 한 벌만 둔다
 
         area = motion.CHECKED_AREA.get(arm_id)
-        if area is None or not motion.inside(area, x, y):
+        m = motion.AREA_MARGIN_MM
+        if area is None or not motion.inside(area, x, y, m):
             (x0, x1), (y0, y1) = area or ((0, 0), (0, 0))
             raise ValueError(
                 f"{name} 손끝 ({x:g}, {y:g}) 가 {arm_id} 확인 범위 밖입니다 "
-                f"(x {x0:g}~{x1:g}, y {y0:g}~{y1:g}) — 범위 안 값으로 고치거나 null 로 두세요"
+                f"(x {x0 - m:g}~{x1 + m:g}, y {y0 - m:g}~{y1 + m:g})"
+                " — 범위 안 값으로 고치거나 null 로 두세요"
             )
         out.append((arm_id, (x, y, z)))
     return tuple(out)

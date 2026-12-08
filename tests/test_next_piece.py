@@ -561,8 +561,8 @@ def test_plan_place_held_goes_over_the_slot_releases_and_returns():
     ("place", "start", "why"),
     [
         (motion.TaughtPlace((60, 130, 80, 0, 0), (200, 130, 25, 0, 0)), None, "전달 칸 밖"),
-        (motion.TaughtPlace((60, 130, 80, 0, 0), (60, 130, 10, 0, 0)), None, "매트를 누름"),
-        (motion.TaughtPlace((60, 130, 40, 0, 0), (60, 130, 25, 0, 0)), None, "보다 낮음"),
+        (motion.TaughtPlace((60, 130, 80, 0, 0), (60, 130, -40, 0, 0)), None, "상한"),
+        (motion.TaughtPlace((60, 130, -30, 0, 0), (60, 130, 25, 0, 0)), None, "칸 위 자세"),
         (PLACE, (150.0, 235.0, 150.0, 0.0, 0.0, 60.0), "쥔 조각 없음"),
     ],
 )
@@ -581,3 +581,38 @@ def test_plan_go_wait_moves_only_the_tip_back_and_keeps_the_grip():
     assert np.allclose(tip(st.joints), (150, 235, 150), atol=1.0)
     with pytest.raises(ValueError, match="네모 밖"):
         bh.plan_go_wait(tip, (60.0, 160.0, 80.0, 0, 0, 20.0), (700, 235, 150), wide, None)
+
+
+def test_go_wait_via_raised_above_when_taught_above_is_too_low():
+    """칸 위 자세를 올려 맞춘 경우, 멈춘 뒤 되돌아갈 때도 올린 자세를 거친다 (Codex 12/08 P2).
+
+    가르친 칸 위(손끝 40mm → 쥔 조각 20mm)는 옮기는 높이(27.5mm)보다 낮아 그대로는 거절된다.
+    """
+    taught_above = (60.0, 130.0, 40.0, 0.0, 0.0)
+    start = (60.0, 130.0, 30.0, 0.0, 0.0, 20.0)  # 칸 위 ↔ 놓는 자세 사이에서 섬 (쥔 채)
+    wide = motion.cover_area(BOX, SLOT)
+    with pytest.raises(ValueError, match="칸 위 자세에서도"):
+        bh.plan_go_wait(tip, start, (150, 235, 150), wide, None, low=low, via=taught_above,
+                        via_area=SLOT)  # fmt: skip
+    via = motion.lift_held(tip, low, taught_above, bh.GO_WAIT_CARRY_MM, "칸 위 자세", None, None)
+    assert float(low(via)[2]) >= bh.GO_WAIT_CARRY_MM
+    assert via[:2] == taught_above[:2]  # 손끝 x, y 그대로
+    plan = bh.plan_go_wait(tip, start, (150, 235, 150), wide, None, low=low, via=via,
+                           via_area=SLOT)  # fmt: skip
+    assert [s.name for s in plan.steps] == ["전달 칸 위로 (쥔 채)", "대기 자리로 돌아가기"]
+
+
+def test_lift_held_refuses_past_the_cap():
+    with pytest.raises(ValueError, match="상한"):
+        motion.lift_held(tip, low, (60.0, 130.0, -30.0, 0.0, 0.0), 27.5, "칸 위 자세", None, None)
+
+
+def test_park_pose_accepts_standby_beside_the_slots():
+    """쉬는 자리도 대기 자세 설정과 같은 기준 (확인 범위 ± 여유) — 팔 2 (497, 306)."""
+    area = motion.CHECKED_AREA["follower_2"]
+    guard = {"guard_area": ((300.0, 600.0), (100.0, 420.0)), "guard_floor_mm": 0.0}
+    seed, q_from = (430.0, 320.0, 100.0, 0.0, 0.0), (430.0, 320.0, 100.0, 0.0, 0.0)
+    q = motion.park_pose(tip, seed, q_from, (497.3, 305.7, 82.6), area, guard, None)
+    assert np.allclose(tip(q), (497.3, 305.7, 82.6), atol=1.0)
+    with pytest.raises(ValueError, match="확인 범위 밖"):
+        motion.park_pose(tip, seed, q_from, (505.0, 305.7, 82.6), area, guard, None)

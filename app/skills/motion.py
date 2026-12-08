@@ -571,6 +571,91 @@ def lift_pose(
     return tuple(float(v) for v in x)
 
 
+# 가르친 놓는 자세를 계산으로 올려 맞추기 (12/08, 아무 방향으로 놓인 조각 건네기).
+# 가르친 자세는 집게가 기울어 있어, 조각을 어느 칸 · 방향으로 쥐었느냐에 따라 쥔 조각 끝이
+# 매트 아래로 내려가는 계산이 나온다 (12/08 실물: 대각선 T → -11 ~ -25mm 로 거절).
+# 그럴 때 손끝 x, y 는 그대로 두고 (관절 2 · 3 · 4 만) 쥔 조각 가장 낮은 점이 아래 높이가 될
+# 때까지 올린다. 가르친 자세에서 이만큼 넘게 올려야 하면 쓰지 않는다 (실물 확인 전 값).
+# 올려 맞춘 놓는 자세에서 쥔 조각 가장 낮은 점 (계산). 실제 팔은 놓는 자세에서 계산보다 처진다
+# (12/04 팔 2: 계산 31 → 읽은 16mm, 15mm) → 처져도 매트를 누르지 않게 그만큼 남긴다.
+# 가르친 놓는 자세도 조각 바닥 약 1cm 위로 가르쳤다 (TaughtPlace). 놓을 때 이 높이에서 떨어진다.
+RELEASE_CLEAR_MM = 15.0
+MAX_TAUGHT_RAISE_MM = 40.0  # 가르친 자세에서 올려도 되는 손끝 높이 상한
+TAUGHT_GAP_MM = 10.0  # 칸 위 자세 손끝은 놓는 자세 손끝보다 이만큼은 높게
+# 올려 맞출 때 기준보다 이만큼 더 (검사는 기준 그대로 — 경계에서 떨어지지 않게, Codex 12/08 P2)
+LIFT_BUFFER_MM = 0.5
+
+
+def lift_held(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    held: Callable[[Sequence[float]], np.ndarray],
+    q: Sequence[float],
+    need: float,
+    what: str,
+    z0: float | None = None,
+    limits=JOINT_LIMITS,
+) -> tuple[float, ...]:
+    """q 를 손끝 x, y 그대로 (관절 2 · 3 · 4) 올려 쥔 조각 가장 낮은 점이 need + LIFT_BUFFER_MM.
+
+    이미 need 이상이면 그대로. z0 (가르친 손끝 높이, None 이면 q 의 높이) 에서 MAX_TAUGHT_RAISE_MM
+    넘게 올려야 하면 ValueError. 손목이 기울어 있어 올리면 쥔 조각 기울기도 조금 바뀐다 →
+    몇 번 다시 맞춘다.
+    """
+    q = tuple(float(v) for v in q[:5])
+    if float(held(q)[2]) >= need:
+        return q
+    z0 = float(tip(q)[2]) if z0 is None else float(z0)
+    goal = need + LIFT_BUFFER_MM
+    for _ in range(4):
+        gap = goal - float(held(q)[2])
+        if gap <= 0.05:
+            break
+        rise = float(tip(q)[2]) + gap - z0
+        if rise > MAX_TAUGHT_RAISE_MM:
+            raise ValueError(
+                f"{what}를 쥔 조각에 맞추려면 가르친 자세보다 {rise:.0f}mm 올려야 합니다 "
+                f"(상한 {MAX_TAUGHT_RAISE_MM:.0f}mm)"
+            )
+        try:
+            q = lift_pose(tip, q, gap, limits)
+        except ValueError as e:
+            raise ValueError(f"{what}를 {gap:.0f}mm 올릴 수 없습니다 ({e})") from None
+    if float(held(q)[2]) < need:
+        raise ValueError(f"{what}를 쥔 조각에 맞게 올리지 못했습니다")
+    return q
+
+
+def raise_taught(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    held: Callable[[Sequence[float]], np.ndarray],
+    t_up: Sequence[float],
+    t_rel: Sequence[float],
+    carry_z: float,
+    limits=JOINT_LIMITS,
+) -> tuple[tuple[float, ...], tuple[float, ...], float, float]:
+    """가르친 두 자세 (칸 위 t_up · 놓는 t_rel) 를 쥔 조각에 맞게 올린다.
+
+    - 놓는 자세: 쥔 조각 가장 낮은 점 < 0 이면 RELEASE_CLEAR_MM (처짐 여유) 이 되게 올린다.
+    - 칸 위 자세: 가장 낮은 점 < carry_z 이거나 놓는 자세보다 TAUGHT_GAP_MM 높지 않으면 올린다.
+    손끝 x, y 는 그대로 (lift_pose: 관절 2 · 3 · 4). 이미 맞으면 그대로 돌려준다.
+    돌려주는 값: (칸 위, 놓는 자세, 칸 위 올린 mm, 놓는 자세 올린 mm). 못 맞추면 ValueError.
+    """
+    up = tuple(float(v) for v in t_up[:5])
+    rel = tuple(float(v) for v in t_rel[:5])
+    z_rel0, z_up0 = float(tip(rel)[2]), float(tip(up)[2])
+
+    if float(held(rel)[2]) < 0.0:
+        rel = lift_held(tip, held, rel, RELEASE_CLEAR_MM, "놓는 자세", z_rel0, limits)
+    need_up = carry_z
+    # 칸 위 → 놓는 자세가 위에서 내려오는 걸음이 되게 (놓는 자세를 올렸으면 칸 위도 따라 올림)
+    gap_up = float(tip(rel)[2]) + TAUGHT_GAP_MM - float(tip(up)[2])
+    if gap_up > 0:
+        need_up = max(need_up, float(held(up)[2]) + gap_up)
+    if float(held(up)[2]) < need_up:
+        up = lift_held(tip, held, up, need_up, "칸 위 자세", z_up0, limits)
+    return up, rel, float(tip(up)[2]) - z_up0, float(tip(rel)[2]) - z_rel0
+
+
 def reach_pose(
     tip: Callable[[Sequence[float]], np.ndarray],
     q: Sequence[float],
@@ -621,13 +706,15 @@ def park_pose(
 ) -> tuple[float, ...]:
     """놓은 뒤 쉬는 자세: 손끝을 park (x, y, z) 로 (reach_pose, seed 에서 출발). 못 쓰면 ValueError.
 
-    - park 손끝은 확인 범위 area 안 (여유 없이) → 다음 명령의 출발 검사를 넉넉히 통과한다.
+    - park 손끝은 확인 범위 area ± AREA_MARGIN_MM 안 → 다음 명령의 출발 검사(같은 여유)를 통과한다.
     - q_from (전달 칸 위) → 쉬는 자세 길이 guard (guard_area · guard_floor_mm) 를 지킨다.
     """
     x, y, z = (float(v) for v in park[:3])
     if not all(math.isfinite(v) for v in (x, y, z)):
         raise ValueError("쉬는 자리: 숫자가 아닙니다")
-    if area is not None and not inside(area, x, y):
+    # 대기 자세 설정(config_v2._standby)과 같은 기준: 확인 범위 ± AREA_MARGIN_MM (칸 바로 옆에
+    # 쉬어 위 카메라에서 칸을 가리지 않게, 12/08). 그 길은 아래 guard 로 따로 본다.
+    if area is not None and not inside(area, x, y, AREA_MARGIN_MM):
         raise ValueError(f"쉬는 자리 ({x:.0f}, {y:.0f}) 가 확인 범위 밖")
     q = reach_pose(tip, seed, (x, y, z), limits)
     pts = path_tips(tip, q_from, q)
@@ -729,7 +816,12 @@ def plan_pick_taught(
     hi_q = lift_pose(tip, up, lift_mm, limits) if lift_mm > 0 else up
     lift_guard = {"guard_area": area, "guard_floor_mm": float(tip(up)[2]) - 5.0}
 
-    def build(t_up: tuple[float, ...], t_rel: tuple[float, ...], droll: float) -> Plan:
+    def build(
+        t_up: tuple[float, ...],
+        t_rel: tuple[float, ...],
+        droll: float,
+        raised: tuple[float, float] = (0.0, 0.0),
+    ) -> Plan:
         tip_up, tip_rel = tip(t_up), tip(t_rel)
         low_up, low_rel = float(held(t_up)[2]), float(held(t_rel)[2])
         if not inside(slot_area, tip_rel[0], tip_rel[1]):
@@ -764,6 +856,7 @@ def plan_pick_taught(
             f"가르친 칸 위 손끝 {tip_up[2]:.0f}mm (조각 최저 {low_up:.0f}mm) · "
             f"놓는 자세 손끝 {tip_rel[2]:.0f}mm (조각 최저 {low_rel:.0f}mm)"
             + (f" · 손목 {droll:+.0f}° 돌려 놓음" if droll else "")
+            + _raised_note(raised)
         ]
         pts = path_tips(tip, up, dn)
         bad = area_problem(pts, area)
@@ -841,23 +934,68 @@ def plan_pick_taught(
         ]
         return Plan(steps, notes)
 
-    errors: list[str] = []
-    lo, hi = (None, None) if limits is None else limits
-    for droll in rolls:
-        t_up = tuple(float(v) for v in place.above)
-        t_rel = tuple(float(v) for v in place.release)
-        if droll:
-            t_up = (*t_up[:4], t_up[4] + float(droll))
-            t_rel = (*t_rel[:4], t_rel[4] + float(droll))
-            if lo is not None and not (lo[4] <= t_up[4] <= hi[4] and lo[4] <= t_rel[4] <= hi[4]):
-                errors.append(f"손목 {droll:+.0f}°: 관절 5 범위 ({lo[4]:.0f} ~ {hi[4]:.0f}) 밖")
-                continue
+    def attempt(t_up, t_rel, droll, raised):
         try:
-            return build(t_up, t_rel, float(droll))
+            return build(t_up, t_rel, droll, raised)
         except StartOutsideArea:
             raise  # 출발 자세 문제는 손목 후보와 상관없다 — 이유를 그대로 올려 보낸다
-        except ValueError as e:
-            errors.append(f"손목 {droll:+.0f}°: {e}" if droll else str(e))
+
+    return try_taught(place, rolls, limits, attempt, held, tip, carry_z)
+
+
+def _raised_note(raised: tuple[float, float]) -> str:
+    up, rel = raised
+    if up <= 0.05 and rel <= 0.05:
+        return ""
+    return f" · 가르친 자세를 계산으로 올림 (칸 위 +{up:.0f}mm, 놓는 자세 +{rel:.0f}mm)"
+
+
+def try_taught(
+    place: TaughtPlace,
+    rolls: Sequence[float],
+    limits,
+    attempt: Callable[..., Plan],
+    held: Callable[[Sequence[float]], np.ndarray],
+    tip: Callable[[Sequence[float]], np.ndarray],
+    carry_z: float,
+) -> Plan:
+    """가르친 자세 후보를 차례로 시도한다 (plan_pick_taught · plan_place_held 공통).
+
+    1차: 가르친 자세 그대로, 손목 rolls 순서대로 (예전과 같음 — 실물 확인한 자세 먼저).
+    2차: 1차가 모두 안 되면 같은 손목 순서로, 쥔 조각에 맞게 계산으로 올린 자세 (raise_taught).
+    attempt(t_up, t_rel, droll, raised) 가 ValueError 를 내면 다음 후보. 다 안 되면 이유를 모아
+    ValueError.
+    """
+    errors: list[str] = []
+    lo, hi = (None, None) if limits is None else limits
+    for fit in (False, True):
+        for droll in rolls:
+            t_up = tuple(float(v) for v in place.above)
+            t_rel = tuple(float(v) for v in place.release)
+            label = f"손목 {droll:+.0f}°" if droll else ""
+            if fit:
+                label = f"{label} 올려 맞춤".strip()
+            if droll:
+                t_up = (*t_up[:4], t_up[4] + float(droll))
+                t_rel = (*t_rel[:4], t_rel[4] + float(droll))
+                if lo is not None and not (
+                    lo[4] <= t_up[4] <= hi[4] and lo[4] <= t_rel[4] <= hi[4]
+                ):
+                    if not fit:  # 같은 이유를 두 번 적지 않는다
+                        errors.append(f"{label}: 관절 5 범위 ({lo[4]:.0f} ~ {hi[4]:.0f}) 밖")
+                    continue
+            raised = (0.0, 0.0)
+            try:
+                if fit:
+                    t_up2, t_rel2, du, dr = raise_taught(tip, held, t_up, t_rel, carry_z, limits)
+                    if du <= 0.05 and dr <= 0.05:
+                        continue  # 올릴 게 없음 → 1차에서 본 그대로
+                    t_up, t_rel, raised = t_up2, t_rel2, (du, dr)
+                return attempt(t_up, t_rel, float(droll), raised)
+            except StartOutsideArea:
+                raise
+            except ValueError as e:
+                errors.append(f"{label}: {e}" if label else str(e))
     raise ValueError(" / ".join(errors))
 
 

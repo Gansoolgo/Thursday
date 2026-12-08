@@ -40,10 +40,22 @@ def tip1(q):
 
 
 # ---------------- 설정 ----------------
-def test_repo_config_has_standby_empty_so_feature_is_off():
+def test_repo_config_standby_values_load():
+    """저장소 설정의 대기 자세 (12/08 실측) 가 켤 때 검사를 통과한다."""
     c = cv.load()
-    assert c.standby == ()
-    assert c.standby_mm("follower_1") is None and c.standby_mm("follower_2") is None
+    for arm_id in ("follower_1", "follower_2"):
+        v = c.standby_mm(arm_id)
+        assert v is None or len(v) == 3
+
+
+def test_standby_next_to_slots_within_skill_start_margin_loads():
+    """칸 바로 옆(확인 범위 밖 20mm 안)에 쉬어도 된다 — Skill 출발 검사와 같은 여유 (12/08)."""
+    (x0, x1), (y0, y1) = motion.CHECKED_AREA["follower_2"]
+    m = motion.AREA_MARGIN_MM
+    c = cv.from_dict({"standby": {"follower_2": [x1 + m - 0.5, (y0 + y1) / 2, 100]}})
+    assert c.standby_mm("follower_2")[0] == x1 + m - 0.5
+    with pytest.raises(ValueError, match="follower_2 확인 범위 밖"):
+        cv.from_dict({"standby": {"follower_2": [x1 + m + 0.5, (y0 + y1) / 2, 100]}})
 
 
 def test_standby_value_loads():
