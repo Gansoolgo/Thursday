@@ -90,6 +90,8 @@ class ArmSetup:
     slot_grips: Mapping[str, tuple[SlotGrip, ...]] | None = None
     # 전달 칸에 놓은 뒤 쉬는 손끝 자리 (매트 x, y, z mm). None = 예전처럼 집은 칸(A) 위로 돌아옴.
     park_mm: tuple[float, float, float] | None = None
+    # 쉬는 자리의 손목 돌림 (관절 5, 도, config wrist_roll). None = 예전처럼 손목 그대로.
+    park_roll: float | None = None
 
 
 # 팔 1 쉬는 자리: S3 왼쪽 바깥. 12/07 통합 시험에서 A(S3) 위로 돌아온 팔이 위 카메라에서
@@ -117,19 +119,53 @@ DEFAULT_SETUPS: dict[str, ArmSetup] = {
 
 
 def setups_with_standby(
-    standby: Mapping[str, Sequence[float]], base: Mapping[str, ArmSetup] | None = None
+    standby: Mapping[str, Sequence[float]],
+    base: Mapping[str, ArmSetup] | None = None,
+    rolls: Mapping[str, float] | None = None,
 ) -> dict[str, ArmSetup]:
     """대기 자세(config/hanbang_v2.yaml standby)가 있는 팔은 그것을 쉬는 자리(park_mm)로 쓴다.
 
     없는 팔은 base 그대로 — 팔 1 은 계산값 FOLLOWER_1_PARK_MM, 팔 2 는 쉬는 자리 없음 (A 위).
     대기 자세는 사람이 실물로 정한 값이라 계산값보다 앞선다. 쉬는 자리는 전달 칸에 놓은 뒤
     (plan_pick_taught) 에만 쓴다 — 칸 사이 옮기기(plan_pick_place)는 지금처럼 B 위에서 끝난다.
+    rolls: 팔마다 손목 돌림 (config wrist_roll). 대기 자세를 쉬는 자리로 쓰는 팔에만 park_roll 로
+    넣는다 — [대기 자세로] 와 같은 손목으로 쉬게 (12/08). 없는 팔은 예전처럼 손목 그대로.
     """
     out = dict(DEFAULT_SETUPS if base is None else base)
     for arm_id, mm in standby.items():
         if arm_id in out:
-            out[arm_id] = replace(out[arm_id], park_mm=tuple(float(v) for v in mm[:3]))
+            roll = (rolls or {}).get(arm_id)
+            out[arm_id] = replace(
+                out[arm_id],
+                park_mm=tuple(float(v) for v in mm[:3]),
+                park_roll=None if roll is None else float(roll),
+            )
     return out
+
+
+PARK_ROLL_TOL_DEG = 8.0  # 쉬는 자리 손목 확인 기준 (standby.FOLD_JOINT_TOL_DEG 와 같음)
+
+
+def _note_park_roll(arm, roll: float, obs: dict) -> None:
+    """쉬는 자리에 온 뒤 관절 5 를 다시 읽어 설정 손목(park_roll)과 견준다 (12/08).
+
+    결과(SUCCESS · 실패)는 바꾸지 않는다 — 조각은 이미 놓았고 확인은 위 카메라(_verify)가 한다.
+    어긋났으면 observations 에 park_roll_off 를 남긴다 (다음 [대기 자세로] · 접기는 손목을 다시
+    roll 로 맞추고 도착을 본다).
+    """
+    try:
+        q = arm.read_joints()
+    except Exception:
+        q = None
+    if q is None:
+        obs["park_roll_off"] = "쉬는 자리 관절 읽기 실패 — 손목 확인 못 함"
+        return
+    got = round(float(q[4]), 1)
+    obs["park_roll_deg"] = got
+    if not abs(got - float(roll)) <= PARK_ROLL_TOL_DEG:
+        obs["park_roll_off"] = (
+            f"쉬는 자리 손목 {got:.0f}도 (설정 {float(roll):.0f}도, 기준 {PARK_ROLL_TOL_DEG:.0f}도)"
+        )
 
 
 @dataclass
@@ -442,6 +478,8 @@ class _MoveSkill:
         }.get(r.status)
         if code:
             return self._result(self._status(code), code, obs, t0)
+        if s.park_roll is not None and choice.plan.steps[-1].name.startswith("쉬는 자리로"):
+            _note_park_roll(arm, s.park_roll, obs)
         return self._verify(obj.id, choice.dest, obs, t0)
 
     # ---------- 고르기 ----------
@@ -658,6 +696,7 @@ class _MoveSkill:
             RELEASE_ROLLS,
             a_seed=ga.seed,
             park=s.park_mm,
+            park_roll=s.park_roll,
         )
         bad = motion.jaw_problem(axes, plan.steps[1].joints, ga)
         if bad:

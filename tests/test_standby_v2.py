@@ -649,11 +649,14 @@ def test_f3_brain_needs_world_state_and_uses_its_tallest_piece(tmp_path, clock, 
     hub = make_hub(tmp_path)
     world = World()
     world.ws = None
+    monkeypatch.setattr(br, "POSE_WORLD_WAIT_S", 0.3)
     try:
         b = make_brain(hub, clock, said, world=world)
         connect(b)
         answer(b, clock)
-        assert not hub.busy() and "작업대" in said[-1]
+        assert any("다시 보는 중" in x for x in said)
+        finish(b, hub)  # 기다려도 안 보이면 움직이지 않는다
+        assert not hub.busy() and "작업대 칸 상태를 아직 몰라요" in " ".join(said[-2:])
         seen = {}
         real = sb.go_standby
         monkeypatch.setattr(sb, "go_standby", lambda *a, **kw: seen.update(kw) or real(*a, **kw))
@@ -662,6 +665,76 @@ def test_f3_brain_needs_world_state_and_uses_its_tallest_piece(tmp_path, clock, 
         answer(b, clock)
         finish(b, hub)
         assert seen["obstacle_top_mm"] == 50.0
+    finally:
+        hub.close()
+
+
+def test_pose_waits_for_a_fresh_world_state_then_moves(tmp_path, clock, monkeypatch):
+    """12/08: "응" 때 작업대 결과가 낡았으면 바로 포기하지 않고 새 결과를 기다렸다가 움직인다."""
+    said: list = []
+    hub = make_hub(tmp_path)
+    world = World()
+    world.ws = None
+    seen = {}
+    real = sb.go_standby
+    monkeypatch.setattr(sb, "go_standby", lambda *a, **kw: seen.update(kw) or real(*a, **kw))
+    try:
+        b = make_brain(hub, clock, said, world=world)
+        connect(b)
+        answer(b, clock)
+        assert hub.busy() and "다시 보는 중" in said[-1]
+        time.sleep(0.5)
+        assert "obstacle_top_mm" not in seen  # 아직 모르니 안 움직임
+        world.ws = {"objects": [{"id": "t", "pose_mm": [300, 400, 25.0]}], "valid": True}
+        finish(b, hub)
+        assert seen["obstacle_top_mm"] == 50.0
+        assert said[-1] == "다 했어요."
+    finally:
+        hub.close()
+
+
+def test_pose_wait_stops_on_screen_stop(tmp_path, clock, monkeypatch):
+    said: list = []
+    hub = make_hub(tmp_path)
+    world = World()
+    world.ws = None
+    called = []
+    monkeypatch.setattr(sb, "go_standby", lambda *a, **kw: called.append(1))
+    try:
+        b = make_brain(hub, clock, said, world=world)
+        connect(b)
+        answer(b, clock)
+        assert hub.busy()
+        b.stop()
+        world.ws = {"objects": [], "valid": True}
+        finish(b, hub)
+        assert called == [] and not hub.busy(), said
+    finally:
+        hub.close()
+
+
+def test_d18_standby_button_moves_without_asking(tmp_path, clock):
+    """confirm_commands: false — 사람이 누른 [대기 자세로] 는 묻지 않고 바로 (D-18)."""
+    said: list = []
+    hub = make_hub(tmp_path)
+    try:
+        b = br.Brain(
+            hub,
+            World().parts(),
+            config=cv.from_dict(
+                {"standby": {"follower_1": list(GOAL_1)}, "confirm_commands": False}
+            ),
+            speak=said.append,
+            clock=clock,
+            spawn=lambda fn: fn(),
+        )
+        b.eyes([], t=clock.t)
+        connect(b)
+        b.question = None  # 연결 때 로봇이 먼저 한 제안(묻기)은 그대로 — 여기선 버튼만 본다
+        r = b.offer_standby("follower_1")
+        assert r["ok"] and b.question is None and hub.busy()
+        finish(b, hub)
+        assert said[-1] == "다 했어요."
     finally:
         hub.close()
 
@@ -1323,3 +1396,309 @@ def test_fold_arrival_allows_rest_pose_sag():
     assert r.status == "SUCCESS", r.observations
     assert sb.at_fold(tip1, arm.joints, fold)
     assert sb.ARRIVE_TOL_MM == 15.0  # 대기 자세 기준은 그대로
+
+
+# ---------------- 손목 돌림 (config wrist_roll, 12/08) ----------------
+# 12/08 실물: T 조각을 놓을 때 90° 돌린 손목이 대기 자세에서도 남았다.
+ROLLED_OUT = [*START_OUT[:4], START_OUT[4] + 90.0, 40.0]  # 손목만 90° 돈 범위 밖 자세
+
+
+def test_roll_none_keeps_the_wrist_as_before():
+    arm = MockJointArm(ROLLED_OUT, piece_grip=None)
+    r = sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "", obstacle_top_mm=0)
+    assert r.status == "SUCCESS", r.observations
+    assert arm.joints[4] == pytest.approx(ROLLED_OUT[4])  # 예전처럼 손목 그대로
+
+
+def test_standby_with_roll_turns_the_wrist_back():
+    arm = MockJointArm(ROLLED_OUT, piece_grip=None)
+    r = sb.go_standby(
+        arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "", obstacle_top_mm=0, roll=0.0
+    )
+    assert r.status == "SUCCESS", r.observations
+    assert len(arm.sent) == 1 and arm.sent[0][4] == pytest.approx(0.0)
+    assert arm.joints[4] == pytest.approx(0.0, abs=0.5)
+    np.testing.assert_allclose(tip1(arm.joints), GOAL_1, atol=1.5)  # 손끝은 다시 맞춘다
+    assert "손목 146° → 0°" in r.observations["notes"][0]
+
+
+def test_standby_roll_step_keeps_the_same_path_checks(monkeypatch):
+    seen = []
+    real = motion.path_tips
+
+    def spy(tip, a, b, *args, **kw):
+        seen.append((list(a), list(b)))
+        return real(tip, a, b, *args, **kw)
+
+    monkeypatch.setattr(motion, "path_tips", spy)
+    plan = sb.plan_standby(tip1, ROLLED_OUT, GOAL_1, AREA_1, env=ENV_1, roll=0.0)
+    assert plan.steps[0].joints[4] == pytest.approx(0.0)
+    # 손목을 돌리는 걸음이 길 검사(path_tips → area · floor) 를 거쳤다
+    assert any(a[4] == ROLLED_OUT[4] and b[4] == pytest.approx(0.0) for a, b in seen)
+    assert plan.steps[0].guard_area == ENV_1 and plan.steps[0].guard_floor_mm == sb.path_floor(
+        sb.STANDING_TOP_MM
+    )
+
+
+def test_standby_roll_outside_joint_range_fails_without_moving():
+    arm = MockJointArm(ROLLED_OUT, piece_grip=None)
+    k = pk.real_kinematics("follower_1")  # 팔 1 손목은 -70° 까지 (케이블)
+    r = sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "", roll=-90.0)
+    assert (r.status, r.failure_code) == ("FAILED", "OUT_OF_REACH") and arm.sent == []
+    assert "관절 5 범위" in r.observations["reason"] and k.limits[0][4] == -70.0
+
+
+class StuckWristArm(MockJointArm):
+    """손끝은 가는데 손목(관절 5)은 안 돈 팔."""
+
+    def move_joints(self, target, *a, **kw):
+        keep = self.joints[4]
+        r = super().move_joints(target, *a, **kw)
+        self.joints = [*self.joints[:4], keep, self.joints[5]]
+        return r
+
+
+def test_standby_arrival_with_wrong_roll_is_hold():
+    arm = StuckWristArm([*START_OUT[:4], 0.0, 40.0], piece_grip=None)
+    # 손목 0° → 설정 20°: 손끝은 거의 같지만 손목이 안 돌았다
+    r = sb.go_standby(
+        arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "", obstacle_top_mm=0, roll=20.0
+    )
+    assert (r.status, r.failure_code) == ("HOLD", "STATE_INVALID"), r.observations
+    assert "손목 돌림" in r.observations["reason"] and r.observations["arrived_roll_deg"] == 0.0
+
+
+def tip_fold_1():
+    return tuple(float(v) for v in tip1([*FOLD_LOW_1, 40.0])[:3])
+
+
+def test_fold_tip_config_with_roll_turns_the_wrist_back():
+    start = [*standby_q1()[:4], standby_q1()[4] + 90.0, 40.0]
+    arm = MockJointArm(start, piece_grip=None)
+    r = sb.go_fold(arm, "follower_1", tip_fold_1(), danger=lambda _a: lambda: "", roll=0.0)
+    assert r.status == "SUCCESS", r.observations
+    assert arm.joints[4] == pytest.approx(0.0, abs=0.5)
+    assert sb.at_fold(tip1, arm.joints, tip_fold_1(), roll=0.0)
+    # roll 없음: 예전처럼 손목 그대로
+    arm = MockJointArm(start, piece_grip=None)
+    r = sb.go_fold(arm, "follower_1", tip_fold_1(), danger=lambda _a: lambda: "")
+    assert r.status == "SUCCESS" and arm.joints[4] == pytest.approx(start[4])
+
+
+def test_fold_joint_config_ignores_roll():
+    arm = MockJointArm(standby_q1(), piece_grip=None)
+    r = sb.go_fold(arm, "follower_1", FOLD_LOW_1, danger=lambda _a: lambda: "", roll=-60.0)
+    assert r.status == "SUCCESS", r.observations
+    assert arm.joints[4] == pytest.approx(FOLD_LOW_1[4])  # 관절 5개 설정의 손목 값 그대로
+    assert "roll_deg" not in r.observations
+
+
+def test_fold_arrival_with_wrong_roll_is_hold():
+    arm = StuckWristArm([*standby_q1()[:4], 0.0, 40.0], piece_grip=None)
+    r = sb.go_fold(arm, "follower_1", tip_fold_1(), danger=lambda _a: lambda: "", roll=30.0)
+    assert (r.status, r.failure_code) == ("HOLD", "STATE_INVALID"), r.observations
+    assert "손목 돌림" in r.observations["reason"]
+
+
+def test_at_fold_checks_roll_only_when_set():
+    fold = tip_fold_1()
+    q = [*FOLD_LOW_1, 40.0]
+    turned = [*FOLD_LOW_1[:4], FOLD_LOW_1[4] + 90.0, 40.0]
+    assert sb.at_fold(tip1, q, fold, roll=FOLD_LOW_1[4])
+    assert not sb.at_fold(tip1, turned, fold, roll=FOLD_LOW_1[4])  # 손목 돈 채 접힘 → 다시 접기
+    # roll 없음: 예전처럼 손끝만 본다
+    tip_only = math.dist(tip1(turned)[:3], fold) <= sb.FOLD_ARRIVE_TOL_MM
+    assert sb.at_fold(tip1, turned, fold) is tip_only
+    assert not sb.at_fold(tip1, None, fold, roll=0.0)
+
+
+def test_dry_run_passes_roll():
+    arm = MockJointArm(ROLLED_OUT, piece_grip=None)
+    why = sb.dry_run("standby", arm, "follower_1", GOAL_1, obstacle_top_mm=0, roll=-90.0)
+    assert why and "관절 5 범위" in why
+    assert sb.dry_run("standby", arm, "follower_1", GOAL_1, obstacle_top_mm=0, roll=0.0) is None
+
+
+def roll_brain(hub, clock, said, roll, fold=None):
+    cfg = {"standby": {"follower_1": list(GOAL_1)}, "wrist_roll": {"follower_1": roll}}
+    if fold is not None:
+        cfg["fold"] = {"follower_1": list(fold)}
+    b = br.Brain(
+        hub,
+        World().parts(),
+        config=cv.from_dict(cfg),
+        speak=said.append,
+        clock=clock,
+        spawn=lambda fn: fn(),
+    )
+    b.eyes([], t=clock.t)
+    return b
+
+
+def test_brain_standby_uses_config_roll(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path, joints=ROLLED_OUT)
+    try:
+        b = roll_brain(hub, clock, said, 0.0)
+        assert connect(b).ok
+        assert b.question is not None and b.question.get("standby")
+        assert answer(b, clock) == "answer"
+        finish(b, hub)
+        q = hub.arms["follower_a"].read_joints()
+        assert q[4] == pytest.approx(0.0, abs=1.0)
+        np.testing.assert_allclose(arm_tip(hub), GOAL_1, atol=2.0)
+    finally:
+        hub.close()
+
+
+def test_brain_fold_arms_refolds_a_turned_wrist(tmp_path, clock):
+    said: list = []
+    turned = [*FOLD_LOW_1[:4], FOLD_LOW_1[4] + 90.0, 40.0]
+    hub = make_hub(tmp_path, joints=turned)
+    try:
+        b = roll_brain(hub, clock, said, FOLD_LOW_1[4], fold=tip_fold_1())
+        assert connect(b).ok
+        assert b._fold_arms() == ["follower_1"]  # 손끝은 접힌 자리지만 손목이 돌아 있음
+    finally:
+        hub.close()
+    hub = make_hub(tmp_path, joints=[*FOLD_LOW_1, 40.0])
+    try:
+        b = roll_brain(hub, clock, said, FOLD_LOW_1[4], fold=tip_fold_1())
+        assert connect(b).ok
+        assert b._fold_arms() == []  # 손목까지 맞음 → 이미 접힘
+    finally:
+        hub.close()
+
+
+def test_standby_note_shows_wrist_roll_line(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path, joints=ROLLED_OUT)
+    try:
+        b = make_brain(hub, clock, said, standby=None)
+        assert connect(b).ok
+        r = b.standby_note("follower_1")
+        assert r["ok"] and r["roll_line"] == f"follower_1: {round(ROLLED_OUT[4], 1)}"
+        assert "wrist_roll" in r["msg"]
+        roll = float(r["roll_line"].split(":", 1)[1])
+        assert cv.from_dict({"wrist_roll": {"follower_1": roll}}).roll_deg("follower_1") == roll
+    finally:
+        hub.close()
+
+
+# ---------------- 놓은 뒤 쉬는 자리에도 손목 돌림 (12/08) ----------------
+def _park_guard():
+    return {"guard_area": ENV_1, "guard_floor_mm": 0.0}
+
+
+def test_park_pose_with_roll_turns_the_wrist_and_keeps_the_tip():
+    seed = [*START_OUT[:4], 90.0]
+    q = motion.park_pose(tip1, seed, seed, GOAL_1, AREA_1, _park_guard(), roll=0.0)
+    assert q[4] == pytest.approx(0.0)
+    np.testing.assert_allclose(tip1(q), GOAL_1, atol=1.5)
+    # roll 없음: 예전처럼 seed 의 손목 그대로
+    q = motion.park_pose(tip1, seed, seed, GOAL_1, AREA_1, _park_guard())
+    assert q[4] == pytest.approx(90.0)
+
+
+def test_park_pose_roll_outside_joint_range_is_refused():
+    seed = [*START_OUT[:4], 90.0]
+    lim = motion.joint_limits("follower_1")  # 팔 1 손목은 -70° 까지
+    with pytest.raises(ValueError, match="관절 5 범위"):
+        motion.park_pose(tip1, seed, seed, GOAL_1, AREA_1, _park_guard(), lim, roll=-90.0)
+
+
+def test_park_pose_roll_step_is_path_checked():
+    # 손목을 돌리는 걸음의 중간 (관절 5 가 30~60°) 에서만 손끝이 바닥 아래로 가는 가짜 손끝:
+    # 양 끝 (90° · 0°) 과 돌리지 않는 길은 통과하고, 돌리는 길은 중간에서 거절돼야 한다
+    def bump(q):
+        p = np.array(tip1(q), dtype=float)
+        if 30.0 < float(q[4]) < 60.0:
+            p[2] -= 300.0
+        return p
+
+    seed = [*START_OUT[:4], 90.0]
+    guard = {"guard_area": ENV_1, "guard_floor_mm": 0.0}
+    q = motion.park_pose(bump, seed, seed, GOAL_1, AREA_1, guard)  # 돌리지 않음: 통과
+    assert q[4] == pytest.approx(90.0)
+    at_zero = [*seed[:4], 0.0]
+    assert bump(seed)[2] > 0 and bump(at_zero)[2] > 0  # 양 끝은 바닥 위
+    with pytest.raises(ValueError, match="내려갑니다"):
+        motion.park_pose(bump, seed, seed, GOAL_1, AREA_1, guard, roll=0.0)
+
+
+def test_park_pose_roll_without_limits_fake_ik():
+    seed = [*START_OUT[:4], 90.0]
+    q = motion.park_pose(tip1, seed, seed, GOAL_1, AREA_1, _park_guard(), None, roll=0.0)
+    assert q[4] == pytest.approx(0.0)
+    with pytest.raises(ValueError, match="숫자"):
+        motion.park_pose(tip1, seed, seed, GOAL_1, AREA_1, _park_guard(), None, roll=math.nan)
+
+
+def test_note_park_roll_records_wrist_off():
+    obs: dict = {}
+    pk._note_park_roll(MockJointArm([*START_OUT[:4], 3.0, 40.0], piece_grip=None), 0.0, obs)
+    assert obs == {"park_roll_deg": 3.0}  # 기준 안
+    obs = {}
+    pk._note_park_roll(MockJointArm([*START_OUT[:4], 90.0, 40.0], piece_grip=None), 0.0, obs)
+    assert obs["park_roll_deg"] == 90.0 and "쉬는 자리 손목 90도" in obs["park_roll_off"]
+
+
+@pytest.mark.slow
+def test_taught_plan_parks_with_wrist_roll_real_kinematics():
+    """실제 팔 1 계산 · H1 가르친 자세: 놓은 뒤 쉬는 자리에서 손목이 park_roll 이다."""
+    kin = pk.real_kinematics("follower_1")
+    taught = pk.load_handover_poses()["H1"]["follower_1"]
+    h1 = ((35.0, 85.0), (105.0, 155.0))  # config/slots_soma.yaml H1 (60, 130) ± 25
+
+    def plan(roll):
+        return motion.plan_pick_taught(
+            kin.solve,
+            kin.tip,
+            None,
+            motion.Spot(135.0, 295.0, 30.0),
+            taught,
+            h1,
+            40.0,
+            5.0,
+            area=AREA_1,
+            limits=kin.limits,
+            park=GOAL_1,
+            park_roll=roll,
+        )
+
+    before = plan(None).steps[-1]
+    last = plan(20.0).steps[-1]
+    assert last.name.startswith("쉬는 자리로") and before.name.startswith("쉬는 자리로")
+    assert abs(before.joints[4] - 20.0) > 5  # 예전에는 A 위 자세의 손목 그대로
+    assert last.joints[4] == pytest.approx(20.0)
+    np.testing.assert_allclose(kin.tip(last.joints[:5]), GOAL_1, atol=2.0)
+
+
+def test_setups_with_standby_passes_roll_only_with_standby():
+    s = pk.setups_with_standby({"follower_1": GOAL_1}, rolls={"follower_1": 0.0, "follower_2": 5.0})
+    assert s["follower_1"].park_roll == 0.0
+    assert s["follower_2"].park_roll is None  # 팔 2 는 대기 자세가 없어 쉬는 자리도 그대로
+    assert pk.setups_with_standby({"follower_1": GOAL_1})["follower_1"].park_roll is None
+
+
+def test_runtime_passes_wrist_roll_to_park(monkeypatch, tmp_path):
+    from app.ui.v2 import runtime as rt
+
+    made = {}
+
+    def fake_run_steps(steps, ws, arms, cancelled, observe=None, make=None):
+        made["skill"] = make("hand_over", {}, None)
+        return []
+
+    monkeypatch.setattr(registry, "run_steps", fake_run_steps)
+    for roll in (0.0, None):
+        cfg = cv.from_dict(
+            {"standby": {"follower_1": list(GOAL_1)}, "wrist_roll": {"follower_1": roll}}
+        )
+        hub = rt.build_mock_hub(cfg)
+        try:
+            b = rt.build_brain(cfg, hub, log_dir=None, record_dir=tmp_path)
+            b.parts.run_steps([], {}, {}, lambda: False)
+            assert made["skill"].setups["follower_1"].park_roll == roll
+        finally:
+            hub.close()

@@ -1,5 +1,6 @@
 """한방 v2 두뇌 (app/core/brain.py, WBS 1.7 · 1.8 · PRD F1 안전 동작 8개)."""
 
+import dataclasses
 import json
 import subprocess
 import sys
@@ -176,6 +177,45 @@ def wait_until(cond, timeout=4.0):
 
 def results(b):
     return [e["res"] for e in b.log.events()]
+
+
+# ---------------- D-18: 사람이 시킨 일은 바로 (confirm_commands: false, 12/08) ----------------
+def test_d18_person_command_runs_without_asking(hub, world, clock, said):
+    b = make(hub, world, clock, said, confirm_commands=False)
+    voice(b, ROBOT, clock)
+    assert b.question is None  # 묻지 않음
+    finish(b, hub)
+    assert world.run_calls == [PLAN["steps"]]
+    assert results(b)[-1] == "OK" and said[-1] == "다 했어요."
+    assert len(world.gate_calls) == 2  # 계획 때 + 실행 직전 지금 작업대로 다시
+
+
+def test_d18_gate_ask_still_asks(hub, world, clock, said):
+    b = make(hub, world, clock, said, confirm_commands=False)
+    world.gate_fn = lambda text, plan, **kw: {
+        "v": "ASK",
+        "at": 3,
+        "code": "X",
+        "msg": "어느 조각요?",
+    }
+    b.parts = dataclasses.replace(b.parts, gate=world.gate_fn)
+    voice(b, ROBOT, clock)
+    assert world.run_calls == [] and "다시 말해 주세요" in said[-1]
+
+
+def test_d18_gate_reject_at_run_time_does_not_move(hub, world, clock, said):
+    b = make(hub, world, clock, said, confirm_commands=False)
+    calls = []
+
+    def gate(text, plan, **kw):
+        calls.append(1)
+        if len(calls) > 1:  # 실행 직전 다시 검사에서 막힘
+            return {"v": "REJECT", "at": 4, "code": "SLOT_FULL", "msg": "칸이 찼어요"}
+        return {"v": "OK", "at": 0, "code": None, "msg": "", "checked": plan}
+
+    b.parts = dataclasses.replace(b.parts, gate=gate)
+    voice(b, ROBOT, clock)
+    assert world.run_calls == [] and not hub.busy()
 
 
 # ---------------- 안전 8: 움직이기 전에는 늘 묻는다 ----------------
@@ -982,8 +1022,254 @@ def test_d20_robot_zone_hand_stops_only_its_near_arm_and_releases_it(b, hub, wor
         assert "follower_1" in hub.arm_stops, i
         b.eyes([], t=clock.t)  # 손이 안 보임
     assert "follower_1" not in hub.arm_stops and not hub.arms["follower_a"].stopped
-    assert "정지를 풀었어요" in said[-1]
+    assert "이어서 할게요" in said[-1]  # 풀리면 하던 명령을 이어 간다 (12/08)
     assert not hub.estop
+    b.stop()
+    finish(b, hub)
+
+
+# ---------------- 손 정지가 풀리면 이어 가기 (12/08 사용자 결정: 묻지 않고) ----------------
+def _hand_stop_then_clear(b, hub, world, clock, n_clear=3):
+    _zones(b, _view("robot", "follower_1"), moving=("follower_1",))
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    finish(b, hub)
+    world.wait_cancel = False  # 이어 가는 실행은 끝까지 간다
+    b.beat()  # 화면이 살아 있다
+    for _ in range(n_clear):
+        b.eyes([], t=clock.t)
+
+
+def test_resume_after_hand_stop_runs_the_rest_without_asking(b, hub, world, clock, said):
+    _hand_stop_then_clear(b, hub, world, clock)
+    assert b.question is None  # 묻지 않음
+    finish(b, hub)
+    assert world.run_calls == [PLAN["steps"], PLAN["steps"]]
+    assert results(b)[-1] == "OK" and said[-1] == "다 했어요."
+    assert len(world.gate_calls) >= 3  # 이어 갈 때도 지금 작업대로 다시 검사
+
+
+def test_resume_skips_steps_that_already_finished(b, hub, world, clock, said):
+    two = [
+        {"skill": "pick_place", "object_id": "T", "slot_id": "S1"},
+        {"skill": "pick_place", "object_id": "L", "slot_id": "S3"},
+    ]
+    world.plan = dict(PLAN, steps=two)
+    world.ws = dict(WS, objects=[{"id": "T", "slot_id": "H1"}, {"id": "L", "slot_id": "S2"}])
+
+    def first_ok_then_stop(steps, ws, arms, cancelled):
+        world.run_calls.append(list(steps))
+        t = time.time()
+        if len(world.run_calls) == 1:  # 첫 단계는 끝내고 둘째 단계에서 손 정지
+            while not cancelled() and time.time() < t + 3:
+                time.sleep(0.01)
+            return [SkillResult("SUCCESS", None, {}, t, t),
+                    SkillResult("HOLD", "ESTOP", {"reason": "정지"}, t, time.time())]  # fmt: skip
+        return [SkillResult("SUCCESS", None, {}, t, time.time()) for _ in steps]
+
+    b.parts = dataclasses.replace(b.parts, run_steps=first_ok_then_stop)
+    _hand_stop_then_clear(b, hub, world, clock)
+    finish(b, hub)
+    assert world.run_calls[-1] == two[1:]  # 끝난 첫 단계는 다시 하지 않는다
+
+
+def test_new_words_cancel_the_resume(b, hub, world, clock, said):
+    _zones(b, _view("robot", "follower_1"), moving=("follower_1",))
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    finish(b, hub)
+    assert b.resume is not None
+    voice(b, "안녕", clock)  # 새 말
+    assert b.resume is None
+    world.wait_cancel = False
+    for _ in range(3):
+        b.eyes([], t=clock.t)
+    b.tick()
+    assert len(world.run_calls) == 1  # 이어 가지 않음
+
+
+def test_screen_stop_cancels_the_resume(b, hub, world, clock, said):
+    _zones(b, _view("robot", "follower_1"), moving=("follower_1",))
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    finish(b, hub)
+    b.stop()
+    assert b.resume is None
+
+
+def test_resume_expires_after_the_window(b, hub, world, clock, said):
+    _zones(b, _view("robot", "follower_1"), moving=("follower_1",))
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    finish(b, hub)
+    clock.t += br.RESUME_WINDOW_S + 1
+    world.wait_cancel = False
+    for _ in range(3):
+        b.eyes([], t=clock.t)
+    b.tick()
+    assert len(world.run_calls) == 1 and b.resume is None
+
+
+def test_resume_stops_after_max_tries(b, hub, world, clock, said):
+    _zones(b, _view("robot", "follower_1"), moving=("follower_1",))
+    _running_job(b, hub, world, clock)
+    for _ in range(br.RESUME_MAX + 1):
+        clock.t += br.HAND_START_S + 0.1
+        assert wait_until(lambda: hub.busy())
+        b.eyes([HAND], t=clock.t)
+        finish(b, hub)
+        b.beat()
+        for _ in range(3):
+            b.eyes([], t=clock.t)
+        b.tick()
+    assert len(world.run_calls) == br.RESUME_MAX + 1
+    assert not hub.busy() and b.resume is None
+    assert "필요하면 다시 말해 주세요" in " ".join(said[-3:])
+
+
+def _hand_stop_worker_done(b, hub, world, clock, view=None):
+    """손 정지 → 작업 스레드는 끝났지만 tick(결과 기록) 전."""
+    _zones(b, view or _view("robot", "follower_1"), moving=("follower_1",))
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    assert wait_until(lambda: hub.motion is None or hub.motion["done"])
+    world.wait_cancel = False
+
+
+def _clear(b, clock, n=3):
+    b.beat()
+    for _ in range(n):
+        b.eyes([], t=clock.t)
+    b.tick()
+
+
+def test_r_resume_f1_new_words_before_the_result_is_recorded_cancel(b, hub, world, clock, said):
+    """F1: 결과 기록(tick) 전에 새 말을 해도 옛 명령을 이어 가지 않는다."""
+    _hand_stop_worker_done(b, hub, world, clock)
+    voice(b, "안녕", clock)
+    b.tick()
+    assert b.resume is None
+    _clear(b, clock)
+    assert len(world.run_calls) == 1
+
+
+def test_r_resume_f1_screen_stop_before_the_result_is_recorded_cancels(b, hub, world, clock, said):
+    """F1: 작업이 끝난 뒤 tick 전에 ■ 정지 → 풀기를 해도 이어 가지 않는다."""
+    _hand_stop_worker_done(b, hub, world, clock)
+    b.stop()
+    assert hub.release_all().ok
+    b.tick()
+    assert b.resume is None
+    _clear(b, clock)
+    assert len(world.run_calls) == 1
+
+
+def test_r_resume_f2_no_screen_beat_waits(b, hub, world, clock, said):
+    """F2: 화면 신호가 끊겼으면 이어 가지 않고 기다린다. 신호가 다시 오면 이어 간다."""
+    _hand_stop_worker_done(b, hub, world, clock)
+    b.tick()
+    hub.last_beat = time.time() - 60  # 화면이 끊김
+    for _ in range(3):
+        b.eyes([], t=clock.t)
+    b.tick()
+    assert len(world.run_calls) == 1 and b.resume is not None
+    b.beat()
+    b.tick()
+    finish(b, hub)
+    assert len(world.run_calls) == 2
+
+
+def test_r_resume_f3_handover_slot_hand_stop_does_not_resume(b, hub, world, clock, said):
+    """F3: 전달 칸 손으로 세운 정지는 이어 가지 않는다 (로봇 구역 손만)."""
+    view = _view("human", "follower_1", handover_arm="follower_1")
+    _hand_stop_worker_done(b, hub, world, clock, view)
+    b.tick()
+    assert b.resume is None
+    assert "필요하면 다시 말해 주세요" in " ".join(said[-2:])
+
+
+def test_r_resume_f5_screen_release_does_not_resume(b, hub, world, clock, said):
+    """F5: 손이 비켜 저절로 풀린 게 아니라 화면에서 풀었으면 이어 가지 않는다."""
+    _hand_stop_worker_done(b, hub, world, clock)
+    b.tick()
+    assert b.resume is not None
+    b.beat()
+    b.eyes([], t=clock.t)  # 한 번만 안 보임
+    assert hub.release_all().ok  # 화면 풀기
+    b.tick()
+    assert b.resume is None and len(world.run_calls) == 1
+
+
+def test_r_resume_f6_waits_for_a_fresh_world_state(b, hub, world, clock, said):
+    """F6: 멈춘 뒤 작업대를 아직 못 봤으면 기다렸다가, 보이면 이어 간다."""
+    _hand_stop_worker_done(b, hub, world, clock)
+    b.tick()
+    ws, world.ws = world.ws, None
+    _clear(b, clock)
+    assert len(world.run_calls) == 1 and b.resume is not None
+    world.ws = ws
+    b.tick()
+    finish(b, hub)
+    assert len(world.run_calls) == 2
+
+
+def test_r_resume_f4_a_moved_piece_is_not_picked(b, hub, world, clock, said):
+    """F4: 멈춘 사이 집을 조각 자리가 바뀌었으면 (같은 종류 다른 조각) 이어 가지 않는다."""
+    _hand_stop_worker_done(b, hub, world, clock)
+    b.tick()
+    world.ws = dict(WS, objects=[{"id": "T", "slot_id": "S2"}])
+    _clear(b, clock)
+    assert len(world.run_calls) == 1
+    assert "조각 자리가 바뀌어" in said[-1]
+
+
+def test_r_resume_f8_resumes_even_if_the_stop_note_came_late(b, hub, world, clock, said):
+    """F8: 작업이 먼저 끝나 job 에 "arm" 표시가 안 남아도 세운 까닭으로 이어 간다."""
+    _hand_stop_worker_done(b, hub, world, clock)
+    b.job["stopped"] = None
+    b.tick()
+    assert b.resume is not None
+
+
+def test_r_resume_f9_window_counts_from_the_stop(b, hub, world, clock, said):
+    """F9: 60초는 결과를 기록한 때가 아니라 팔을 세운 때부터."""
+    _hand_stop_worker_done(b, hub, world, clock)
+    clock.t += br.RESUME_WINDOW_S - 1
+    b.tick()
+    clock.t += 2
+    _clear(b, clock)
+    assert len(world.run_calls) == 1 and b.resume is None
+
+
+def test_r_resume_f10_gate_rejects_the_changed_table(b, hub, world, clock, said):
+    """F10: 이어 갈 때 바뀐 작업대를 Gate 가 막으면 움직이지 않는다."""
+    _hand_stop_worker_done(b, hub, world, clock)
+    b.tick()
+    n = len(world.gate_calls)
+    world.reject_if = lambda ws: True
+    _clear(b, clock)
+    assert len(world.gate_calls) == n + 1 and len(world.run_calls) == 1
+    assert "다시 검사했더니" in said[-1]
+
+
+def test_r_resume_f7_pose_resumes_only_arms_not_yet_there(b, clock):
+    """F7: 대기 자세 · 접기를 이어 갈 때 이미 도착한 팔은 빼고 못 간 팔만."""
+    p = {"standby": ("follower_1", "follower_2"), "text": "대기", "lat": {}}
+    b.arm_cause = {"follower_2": (True, clock.t)}
+    m = {"arms": frozenset({"follower_1", "follower_2"})}
+    job = {"p": p, "m": m, "asked": 1, "steps": [], "t0": clock.t - 1,
+           "gen": b.gen, "seq": b._stop_seq()}  # fmt: skip
+    assert b._keep_resume(job, ["SUCCESS", "ESTOP"])
+    assert b.resume["p"]["standby"] == ("follower_2",)
+
+
+def test_r_resume_f3_two_arms_stopped_does_not_resume(b, clock):
+    """F3: 한 작업에서 두 팔이 손 때문에 멈췄으면 이어 가지 않는다."""
+    p = {"plan": PLAN, "text": ROBOT, "lat": {}}
+    b.arm_cause = {"follower_1": (True, clock.t), "follower_2": (True, clock.t)}
+    job = {"p": p, "m": {"arms": None}, "asked": 1, "steps": PLAN["steps"], "t0": clock.t - 1,
+           "gen": b.gen, "seq": b._stop_seq(), "ws": WS}  # fmt: skip
+    assert not b._keep_resume(job, ["ESTOP"])
 
 
 def test_d20_robot_zone_hand_near_the_idle_arm_lets_the_far_arm_work(b, hub, world, clock, said):

@@ -339,6 +339,7 @@ class Hub:
     estop_lock: threading.Lock = field(default_factory=threading.Lock)
     stop_failed: dict = field(default_factory=dict)  # 마지막 ■ 정지에서 명령이 실패한 팔
     stop_seq: int = 0  # ■ 정지를 시작한 횟수 — 풀기가 그 사이 정지를 덮지 않게
+    last_beat: float | None = None  # 마지막 화면 신호(beat) 시각 — 작업이 없어도 적는다
     stop_done_seq: int = 0  # ■ 정지를 끝낸 횟수 (stop_seq 와 다르면 정지 중)
     teleop: dict = field(default_factory=dict)
     motion: dict | None = None  # 마지막으로 시작한 작업 (화면 · 기록이 보는 것)
@@ -707,6 +708,7 @@ class Hub:
     def beat(self) -> None:
         """화면이 살아 있다는 표시. 도는 작업마다 소식 시각을 고친다."""
         now = time.time()
+        self.last_beat = now
         for m in self._running():
             m["beat"] = now
 

@@ -397,7 +397,9 @@ def plan_place_held(
     return motion.try_taught(place, rolls, limits, build, held, tip, carry_z)
 
 
-ARRIVE_TOL_MM = 15.0  # 끝난 뒤 다시 읽은 손끝이 대기 자리에서 이만큼 안이면 도착
+# 12/08 실물: 팔 1 이 토크로 버틸 때 처져 돌아오기가 16 · 17 · 23mm 로 걸려 조립이 멈춤 (#214)
+# → 시험용으로 접힌 자세 기준(30mm)과 같게. 팀 확인 전 · 처짐 보정 뒤 다시 본다.
+ARRIVE_TOL_MM = 30.0  # 끝난 뒤 다시 읽은 손끝이 대기 자리에서 이만큼 안이면 도착
 GO_WAIT_CARRY_MM = 25.0 + motion.CARRY_MARGIN_MM  # plan_go_wait 기본 옮기는 높이 (obstacle 25mm)
 
 

@@ -41,6 +41,9 @@ DEFAULTS: dict = {
         "asr_prompt_max_diff": 0.45,
     },
     "confirm_timeout_s": 10.0,
+    # 사람이 시킨 일도 "응" 을 받고 움직일지 (true = 예전 v2). false = D-18 확인 모드 표대로
+    # 사람이 시킨 일은 Gate 통과 뒤 바로 실행, 로봇이 먼저 하는 일 · Gate 되묻기만 묻는다
+    "confirm_commands": True,
     "gate": {"max_steps": 12},
     "safety": {
         "heartbeat_s": 3.0,
@@ -57,6 +60,8 @@ DEFAULTS: dict = {
     "standby": {"follower_1": None, "follower_2": None},
     # 팔마다 접힌 자세 = 손끝 [x, y, z] mm 또는 관절 5개 (도). null = 끔. "팔 접어 줘" 등
     "fold": {"follower_1": None, "follower_2": None},
+    # 팔마다 대기 · 접힌 자세(손끝 설정)의 손목 돌림 = 관절 5 (도). null = 손목 그대로 (예전 동작)
+    "wrist_roll": {"follower_1": None, "follower_2": None},
 }
 # 대기 자세 손끝 높이 범위 (mm). 아래: 세운 조각(50mm) + 여유 2.5mm 위 — 가는 길의 바닥 기준
 # (app/skills/standby.path_floor) 보다 높아야 세운 조각이 있어도 갈 수 있다.
@@ -99,6 +104,13 @@ class V2Config:
 
     # ((팔 id, (손끝 x, y, z) 또는 (관절 5개)), ...) — 값을 넣은 팔만. 비어 있으면 접기 꺼짐
     fold: tuple[tuple[str, tuple[float, ...]], ...] = ()
+    confirm_commands: bool = True
+    # ((팔 id, 손목 돌림 도), ...) — 값을 넣은 팔만. 없는 팔은 대기 · 접기 때 손목 그대로
+    wrist_roll: tuple[tuple[str, float], ...] = ()
+
+    def roll_deg(self, arm_id: str) -> float | None:
+        """그 팔의 대기 · 접힌 자세 손목 돌림 (관절 5, 도). 설정하지 않았으면 None."""
+        return dict(self.wrist_roll).get(arm_id)
 
     def standby_mm(self, arm_id: str) -> tuple[float, float, float] | None:
         """그 팔의 대기 자세 손끝 (x, y, z) mm. 설정하지 않았으면 None."""
@@ -206,6 +218,29 @@ def _fold(table: dict) -> tuple[tuple[str, tuple[float, ...]], ...]:
     return tuple(out)
 
 
+def _wrist_roll(table: dict) -> tuple[tuple[str, float], ...]:
+    """wrist_roll 묶음 → ((팔 id, 도), ...). 숫자이고 그 팔의 관절 5 범위 안이어야 한다.
+
+    관절 5 범위 = motion.joint_limits (팔 1 은 케이블 때문에 -70° 까지). 범위 밖 값은
+    역기구학이 범위로 잘라 다른 값으로 조용히 가므로 켜기 전에 멈춘다.
+    """
+    from app.skills import motion  # 관절 범위는 motion 에 한 벌만 둔다
+
+    out = []
+    for arm_id, v in table.items():
+        if v is None:
+            continue
+        lo, hi = motion.joint_limits(arm_id)
+        out.append((arm_id, _num(v, f"wrist_roll.{arm_id}", lo[4], hi[4])))
+    return tuple(out)
+
+
+def _yes_no(v, name: str) -> bool:
+    if not isinstance(v, bool):
+        raise ValueError(f"{name} 는 true 또는 false 여야 합니다: {v!r}")
+    return v
+
+
 def from_dict(data: dict | None) -> V2Config:
     """dict(설정 파일 내용) → V2Config. 없는 값은 기본값."""
     if data is not None and not isinstance(data, dict):
@@ -264,6 +299,7 @@ def from_dict(data: dict | None) -> V2Config:
         record_min_free_gb=_num(c["record"]["min_free_gb"], "record.min_free_gb", 0, 1000),
         standby=_standby(c["standby"]),
         fold=_fold(c["fold"]),
+        wrist_roll=_wrist_roll(c["wrist_roll"]),
         pre_roll_s=_num(c["voice"]["pre_roll_s"], "voice.pre_roll_s", 0, 1),
         tail_s=_num(c["voice"]["tail_s"], "voice.tail_s", 0, 0.48),
         follow_up_s=_num(c["voice"]["follow_up_s"], "voice.follow_up_s", 0, 60),
@@ -275,6 +311,7 @@ def from_dict(data: dict | None) -> V2Config:
         asr_prompt_max_diff=_num(
             c["voice"]["asr_prompt_max_diff"], "voice.asr_prompt_max_diff", 0, 1
         ),
+        confirm_commands=_yes_no(c["confirm_commands"], "confirm_commands"),
     )
     if cfg.eyes_period_s * 2 > cfg.hand_fresh_s:
         # 손 감지 주기가 신선한 시간의 절반을 넘으면, 멀쩡히 돌아도 작업이 늘 멈춘다

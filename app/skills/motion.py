@@ -75,7 +75,9 @@ IK_YAW_OFFSET_DEG = 90.0
 # (닫힘 방향은 그대로).
 # 네 값 모두 A (150, 330) · B (220, 360) 두 자리에 맞춘 것이라 다른 자리에서는 확인하지 않았다.
 GRASP_SHIFT_MM = (8.5, -4.0)  # 집게 x · y 축 (mm)
-MAT_BIAS_MM = (-0.75, 2.25)  # 매트 x · y (mm)
+# 12/08 팔 1 다시 보정(#213) 뒤 T 집기에서 집게가 조각보다 사용자 쪽으로 약 5mm 모자람 (재석 눈대중)
+# → 손끝 목표를 +y 로 5mm (손끝 목표 = 조각 - 보정이라 y 값을 5 뺌). 한 칸에서만 본 값.
+MAT_BIAS_MM = (-0.75, -2.75)  # 매트 x · y (mm)
 GRIPPER = 5  # 관절 순서에서 집게 자리
 
 
@@ -703,11 +705,15 @@ def park_pose(
     area,
     guard: dict,
     limits=JOINT_LIMITS,
+    roll: float | None = None,
 ) -> tuple[float, ...]:
     """놓은 뒤 쉬는 자세: 손끝을 park (x, y, z) 로 (reach_pose, seed 에서 출발). 못 쓰면 ValueError.
 
     - park 손끝은 확인 범위 area ± AREA_MARGIN_MM 안 → 다음 명령의 출발 검사(같은 여유)를 통과한다.
     - q_from (전달 칸 위) → 쉬는 자세 길이 guard (guard_area · guard_floor_mm) 를 지킨다.
+    - roll: 쉬는 자세의 손목 돌림 (관절 5, 도, config wrist_roll). 주면 관절 5 를 그 값으로 두고
+      손끝을 맞춘다 — 놓을 때 돌린 손목(RELEASE_ROLLS)이 쉬는 자리에 남지 않게 (12/08).
+      돌리는 걸음도 같은 guard 로 본다. None 이면 seed 의 손목 그대로 (예전 동작).
     """
     x, y, z = (float(v) for v in park[:3])
     if not all(math.isfinite(v) for v in (x, y, z)):
@@ -716,6 +722,17 @@ def park_pose(
     # 쉬어 위 카메라에서 칸을 가리지 않게, 12/08). 그 길은 아래 guard 로 따로 본다.
     if area is not None and not inside(area, x, y, AREA_MARGIN_MM):
         raise ValueError(f"쉬는 자리 ({x:.0f}, {y:.0f}) 가 확인 범위 밖")
+    seed = [float(v) for v in seed[:5]]
+    if roll is not None:
+        r = float(roll)
+        if not math.isfinite(r):
+            raise ValueError(f"쉬는 자리 손목 돌림 {roll} 이 숫자가 아닙니다")
+        # 범위로 잘려 다른 값으로 조용히 가지 않게 (reach_pose 는 관절 범위로 자른다).
+        # limits None (가짜 IK) 이면 범위 검사 없음
+        if limits is not None and not limits[0][4] <= r <= limits[1][4]:
+            lo, hi = limits[0][4], limits[1][4]
+            raise ValueError(f"쉬는 자리 손목 돌림 {roll} 도가 관절 5 범위 ({lo:g}~{hi:g}) 밖")
+        seed[4] = r
     q = reach_pose(tip, seed, (x, y, z), limits)
     pts = path_tips(tip, q_from, q)
     bad = area_problem(pts, guard.get("guard_area")) or floor_problem(
@@ -756,6 +773,7 @@ def plan_pick_taught(
     lift_mm: float = LIFT_MM,
     a_seed: Sequence[float] | None = None,
     park: Sequence[float] | None = None,
+    park_roll: float | None = None,
 ) -> Plan:
     """A 에서 수직으로 집어, 손으로 가르친 자세(place)로 전달 칸(slot_area)에 놓는 자세 목록.
 
@@ -776,6 +794,7 @@ def plan_pick_taught(
       위 카메라에서 A 칸을 가려 다음 명령이 조각을 못 본다 (12/07 통합 시험).
       손끝이 확인 범위 area 안이고, 칸 위 → 그 자리 길이 돌아오는 길 기준을 지킬 때만 쓴다.
       못 가면 예전처럼 A 위로 돌아오고 notes 에 이유.
+    park_roll: 쉬는 자리의 손목 돌림 (관절 5, 도). None 이면 A 위 자세의 손목 그대로 (park_pose).
     실제로 움직일 때도 같은 기준으로 걸음마다 다시 본다
     (Step.guard_area · guard_floor_mm · guard_tip).
     lift_mm: A 위에서 쥔 채 이만큼 더 들어 올린 뒤 (lift_pose) 칸 위로 옮긴다. A 위 (수직 IK,
@@ -890,7 +909,7 @@ def plan_pick_taught(
             # (Codex R-park F2).
             park_guard = {"guard_area": wide, "guard_floor_mm": max(MIN_PATH_Z_MM, carry_z)}
             try:
-                rest = park_pose(tip, up, t_up, park, area, park_guard, limits)
+                rest = park_pose(tip, up, t_up, park, area, park_guard, limits, park_roll)
                 rest_name, rest_guard = "쉬는 자리로 비키기 (칸을 가리지 않게)", park_guard
             except ValueError as e:
                 rest = up
