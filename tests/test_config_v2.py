@@ -1,5 +1,7 @@
 """한방 v2 설정 읽기 (app/core/config_v2.py, WBS 1.1)."""
 
+import dataclasses
+
 import pytest
 
 from app.core import config_v2 as cv
@@ -8,7 +10,10 @@ from app.core import config_v2 as cv
 def test_repo_config_loads_and_matches_defaults():
     c = cv.load()
     d = cv.from_dict(None)
-    assert c == d  # 저장소 설정 파일 값 = 코드 기본값 (주석과 코드가 어긋나지 않게)
+    # 저장소 설정 파일 값 = 코드 기본값 (주석과 코드가 어긋나지 않게).
+    # 대기 자세만 다르다: 기본값은 끔(null), 저장소 파일에는 12/08 실측 값이 있다.
+    assert c.standby and not d.standby
+    assert dataclasses.replace(c, standby=()) == d
     assert c.world == "soma"
     assert c.wake_words == ("써스데이", "Thursday")
     assert c.heartbeat_s == 3.0 and c.hand_fresh_s == 4.0

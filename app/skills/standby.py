@@ -128,7 +128,7 @@ def plan_standby(
     x, y, z = (float(v) for v in goal_mm[:3])
     if not all(math.isfinite(v) for v in (x, y, z)):
         raise ValueError("대기 자세: 숫자가 아닙니다")
-    if area is not None and not motion.inside(area, x, y):
+    if area is not None and not motion.inside(area, x, y, motion.AREA_MARGIN_MM):
         raise ValueError(f"대기 자세 ({x:.0f}, {y:.0f}) 가 확인 범위 밖")
     if env is None:
         raise ValueError("이 팔은 대기 자세로 옮길 복귀 범위가 없습니다")

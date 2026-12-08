@@ -321,7 +321,12 @@ def plan_place_held(
     carry_z = max(float(obstacle_top_mm), 25.0) + motion.CARRY_MARGIN_MM
     wide = motion.cover_area(box, slot_area)
 
-    def build(t_up: tuple[float, ...], t_rel: tuple[float, ...], droll: float) -> motion.Plan:
+    def build(
+        t_up: tuple[float, ...],
+        t_rel: tuple[float, ...],
+        droll: float,
+        raised: tuple[float, float] = (0.0, 0.0),
+    ) -> motion.Plan:
         tip_up, tip_rel = tip(t_up), tip(t_rel)
         low_up, low_rel = float(held(t_up)[2]), float(held(t_rel)[2])
         if not motion.inside(slot_area, tip_rel[0], tip_rel[1]):
@@ -360,6 +365,7 @@ def plan_place_held(
         notes = [
             f"칸 위 조각 최저 {low_up:.0f}mm · 놓는 자세 조각 최저 {low_rel:.0f}mm"
             + (f" · 손목 {droll:+.0f}° 돌려 놓음" if droll else "")
+            + motion._raised_note(raised)
         ]
         for name, a, b, g in (
             ("대기 자리→전달 칸 위 (쥔 채)", q0, t_up, carry),
@@ -388,25 +394,38 @@ def plan_place_held(
         ]
         return motion.Plan(steps, notes)
 
-    errors: list[str] = []
-    lo, hi = (None, None) if limits is None else limits
-    for droll in rolls:
-        t_up = tuple(float(v) for v in place.above)
-        t_rel = tuple(float(v) for v in place.release)
-        if droll:
-            t_up = (*t_up[:4], t_up[4] + float(droll))
-            t_rel = (*t_rel[:4], t_rel[4] + float(droll))
-            if lo is not None and not (lo[4] <= t_up[4] <= hi[4] and lo[4] <= t_rel[4] <= hi[4]):
-                errors.append(f"손목 {droll:+.0f}°: 관절 5 범위 밖")
-                continue
-        try:
-            return build(t_up, t_rel, float(droll))
-        except ValueError as e:
-            errors.append(f"손목 {droll:+.0f}°: {e}" if droll else str(e))
-    raise ValueError(" / ".join(errors))
+    return motion.try_taught(place, rolls, limits, build, held, tip, carry_z)
 
 
 ARRIVE_TOL_MM = 15.0  # 끝난 뒤 다시 읽은 손끝이 대기 자리에서 이만큼 안이면 도착
+GO_WAIT_CARRY_MM = 25.0 + motion.CARRY_MARGIN_MM  # plan_go_wait 기본 옮기는 높이 (obstacle 25mm)
+
+
+def placed_above_candidates(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    held: Callable[[Sequence[float]], np.ndarray],
+    taught: motion.TaughtPlace,
+    start: Sequence[float],
+    limits=motion.JOINT_LIMITS,
+) -> list[tuple[float, ...]]:
+    """놓다가 멈춘 팔이 거슬러 올라갈 칸 위 자세 후보 (Codex 12/08 F4).
+
+    놓기 계획(plan_place_held → motion.try_taught)이 칸 위 자세를 올려 맞췄을 수 있다. 실제 앱은
+    놓기와 복귀를 서로 다른 Skill 객체로 하므로 쓴 자세를 기억해 넘기지 않고, 같은 입력
+    (가르친 자세 · 지금 손목에 가장 가까운 손목 후보 · 쥔 조각 모양 · 옮기는 높이)으로 같은 계산을
+    다시 해 같은 자세를 얻는다. 올릴 게 없거나 못 맞추면 빈 목록 (가르친 칸 위를 그대로 쓴다).
+    """
+    rolls = pk.RELEASE_ROLLS
+    droll = min(rolls, key=lambda r: abs(float(start[4]) - (float(taught.above[4]) + r)))
+    t_up = (*(float(v) for v in taught.above[:4]), float(taught.above[4]) + droll)
+    t_rel = (*(float(v) for v in taught.release[:4]), float(taught.release[4]) + droll)
+    try:
+        up, _rel, du, dr = motion.raise_taught(tip, held, t_up, t_rel, GO_WAIT_CARRY_MM, limits)
+    except ValueError:
+        return []
+    return [up] if (du > 0.05 or dr > 0.05) else []
+
+
 AWAY_MM = 100.0  # 손끝이 전달 칸 가운데에서 이보다 멀면 "전달 칸 쪽에 선 팔" 이 아니다
 
 
@@ -902,17 +921,29 @@ class BandHandover:
             )
         taught = self.handover_poses.get(slot_id or "", {}).get(arm_id)
         slot = self.handover_slots.get(slot_id or "")
+        vias: list = [None] if taught is None else [taught.above]
+        if taught is not None and low is not None:
+            vias = [*placed_above_candidates(kin.tip, low, taught, start, kin.limits), *vias]
+        errors: list[str] = []
+        plan = None
+        for via in vias:
+            try:
+                plan = plan_go_wait(
+                    kin.tip,
+                    start,
+                    self.settings.wait_mm[arm_id],
+                    wide,
+                    kin.limits,
+                    low=low,
+                    via=via,
+                    via_area=None if slot is None else pk.slot_box(slot),
+                )
+                break
+            except Exception as e:
+                errors.append(str(e))
         try:
-            plan = plan_go_wait(
-                kin.tip,
-                start,
-                self.settings.wait_mm[arm_id],
-                wide,
-                kin.limits,
-                low=low,
-                via=None if taught is None else taught.above,
-                via_area=None if slot is None else pk.slot_box(slot),
-            )
+            if plan is None:
+                raise ValueError(" / ".join(errors))
         except Exception as e:
             obs["away_from_slot"] = self._away(arm_id, kin, start)
             return self._result("FAILED", "OUT_OF_REACH", {**obs, "reason": str(e)}, t0)
