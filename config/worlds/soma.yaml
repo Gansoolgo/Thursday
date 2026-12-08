@@ -2,6 +2,8 @@
 # 형식: interfaces.md 2장 objects.yaml + 프롬프트용 desc(선택).
 # aliases: 사람들이 부르는 이름. 여러 물건에 같은 별명이 있으면(예: "나사") 그 말만으로는 하나를 못 고르므로 되묻는다.
 # size_mm: 실측 전이라 null (확인 필요)
+# color: 실물 조각 색 (docs/plan/decisions.md · spikes/soma_seg/colors.py). "빨간 조각" 처럼 조각이 붙은 별명만 넣는다
+#   ("노랑" 만 넣으면 안전 검사가 함께 읽는 color_blocks 의 "노랑 블록" 과 겹친다).
 soma_tray:
   display_name: 소마 트레이
   aliases: [트레이]
@@ -10,43 +12,50 @@ soma_tray:
 soma_v:
   display_name: V 조각
   desc: ㄱ자 3칸
-  aliases: [V, V 조각, V자, 브이 조각, ㄱ자, 기역, 3칸, 세 칸]
+  color: 빨강
+  aliases: [V, V 조각, V자, 브이 조각, ㄱ자, 기역, 3칸, 세 칸, 빨간 조각, 빨강 조각, 빨간색 조각]
   size_mm: null
   graspable: true
 soma_l:
   display_name: L 조각
   desc: L자 4칸
-  aliases: [L, L 조각, L자, 엘 조각, ㄴ자, 니은, 니은자, 엘자, 4칸, 네 칸]
+  color: 주황
+  aliases: [L, L 조각, L자, 엘 조각, ㄴ자, 니은, 니은자, 엘자, 4칸, 네 칸, 주황 조각, 주황색 조각]
   size_mm: null
   graspable: true
 soma_t:
   display_name: T 조각
   desc: T자 4칸
-  aliases: [T, T 조각, T자, 티 조각, 티자, 4칸, 네 칸]
+  color: 노랑
+  aliases: [T, T 조각, T자, 티 조각, 티자, 4칸, 네 칸, 노란 조각, 노랑 조각, 노란색 조각]
   size_mm: null
   graspable: true
 soma_z:
   display_name: Z 조각
   desc: S자·번개 4칸
-  aliases: [Z, Z 조각, Z자, 제트 조각, 번개, S자, 에스자, 지그재그, 4칸, 네 칸]
+  color: 파랑
+  aliases: [Z, Z 조각, Z자, 제트 조각, 번개, S자, 에스자, 지그재그, 4칸, 네 칸, 파란 조각, 파랑 조각, 파란색 조각, 진파랑 조각]
   size_mm: null
   graspable: true
 soma_a:
   display_name: A 조각
   desc: 왼나사
-  aliases: [A, A 조각, 에이 조각, 왼나사, 왼쪽 나사, 왼쪽으로 꼬, 왼쪽으로 비틀, 왼쪽으로 돌, 나사, 거울, 꼬인, 4칸, 네 칸]
+  color: 갈색
+  aliases: [A, A 조각, 에이 조각, 왼나사, 왼쪽 나사, 왼쪽으로 꼬, 왼쪽으로 비틀, 왼쪽으로 돌, 나사, 거울, 꼬인, 4칸, 네 칸, 갈색 조각, 밤색 조각]
   size_mm: null
   graspable: true
 soma_b:
   display_name: B 조각
   desc: 오른나사
-  aliases: [B, B 조각, 비 조각, 오른나사, 오른쪽 나사, 오른쪽으로 꼬, 오른쪽으로 비틀, 오른쪽으로 돌, 나사, 거울, 꼬인, 4칸, 네 칸]
+  color: 초록
+  aliases: [B, B 조각, 비 조각, 오른나사, 오른쪽 나사, 오른쪽으로 꼬, 오른쪽으로 비틀, 오른쪽으로 돌, 나사, 거울, 꼬인, 4칸, 네 칸, 초록 조각, 초록색 조각, 녹색 조각]
   size_mm: null
   graspable: true
 soma_p:
   display_name: P 조각
   desc: 가지 4칸
-  aliases: [P, P 조각, 피 조각, 가지 모양, 가지 조각, 가지처럼, 나뭇가지, 갈라진, 4칸, 네 칸]
+  color: 보라
+  aliases: [P, P 조각, 피 조각, 가지 모양, 가지 조각, 가지처럼, 나뭇가지, 갈라진, 4칸, 네 칸, 보라 조각, 보라색 조각]
   size_mm: null
   graspable: true
 screwdriver:
