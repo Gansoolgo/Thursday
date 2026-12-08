@@ -35,6 +35,13 @@ v1 파일은 고치지 않는다 (같은 로직이 두 벌, 설계 7절 위험 2
 로봇 계획의 "응" 은 말(또는 설정 탭 글자 칸)로만 받는다.
 화면 버튼으로 승인하는 함수는 만들지 않는다.
 화면 확인 창(confirm_app)은 앱 조작(토크 끄기)만 확인한다.
+
+소리로 내는 말 (12/08 사용자 결정: 말할 것만 소리로). 나머지는 자막 · 진행 기록에만 남긴다.
+  소리: 질문 전부("응"을 말로 받아야 함) · 안전 정지와 정지 실패 경고 · 팔이 움직이기 직전 알림 ·
+        질문 · 인사에 대한 대답 · 작업 결과(못 함 · 거절 포함) · 조립 흐름의 안내.
+  화면: 말을 안 받은 까닭 · 제안 취소 · 앱 조작 결과 · 정지 풀림 · 설정 · 모델 확인 안내.
+        (앱 조작이 빠진 것을 되묻는 말과, 명령 처리에 실패했다는 짧은 말은 소리)
+  새 말을 더할 때: 안전이나 사람의 행동에 필요하면 _say, 아니면 _note (_app_say 는 화면만).
 """
 
 from __future__ import annotations
@@ -434,26 +441,33 @@ class Brain:
     def _event(self, label: str, res: str, lat: dict, asked: int = 0) -> dict:
         return self.log.event(label, res, lat, asked)
 
-    def _talk(self, text: str) -> None:
+    def _talk(self, text: str, aloud: bool = True) -> None:
+        """자막(said)에 남기고, aloud 면 소리로도 낸다 (맨 위 설명의 "소리로 내는 말")."""
         self.said.append({"t": self.clock(), "text": text})
         del self.said[:-20]
+        if not aloud:
+            return
         try:
             self.speak(text)
             self.speak_error = None
         except Exception as e:  # 소리가 안 나도 자막 · 기록은 남는다
             self.speak_error = f"{type(e).__name__}: {e}"
 
-    def _say(self, text: str, f: str = "IDLE") -> None:
+    def _say(self, text: str, f: str = "IDLE", aloud: bool = True) -> None:
         self._step("say", f, f'로봇 말: "{text}"')
-        self._talk(text)
+        self._talk(text, aloud)
+
+    def _note(self, text: str, f: str = "IDLE") -> None:
+        """_say 와 같게 기록하되 소리는 내지 않는다."""
+        self._say(text, f, aloud=False)
 
     def _ask(self, prompt: str) -> None:
         self._step("ask", "ASK", f'로봇: "{prompt}"')
         self._talk(prompt)
 
-    def _app_say(self, text: str) -> None:
+    def _app_say(self, text: str, aloud: bool = False) -> None:
         self._step("app", "IDLE", f'로봇 말: "{text}"')  # 앱 조작은 6단계를 움직이지 않는다
-        self._talk(text)
+        self._talk(text, aloud)  # 앱 조작 결과는 화면만 (되묻기 · 확인 질문은 _app_done)
 
     def _new_q(self, kind: str, prompt: str, **kw) -> dict:
         self.qid += 1
@@ -481,7 +495,7 @@ class Brain:
         self.gen += 1
         self.thinking = None
         self._event(q["text"], "CANCEL", q["lat"], 0)
-        self._say("정지가 있어서 앞의 제안은 취소했어요. 필요하면 다시 말해 주세요.", self.log.fsm)
+        self._note("정지가 있어서 앞의 제안은 취소했어요. 필요하면 다시 말해 주세요.", self.log.fsm)
 
     def _note_stop(self) -> None:
         self.stop_t = self.clock()
@@ -502,18 +516,18 @@ class Brain:
             self._step("hear", "OBSERVE", f'들음: "{text}"', utt.asr_ms, source=utt.source)
             if utt.started_at is not None and utt.started_at < self.stop_t:
                 # 정지 전에 말하기 시작한 말이 정지 뒤에 인식됐다 — 실행하지 않는다
-                self._say(
+                self._note(
                     "정지 전에 들은 말이라 실행하지 않았어요. 다시 말해 주세요.", self.log.fsm
                 )
                 return "ignored"
             q = self.question
             if q is None and utt.source == "text" and utt.seen_q is not None and reply_kind(text):
-                self._say("이미 끝난 질문에 대한 대답이라 받지 않았어요.", self.log.fsm)
+                self._note("이미 끝난 질문에 대한 대답이라 받지 않았어요.", self.log.fsm)
                 return "ignored"
             kind = reply_kind(text) if q else None
             if kind:
                 if not self._after_question(q, utt):
-                    self._say(
+                    self._note(
                         "질문이 나오기 전에 들은 말이라 대답으로 받지 않았어요. "
                         "질문을 듣고 다시 대답해 주세요."
                     )
@@ -592,7 +606,7 @@ class Brain:
             self._execute(q, asked=1)
             return
         self.t_active = self.clock()
-        self._say("알겠어요, 안 할게요.")
+        self._note("알겠어요, 안 할게요.")
         self._event(q["text"], "CANCEL", q["lat"], 1)
 
     def _drop_question(self) -> None:
@@ -606,7 +620,7 @@ class Brain:
             self.app.cancel()
             self._app_say("앞의 토크 끄기는 취소했어요.")
             return
-        self._say(f"앞의 제안({q['text']})은 취소했어요.")
+        self._note(f"앞의 제안({q['text']})은 취소했어요.")
         self._event(q["text"], "CANCEL", q["lat"], 0)  # 사람이 답한 게 아니라 새 말로 대신함
 
     def run_app(self, cmd: ac.AppCommand) -> ac.AppResult:
@@ -746,7 +760,7 @@ class Brain:
             self._step("app", "ASK", f'로봇: "{r.say}"')
             self._talk(r.say)
             return r
-        self._app_say(r.say)
+        self._app_say(r.say, aloud=r.need_input)
         # 다른 장치(카메라 등) 하나가 실패해도 연결된 팔은 본다 (r.ok 는 전체 결과, R-standby F5).
         # 연결 안 된 팔은 _standby_outside 가 건너뛴다 (hub.skill_arms 에 없음)
         if r.cmd is not None and r.cmd.kind in ("connect_all", "connect_arm"):
@@ -771,7 +785,9 @@ class Brain:
                 return
             if r is None:
                 self._step("plan", "HOLD", f"계획 실패: {err}")
-                self._say("계획을 만들지 못했어요. 설정 화면에서 계획 모델을 확인해 주세요.")
+                # 못 했다는 것은 짧게 소리로, 설정할 사람이 보는 안내는 화면에만
+                self._say("명령을 처리하지 못했어요. 다시 말해 주세요.")
+                self._note("계획을 만들지 못했어요. 설정 화면에서 계획 모델을 확인해 주세요.")
                 self._event(text, "FAILED", {"asr": utt.asr_ms, "plan": None, "gate": None})
                 return
             if "answer" in r:  # 질문 · 인사 — 말로만 대답 (작업 3.5, 팔은 안 움직임)
@@ -876,7 +892,7 @@ class Brain:
             self.stop("plan", heard=text)
             return
         if plan.get("system") == "step_done":
-            self._say("단계 진행으로 표시했어요. 팔은 움직이지 않아요.")
+            self._note("단계 진행으로 표시했어요. 팔은 움직이지 않아요.")
             self._event(text, "OK", lat)
             return
         skills = [x.get("skill") for x in plan.get("steps") or []]
@@ -1423,7 +1439,7 @@ class Brain:
             self._event(q["text"], "CANCEL", q["lat"], 1)
             return False
         if prop["steps"] != q["layout"]["steps"]:
-            self._say("작업대가 바뀌어서 정리 제안을 다시 만들었어요.")
+            self._note("작업대가 바뀌어서 정리 제안을 다시 만들었어요.")
             self._event(q["text"], "CANCEL", q["lat"], 1)
             self._offer_layout(text, prop)
             return False
@@ -1688,7 +1704,7 @@ class Brain:
                 self.hand_stopped -= set(freed)
                 if told and self.resume is None:
                     names = " · ".join(_arm_name(a) for a in told)
-                    self._talk(f"손이 비켜서 {names} 정지를 풀었어요.")
+                    self._talk(f"손이 비켜서 {names} 정지를 풀었어요.", aloud=False)
                 self._try_resume()
 
     def tick(self) -> None:
@@ -2017,7 +2033,7 @@ class Brain:
             self.thinking = None
             if not self.cfg.fold:
                 msg = "접힌 자세가 설정에 없어요 (config/hanbang_v2.yaml 의 fold)."
-                self._say(msg)
+                self._note(msg)
                 return {"ok": False, "msg": msg}
             arms = self._fold_arms()
             if not arms:
@@ -2240,7 +2256,7 @@ class Brain:
         r = self.hub.release_all(stop_seen) if stop_seen is not None else self.hub.release_all()
         with self._lock:
             self._step("act", "IDLE" if r.ok else "ESTOP", f"정지 풀기: {r.msg}")
-            self._talk(r.msg)
+            self._talk(r.msg, aloud=False)
         return r
 
     def confirm_app(self, qid: int) -> bool:
@@ -2275,9 +2291,9 @@ class Brain:
                 self._app_say(r.say if r else "취소했어요.")
             elif q["kind"] == "assembly":
                 self.assembly.drop_ask()
-                self._say("알겠어요, 그대로 둘게요.")
+                self._note("알겠어요, 그대로 둘게요.")
             else:
-                self._say("알겠어요, 안 할게요.")
+                self._note("알겠어요, 안 할게요.")
                 self._event(q["text"], "CANCEL", q["lat"], 1)
             return True
 

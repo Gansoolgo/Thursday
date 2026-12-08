@@ -486,7 +486,8 @@ def test_brain_new_words_drop_the_assembly_question(two, world, clock, said):
     a.asking = {"piece": "soma_l", "slot": "H1", "prompt": "?"}
     b.question = b._new_q("assembly", "?", piece="soma_l")
     assert b.cancel_question()
-    assert a.asking is None and b.question is None and "그대로 둘게요" in said[-1]
+    assert a.asking is None and b.question is None
+    assert "그대로 둘게요" in b.said[-1]["text"] and said == []  # 화면 취소의 답은 자막만
 
 
 def test_brain_slot_drop_taken_by_the_person_is_used_and_frees_the_slot(two, world, clock, said):

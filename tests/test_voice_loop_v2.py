@@ -176,8 +176,10 @@ def test_wake_word_and_command_in_one_breath_reach_the_brain(rig):
         "accepted": True,
         "at": pytest.approx(r.clock(), abs=60),
     }
-    assert wait_until(lambda: any("그래프 화면" in s for s in r.speaker.said))  # 입이 말한다
+    # 앱 조작 결과는 자막에만 (12/08)
+    assert wait_until(lambda: any("그래프 화면" in s["text"] for s in r.brain.said))
     assert wait_until(lambda: r.brain.ear == "대기")
+    assert not r.speaker.said
 
 
 def test_wake_word_alone_then_command_in_the_next_breath(rig):
@@ -288,7 +290,8 @@ def test_missing_asr_model_turns_the_ear_off_but_not_the_mouth(rig):
     assert wait_until(lambda: not r.loop.status()["ear_on"])
     r.brain.hear(br.Utterance(text="그래프 보여 줘", source="text"))  # 글자 칸은 된다
     assert r.brain.tab == "graph"
-    assert wait_until(lambda: any("그래프" in s for s in r.speaker.said))  # 입은 계속 돈다
+    r.brain.stop("screen")
+    assert wait_until(lambda: "멈췄어요." in r.speaker.said)  # 입은 계속 돈다
 
 
 def test_one_bad_segment_does_not_stop_the_ear(rig):
@@ -426,8 +429,8 @@ def test_runtime_builds_the_voice_loop_and_routes_brain_speech_to_it():
         assert brain.voice.speaker is not None
         brain.voice.start()
         try:
-            brain.hear(br.Utterance(text="그래프 보여 줘", source="text"))
-            assert wait_until(lambda: any("그래프" in s for s in brain.voice.speaker.said))
+            brain.stop("screen")
+            assert wait_until(lambda: "멈췄어요." in brain.voice.speaker.said)
             assert "마이크" in brain.snapshot()["voice"]["mic"]
         finally:
             brain.voice.stop()
@@ -674,11 +677,19 @@ def test_second_restart_still_waits_for_the_first_mouth():
 
 
 # ---------------- 작업 3.4: 이어 말하기 · 끼어들기 ----------------
+REPLY = "안녕하세요."
+
+
+def talks(r):
+    """인사에는 말로 대답하는 두뇌 (앱 조작 결과는 소리를 안 내므로, 12/08)."""
+    r.brain.parts.answer = lambda text, c: {"text": REPLY, "ms": 1} if "안녕" in text else None
+    return r
+
+
 def test_after_a_spoken_reply_the_next_command_needs_no_wake_word(rig):
-    r = rig("써스데이 그래프 보여 줘", "설정 열어 줘", follow_up_s=10.0)
+    r = talks(rig("써스데이 안녕", "설정 열어 줘", follow_up_s=10.0))
     r.mic.feed_speech()
-    assert wait_until(lambda: r.brain.tab == "graph")
-    assert wait_until(lambda: any("그래프" in s for s in r.speaker.said))
+    assert wait_until(lambda: REPLY in r.speaker.said)
     assert wait_until(lambda: r.loop.turn.state is Listening.COMMAND)  # 이어 듣는 창
     r.wait_clock(1.0)
     r.mic.feed_speech()  # 호출어 없는 "설정 열어 줘"
@@ -686,30 +697,30 @@ def test_after_a_spoken_reply_the_next_command_needs_no_wake_word(rig):
 
 
 def test_follow_up_is_off_by_default(rig):
-    r = rig("써스데이 그래프 보여 줘", "설정 열어 줘")
+    r = talks(rig("써스데이 안녕", "설정 열어 줘"))
     r.mic.feed_speech()
-    assert wait_until(lambda: any("그래프" in s for s in r.speaker.said))
+    assert wait_until(lambda: REPLY in r.speaker.said)
     r.wait_clock(1.0)
     r.mic.feed_speech()
     assert wait_until(lambda: r.texts.calls >= 2)
     assert wait_until(lambda: r.loop.status()["heard"]["text"] == "설정 열어 줘")
-    assert r.loop.status()["heard"]["accepted"] is False and r.brain.tab == "graph"
+    assert r.loop.status()["heard"]["accepted"] is False and r.brain.tab == "main"
 
 
 def test_follow_up_window_runs_out(rig):
-    r = rig("써스데이 그래프 보여 줘", "설정 열어 줘", follow_up_s=2.0)
+    r = talks(rig("써스데이 안녕", "설정 열어 줘", follow_up_s=2.0))
     r.mic.feed_speech()
     assert wait_until(lambda: r.loop.turn.state is Listening.COMMAND)
     r.wait_clock(3.0)
     r.mic.feed_speech()
     assert wait_until(lambda: r.loop.status()["heard"]["text"] == "설정 열어 줘")
-    assert r.brain.tab == "graph"
+    assert r.brain.tab == "main"
 
 
 def test_follow_up_does_not_open_for_typed_commands(rig):
-    r = rig(follow_up_s=10.0)
-    r.brain.hear(br.Utterance(text="그래프 보여 줘", source="text"))
-    assert wait_until(lambda: any("그래프" in s for s in r.speaker.said))
+    r = talks(rig(follow_up_s=10.0))
+    r.brain.hear(br.Utterance(text="안녕", source="text"))
+    assert wait_until(lambda: REPLY in r.speaker.said)
     r.wait_clock(0.5)
     assert r.loop.turn.state is Listening.WAKE
 
