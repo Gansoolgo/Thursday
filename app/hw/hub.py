@@ -40,11 +40,11 @@ ARM_SLOTS = {
     "leader_b": ("리더 2", "leader", "leader_2"),
 }
 CAM_SLOTS = {
-    "left": "1 왼쪽 손목",
-    "right": "2 오른쪽 손목",
-    "side": "3 측면",
-    "top": "4 위",
-    "gesture": "5 노트북 손짓",
+    "left": "로봇팔 1 카메라",
+    "right": "로봇팔 2 카메라",
+    "side": "측면",
+    "top": "정면",
+    "gesture": "노트북 손짓",
 }
 PAIRS = {"a": ("leader_a", "follower_a"), "b": ("leader_b", "follower_b")}
 # v1 HP60C 번호 규칙 (#37: 0 = 위, 1 = 측면). config 가 none 이면 이 값으로 연결해 본다.

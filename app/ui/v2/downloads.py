@@ -144,7 +144,7 @@ class Downloads:
         """위 카메라 영상에 인식 결과 그림을 넣은 MP4 (프레임 수는 원본과 같다)."""
         d = self._recording(name)
         if not (d / "top.mp4").is_file():
-            raise DownloadError("이 녹화에는 위 카메라 영상이 없어요", 404)
+            raise DownloadError("이 녹화에는 정면 카메라 영상이 없어요", 404)
         out = self.exports / f"{name}-overlay.mp4"
         with self._lock:
             self._atomic(

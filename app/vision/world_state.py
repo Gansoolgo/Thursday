@@ -65,14 +65,14 @@ def calibration_problem(cfg: Mapping | None, cam_key: str = TOP_CAM_KEY) -> str 
         return "카메라 보정 파일 없음"
     cam = (cfg.get("cameras") or {}).get(cam_key)
     if not cam or "H" not in cam:
-        return f"보정 파일에 위 카메라({cam_key}) H 없음"
+        return f"보정 파일에 정면 카메라({cam_key}) H 없음"
     if cam.get("source") == "이 PC" and not (
         _d16_markers(cam.get("markers_mm")) and cam.get("image_size")
     ):
         # 팀 파일이 12/03 좌표여도 그 전에 저장한 옛 좌표 H 일 수 있다. 어느 마커 좌표 ·
         # 화면 크기로 맞췄는지 적혀 있고 12/03 좌표인 값만 받는다.
         return (
-            "위 카메라 보정이 '이 PC' 값이라 어느 좌표로 맞췄는지 확인할 수 없음 "
+            "정면 카메라 보정이 '이 PC' 값이라 어느 좌표로 맞췄는지 확인할 수 없음 "
             "→ 설정 탭 [다시 맞추기] 또는 table_calib.reset_local('top') 으로 지우고 팀 값 사용"
         )
     centers = (cfg.get("markers") or {}).get("centers_mm") or {}
@@ -109,7 +109,7 @@ def load_top_h(cfg: Mapping | None = None) -> tuple[np.ndarray | None, tuple[int
         return None, None, bad
     cam = cfg["cameras"][TOP_CAM_KEY]
     size = cam.get("image_size")
-    src = f"위 카메라 보정: {cam.get('source', '?')} 값 · {cam.get('date', '날짜 없음')}"
+    src = f"정면 카메라 보정: {cam.get('source', '?')} 값 · {cam.get('date', '날짜 없음')}"
     return np.asarray(cam["H"], float), (tuple(size) if size else None), src
 
 
@@ -272,7 +272,7 @@ def _camera(H, size: tuple[int, int]) -> tuple[sp.CameraModel | None, str | None
         with np.errstate(divide="ignore", invalid="ignore"):  # 0/0 은 아래 ValueError 로 잡힘
             return sp.CameraModel.from_homography(h, size), None
     except (ValueError, TypeError, np.linalg.LinAlgError) as e:
-        return None, f"위 카메라 보정(H)을 못 씀: {e}"
+        return None, f"정면 카메라 보정(H)을 못 씀: {e}"
 
 
 def build_world_state(
@@ -321,7 +321,7 @@ def build_world_state(
     if rgb is None:
         notes.append("카메라 사진 없음")
     elif H is None:
-        notes.append("위 카메라 보정(H) 없음")
+        notes.append("정면 카메라 보정(H) 없음")
     elif image_size and tuple(image_size) != (rgb.shape[1], rgb.shape[0]):
         notes.append(f"사진 크기 {rgb.shape[1]}x{rgb.shape[0]} ≠ 보정 크기 {tuple(image_size)}")
     else:

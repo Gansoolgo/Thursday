@@ -151,7 +151,7 @@
         const base = `/api/recordings/${encodeURIComponent(r.name)}`;
         li.append(link("원본 zip", `${base}/original.zip`));
         if ((r.frames || {}).top) li.append(link("그림 넣은 영상", `${base}/overlay.mp4`));
-        else li.append(el("span", "hint", "그림 넣은 영상은 위 카메라 영상이 있어야 만들 수 있어요"));
+        else li.append(el("span", "hint", "그림 넣은 영상은 정면 카메라 영상이 있어야 만들 수 있어요"));
       }
       recs.append(li);
     }

@@ -91,10 +91,10 @@ class EyesLoop:
         """한 번 읽기. 계속 돌아도 되면 True (모델이 없으면 False — 다시 해도 소용없다)."""
         rgb, t = self.frame()
         if rgb is None or t is None:
-            self.reason = "위 카메라 화면이 없어요 (연결 · 카메라 확인)"
+            self.reason = "정면 카메라 화면이 없어요 (연결 · 카메라 확인)"
             return True
         if self.wall() - t > self.max_age_s:
-            self.reason = "위 카메라 화면이 멈췄어요 (오래된 화면은 쓰지 않아요)"
+            self.reason = "정면 카메라 화면이 멈췄어요 (오래된 화면은 쓰지 않아요)"
             return True
         if t == self._last_t:
             return True  # 같은 화면을 다시 보지 않는다 (알리지 않으면 시각이 낡아 안전 쪽으로 간다)

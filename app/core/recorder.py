@@ -226,7 +226,7 @@ class Recorder:
                 return {"ok": False, "msg": "이미 녹화 중이에요", "dir": str(self._dir)}
             cams = [c for c in CAMERAS if self.hub.cam(c) is not None]
             if not cams:
-                return {"ok": False, "msg": "연결된 위 · 손목 카메라가 없어요", "dir": None}
+                return {"ok": False, "msg": "연결된 정면 · 로봇팔 카메라가 없어요", "dir": None}
             try:
                 free = self._free(self._existing_parent(self.root))
             except OSError as e:
@@ -543,11 +543,11 @@ class Recorder:
         """
         rgb, t_seen = self._pair(PHOTO_CAMERA)
         if rgb is None:
-            return {"ok": False, "msg": "위 카메라 화면이 없어요", "png": None, "json": None}
+            return {"ok": False, "msg": "정면 카메라 화면이 없어요", "png": None, "json": None}
         if self.wall() - t_seen > self.stale_s:  # 멈춘 카메라의 마지막 화면은 지금 사진이 아니다
             return {
                 "ok": False,
-                "msg": "위 카메라 화면이 멈춰 있어서 사진을 찍지 않아요",
+                "msg": "정면 카메라 화면이 멈춰 있어서 사진을 찍지 않아요",
                 "png": None,
                 "json": None,
             }

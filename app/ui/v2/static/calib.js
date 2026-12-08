@@ -6,7 +6,7 @@
   "use strict";
 
   const SLOTS = ["top", "side"];
-  const NAMES = { top: "위 카메라", side: "측면 카메라" };
+  const NAMES = { top: "정면 카메라", side: "측면 카메라" };
   const STATUS = {
     ok: ["맞음", "on"],
     warn: ["틀어짐", "off"],
