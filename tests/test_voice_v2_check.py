@@ -76,11 +76,11 @@ def test_compare_gives_three_ways_and_their_error_rates():
         return {"text": "V 조각 건네줘" if len(wav) > 30_000 else "조각 건네줘", "silent": False}
 
     row = vc.compare(SOFT, "V 조각 건네줘", fake, -38.0)
-    assert set(row["ways"]) == {"v2", "padded", "whole"}
+    assert set(row["ways"]) == {"v2", "padded", "whole", "fixed"}
     assert row["ways"]["whole"]["cer"] == 0.0
     assert row["ways"]["v2"]["cer"] > 0.0  # 짧은 조각 → "조각 건네줘"
     assert row["segments"] == 1 and row["onset_ms"] > 0
-    assert len(heard) == 3
+    assert len(heard) == 4
 
 
 def test_compare_with_no_segment_says_so():
@@ -104,3 +104,25 @@ def test_summary_means_per_way():
     assert s["v2"]["cer"] == pytest.approx(0.3)
     assert s["padded"]["cer"] == pytest.approx(0.1)
     assert s["whole"]["n"] == 2
+
+
+def test_fixed_way_hears_a_split_wake_word_again_with_the_command():
+    """고친 방식: "써스데이," 조각을 잘못 들어도 뒤따르는 말과 붙여 다시 듣는다 (작업 3.4 (2))."""
+    clip = _clip(_quiet(0.5), _tone(0.4, -25), _quiet(0.66), _tone(1.2, -25), _quiet(0.8))
+
+    def fake(wav: bytes) -> dict:
+        return {"text": "써스데이 설정 열어 줘" if len(wav) > 40000 else "Because the"}
+
+    assert vc.fixed_text(clip, -38.0, fake) == "써스데이 설정 열어 줘"
+
+
+def test_fixed_way_raises_soft_speech_before_recognition():
+    heard = []
+
+    def fake(wav: bytes) -> dict:
+        x = np.frombuffer(wav[44:], np.int16).astype(float)
+        heard.append(20 * np.log10(np.sqrt(np.mean(x**2)) / 32768))
+        return {"text": "써스데이 불 켜"}
+
+    vc.fixed_text(_clip(_quiet(0.5), _tone(1.0, -36), _quiet(0.8)), -38.0, fake)
+    assert heard and heard[0] > -27

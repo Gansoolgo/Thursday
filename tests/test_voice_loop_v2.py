@@ -754,3 +754,64 @@ def test_runtime_passes_the_conversation_settings_and_browser_mic():
         assert bloop.status()["mic"] is None
     finally:
         hub.close()
+
+
+# ---------------- 작업 3.4 (2): 짧은 호출어 조각 붙이기 ----------------
+class Lens(Texts):
+    """받은 wav 길이도 적어 두는 가짜 인식."""
+
+    def __init__(self, *texts):
+        super().__init__(*texts)
+        self.lens = []
+
+    def __call__(self, wav):
+        self.lens.append(len(wav))
+        return super().__call__(wav)
+
+
+def test_misheard_short_wake_word_is_heard_again_with_the_command(rig):
+    lens = Lens("Because the", "써스데이, 설정 열어 줘")
+    r = rig(transcribe=lens, join_gap_s=1.5)
+    r.mic.blocks.extend([vl_LOUD] * 20 + [vl_QUIET] * 33 + [vl_LOUD] * 40 + [vl_QUIET] * 30)
+    assert wait_until(lambda: r.brain.tab == "settings")
+    assert lens.lens[1] > lens.lens[0] * 3  # 두 번째는 호출어부터 붙인 소리
+
+
+def test_accepted_short_command_is_not_sent_twice(rig):
+    lens = Lens("써스데이 그래프 보여 줘", "고마워")
+    r = rig(transcribe=lens, join_gap_s=1.5)
+    r.mic.blocks.extend([vl_LOUD] * 20 + [vl_QUIET] * 33 + [vl_LOUD] * 40 + [vl_QUIET] * 30)
+    assert wait_until(lambda: len(lens.lens) == 2)
+    assert lens.lens[1] < lens.lens[0] * 3  # 앞 말을 받았으니 붙이지 않았다
+    assert r.brain.tab == "graph"
+
+
+vl_LOUD, vl_QUIET = LOUD, QUIET
+
+
+def test_soft_segment_is_raised_before_recognition(rig):
+    import io
+    import wave
+
+    import numpy as np
+
+    got = []
+
+    def hear(wav):
+        with wave.open(io.BytesIO(wav)) as w:
+            x = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(float)
+        got.append(20 * np.log10(np.sqrt(np.mean(x**2)) / 32768))
+        return {"text": "", "ms": 1, "silent": True}
+
+    r = rig(transcribe=hear, gain_to_dbfs=-24.0)
+    r.loop._handle_segment([300, -300] * 4000, 10.0, 10.5)  # 약 -41 dBFS
+    assert got and got[0] == pytest.approx(-24.0, abs=0.5)
+
+
+def test_runtime_passes_join_and_gain():
+    hub = runtime.build_mock_hub(CFG)
+    try:
+        loop = runtime.build_voice(CFG, mock=False)(br.Brain(hub, parts(), config=CFG))
+        assert loop._segment.join_blocks == 75 and loop.gain_to_dbfs == -24.0
+    finally:
+        hub.close()

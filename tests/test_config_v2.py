@@ -10,7 +10,8 @@ def test_repo_config_loads_and_matches_defaults():
     d = cv.from_dict(None)
     assert c == d  # 저장소 설정 파일 값 = 코드 기본값 (주석과 코드가 어긋나지 않게)
     assert c.world == "soma"
-    assert c.wake_words == ("써스데이", "Thursday")
+    # "서스데이" = Whisper 가 적는 외래어 표기 (작업 3.4 측정: 호출어를 거의 늘 이렇게 적음)
+    assert c.wake_words == ("써스데이", "서스데이", "Thursday")
     assert c.heartbeat_s == 3.0 and c.hand_fresh_s == 4.0
 
 
@@ -106,6 +107,7 @@ def test_voice_conversation_defaults():
     assert (c.pre_roll_s, c.tail_s) == (0.3, 0.2)
     assert c.follow_up_s == 10.0 and c.barge_in is True
     assert c.mic_source == "local"
+    assert c.join_gap_s == 1.5 and c.gain_to_dbfs == -24.0
 
 
 def test_voice_conversation_values_can_be_changed():
@@ -127,8 +129,16 @@ def test_voice_conversation_values_can_be_changed():
         {"barge_in": "yes"},
         {"mic_source": "usb"},
         {"mic_source": None},
+        {"join_gap_s": -1},
+        {"join_gap_s": 4},
+        {"gain_to_dbfs": 0},
+        {"gain_to_dbfs": "크게"},
     ],
 )
 def test_bad_voice_conversation_values_stop(voice):
     with pytest.raises(ValueError):
         cv.from_dict({"voice": voice})
+
+
+def test_gain_can_be_turned_off_with_null():
+    assert cv.from_dict({"voice": {"gain_to_dbfs": None}}).gain_to_dbfs is None

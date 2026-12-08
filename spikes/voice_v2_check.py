@@ -42,6 +42,7 @@ from app.core.voice import (  # noqa: E402
     END_SILENCE_BLOCKS,
     SAMPLE_RATE,
     SpeechSegment,
+    level_up,
     samples_to_wav,
 )
 from spikes.asr import COMMANDS, character_error_rate, load_commands, normalize  # noqa: E402
@@ -50,8 +51,11 @@ BLOCK = BLOCK_SIZE
 PRE_S = 0.3  # 앞 여유 (초)
 POST_S = 0.2  # 뒤 여유 (초)
 SOFT_DB = 15.0  # 기준보다 이만큼 작은 소리까지 '약한 시작' 으로 센다
-WAYS = ("v2", "padded", "whole")
-WAKE = ("써스데이", "Thursday")
+WAYS = ("v2", "padded", "whole", "fixed")
+# fixed = 작업 3.4 로 고친 귀와 같은 값 (config/hanbang_v2.yaml voice 기본값)
+JOIN_S = 1.5  # 짧은 조각 뒤 이어진 말 붙이기
+GAIN_DBFS = -24.0  # 작은 목소리 키우기
+WAKE = ("써스데이", "서스데이", "Thursday")  # config/hanbang_v2.yaml wake_words 와 같게
 LOG = ROOT / "logs" / "voice_v2_check"
 
 
@@ -118,6 +122,33 @@ def wake_ok(text: str) -> bool:
     return any(t.startswith(normalize(w)) for w in WAKE)
 
 
+def fixed_text(samples: np.ndarray, threshold_dbfs: float, transcribe: Callable) -> str:
+    """고친 귀(작업 3.4)처럼 듣는다: 앞뒤 여유 · 짧은 조각 붙이기 · 작은 목소리 키우기.
+
+    붙인 조각이 나오면 앞의 (잘못 들은) 짧은 조각 글자를 그것으로 바꾼다.
+    호출어로 시작하는 말을 받으면 다음 조각에 붙이지 않는다 (VoiceLoop 과 같은 규칙).
+    """
+    x = np.asarray(samples, dtype=np.int16)
+    x = np.concatenate([x, np.zeros((END_SILENCE_BLOCKS + 5) * BLOCK, np.int16)])
+    seg = SpeechSegment(threshold_dbfs, PRE_S, POST_S, JOIN_S)
+    texts: list[str] = []
+    last_start = None
+    for i in range(len(x) // BLOCK):
+        out = seg.feed(x[i * BLOCK : (i + 1) * BLOCK].tobytes(), (i + 1) * BLOCK / SAMPLE_RATE)
+        if out is None:
+            continue
+        speech, started_at, _ = out
+        text = transcribe(samples_to_wav(level_up(speech, GAIN_DBFS)))["text"].strip()
+        if started_at == last_start and texts:
+            texts[-1] = text  # 붙여 다시 들은 조각
+        else:
+            texts.append(text)
+        last_start = started_at
+        if wake_ok(text):
+            seg.drop_carry()
+    return " ".join(t for t in texts if t)
+
+
 # ---------------- 비교 ----------------
 def _join(samples: np.ndarray, spans: list[tuple[int, int]], transcribe: Callable) -> str:
     texts = [transcribe(samples_to_wav(samples[s:e].tolist()))["text"].strip() for s, e in spans]
@@ -141,7 +172,10 @@ def compare(
     }
     ways = {}
     for way in WAYS:
-        text = _join(x, cut[way], transcribe) if cut[way] else ""
+        if way == "fixed":
+            text = fixed_text(x, threshold_dbfs, transcribe)
+        else:
+            text = _join(x, cut[way], transcribe) if cut[way] else ""
         ways[way] = {"text": text, "cer": _cer(reference, text), "wake": wake_ok(text)}
     speech = np.concatenate([x[s:e] for s, e in spans]) if spans else x[:0]
     return {
@@ -158,7 +192,7 @@ def compare(
 def summarize(rows: list[dict]) -> dict:
     out = {}
     for way in WAYS:
-        got = [r["ways"][way] for r in rows]
+        got = [r["ways"][way] for r in rows if way in r["ways"]]  # 옛 결과에는 fixed 가 없다
         out[way] = {
             "n": len(got),
             "cer": round(mean(g["cer"] for g in got), 3) if got else None,

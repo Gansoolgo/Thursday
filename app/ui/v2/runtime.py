@@ -190,6 +190,8 @@ def build_voice(cfg: V2Config, *, mock: bool) -> Callable:
             tail_s=cfg.tail_s,
             follow_up_s=cfg.follow_up_s,
             barge_in=cfg.barge_in,
+            join_gap_s=cfg.join_gap_s,
+            gain_to_dbfs=cfg.gain_to_dbfs,
         )
         if mock:
             return VoiceLoop(brain, speaker=spk.make_speaker("mock"), **kw)

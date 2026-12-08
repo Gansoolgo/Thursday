@@ -36,6 +36,7 @@ from app.core.voice import (
     SpeechSegment,
     VoiceInput,
     VoiceTurn,
+    level_up,
     samples_to_wav,
 )
 
@@ -100,7 +101,7 @@ class VoiceLoop:
         self,
         brain,
         *,
-        wake_words=("써스데이", "Thursday"),
+        wake_words=("써스데이", "서스데이", "Thursday"),
         answer_timeout_s: float = 8.0,
         threshold_dbfs: float = -38.0,
         mic_device=None,
@@ -112,6 +113,8 @@ class VoiceLoop:
         tail_s: float = 0.0,
         follow_up_s: float = 0.0,
         barge_in: bool = False,
+        join_gap_s: float = 0.0,
+        gain_to_dbfs: float | None = None,
     ):
         self.brain = brain
         self.clock = clock or brain.clock
@@ -121,7 +124,9 @@ class VoiceLoop:
         self.speaker = speaker
         self.turn = VoiceTurn(wake_words, answer_timeout_s)
         self.guard = EchoGuard()
-        self._segment = SpeechSegment(threshold_dbfs, pre_roll_s, tail_s)
+        self._segment = SpeechSegment(threshold_dbfs, pre_roll_s, tail_s, join_gap_s)
+        self.gain_to_dbfs = gain_to_dbfs  # 작은 목소리 키우기 (None = 끔)
+        self._keep_carry = False  # 방금 조각을 다음 조각에 붙여 다시 들을까 (못 알아들었을 때만)
         self.follow_up_s = follow_up_s  # 대답 뒤 호출어 없이 이어 듣는 시간 (0 = 끔, 작업 3.4)
         self._voice_at: float | None = None  # 마지막으로 음성 명령을 두뇌에 넘긴 시각
         self.barge_in = barge_in  # 말하는 중 "써스데이, ○○" 로 끊기 (끄면 예전처럼 버림)
@@ -345,7 +350,10 @@ class VoiceLoop:
         self._publish_ear()
         if segment is not None:
             samples, started, finished = segment
+            self._keep_carry = False
             self._handle_segment(samples, started, finished)
+            if not self._keep_carry:  # 받은 말 · 자기 목소리는 다음 조각에 다시 붙이지 않는다
+                self._segment.drop_carry()
 
     def _sync_question(self) -> None:
         """새 질문이 뜨면 그 말이 끝날 때까지 입력을 막고, 질문이 사라지면 대답 창을 닫는다."""
@@ -384,6 +392,8 @@ class VoiceLoop:
         self._thinking = True
         self._publish_ear()
         try:
+            if self.gain_to_dbfs is not None:
+                samples = level_up(samples, self.gain_to_dbfs)
             res = self._transcribe(samples_to_wav(samples))
         except FileNotFoundError as e:  # 모델 없음: 귀를 끄고 이유를 남긴다 (화면 조작은 계속)
             self.asr_error = f"음성 인식을 쓸 수 없어요: {e}"
@@ -400,6 +410,7 @@ class VoiceLoop:
         self.asr_error = None
         text = (res.get("text") or "").strip()
         if res.get("silent") or not text:
+            self._keep_carry = not echo
             return
         if echo:
             # 말하는 동안 겹친 짧은 조각도 "멈춰" 만은 놓치지 않는다 (PRD F8: 호출어 없이 언제나).
@@ -437,6 +448,9 @@ class VoiceLoop:
             vi = VoiceInput(text, stop=True)
         self.heard = {"text": text, "accepted": vi is not None, "at": self.clock()}
         if vi is None:
+            # 못 알아들은 짧은 말("Because the" = 잘못 들은 호출어일 수 있음)은 뒤따르는 말과
+            # 붙여 한 번 더 듣는다. 호출어만 알아들어 명령을 기다리는 중이면 붙이지 않는다.
+            self._keep_carry = self.turn.state is Listening.WAKE
             self._publish_ear()
             return
         self._deliver(

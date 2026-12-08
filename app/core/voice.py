@@ -42,7 +42,7 @@ class VoiceInput:
 class VoiceTurn:
     """오디오는 받지 않고, 녹음 시작·종료 시각과 인식 결과로 입력을 고른다."""
 
-    def __init__(self, wake_words=("써스데이", "Thursday"), timeout_s=8.0):
+    def __init__(self, wake_words=("써스데이", "서스데이", "Thursday"), timeout_s=8.0):
         wake_words = tuple(word.strip() for word in wake_words)
         if not wake_words or any(not word for word in wake_words) or not timeout_s > 0:
             raise ValueError("호출어와 양수인 대기 시간이 필요합니다.")
@@ -147,16 +147,40 @@ class SpeechSegment:
     pre_roll_s: 큰 소리가 나기 전 이만큼(문턱 아래 첫소리 "ㅆ" · "ㅎ")을 앞에 붙인다 (작업 3.4).
     tail_s: 끝 무음 0.5초 중 이만큼은 자르지 않고 남긴다 (끝소리가 작게 사라지는 말).
     둘 다 0 이면 예전과 같다. 시각(started_at · finished_at)도 붙인 만큼 넓어진다.
+
+    join_gap_s: 짧은 조각(말이 join_short_s 이하, 예 "써스데이,")은 바로 내보내되 기억해 둔다.
+    그 끝에서 join_gap_s 안에 다음 말이 시작하면 다음 조각을 짧은 조각부터 붙여 내보낸다.
+    호출어만 따로 들어가면 Whisper 가 "Because the" 처럼 적어 명령을 버리던 문제 (작업 3.4 측정).
+    앞 조각을 이미 받았으면 부르는 쪽이 drop_carry() 로 지운다 (같은 명령이 두 번 가지 않게).
+    0 이면 끈다.
     """
 
-    def __init__(self, threshold_dbfs, pre_roll_s: float = 0.0, tail_s: float = 0.0):
+    def __init__(
+        self,
+        threshold_dbfs,
+        pre_roll_s: float = 0.0,
+        tail_s: float = 0.0,
+        join_gap_s: float = 0.0,
+        join_short_s: float = 1.2,
+    ):
         if pre_roll_s < 0 or not 0 <= tail_s < END_SILENCE_BLOCKS * BLOCK_SECONDS:
             raise ValueError("앞 여유는 0 이상, 뒤 여유는 0 이상 0.5초 미만이어야 합니다.")
+        if join_gap_s < 0 or join_short_s < 0:
+            raise ValueError("붙이기 시간은 0 이상이어야 합니다.")
         self.threshold = 32768 * 10 ** (threshold_dbfs / 20)
         self.pre_blocks = round(pre_roll_s / BLOCK_SECONDS)
         self.tail_blocks = round(tail_s / BLOCK_SECONDS)
+        self.join_blocks = round(join_gap_s / BLOCK_SECONDS)
+        self.short_blocks = round(join_short_s / BLOCK_SECONDS)
         self._pre: deque = deque(maxlen=max(self.pre_blocks, 1))
+        self.carry: array | None = None  # 붙일 짧은 조각 (끝 무음 포함)
+        self._carry_start = 0.0
+        self._carry_quiet = 0
         self.reset()
+
+    def drop_carry(self) -> None:
+        """기억해 둔 짧은 조각을 버린다 (이미 받은 말이라 다음 조각에 붙이지 않는다)."""
+        self.carry = None
 
     def reset(self):
         self.samples = array("h")
@@ -174,12 +198,23 @@ class SpeechSegment:
         loud = math.sqrt(sum(x * x for x in block) / len(block)) >= self.threshold
         if not self.blocks:
             if not loud:
+                if self.carry is not None:
+                    self._carry_quiet += 1
+                    if self._carry_quiet > self.join_blocks:
+                        self.carry = None  # 쉼이 길다 — 다른 말이다
+                    else:
+                        self.carry.extend(block)
                 if self.pre_blocks:
                     self._pre.append(block)
                 return None
-            for old in self._pre:
-                self.samples.extend(old)
-            self.started_at = finished_at - (len(self.samples) + len(block)) / SAMPLE_RATE
+            if self.carry is not None:  # 짧은 조각 + 쉼 + 지금 말 = 한 조각
+                self.samples = self.carry
+                self.started_at = self._carry_start
+                self.carry = None
+            else:
+                for old in self._pre:
+                    self.samples.extend(old)
+                self.started_at = finished_at - (len(self.samples) + len(block)) / SAMPLE_RATE
             self._pre.clear()
         self.blocks += 1
         self.quiet = 0 if loud else self.quiet + 1
@@ -194,6 +229,12 @@ class SpeechSegment:
             cut = self.quiet - min(self.tail_blocks, self.quiet)  # 끝 무음 중 잘라 낼 블록 수
             speech = self.samples[: len(self.samples) - cut * BLOCK_SIZE]
             utterance = speech, self.started_at, finished_at - cut * BLOCK_SECONDS
+            if self.join_blocks and self.blocks - self.quiet <= self.short_blocks:
+                self.carry = array("h", self.samples)  # 끝 무음까지 — 쉼도 그대로 붙인다
+                self._carry_start = self.started_at
+                self._carry_quiet = self.quiet
+            else:
+                self.carry = None
         self.reset()
         return utterance
 
@@ -232,6 +273,27 @@ class EchoGuard:
             if self._open_since is not None and finished_at >= self._open_since:
                 return True
             return any(started_at <= end and finished_at >= start for start, end in self._spans)
+
+
+def level_up(samples, target_dbfs: float = -24.0, max_gain_db: float = 24.0) -> array:
+    """작은 목소리를 target_dbfs 까지 키운다 (작업 3.4, v1 의 Chrome 자동 음량 대신).
+
+    - 이미 큰 소리는 그대로 둔다 (줄이지 않는다).
+    - 많이 키워도 max_gain_db 까지만 (잡음을 말처럼 키우지 않게).
+    - 가장 큰 순간 소리가 최대의 95% 를 넘지 않게 한다 (찢어지는 소리 방지).
+    """
+    pcm = array("h", samples)
+    if not pcm:
+        return pcm
+    rms = math.sqrt(sum(x * x for x in pcm) / len(pcm))
+    peak = max(abs(x) for x in pcm)
+    if rms <= 0:
+        return pcm
+    gain_db = min(target_dbfs - 20 * math.log10(rms / 32768), max_gain_db)
+    gain = min(10 ** (gain_db / 20), 0.95 * 32767 / peak)
+    if gain <= 1.0:
+        return pcm
+    return array("h", (int(x * gain) for x in pcm))  # 버림 — 95% 를 넘지 않게
 
 
 def samples_to_wav(samples, sample_rate: int = SAMPLE_RATE) -> bytes:

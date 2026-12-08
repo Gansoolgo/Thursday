@@ -398,3 +398,90 @@ def test_follow_up_does_not_touch_a_question_or_a_zero_time():
     plain = VoiceTurn()
     plain.open_follow_up(10.0, 0.0)
     assert plain.state is Listening.WAKE
+
+
+@pytest.mark.parametrize("text", ["서스데이. 불 켜", "Thursday, 불 켜", "써스데이 불 켜"])
+def test_default_wake_words_include_the_way_whisper_writes_thursday(text):
+    assert VoiceTurn().accept(text, 0.0, 1.0) == VoiceInput("불 켜")
+
+
+# ---- 작업 3.4 (2): 짧은 말 조각 + 바로 이어진 말 붙이기 ("써스데이," … 쉼 … "명령") ----
+WAKE_PART = _blocks(3000, 20)  # 0.4초 — 호출어만
+GAP = _blocks(0, 33)  # 0.66초 쉼 (Windows 음성 측정에서 본 길이)
+COMMAND = _blocks(2000, 60)  # 1.2초
+
+
+def _feed_from(detector, blocks, start=1):
+    outs = []
+    for index, block in enumerate(blocks, start=start):
+        result = detector.feed(block, index * BLOCK_SECONDS)
+        if result is not None:
+            outs.append(result)
+    return outs
+
+
+def test_short_segment_is_still_sent_at_once_and_then_joined_with_the_next():
+    detector = SpeechSegment(-38, join_gap_s=1.5)
+    outs = _feed_from(detector, WAKE_PART + GAP + COMMAND + _blocks(0, END_SILENCE_BLOCKS))
+    assert len(outs) == 2
+    first, joined = outs
+    assert (
+        len(first[0]) == 20 * BLOCK_SIZE
+    )  # 짧은 조각은 예전처럼 0.5초 뒤 바로 (정지 말이 늦지 않게)
+    samples, started, _ = joined
+    assert started == pytest.approx(first[1])  # 붙인 조각은 호출어부터
+    assert len(samples) == (20 + 33 + 60) * BLOCK_SIZE
+    assert list(samples[:BLOCK_SIZE]) == [3000] * BLOCK_SIZE
+
+
+def test_drop_carry_sends_the_next_segment_alone():
+    """앞 조각을 이미 받았으면(호출어 · 명령) 붙이지 않는다 — 같은 명령이 두 번 가지 않게."""
+    detector = SpeechSegment(-38, join_gap_s=1.5)
+    _feed_from(detector, WAKE_PART + _blocks(0, END_SILENCE_BLOCKS))
+    detector.drop_carry()
+    outs = _feed_from(detector, _blocks(0, 8) + COMMAND + _blocks(0, END_SILENCE_BLOCKS), 100)
+    assert len(outs) == 1 and len(outs[0][0]) == 60 * BLOCK_SIZE
+
+
+def test_long_gap_or_long_first_part_is_not_joined():
+    detector = SpeechSegment(-38, join_gap_s=1.5)
+    outs = _feed_from(detector, WAKE_PART + _blocks(0, 80) + COMMAND + _blocks(0, 25))
+    assert [len(o[0]) for o in outs] == [20 * BLOCK_SIZE, 60 * BLOCK_SIZE]  # 1.6초 쉼 > 1.5초
+    detector = SpeechSegment(-38, join_gap_s=1.5)
+    long_first = _blocks(3000, 70)  # 1.4초 — 짧은 조각이 아니다
+    outs = _feed_from(detector, long_first + GAP + COMMAND + _blocks(0, 25))
+    assert [len(o[0]) for o in outs] == [70 * BLOCK_SIZE, 60 * BLOCK_SIZE]
+
+
+def test_join_is_off_by_default():
+    outs = _feed_from(SpeechSegment(-38), WAKE_PART + GAP + COMMAND + _blocks(0, 25))
+    assert [len(o[0]) for o in outs] == [20 * BLOCK_SIZE, 60 * BLOCK_SIZE]
+
+
+# ---- 작업 3.4 (3): 작은 목소리 키우기 ----
+from app.core.voice import level_up  # noqa: E402
+
+
+def _rms_db(samples):
+    import math as _m
+
+    return 20 * _m.log10(_m.sqrt(sum(x * x for x in samples) / len(samples)) / 32768)
+
+
+def test_soft_speech_is_raised_to_the_target_level():
+    soft = array("h", [327, -327] * 800)  # 약 -40 dBFS
+    out = level_up(soft, target_dbfs=-24.0, max_gain_db=24.0)
+    assert _rms_db(out) == pytest.approx(-24.0, abs=0.3)
+
+
+def test_gain_is_capped_and_never_clips():
+    tiny = array("h", [33, -33] * 800)  # 약 -60 dBFS — 잡음일 수 있어 많이 키우지 않는다
+    assert _rms_db(level_up(tiny, -24.0, max_gain_db=24.0)) == pytest.approx(-36.0, abs=0.5)
+    spiky = array("h", [100] * 1599 + [20000])  # 큰 순간 소리가 있으면 그 이상 키우지 않는다
+    assert max(level_up(spiky, -24.0, 24.0)) <= 32767 * 0.95
+
+
+def test_loud_speech_is_not_made_quieter_or_changed():
+    loud = array("h", [8000, -8000] * 800)
+    assert list(level_up(loud, -24.0, 24.0)) == list(loud)
+    assert list(level_up(array("h"), -24.0, 24.0)) == []
