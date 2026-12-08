@@ -270,6 +270,7 @@ class WristAligner:
         obj: ObjectInfo,
         grasp: Callable[[ObjectInfo], GraspRun] | None = None,
         retry_budget: int = MAX_RETRIES,
+        approach: Callable[[], tuple[str, str] | None] | None = None,
     ) -> AlignResult:
         """맞추기 → (grasp 가 있으면) 집기 · 잡힘 확인 · 다시 잡기.
 
@@ -277,10 +278,14 @@ class WristAligner:
         grasp 가 있으면 SUCCESS 는 "집게와 손목 사진 둘 다 잡힘" 이다.
         이때 팔은 쥔 채 A 위에 있다.
         retry_budget: 남은 재시도 예산. 시도는 최대 1 + min(max_retries, retry_budget) 번.
+        approach: 출발 전 검사를 지난 뒤, 첫 보는 자세로 가기 전에 부른다. Skill 이 확인한 길로
+            조각 위까지 데려온다 (대기 자리는 확인 범위 밖). 못 가면 (실패 코드, 이유).
+        SKIPPED 는 팔을 움직이기 전에만 나온다. 정답 세트가 없거나 손목이 볼 수 없는 자리
+        (보는 자세가 범위 밖 · IK 못 풂) 면 지금 방식으로 집는다 (12/08 사용자 결정).
         """
         self._reset()
         try:
-            return self._run(obj, grasp, retry_budget)
+            return self._run(obj, grasp, retry_budget, approach)
         except _Halt as h:
             if h.code == "TIMEOUT":
                 self._stop_arm()  # 맞추기가 너무 오래 걸림 → 팔 세움
@@ -300,7 +305,7 @@ class WristAligner:
         self._may_relocate = False
         self._relocated = False
 
-    def _run(self, obj, grasp, retry_budget) -> AlignResult:
+    def _run(self, obj, grasp, retry_budget, approach) -> AlignResult:
         self._check()
         if obj.yaw_deg is None:
             raise _Halt("GRASP_FAILED", "조각 방향을 모름")
@@ -310,6 +315,8 @@ class WristAligner:
         tries = 1
         if grasp is not None:
             tries += max(0, min(int(self.config.max_retries), int(retry_budget)))
+        if approach is not None:
+            self._approach(approach)
         self._goto_view(track, first=True)
         after_miss = False
         while True:
@@ -350,7 +357,12 @@ class WristAligner:
         p_ref = rot(-th0) @ (np.asarray(obj.pose_mm[:2], float) - t0)
         first = rot(th0) @ np.asarray(rp.g_ref_xy, float) + t0
         track = _Track(rp, obj, p_ref, th0, first, th0, t0.copy())
-        self._view_pose(track)  # 범위 · IK 를 움직이기 전에 본다
+        try:
+            self._view_pose(track)  # 범위 · IK 를 움직이기 전에 본다
+        except _Halt as h:
+            if h.code != "OUT_OF_REACH":
+                raise
+            return h.reason  # 손목이 볼 수 없는 자리 → 위 카메라 값으로 (12/08)
         return track
 
     def _align(self, track: _Track) -> tuple[_Track, str]:
@@ -443,6 +455,17 @@ class WristAligner:
             raise _Halt("STATE_INVALID", f"다시 본 조각: {track}")
         self._goto_view(track, first=False)
         return track
+
+    def _approach(self, approach) -> None:
+        self._check()
+        self._used_s += self.clock() - self._seg_t0  # 다가가는 시간은 맞추기 시간에 넣지 않음
+        try:
+            bad = approach()
+        finally:
+            self._seg_t0 = self.clock()
+        self._check()
+        if bad:
+            raise _Halt(*bad)
 
     def _grasp_once(self, grasp, obj_c: ObjectInfo) -> tuple[str, tuple | None]:
         """5 · 6단계: 집어 들기 → 잡힘 확인. 잡히면 "".

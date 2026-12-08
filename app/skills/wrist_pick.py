@@ -1,0 +1,160 @@
+"""손목 맞추기를 앱의 집기에 끼우기 (#183): 팔 · 조각에 맞는 `WristAligner` 를 만든다.
+
+⚠ 실물 팔 · 손목 카메라로 돌린 적 없다. 기본은 꺼져 있다 (camera_assist.wrist_align).
+
+band_handover.BandHandover(aligner=factory(...)) 가 집을 때마다 부른다. 돌려주는 값:
+  None         그 팔은 맞추기를 끔 → 지금 방식
+  글 (이유)    맞추기를 못 씀 (정답 세트 · 손목 화면 · 모델 없음) → 위 카메라 값으로 집음
+  WristAligner 맞춘 뒤 집음
+잡힘 네모 (config/calibration/wrist_held.yaml) 가 없는 팔은 맞추기까지만 하고 집기 전에 멈춘다
+(설계 12/07 리뷰 ①).
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+import numpy as np
+
+from app.skills import grasp
+from app.skills import wrist_grasp as wg
+from app.vision import soma_pose as sp
+from app.vision import wrist_align as wa
+from app.vision import wrist_ref as wr
+
+# 팔 → 손목 카메라 자리 (config/devices.yaml cameras: left = 팔 1, right = 팔 2)
+CAMERA_SLOT = {"follower_1": "left", "follower_2": "right"}
+HELD_PATH = wr.ROOT / "config" / "calibration" / "wrist_held.yaml"
+
+
+def load_held(arm_id: str, path: Path = HELD_PATH) -> wa.WristCalib | None:
+    """그 팔의 잡힘 확인 네모 · 문턱. 파일이나 그 팔 값이 없으면 None, 값이 틀리면 ValueError.
+
+    파일 모양: `follower_1: {held_box_px: [x0, y0, x1, y1], held_min_frac: 0.3}`
+    """
+    import yaml
+
+    if not Path(path).exists():
+        return None
+    got = (yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}).get(arm_id)
+    if not got:
+        return None
+    box = got.get("held_box_px")
+    if not (
+        isinstance(box, list)
+        and len(box) == 4
+        and all(isinstance(v, int) and v >= 0 for v in box)
+        and box[0] < box[2]
+        and box[1] < box[3]
+    ):
+        raise ValueError(f"{path}: {arm_id}.held_box_px 는 [x0, y0, x1, y1] 이어야 합니다: {box!r}")
+    frac = float(got.get("held_min_frac", wa.WristCalib.held_min_frac))
+    if not 0.0 < frac <= 1.0:
+        raise ValueError(f"{path}: {arm_id}.held_min_frac 는 0~1 이어야 합니다: {frac}")
+    # H 는 잡힘 확인에 쓰지 않는다
+    return wa.WristCalib(H=np.eye(3), held_box_px=tuple(box), held_min_frac=frac)
+
+
+def posture_index(piece: str, cells: Sequence) -> int | None:
+    """칸 모양 → 바닥 자세 번호 (soma_pose.resting_postures). 목록에 없으면 None."""
+    if piece not in grasp.SHAPES:
+        return None
+
+    def norm(cs):
+        low = [min(c[i] for c in cs) for i in range(3)]
+        return sorted(tuple(int(round(c[i] - low[i])) for i in range(3)) for c in cs)
+
+    want = norm(cells)
+    postures = sp.resting_postures(grasp.SHAPES[piece])
+    return next((i for i, p in enumerate(postures) if norm(p.cells) == want), None)
+
+
+def _yaw_checked(path: Path) -> bool:
+    """이 세트가 쓰는 J 파일이 돌림 확인을 지났나 (한 파일 세트는 False)."""
+    import json
+
+    with np.load(path) as d:
+        name = json.loads(str(d["meta"])).get("j_name")
+    return bool(name) and wr.load_j(path.parent / f"{name}.npz")["yaw_checked"]
+
+
+def _model_segment() -> Callable:
+    model = wr.seg_model()
+    return lambda rgb, piece: wr.wrist_mask(rgb, piece, model)
+
+
+def factory(
+    arms_on: Sequence[str],
+    cams,
+    *,
+    ref_dir: Path = wr.REF_DIR,
+    held_path: Path = HELD_PATH,
+    load_segment: Callable[[], Callable] = _model_segment,
+    hand_fraction: Callable = wr.hand_fraction,
+    config: wg.AlignConfig | None = None,
+    clock: Callable[[], float] = time.time,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Callable:
+    """arms_on: 맞추기를 켠 팔. cams: snapshot(자리) → (rgb, 찍힌 시각).
+
+    load_segment() → segment(rgb, 조각) (모델은 처음 쓸 때 한 번 읽는다).
+    """
+    on = frozenset(arms_on)
+    loaded: dict = {}
+
+    def make(arm_id, arm, obj, cells, *, setup, kin, danger=None, cancelled=None):
+        if arm_id not in on:
+            return None
+        cam = CAMERA_SLOT.get(arm_id)
+        if cam is None:
+            return f"{arm_id} 의 손목 카메라 자리를 모름"
+        index = posture_index(obj.cls, cells)
+        if index is None:
+            return f"{obj.cls} 의 바닥 자세 번호를 모름"
+        try:
+            path = wr.find_ref(arm_id, obj.cls, index, ref_dir)
+            if path is None:
+                return f"정답 세트 없음 ({arm_id} {obj.cls} 자세 {index})"
+            rs = wr.load_ref(path)
+            yaw_checked = _yaw_checked(path)
+            held = load_held(arm_id, held_path)
+            if "segment" not in loaded:
+                loaded["segment"] = load_segment()
+        except Exception as e:  # 파일이 깨짐 · 값이 틀림 · 모델 없음
+            return f"손목 맞추기 준비 실패: {type(e).__name__}: {e}"
+        if cams.snapshot(cam)[0] is None:
+            return "손목 카메라 화면 없음 (연결 확인)"
+        run = loaded["segment"]
+        last: list = [None, None]  # 같은 사진은 한 번만 분할
+
+        def segment(rgb):
+            if last[0] is not rgb:
+                last[0], last[1] = rgb, run(rgb, obj.cls)
+            return last[1]
+
+        def pick_ref(_arm_id, o):
+            foot = wr.cell_centers(cells, o.yaw_deg, o.pose_mm[:2])
+            return wg.ref_pick(rs, o.cls, index, foot, yaw_checked)
+
+        return wg.WristAligner(
+            arm,
+            arm_id,
+            setup=setup,
+            solve=kin.solve,
+            tip=kin.tip,
+            cams=cams,
+            cam_name=cam,
+            segment=segment,
+            hand_frac=lambda rgb: hand_fraction(rgb, segment(rgb)),
+            pick_ref=pick_ref,
+            held_calib=held,
+            danger=danger,
+            cancelled=cancelled,
+            config=config,
+            clock=clock,
+            sleep=sleep,
+        )
+
+    return make

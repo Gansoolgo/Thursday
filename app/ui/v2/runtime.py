@@ -159,7 +159,7 @@ def build_brain(
         speak=lambda text: holder["voice"].say(text) if holder.get("voice") else None,
     )
     holder["brain"] = brain
-    attach_assembly(brain)
+    attach_assembly(brain, wrist_aligner(cfg, hub))
     if voice is not None:
         brain.voice = holder["voice"] = voice(brain)
     if gesture is not None:
@@ -288,7 +288,21 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
     return make
 
 
-def attach_assembly(brain: br.Brain) -> None:
+def wrist_aligner(cfg: V2Config, hub: hb.Hub) -> Callable | None:
+    """손목 맞추기를 켠 팔이 있으면 pick_hold 에 줄 함수, 없으면 None (지금 방식 그대로).
+
+    config/hanbang_v2.yaml camera_assist.wrist_align.<팔> (기본 꺼짐).
+    """
+    if not cfg.wrist_align_arms:
+        return None
+    from app.hw import wrist_camera as wc
+    from app.skills import wrist_pick
+
+    cams = wc.HubWristCameras(hub, rotate=wc.rotations(hub._devices()))
+    return wrist_pick.factory(cfg.wrist_align_arms, cams)
+
+
+def attach_assembly(brain: br.Brain, aligner: Callable | None = None) -> None:
     """조립 흐름(건넴 띠 건네기, D-14 · D-20)을 두뇌에 끼운다.
 
     config/handover_band.yaml · config/zones.yaml · config/slots_soma.yaml 을 읽는다. 하나라도
@@ -329,6 +343,7 @@ def attach_assembly(brain: br.Brain) -> None:
             slots=slots,
             handover_slots=hand_slots,
             handover_poses=poses,
+            aligner=aligner,
         ),
         settings,
         storage_arm,

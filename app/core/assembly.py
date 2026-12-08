@@ -755,7 +755,9 @@ class Assembly:
             if cancelled():
                 t = time.time()
                 return SkillResult("HOLD", "ESTOP", {"reason": "정지 — 실행 안 함"}, t, t)
-            return self.make_skill(arms).pick_hold(arm, info)
+            skill = self.make_skill(arms)
+            skill.cancelled = cancelled  # 손목 맞추기가 걸음 사이마다 본다
+            return skill.pick_hold(arm, info)
 
         label = f"조립: {piece_name(piece)} 집기 ({arm_name(arm)})"
         pose = _pose(obj)

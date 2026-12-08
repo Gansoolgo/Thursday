@@ -480,6 +480,23 @@ def test_not_converging_align_only_is_grasp_failed():
     [
         {"area": ((0.0, 100.0), (0.0, 450.0))},  # 보는 자리가 확인 범위 밖
         {"solve": lambda *a: None},  # IK 못 풂
+    ],
+)
+def test_wrist_cannot_see_skips_before_moving(kw):
+    """손목이 볼 수 없는 자리 → 움직이지 않고 지금 방식에 맡긴다 (12/08 사용자 결정)."""
+    sc = Scene()
+    al, arm, _, _ = make(sc, **kw)
+    o = piece(150.0, 330.0)
+    r = al.run(
+        o, grasp=lambda o: pytest.fail("집으면 안 됨"), approach=lambda: pytest.fail("가면 안 됨")
+    )
+    assert (r.status, r.code, r.wrist_aligned) == ("SKIPPED", None, False)
+    assert r.obj_corrected == o and arm.calls == 0 and r.reason
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
         {"pick_problem": lambda o: "S7: 이 팔로 집어 본 적 없음"},  # 팔 2 S7
     ],
 )

@@ -69,7 +69,8 @@ class SideConfig:
     hidden_cover: float = 0.60  # 그때 보이는 부분은 이만큼 이상 그 모양 안에 있어야 함
     max_skew_s: float = 0.5  # 위 · 측면 화면 시각 차이 한도 (팔이 움직이던 화면이 안 섞이게)
     step_deg: float = 6.0
-    block_unsure: bool = False  # '모름'(측면이 도움이 안 됨 포함)인 조각도 집지 않게 할까
+    # '모름'(측면이 도움이 안 됨 포함)인 조각은 집지 않고 알린다 (12/08 사용자 결정)
+    block_unsure: bool = True
 
 
 # ---------------- 시차 보정 (spikes/arm_follow.py #209 박휘성 에서 옮김) ----------------

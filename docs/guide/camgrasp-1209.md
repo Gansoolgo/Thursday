@@ -129,6 +129,87 @@ cd "C:\Users\lenovo\Desktop\인텔교육\11_최종 프로젝트\Thursday-camgras
 
 - 이 브랜치의 코드가 앱 폴더에 있어야 한다. 지금 `Thursday-v2int` 에는 없다 (합치기 전).
 - 조각 하나에 2~9초가 걸렸다 (합성 화면). 작업대 결과는 10초가 지나면 버려진다.
+- 측면을 켜면, 위에서 헷갈리고 측면도 도움이 안 되는 조각은 집지 않고 알린다.
+
+## 3-2. 팔 1: 위층만 잡는 자세의 새 잡기 (처음 하는 동작)
+
+대상은 V2 · L4 · T2 · T3 · Z3 · P1 · A1 · B2 다. 계산만 했고 실물로 해 본 적이 없다. 손가락 · 집게 몸통이 조각에 부딪히는지는 계산하지 않았다.
+
+먼저 N0: 집게 손가락 · 몸통 치수를 재서 적는다 (너비 · 두께 · 길이, 벌렸을 때 바깥 너비).
+
+한방 앱을 끄고 E-stop 을 손 닿는 곳에 둔다.
+
+```powershell
+cd "C:\Users\lenovo\Desktop\인텔교육\11_최종 프로젝트\Thursday-camgrasp"
+```
+
+계획만 본다. 팔은 열지 않는다. `--at` 은 조각 가운데, `--yaw` 는 방향이다. 아래는 계산에서 되던 T2 자리다.
+
+```powershell
+..\Thursday-v2int\.venv\Scripts\python.exe -X utf8 spikes\upper_grasp_try.py --piece soma_t --posture 2 --at 207.8 367.7 --yaw 142.9 --method low --mat-bias -0.75 -2.75 --plan-only
+```
+
+화면에 나온 칸 가운데 자리에 조각을 놓고, 낮은 단계부터 한 번씩 한다. 위까지:
+
+```powershell
+..\Thursday-v2int\.venv\Scripts\python.exe -X utf8 spikes\upper_grasp_try.py --piece soma_t --posture 2 --at 207.8 367.7 --yaw 142.9 --method low --mat-bias -0.75 -2.75 --stage above
+```
+
+벌린 채 내려가기:
+
+```powershell
+..\Thursday-v2int\.venv\Scripts\python.exe -X utf8 spikes\upper_grasp_try.py --piece soma_t --posture 2 --at 207.8 367.7 --yaw 142.9 --method low --mat-bias -0.75 -2.75 --stage down
+```
+
+쥐고 들었다가 제자리에 놓기:
+
+```powershell
+..\Thursday-v2int\.venv\Scripts\python.exe -X utf8 spikes\upper_grasp_try.py --piece soma_t --posture 2 --at 207.8 367.7 --yaw 142.9 --method low --mat-bias -0.75 -2.75 --stage grasp
+```
+
+- low 를 본 뒤 `--method tilt` 로 같은 순서를 한다 (받침 바깥으로 15° 기울임).
+- 닿거나 조각이 밀리면 거기서 `q` 로 멈추고 적는다. 다음 단계로 가지 않는다.
+- `--mat-bias -0.75 -2.75` 는 지금 앱 폴더에 있는 위치 보정 값이다 (커밋 전). 앱 폴더 값이 바뀌면 같이 바꾼다.
+- 속도는 5% 다. 팔 2 는 `--plan-only` 만 된다.
+- 기록은 `Thursday-camgrasp\logs\upper_grasp_try\` 에 남는다.
+
+## 3-3. 손목 정답 세트 찍기
+
+팔이 움직인다. 도구가 놓을 자리를 알려 준다. 먼저 `--plan-only` 로 본다.
+
+```powershell
+..\Thursday-v2int\.venv\Scripts\python.exe -X utf8 spikes\wrist_ref_capture.py j --arm follower_1 --piece soma_l --plan-only
+```
+
+```powershell
+..\Thursday-v2int\.venv\Scripts\python.exe -X utf8 spikes\wrist_ref_capture.py j --arm follower_1 --piece soma_l
+```
+
+```powershell
+..\Thursday-v2int\.venv\Scripts\python.exe -X utf8 spikes\wrist_ref_capture.py ref --arm follower_1 --piece soma_v
+```
+
+- 다른 눕는 자세는 `--posture <번호>` 를 붙인다 (아래 4장 표). 2층 이하 자세는 두 팔 모두 계획이 선다 (계산). 3층은 안 된다.
+- 결과는 `config\calibration\wrist_ref\` 에 남는다.
+
+## 3-4. 손목 맞추기를 앱에서 켜 보기 (정답 세트를 찍은 뒤)
+
+앱의 "집어 들고 기다리기" (조립 건네기) 에만 연결했다. 가짜 팔 · 가짜 사진으로만 확인했다. 팔이 움직인다.
+
+1. 앱을 돌리는 폴더에 이 브랜치 코드와 `config\calibration\wrist_ref\` 파일이 있어야 한다.
+2. `config\hanbang_v2.yaml` 의 `camera_assist.wrist_align.follower_1` 을 `true` 로 바꾸고 앱을 켠다.
+3. 처음에는 잡힘 네모 파일 없이 한다. 팔이 조각 위로 가서 손목으로 맞춘 뒤, **집기 전에 멈춘다** ("잡힘 네모 없음"). 맞춘 자리가 맞는지 본다.
+4. 잡힘 네모를 `config\calibration\wrist_held.yaml` 에 넣으면 집기 · 잡힘 확인 · 다시 잡기까지 한다. 네모를 재는 도구는 아직 없다.
+
+```yaml
+follower_1: {held_box_px: [x0, y0, x1, y1], held_min_frac: 0.3}
+```
+
+5. 다 본 뒤 `false` 로 돌려 둔다.
+
+- 정답 세트가 없는 조각 · 손목이 못 보는 자리는 맞추기 없이 위 카메라 값으로 집는다.
+- 앱은 조각이 기본 자세라고 보고 집는다. 다른 눕는 자세는 PR #212 가 들어와야 한다.
+- 놓친 뒤 조각이 손목 화면에서 사라지면 위 카메라로 다시 보지 않고 멈춘다.
 
 ## 4. 자세 번호 표
 
