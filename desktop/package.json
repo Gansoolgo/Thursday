@@ -1,0 +1,41 @@
+{
+  "name": "thursday-desktop",
+  "productName": "Thursday",
+  "version": "0.1.0",
+  "description": "Thursday 를 데스크톱 창으로 띄우는 Electron 껍데기",
+  "main": "main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "pack": "electron-builder --win dir"
+  },
+  "build": {
+    "appId": "local.thursday.desktop",
+    "productName": "Thursday",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "splash.html"
+    ],
+    "extraResources": [
+      "run_v2.py",
+      "thursday_voice.py"
+    ],
+    "win": {
+      "target": "dir",
+      "icon": "icon/icon.ico"
+    }
+  },
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.0"
+  },
+  "allowScripts": {
+    "electron@39.8.10": true
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}
