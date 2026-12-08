@@ -368,6 +368,7 @@ def test_probe_run_with_guard():
     assert r.status == "DONE"
 
 
+@pytest.mark.slow
 def test_mat_solver_down_bias_switch():
     on = pp.mat_solver("follower_1", down_bias=True)(150, 330, 12.5, 0, None, True)
     off = pp.mat_solver("follower_1", down_bias=False)(150, 330, 12.5, 0, None, True)
@@ -440,6 +441,7 @@ def test_plan_uses_given_seeds_for_above_poses():
     assert seen[0][1] == tuple(start[:5])  # 주지 않으면 전처럼 지금 자세에서
 
 
+@pytest.mark.slow
 def test_arm2_grasp_keeps_jaw_side_from_any_start():
     # 12/04: 0° 자세(㉑ 끝)에서 출발하니 칸 6 90° 집기가 손목 180° 뒤집힌 해 → 고정 손가락 로봇 쪽
     solve = pp.mat_solver("follower_2", down_bias=False)

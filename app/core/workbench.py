@@ -13,7 +13,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -153,9 +153,3 @@ def slot_word(slot_id: str) -> str:
     """전달 칸 id → 말 ("H1" → "전달 칸 1")."""
     num = slot_id.removeprefix("H")
     return f"전달 칸 {num}" if num.isdigit() else f"전달 칸 {slot_id}"
-
-
-def name_of(piece: str, names: Mapping[str, str] | None = None) -> str:
-    if names and piece in names:
-        return names[piece]
-    return f"{piece.removeprefix('soma_').upper()} 조각"

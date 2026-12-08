@@ -54,6 +54,7 @@ def test_invalid_reason_is_printed():
     assert "valid = False" in out and "S1" in out
 
 
+@pytest.mark.slow
 def test_multi_frame_runs_slot_filter():
     rep = run(frames=3)
     assert rep.n_frames == 3 and len(rep.frame_lines) == 3 and len(rep.seconds) == 3
@@ -248,6 +249,7 @@ def test_r6_f9_live_camera_gives_distinct_frames():
     assert why is None and len(frames) == 3
 
 
+@pytest.mark.slow
 def test_r6_f9_same_image_repeated_is_not_counted_as_distinct():
     rep = run(frames=5)
     assert rep.n_frames == 5 and rep.distinct_frames == 1

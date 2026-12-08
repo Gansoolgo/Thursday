@@ -228,6 +228,7 @@ def _real_heights(ws: dict) -> None:
         o["pose_mm"][2] = 12.5 * (1 + max(c[2] for c in cells))
 
 
+@pytest.mark.slow
 def test_proposal_matches_real_pick_place_planner_for_both_arms():
     """[Codex F1] 제안과 실제 집기 계획이 맞는다 (실제 계획기 · IK · 가짜 팔, 로봇 안 움직임).
 

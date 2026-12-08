@@ -2,6 +2,8 @@
 
 from dataclasses import replace
 
+import pytest
+
 from app.core import brain as br
 from app.core.types import ObjectInfo, PlanStep, RobotState, SafetyState, Slot, WorldState
 from app.hw.mock_robot import MockJointArm
@@ -38,6 +40,7 @@ def _base_pose_arm():
     return MockJointArm([*q.q_deg, OPEN])
 
 
+@pytest.mark.slow
 def test_default_arm_pose_is_start_outside_and_never_moves():
     arm = MockJointArm([0.0, 0.0, 0.0, 0.0, 0.0, OPEN])  # 가짜 팔 기본 자세
     sk = _skill({"follower_1": arm})
@@ -52,6 +55,7 @@ def test_default_arm_pose_is_start_outside_and_never_moves():
     assert "OUT_OF_REACH" not in said
 
 
+@pytest.mark.slow
 def test_1204_start_joints_still_go_ahead():
     arm = MockJointArm(START_1204)
     sk = _skill({"follower_1": arm})
