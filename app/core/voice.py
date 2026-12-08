@@ -66,6 +66,40 @@ def _edits(a: list[int], b: list[int]) -> int:
     return row[-1]
 
 
+# ---- 예문(initial_prompt) 을 준 인식 결과를 믿을지 ----
+PROMPT_MAX_DIFF = 0.45  # 예문 없이 들은 말과 이만큼(비율)까지 다르면 예문 쪽을 쓴다
+# 저장한 말 38개: 예문이 고친 말은 0.42 이하, 잡음을 예문 속 명령으로 지어낸 말은 0.52 이상
+_LETTER = {
+    "A": "에이", "B": "비", "C": "씨", "D": "디", "E": "이", "F": "에프", "G": "지",
+    "H": "에이치", "I": "아이", "J": "제이", "K": "케이", "L": "엘", "M": "엠", "N": "엔",
+    "O": "오", "P": "피", "Q": "큐", "R": "알", "S": "에스", "T": "티", "U": "유", "V": "브이",
+    "W": "더블유", "X": "엑스", "Y": "와이", "Z": "지",
+}  # fmt: skip
+
+
+def _sound(text: str) -> list[int]:
+    """비교용 소리 번호: 영어 글자 → 한글 이름 → 낱자, 숫자는 그대로 (띄어쓰기 · 부호는 뺌)."""
+    out: list[int] = []
+    for ch in "".join(_LETTER.get(c, c) for c in text.upper()):
+        if _is_hangul(ch):
+            out += _jamo(ch)
+        elif ch.isdigit():
+            out.append(1000 + int(ch))
+    return out
+
+
+def asr_diff(a: str, b: str) -> float:
+    """두 인식 결과가 다른 정도 (0 = 같음, 1 = 전부 다름)."""
+    sa, sb = _sound(a), _sound(b)
+    longest = max(len(sa), len(sb))
+    return 0.0 if longest == 0 else _edits(sa, sb) / longest
+
+
+def pick_prompted(plain: str, prompted: str, max_diff: float = PROMPT_MAX_DIFF) -> str:
+    """예문 쪽 결과가 예문 없는 결과와 가까우면 예문 쪽, 멀면(지어낸 말) 예문 없는 쪽."""
+    return prompted if asr_diff(plain, prompted) <= max_diff else plain
+
+
 class VoiceTurn:
     """오디오는 받지 않고, 녹음 시작·종료 시각과 인식 결과로 입력을 고른다."""
 

@@ -142,3 +142,23 @@ def test_bad_voice_conversation_values_stop(voice):
 
 def test_gain_can_be_turned_off_with_null():
     assert cv.from_dict({"voice": {"gain_to_dbfs": None}}).gain_to_dbfs is None
+
+
+def test_asr_prompt_defaults_and_can_be_turned_off():
+    c = cv.from_dict(None)
+    assert "써스데이" in c.asr_prompt and c.asr_prompt_max_diff == 0.45
+    assert cv.from_dict({"voice": {"asr_prompt": None}}).asr_prompt is None
+
+
+@pytest.mark.parametrize(
+    "voice",
+    [
+        {"asr_prompt": 3},
+        {"asr_prompt": "  "},
+        {"asr_prompt_max_diff": -0.1},
+        {"asr_prompt_max_diff": 1.5},
+    ],
+)
+def test_bad_asr_prompt_values_stop(voice):
+    with pytest.raises(ValueError):
+        cv.from_dict({"voice": voice})

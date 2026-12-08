@@ -29,13 +29,20 @@ def _get(name: str, make):
 
 
 def whisper_transcribe(
-    model_dir: Path, device: str, audio_16k: np.ndarray, language: str = "ko"
+    model_dir: Path,
+    device: str,
+    audio_16k: np.ndarray,
+    language: str = "ko",
+    initial_prompt: str | None = None,
 ) -> str:
-    """16 kHz 모노 float32 → 글자."""
+    """16 kHz 모노 float32 → 글자. initial_prompt = 앞에 들은 셈 치는 예문 (우리 단어를 알려 줌)."""
     import openvino_genai as og
 
     pipe = _get(f"asr:{model_dir}:{device}", lambda: og.WhisperPipeline(str(model_dir), device))
-    r = pipe.generate(audio_16k.tolist(), language=f"<|{language}|>", task="transcribe")
+    kw = {"language": f"<|{language}|>", "task": "transcribe"}
+    if initial_prompt:
+        kw["initial_prompt"] = initial_prompt
+    r = pipe.generate(audio_16k.tolist(), **kw)
     return r.texts[0].strip()
 
 

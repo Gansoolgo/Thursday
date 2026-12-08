@@ -18,6 +18,8 @@ HOST = "127.0.0.1"  # 바꿀 수 없음
 SUPPORTED_WORLDS = ("soma",)  # 한방 v2 는 소마 작업대만 쓴다 (design.md 5절)
 # 귀가 듣는 곳: local = 노트북 마이크 직접, browser = 화면(Chrome)이 보낸 소리 (작업 3.4)
 MIC_SOURCES = ("local", "browser")
+# Whisper 예문: "티 조각초" → "T 조각 줘", "소스디" → "써스데이" (작업 3.4 실험 (6))
+ASR_PROMPT = "써스데이, T 조각 줘. 써스데이, L 조각 줘. 녹화 시작해 줘. 사진 찍어 줘."
 
 DEFAULTS: dict = {
     "world": "soma",
@@ -34,6 +36,9 @@ DEFAULTS: dict = {
         "mic_source": "local",
         "join_gap_s": 1.5,
         "gain_to_dbfs": -24.0,
+        # 음성 인식에 미리 들려주는 예문 (우리 단어). null = 끔
+        "asr_prompt": ASR_PROMPT,
+        "asr_prompt_max_diff": 0.45,
     },
     "confirm_timeout_s": 10.0,
     "gate": {"max_steps": 12},
@@ -87,6 +92,8 @@ class V2Config:
     mic_source: str = "local"
     join_gap_s: float = 1.5
     gain_to_dbfs: float | None = -24.0
+    asr_prompt: str | None = ASR_PROMPT
+    asr_prompt_max_diff: float = 0.45
 
     def standby_mm(self, arm_id: str) -> tuple[float, float, float] | None:
         """그 팔의 대기 자세 손끝 (x, y, z) mm. 설정하지 않았으면 None."""
@@ -195,6 +202,9 @@ def from_dict(data: dict | None) -> V2Config:
     gain = c["voice"]["gain_to_dbfs"]
     if gain is not None:
         gain = _num(gain, "voice.gain_to_dbfs", -40, -6)
+    prompt = c["voice"]["asr_prompt"]
+    if prompt is not None and (not isinstance(prompt, str) or not prompt.strip()):
+        raise ValueError(f"voice.asr_prompt 는 글자 또는 null 이어야 합니다: {prompt!r}")
     pico = c["pico"]["port"]
     if pico is not None and (not isinstance(pico, str) or not pico.strip()):
         raise ValueError(f"pico.port 는 포트 이름 또는 null 이어야 합니다: {pico!r}")
@@ -226,6 +236,10 @@ def from_dict(data: dict | None) -> V2Config:
         mic_source=source.strip(),
         join_gap_s=_num(c["voice"]["join_gap_s"], "voice.join_gap_s", 0, 3),
         gain_to_dbfs=gain,
+        asr_prompt=prompt.strip() if prompt is not None else None,
+        asr_prompt_max_diff=_num(
+            c["voice"]["asr_prompt_max_diff"], "voice.asr_prompt_max_diff", 0, 1
+        ),
     )
     if cfg.eyes_period_s * 2 > cfg.hand_fresh_s:
         # 손 감지 주기가 신선한 시간의 절반을 넘으면, 멀쩡히 돌아도 작업이 늘 멈춘다

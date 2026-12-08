@@ -523,3 +523,38 @@ def test_different_words_are_not_the_wake_word(text):
 
 def test_fuzzy_wake_word_also_works_for_stop():
     assert VoiceTurn().is_stop_text("소스데이, 멈춰")
+
+
+# ---- 예문(initial_prompt) 결과 믿을지 고르기 ----
+@pytest.mark.parametrize(
+    "plain, prompted",
+    [
+        ("티 조각초", "T 조각 줘."),  # 끝 "줘" 를 "초" 로 들음
+        ("서스테이 엘 조각 조", "써스데이, L 조각 줘."),
+        ("소스디", "써스데이,"),
+        ("서스테이 티 추가 회치 원해 나 줘", "써스데이, T 조각 H1에 놔줘."),
+    ],
+)
+def test_prompted_text_is_used_when_close_to_plain(plain, prompted):
+    assert voice.pick_prompted(plain, prompted) == prompted
+
+
+@pytest.mark.parametrize(
+    "plain, prompted",
+    [
+        ("감사합니다.", "사진 찍어 줘."),  # 잡음을 예문 속 명령으로 지어냄
+        ("최고.", "수고하셨습니다."),
+    ],
+)
+def test_prompted_text_is_dropped_when_far_from_plain(plain, prompted):
+    assert voice.pick_prompted(plain, prompted) == plain
+
+
+def test_asr_diff_reads_latin_letters_as_korean_names():
+    assert voice.asr_diff("티 조각", "T 조각.") == 0.0
+    assert voice.asr_diff("", "") == 0.0
+    assert voice.asr_diff("", "사진 찍어 줘") == 1.0
+
+
+def test_pick_prompted_threshold_can_be_changed():
+    assert voice.pick_prompted("티 조각초", "T 조각 줘.", max_diff=0.0) == "티 조각초"

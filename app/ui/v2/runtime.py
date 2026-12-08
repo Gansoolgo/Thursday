@@ -207,7 +207,7 @@ def build_voice(cfg: V2Config, *, mock: bool) -> Callable:
         def transcribe(wav: bytes) -> dict:
             from app.ui import ai  # 모델은 처음 말을 알아들을 때 읽는다
 
-            return ai.transcribe(wav)
+            return ai.transcribe(wav, prompt=cfg.asr_prompt, max_diff=cfg.asr_prompt_max_diff)
 
         loop = VoiceLoop(
             brain,
