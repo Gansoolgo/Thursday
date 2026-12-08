@@ -19,3 +19,6 @@ select = ["E", "F", "W", "I", "B", "UP", "PTH"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# 실제 IK를 푸는 느린 테스트 (전체 시간의 절반 이상). 기본 실행·CI는 그대로 전부 돌림
+# 평소 빠르게 확인할 때: python -m pytest -m "not slow"
+markers = ["slow: 실제 IK 계산 등으로 수 초 이상 걸리는 테스트"]

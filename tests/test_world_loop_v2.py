@@ -520,6 +520,7 @@ def cam_rig(monkeypatch, tmp_path):
     h.close()
 
 
+@pytest.mark.slow
 def test_r6_f1_job_reads_new_frames_after_arm_stops_and_runs_step_two(cam_rig):
     """R6-F1: 작업(hub.busy) 중이어도 팔이 멈췄으면 새 화면을 읽는다.
 
