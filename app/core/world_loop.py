@@ -63,6 +63,10 @@ def _restart_chain(f: SlotFilter) -> SlotFilter:
     return g
 
 
+POSTURE_MATCH_MM = 1.0  # posture(): 맞춘 자세와 물건 자리가 이만큼 안이면 같은 화면
+POSTURE_MATCH_DEG = 0.5
+
+
 class WorldLoop:
     """작업대 보기 스레드. `start()` · `stop()` · `latest()` · `observe()` · `check()` · `status()`.
 
@@ -104,7 +108,8 @@ class WorldLoop:
         self._stop = threading.Event()  # 켤 때마다 새로 (앞 스레드는 자기 것을 본다, R6-F6)
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
-        self._result: dict | None = None  # {"world", "notes", "t", "src"} — t 는 화면 시각
+        # {"world", "notes", "t", "src", "fits"} — t 는 화면 시각, fits 는 조각 ID → 맞춘 자세
+        self._result: dict | None = None
         self._last_t: float | None = None  # 마지막으로 계산한 화면의 시각
         self._moved_at = float("-inf")  # 팔이 움직이는 것을 마지막으로 본 벽시계 시각
         self.reason: str | None = off_reason if build is None else "작업대 보기를 기다리는 중이에요"
@@ -257,7 +262,8 @@ class WorldLoop:
                 return False  # 멈춘 뒤 끝난 계산은 내지 않는다 (R6-F6)
             if gen != self._gen:
                 return True
-            self._result = {"world": world, "notes": notes, "t": t, "src": src}
+            fits = dict(getattr(res, "fits", None) or {})
+            self._result = {"world": world, "notes": notes, "t": t, "src": src, "fits": fits}
             self.slot_filter = f
             self.count += 1
             self.last_ms = ms
@@ -302,6 +308,33 @@ class WorldLoop:
             if time.monotonic() >= end:
                 return w
             time.sleep(self.poll_s)
+
+    def posture(self, obj) -> tuple | None:
+        """pick_place 의 posture 자리: 물건 → 비전이 맞춘 자세의 칸 (#16 · world_state 2장).
+
+        마지막 결과에서 같은 ID 의 맞춘 자세를 찾고, 그 자리 · 방향이 물건(Skill 이 받은 World
+        State)과 같을 때만 준다 — 다른 화면의 자세를 쓰지 않게. 모르면 None.
+        """
+        with self._lock:
+            r = self._result
+        if r is None:
+            return None
+        oid = obj["id"] if isinstance(obj, dict) else obj.id
+        fit = r.get("fits", {}).get(oid)
+        if fit is None:
+            return None
+        pose = obj["pose_mm"] if isinstance(obj, dict) else obj.pose_mm
+        yaw = obj.get("yaw_deg") if isinstance(obj, dict) else obj.yaw_deg
+        same = (
+            yaw is not None
+            and len(pose) == len(fit.pose_mm)
+            and abs(float(yaw) - float(fit.yaw_deg)) <= POSTURE_MATCH_DEG
+            and all(
+                abs(float(a) - float(b)) <= POSTURE_MATCH_MM
+                for a, b in zip(pose, fit.pose_mm, strict=True)
+            )
+        )
+        return tuple(fit.cells) if same else None
 
     def check(self, ws: dict) -> str | None:
         """Gate 가 본 World State 를 첫 Skill 직전에 다시 확인 (R6-F5). 못 쓰면 그 이유."""
@@ -373,6 +406,9 @@ class SampleWorld:
 
     def observe(self) -> dict | None:
         return None  # 샘플은 놓은 결과를 볼 수 없다
+
+    def posture(self, obj) -> tuple | None:
+        return None  # 샘플은 조각 자세를 맞추지 않았다 (Skill 기본 규칙을 씀)
 
     def check(self, ws: dict) -> str | None:
         age = self.wall() - float(ws.get("timestamp") or 0.0)

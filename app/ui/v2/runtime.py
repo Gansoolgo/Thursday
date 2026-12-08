@@ -147,7 +147,10 @@ def build_brain(
         from app.skills import registry
 
         setups = pk.setups_with_standby(standby) if standby else None
-        return registry.make_skill(name, arms, obs, setups=setups)
+        posture = None
+        if name == "pick_place":  # 비전이 맞춘 자세 → 그 조각을 집고, 옆 조각 모양도 안다 (#16)
+            posture = vision_posture(holder.get("world"))
+        return registry.make_skill(name, arms, obs, setups=setups, posture=posture)
 
     parts = dataclasses.replace(br.default_parts(cfg, world_state=world_state), run_steps=run_steps)
     brain = br.Brain(
@@ -576,6 +579,24 @@ def mock_world() -> dict:
         "safety": {"estop": False, "human_in_zone": False},
         "valid": True,
     }
+
+
+def vision_posture(world_loop) -> Callable | None:
+    """pick_place 의 posture: 작업대 보기(WorldLoop)가 맞춘 자세를 먼저, 없으면 기본 규칙.
+
+    기본 규칙(pick_place.flat_posture)은 누운 V · T 만 안다. 비전이 자세를 맞췄으면 L · Z · P ·
+    A · B 도 그 칸으로 집고, 옆 조각을 넓은 네모 대신 실제 칸으로 피한다 (#16). 높이가 그 자세와
+    안 맞으면 pick_place 가 다시 막는다 (_height_ok). 작업대 보기가 없으면 None (Skill 기본값).
+    """
+    if world_loop is None or not callable(getattr(world_loop, "posture", None)):
+        return None
+    from app.skills import pick_place as pk
+
+    def posture(obj):
+        cells = world_loop.posture(obj)
+        return cells if cells is not None else pk.flat_posture(obj)
+
+    return posture
 
 
 def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
