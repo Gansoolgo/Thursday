@@ -200,7 +200,7 @@ class WorldLoop:
             return "작업대 화면이 오래돼서 쓰지 않아요"
         s = self.source()
         if s is None or s is not src:
-            return "위 카메라 연결이 끊기거나 바뀌어서 그 전 결과는 쓰지 않아요"
+            return "정면 카메라 연결이 끊기거나 바뀌어서 그 전 결과는 쓰지 않아요"
         return None
 
     def step(self) -> bool:
@@ -214,10 +214,10 @@ class WorldLoop:
         src = self.source()  # 화면보다 먼저: 그 사이 다시 연결하면 결과를 버리게
         rgb, t = self.frame()
         if rgb is None or t is None or src is None:
-            self._drop("위 카메라 화면이 없어요 (연결 · 카메라 확인)")
+            self._drop("정면 카메라 화면이 없어요 (연결 · 카메라 확인)")
             return True
         if self.wall() - t > self.max_age_s:
-            self._drop("위 카메라 화면이 멈췄어요 (오래된 화면은 쓰지 않아요)")
+            self._drop("정면 카메라 화면이 멈췄어요 (오래된 화면은 쓰지 않아요)")
             return True
         if t <= self._changed_at:  # 보정이 바뀌기 전 화면은 새 값으로도 내지 않는다
             self._drop("카메라 보정이 바뀌어 새 화면을 기다려요")

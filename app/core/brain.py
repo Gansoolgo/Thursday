@@ -565,7 +565,7 @@ class Brain:
         - 원격조작 켜기(teleop): 로봇 구역 손이 있으면 막는다 (어느 팔을 움직일지 사람이 정함).
         """
         if not self._hand_fresh():
-            return "손 감지가 안 돌아요. 위 카메라와 손 모델을 확인해 주세요."
+            return "손 감지가 안 돌아요. 정면 카메라와 손 모델을 확인해 주세요."
         hands, views = self.hand_seen
         if not hands:
             return None
@@ -1688,7 +1688,8 @@ class Brain:
             why = "정지 상태라 조립을 시작하지 않았어요. 화면에서 정지를 풀어 주세요."
         elif not self._hand_fresh():
             why = (
-                "손 감지가 안 돌아서 조립을 시작하지 않았어요. 위 카메라와 손 모델을 확인해 주세요."
+                "손 감지가 안 돌아서 조립을 시작하지 않았어요. "
+                "정면 카메라와 손 모델을 확인해 주세요."
             )
         elif self.parts.world_state() is None:
             why = "작업대 칸 상태를 아직 몰라서 조립을 시작하지 않았어요."
