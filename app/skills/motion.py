@@ -977,6 +977,7 @@ def execute(
     settle_s: float = 0.6,
     guard: Callable[..., str] | None = None,
     squeeze_pct: float = SQUEEZE_PCT,
+    stop_on_missed: bool = True,
 ) -> RunResult:
     """자세를 차례로 보낸다. arm = app.hw.robot.SO101Arm 과 같은 모양 (테스트는 가짜 팔).
 
@@ -985,6 +986,9 @@ def execute(
     guard(cur, target): 걸음마다 지금 읽은 자세에서 목표까지 길을 본다 (step_guard). 문제면 이유 글.
     squeeze_pct: 쥔 것을 확인한 뒤로는 집게를 닫기값 대신 "쥔 위치 − squeeze_pct" 로 명령한다.
         닫기값(빈 집게 끝)까지 계속 밀면 조각에 막힌 모터가 최대 힘을 써서 과열된다 (12/03 65°C).
+    stop_on_missed: False 면 집게가 다 닫혀도 (MISSED) 팔을 세우지 않는다 (손목 다시 잡기용,
+        docs/plan/proposals/2026-12-07_wrist-grasp-auto.md Q3). 그래도 그 걸음에서 바로 MISSED 를
+        돌려주고 남은 걸음은 보내지 않는다. 손 · 부하 · 온도 · step_guard 로 세우는 것은 그대로다.
     """
     t0 = time.time()
 
@@ -1049,11 +1053,12 @@ def execute(
             now = arm.read_joints()
             g = None if now is None else now[GRIPPER]
             if st.kind == "close" and not held(cur[GRIPPER], g, close_pct):
-                return halt(
-                    "MISSED",
-                    st.name,
-                    f"집게 닫기 전 {cur[GRIPPER]} → 뒤 {g} (닫기 {close_pct}, 열기 {open_pct})",
-                )
+                msg = f"집게 닫기 전 {cur[GRIPPER]} → 뒤 {g} (닫기 {close_pct}, 열기 {open_pct})"
+                # 남은 걸음은 보내지 않고, 팔은 세우지 않음. 집게를 못 읽었으면 (g None) MISSED 가
+                # 확인된 게 아니므로 예전대로 세운다 (12/07 Codex)
+                if not stop_on_missed and g is not None:
+                    return RunResult("MISSED", st.name, time.time() - t0, msg)
+                return halt("MISSED", st.name, msg)
             if st.kind == "close":
                 hold = max(close_pct, g - max(0.0, squeeze_pct))  # 음수면 집게가 열린다
                 notes.append(f"쥔 집게 {g:.1f} → 옮기는 동안 {hold:.1f}")
