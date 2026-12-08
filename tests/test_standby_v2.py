@@ -7,6 +7,7 @@
 - 이동 중 ■ 정지 · 손 정지 · 모터 위험 → 그 자리에 멈춤
 """
 
+import math
 import threading
 import time
 
@@ -345,7 +346,7 @@ def test_connect_outside_asks_and_yes_moves_to_standby(tmp_path, clock):
         b = make_brain(hub, clock, said)
         assert connect(b).ok
         q = b.question
-        assert q is not None and q["standby"] == "follower_1" and q["kind"] == "plan"
+        assert q is not None and q["standby"] == ("follower_1",) and q["kind"] == "plan"
         assert "확인 범위 밖" in q["prompt"] and "대기 자세로" in q["prompt"]
         assert b.snapshot()["question"]["voice_only"] is True  # 화면 버튼으로 대답하지 않음
         assert not hub.busy()  # 묻기만 — 아직 안 움직임
@@ -389,7 +390,7 @@ def test_settings_button_only_asks(tmp_path, clock):
         connect(b)
         r = b.offer_standby("follower_1")
         assert r["ok"] and "'응'" in r["msg"]
-        assert b.question["standby"] == "follower_1" and not hub.busy()
+        assert b.question["standby"] == ("follower_1",) and not hub.busy()
         answer(b, clock)
         finish(b, hub)
         np.testing.assert_allclose(arm_tip(hub), GOAL_1, atol=1.5)
@@ -488,7 +489,7 @@ def test_skill_start_outside_offers_standby(tmp_path, clock):
         started, m = hub.start_job("t", lambda c, a: world.run_steps(job_steps, None, a, c))
         b.job = {"m": m, "p": q, "asked": 1, "steps": job_steps, "t0": clock.t}
         finish(b, hub)
-        assert b.question is not None and b.question["standby"] == "follower_1"
+        assert b.question is not None and b.question["standby"] == ("follower_1",)
         assert "대기 자세로" in said[-1]
     finally:
         hub.close()
@@ -528,7 +529,7 @@ def test_server_ops_validate_arm(tmp_path, clock):
         with pytest.raises(server.OpError, match="arm"):
             server.run_op(b, "standby_go", {"arm": "leader_1"})
         assert server.run_op(b, "standby_go", {"arm": "follower_1"})["ok"] is True
-        assert b.question["standby"] == "follower_1" and not hub.busy()
+        assert b.question["standby"] == ("follower_1",) and not hub.busy()
         assert server.run_op(b, "standby_note", {"arm": "follower_2"})["ok"] is False
     finally:
         hub.close()
@@ -687,7 +688,7 @@ def test_f5_connect_all_with_a_failed_camera_still_offers(tmp_path, clock):
         b = make_brain(hub, clock, said)
         r = b.run_app(ac.AppCommand("connect_all"))
         assert r.ok is False  # 카메라 하나 실패
-        assert b.question is not None and b.question["standby"] == "follower_1"
+        assert b.question is not None and b.question["standby"] == ("follower_1",)
     finally:
         hub.close()
 
@@ -753,3 +754,572 @@ def test_standby_move_does_not_touch_used_pieces(tmp_path, clock):
         assert b.snapshot()["standby"]["follower_1"] == GOAL_1
     finally:
         hub.close()
+
+
+# ---------------- 접힌 자세에서 출발 (12/08) ----------------
+# 마커가 다 보이게 팔을 받침 가까이 접어 둔 자세. 손끝 (161, 470, 80) — 받침 축에서 약 112mm,
+# 복귀 범위(y <= 415) 밖이지만 로봇 뒤쪽.
+FOLDED_1 = [-83.6, -88.8, 63.9, 82.9, 0.0, 40.0]
+
+
+def test_folded_start_is_recognised_and_can_start():
+    assert sb.folded(tip1, FOLDED_1, "follower_1")
+    assert not sb.can_start(tip1, FOLDED_1, ENV_1)  # 예전 기준으로는 못 감
+    assert sb.can_start(tip1, FOLDED_1, ENV_1, "follower_1")
+    # 사람 구역 위 (ZERO) 는 접힌 자세가 아니라 여전히 못 감
+    assert not sb.folded(tip1, ZERO, "follower_1")
+    assert not sb.can_start(tip1, ZERO, ENV_1, "follower_1")
+
+
+def test_fold_envelope_widens_only_behind_and_outside():
+    for arm_id in ("follower_1", "follower_2"):
+        env = sb.envelope(arm_id)
+        (x0, x1), (y0, y1) = env
+        (fx0, fx1), (fy0, fy1) = sb.fold_envelope(arm_id, env)
+        assert fy0 == y0  # 사람 쪽(y 작은 쪽)은 그대로
+        assert fy1 > y1  # 로봇 뒤쪽만 넓힘
+        if arm_id == "follower_1":
+            assert fx1 == x1 and fx0 <= x0  # 팔 사이 경계 쪽은 그대로
+        else:
+            assert fx0 == x0 and fx1 >= x1
+
+
+def test_go_standby_from_folded_pose_arrives():
+    arm = MockJointArm(FOLDED_1, piece_grip=None)
+    r = sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "", obstacle_top_mm=0)
+    assert r.status == "SUCCESS", r.observations
+    assert "접힌 자세에서 출발" in r.observations["notes"][0]
+    np.testing.assert_allclose(tip1(arm.joints), GOAL_1, atol=1.5)
+    assert arm.sent[0][motion.GRIPPER] == 40.0
+
+
+def test_folded_start_path_still_checks_the_floor():
+    # 접힌 자세에서도 길이 기준 아래로 내려가면 거절
+    with pytest.raises(ValueError, match="내려갑니다"):
+        sb.plan_standby(
+            tip1, FOLDED_1, (175.0, 317.5, 20.0), AREA_1, env=ENV_1, obstacle_top_mm=0,
+            arm_id="follower_1",
+        )  # fmt: skip
+
+
+def test_connect_with_folded_arm_asks_to_stand_up(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path, joints=FOLDED_1)
+    try:
+        b = make_brain(hub, clock, said)
+        assert connect(b).ok
+        q = b.question
+        assert q is not None and q["standby"] == ("follower_1",)
+        assert not hub.busy()  # "응" 전에는 안 움직임
+        assert answer(b, clock) == "answer"
+        finish(b, hub)
+        np.testing.assert_allclose(arm_tip(hub), GOAL_1, atol=1.5)
+    finally:
+        hub.close()
+
+
+# ---------------- 접힌 자세로 접기 (config fold, 12/08) ----------------
+# 낮게 접힌 자세 (손끝 약 (161, 470, 30)) — 비스듬히 가면 매트 가장자리를 낮게 지나므로
+# 받침 위로 들어 올린 뒤 내려가야 한다.
+FOLD_LOW_1 = [-83.6, -98.6, 85.2, 77.4, 0.0]
+
+
+def standby_q1():
+    return [*motion.reach_pose(tip1, [0.0] * 6, GOAL_1)[:5], 40.0]
+
+
+def test_fold_low_joint_value_is_low_and_folded():
+    p = tip1(FOLD_LOW_1)
+    assert abs(p[2] - 30) < 3 and sb.folded(tip1, FOLD_LOW_1, "follower_1")
+
+
+@pytest.mark.parametrize(
+    "text, yes",
+    [
+        ("팔 접어 줘", True),
+        ("써스데이, 다 끝났어", True),
+        ("오늘은 여기까지", True),
+        ("접어", True),
+        ("정리해 줘", False),  # 조각 정리 명령
+        ("팔 접어서 S1 에 놔", False),
+        ("끝", False),
+    ],
+)
+def test_fold_words(text, yes):
+    assert sb.is_fold_request(text, ("써스데이",)) is yes
+
+
+def test_fold_config_loads_and_refuses_bad_values():
+    c = cv.from_dict({"fold": {"follower_1": FOLD_LOW_1}})
+    assert c.fold_joints("follower_1") == tuple(FOLD_LOW_1)
+    assert c.fold_joints("follower_2") is None
+    with pytest.raises(ValueError, match="관절 5개"):
+        cv.from_dict({"fold": {"follower_1": [0, 0, 0, 0]}})
+    with pytest.raises(ValueError, match="fold.follower_1"):
+        cv.from_dict({"fold": {"follower_1": [0, 0, 0, 0, 999]}})
+
+
+def test_go_fold_lifts_over_the_mat_edge_then_goes_down_and_back():
+    arm = MockJointArm(standby_q1(), piece_grip=None)
+    r = sb.go_fold(arm, "follower_1", FOLD_LOW_1, danger=lambda _a: lambda: "")
+    assert r.status == "SUCCESS", r.observations
+    assert len(arm.sent) == 2  # 받침 위까지 높이를 지키며 → 내려가기
+    assert all(s[motion.GRIPPER] == 40.0 for s in arm.sent)  # 집게 그대로
+    np.testing.assert_allclose(tip1(arm.joints), tip1(FOLD_LOW_1), atol=1.5)
+    # 다시 일어나기: 먼저 들어 올리고 대기 자세로
+    n = len(arm.sent)
+    r = sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "")
+    assert r.status == "SUCCESS", r.observations
+    assert len(arm.sent) - n == 2 and "들어 올림" in r.observations["notes"][0]
+    np.testing.assert_allclose(tip1(arm.joints), GOAL_1, atol=1.5)
+
+
+def test_fold_path_over_the_mat_keeps_the_floor():
+    # 매트 쪽 길은 세운 조각 위 (55mm) — 받침 둘레에서만 낮아진다
+    plan = sb.plan_fold(
+        tip1, standby_q1(), FOLD_LOW_1, env=ENV_1, arm_id="follower_1", obstacle_top_mm=50.0
+    )
+    need = sb.path_floor(50.0)
+    q0 = standby_q1()
+    for st in plan.steps:
+        for p in motion.path_tips(tip1, q0, st.joints):
+            if motion.inside(ENV_1, p[0], p[1], motion.AREA_MARGIN_MM):
+                assert p[2] >= need - 1e-6
+        q0 = st.joints
+
+
+def test_zoned_tip_raises_only_behind_the_mat():
+    gt = sb.zoned_tip(tip1, sb.base_zone("follower_1", ENV_1), need=55.0, low=25.0)
+    on_mat, behind = standby_q1(), FOLD_LOW_1
+    assert gt(on_mat)[2] == pytest.approx(tip1(on_mat)[2])
+    assert gt(behind)[2] == pytest.approx(tip1(behind)[2] + 30.0)
+
+
+def test_fold_target_must_be_near_the_base():
+    with pytest.raises(ValueError, match="받침 가까이"):
+        sb.plan_fold(tip1, START_OUT, standby_q1()[:5], env=ENV_1, arm_id="follower_1")
+
+
+def test_fold_from_human_zone_is_refused_without_moving():
+    arm = MockJointArm(ZERO, piece_grip=None)
+    r = sb.go_fold(arm, "follower_1", FOLD_LOW_1, danger=lambda _a: lambda: "")
+    assert (r.status, r.failure_code) == ("FAILED", "OUT_OF_REACH") and arm.sent == []
+
+
+def fold_brain(hub, clock, said, fold=True):
+    cfg = {"standby": {"follower_1": list(GOAL_1)}}
+    if fold:
+        cfg["fold"] = {"follower_1": FOLD_LOW_1}
+    b = br.Brain(
+        hub,
+        World().parts(),
+        config=cv.from_dict(cfg),
+        speak=said.append,
+        clock=clock,
+        spawn=lambda fn: fn(),
+    )
+    b.eyes([], t=clock.t)
+    return b
+
+
+def test_fold_words_ask_then_yes_folds(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path, joints=standby_q1())
+    try:
+        b = fold_brain(hub, clock, said)
+        assert connect(b).ok and b.question is None  # 대기 자세라 묻지 않음
+        clock.t += 0.5
+        assert b.hear(br.Utterance("팔 접어 줘", "voice", started_at=clock.t)) == "fold"
+        q = b.question
+        assert q is not None and q["fold"] == ("follower_1",) and "접힌 자세" in q["prompt"]
+        assert not hub.busy()  # "응" 전에는 안 움직임
+        assert answer(b, clock) == "answer"
+        finish(b, hub)
+        np.testing.assert_allclose(arm_tip(hub), tip1(FOLD_LOW_1), atol=1.5)
+        assert said[-1] == "다 했어요."
+        # 이미 접힌 팔은 다시 묻지 않는다
+        clock.t += 0.5
+        b.hear(br.Utterance("다 끝났어", "voice", started_at=clock.t))
+        assert b.question is None and "접을 팔이 없어요" in said[-1]
+    finally:
+        hub.close()
+
+
+def test_without_fold_value_words_go_the_robot_way(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path, joints=standby_q1())
+    try:
+        b = fold_brain(hub, clock, said, fold=False)
+        assert connect(b).ok
+        clock.t += 0.5
+        assert b.hear(br.Utterance("팔 접어 줘", "voice", started_at=clock.t)) != "fold"
+    finally:
+        hub.close()
+
+
+def test_standby_note_on_folded_arm_shows_fold_line(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path, joints=[*FOLD_LOW_1, 40.0])
+    try:
+        b = fold_brain(hub, clock, said, fold=False)
+        assert connect(b).ok
+        r = b.standby_note("follower_1")
+        assert r["ok"] and "fold" in r["msg"] and r["fold_line"].startswith("follower_1: [")
+        joints = [float(v) for v in r["fold_line"].split("[", 1)[1].rstrip("]").split(",")]
+        assert cv.from_dict({"fold": {"follower_1": joints}})
+        assert r["line"].count(",") == 2  # 대기 자세 값 (x, y, z) 도 그대로 준다 (F6)
+    finally:
+        hub.close()
+
+
+# ---------------- Codex 12/08 리뷰 (접기) ----------------
+def test_real_folded_tips_count_as_folded():
+    # 12/08 실측 접힌 손끝: 팔 1 (237, 473, 90) · 팔 2 (336, 480, 94)
+    for arm_id, xyz in (("follower_1", (236.6, 472.6, 89.8)), ("follower_2", (336.2, 480.3, 93.7))):
+        k = pk.real_kinematics(arm_id)
+        q = [*motion.reach_pose(k.tip, [0.0] * 6, xyz)[:5], 40.0]
+        assert sb.folded(k.tip, q, arm_id)
+        assert sb.can_start(k.tip, q, sb.envelope(arm_id), arm_id)
+
+
+def test_f1_invalid_world_state_is_unknown_height():
+    assert sb.obstacle_top({"valid": False, "objects": []}) is None
+    assert sb.obstacle_top({"valid": True, "objects": []}) == 0.0
+
+
+def test_f2_low_path_only_behind_the_mat_near_the_base():
+    env2 = sb.envelope("follower_2")
+    zone = sb.base_zone("follower_2", env2)
+    assert not zone(555.0, 395.0)  # 매트 위 마커 자리 — 매트 기준 그대로
+    assert zone(480.0, 470.0)  # 받침 가까이 · 매트 뒤
+    assert not zone(300.0, 470.0) or math.hypot(300 - 530, 470 - 483.4) <= sb.FOLD_RADIUS_MM
+
+
+def test_f3_fold_target_below_absolute_floor_is_refused():
+    k = pk.real_kinematics("follower_1")
+    low = motion.reach_pose(k.tip, [0.0] * 6, (161.0, 470.0, 0.0))[:5]
+    with pytest.raises(ValueError, match="최저"):
+        sb.plan_fold(tip1, standby_q1(), low, env=ENV_1, arm_id="follower_1")
+
+
+def test_f4_low_start_on_the_mat_lifts_in_place_first():
+    start = [*motion.reach_pose(tip1, INSIDE_1, (150.0, 300.0, 35.0))[:5], 40.0]
+    plan = sb.plan_fold(
+        tip1, start, FOLD_LOW_1, env=ENV_1, arm_id="follower_1", obstacle_top_mm=50.0
+    )
+    need = sb.path_floor(50.0)
+    first = plan.steps[0]
+    p = tip1(first.joints)
+    assert abs(p[0] - 150) < 2 and abs(p[1] - 300) < 2 and p[2] >= need  # 그 자리에서 위로
+    assert not any(s.guard_floor_rel for s in plan.steps)  # 들기도 고정 바닥 (2차)
+    assert first.guard_floor_mm < need and all(s.guard_floor_mm == need for s in plan.steps[1:])
+    q0 = first.joints
+    for st in plan.steps[1:]:  # 그다음 매트 위 길은 기준 그대로
+        for pt in motion.path_tips(tip1, q0, st.joints):
+            if motion.inside(ENV_1, pt[0], pt[1], motion.AREA_MARGIN_MM):
+                assert pt[2] >= need - 1e-6
+        q0 = st.joints
+
+
+def test_f5_fold_is_judged_by_joints_not_just_tip():
+    goal = FOLD_LOW_1
+    rolled = [*goal[:4], goal[4] + 120.0]
+    assert sb.at_joints(goal, goal)
+    assert not sb.at_joints(rolled, goal)
+
+
+# ---------------- 접힌 자세를 손끝 좌표로 (12/08 실측값) ----------------
+def test_repo_fold_values_load_and_fold_from_standby():
+    c = cv.load()
+    for arm_id in ("follower_1", "follower_2"):
+        fold = c.fold_joints(arm_id)
+        if fold is None:
+            continue
+        goal = c.standby_mm(arm_id)
+        k = pk.real_kinematics(arm_id)
+        sq = [*motion.reach_pose(k.tip, [0.0] * 6, goal)[:5], 40.0]
+        arm = MockJointArm(sq, piece_grip=None)
+        r = sb.go_fold(
+            arm, arm_id, fold, kinematics=lambda _a, k=k: k, danger=lambda _a: lambda: ""
+        )
+        assert r.status == "SUCCESS", r.observations
+        if len(fold) == 3:
+            np.testing.assert_allclose(k.tip(arm.joints)[:3], fold, atol=1.5)
+            assert sb.at_fold(k.tip, arm.joints, fold)
+        # 다시 일어나기
+        r = sb.go_standby(
+            arm, arm_id, goal, kinematics=lambda _a, k=k: k, danger=lambda _a: lambda: ""
+        )
+        assert r.status == "SUCCESS", r.observations
+
+
+def test_fold_config_accepts_tip_xyz():
+    c = cv.from_dict({"fold": {"follower_1": [236.6, 472.6, 89.8]}})
+    assert c.fold_joints("follower_1") == (236.6, 472.6, 89.8)
+    with pytest.raises(ValueError, match="손끝"):
+        cv.from_dict({"fold": {"follower_1": [1, 2, 3, 4]}})
+
+
+def test_fold_words_with_tip_config_fold_the_arm(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path, joints=standby_q1())
+    try:
+        b = br.Brain(
+            hub,
+            World().parts(),
+            config=cv.from_dict(
+                {
+                    "standby": {"follower_1": list(GOAL_1)},
+                    "fold": {"follower_1": [236.6, 472.6, 89.8]},
+                }
+            ),
+            speak=said.append,
+            clock=clock,
+            spawn=lambda fn: fn(),
+        )
+        b.eyes([], t=clock.t)
+        assert connect(b).ok
+        clock.t += 0.5
+        assert b.hear(br.Utterance("다 끝났어", "voice", started_at=clock.t)) == "fold"
+        assert answer(b, clock) == "answer"
+        finish(b, hub)
+        np.testing.assert_allclose(arm_tip(hub), (236.6, 472.6, 89.8), atol=1.5)
+    finally:
+        hub.close()
+
+
+# ---------------- Codex 12/08 2차 리뷰 ----------------
+class SlipArm(MockJointArm):
+    """첫 명령 뒤 실제 자세가 계획과 다르게 (옆으로 밀림 · 안 움직임) 되는 팔."""
+
+    def __init__(self, joints, after_first):
+        super().__init__(joints, piece_grip=None)
+        self.after_first = after_first
+
+    def move_joints(self, target, *a, **kw):
+        r = super().move_joints(target, *a, **kw)
+        if len(self.sent) == 1 and self.after_first is not None:
+            self.joints = list(self.after_first)
+        return r
+
+
+def test_r2_f4_lift_that_drifts_sideways_is_stopped_before_moving():
+    start = [*motion.reach_pose(tip1, INSIDE_1, (150.0, 300.0, 35.0))[:5], 40.0]
+    plan = sb.plan_fold(tip1, start, FOLD_LOW_1, env=ENV_1, arm_id="follower_1", obstacle_top_mm=50)
+    first = plan.steps[0]
+    guard = motion.step_guard(tip1, AREA_1)
+    # 실제 출발점이 계획보다 25mm 옆이면 들어 올리는 걸음을 막는다
+    moved = [*motion.reach_pose(tip1, start, (175.0, 300.0, 35.0))[:5], 40.0]
+    bad = guard(moved, first.joints, None, first.guard_area, first.guard_floor_mm, first.guard_tip,
+                floor_rel=first.guard_floor_rel)  # fmt: skip
+    assert bad
+    assert not guard(start, first.joints, None, first.guard_area, first.guard_floor_mm,
+                     first.guard_tip, floor_rel=first.guard_floor_rel)  # fmt: skip
+
+
+def test_r2_new2_lift_that_did_not_happen_keeps_the_mat_floor():
+    # 접힌 자리에서 들어 올리기가 안 됐는데 다음 걸음이 매트 위를 낮게 지나면 막는다
+    plan = sb.plan_standby(
+        tip1, [*FOLD_LOW_1, 40.0], GOAL_1, AREA_1, env=ENV_1, obstacle_top_mm=50.0,
+        arm_id="follower_1",
+    )  # fmt: skip
+    assert len(plan.steps) == 2
+    assert not any(st.guard_floor_rel for st in plan.steps)  # 들기도 고정 바닥 (3차)
+    arm = SlipArm([*FOLD_LOW_1, 40.0], after_first=[*FOLD_LOW_1, 40.0])  # 들기가 안 됨
+    r = sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "", obstacle_top_mm=50)
+    assert r.status != "SUCCESS" and len(arm.sent) == 1  # 둘째 걸음은 안 보냄
+
+
+# ---------------- 두 팔 같이 (12/08) ----------------
+FOLD_TIPS = {"follower_1": (236.6, 472.6, 89.8), "follower_2": (336.2, 480.3, 93.7)}
+GOALS = {"follower_1": (107.2, 313.8, 83.8), "follower_2": (497.3, 305.7, 82.6)}
+
+
+def two_arm_hub(tmp_path, where, step_s=0.0, arm_cls=MockSO101Arm):
+    """팔 1 · 팔 2 가짜 연결. where: 'fold' | 'standby' — 시작 자세."""
+
+    def joints_for(arm_id):
+        k = pk.real_kinematics(arm_id)
+        xyz = FOLD_TIPS[arm_id] if where == "fold" else GOALS[arm_id]
+        return [*motion.reach_pose(k.tip, [0.0] * 6, xyz)[:5], 40.0]
+
+    ports = {"P1": "follower_1", "P2": "follower_2"}
+    return hb.Hub(
+        arm_factory=lambda port, role, arm_id: arm_cls(
+            port,
+            role,
+            arm_id,
+            joints=joints_for(ports[port]) if role == "follower" else None,
+            step_s=step_s,
+        ),
+        cam_factory=lambda src: MockCamera(),
+        find_ports=lambda: [rb.PortInfo("P1", "가짜"), rb.PortInfo("P2", "가짜")],
+        devices={
+            "robots": {
+                "follower_a": {"port": "P1", "id": "follower_1"},
+                "follower_b": {"port": "P2", "id": "follower_2"},
+            },
+            "cameras": {},
+        },
+        names_path=tmp_path / "names.yaml",
+        pairs_path=tmp_path / "pairs.yaml",
+        arm_hz=100.0,
+        temp_s=0.05,
+    )
+
+
+def two_arm_brain(hub, clock, said):
+    cfg = {
+        "standby": {a: list(v) for a, v in GOALS.items()},
+        "fold": {a: list(v) for a, v in FOLD_TIPS.items()},
+    }
+    b = br.Brain(
+        hub,
+        World().parts(),
+        config=cv.from_dict(cfg),
+        speak=said.append,
+        clock=clock,
+        spawn=lambda fn: fn(),
+    )
+    b.eyes([], t=clock.t)
+    return b
+
+
+def tips(hub):
+    return {
+        a: pk.real_kinematics(a).tip(hub.arms[s].read_joints())[:3]
+        for s, a in (("follower_a", "follower_1"), ("follower_b", "follower_2"))
+    }
+
+
+def test_two_folded_arms_stand_up_together_with_one_question(tmp_path, clock):
+    said: list = []
+    hub = two_arm_hub(tmp_path, "fold", step_s=0.002)
+    try:
+        b = two_arm_brain(hub, clock, said)
+        b.run_app(ac.AppCommand("connect_arm", target="follower_a"))
+        b.question = None  # 팔 하나씩 연결하며 나온 질문은 버리고, 둘 다 연결된 뒤 다시 묻게
+        b.run_app(ac.AppCommand("connect_arm", target="follower_b"))
+        b.question = None
+        b._offer_standby_outside()
+        q = b.question
+        assert q["standby"] == ("follower_1", "follower_2") and "같이" in q["prompt"]
+        assert answer(b, clock) == "answer"
+        finish(b, hub)
+        for a, p in tips(hub).items():
+            np.testing.assert_allclose(p, GOALS[a], atol=1.5)
+        assert said[-1] == "다 했어요."
+    finally:
+        hub.close()
+
+
+def test_two_arms_fold_together_in_parallel(tmp_path, clock, monkeypatch):
+    said: list = []
+    hub = two_arm_hub(tmp_path, "standby")
+    live, peak = [0], [0]
+    real = sb.go_fold
+
+    def spy(*a, **kw):
+        live[0] += 1
+        peak[0] = max(peak[0], live[0])
+        time.sleep(0.1)  # 두 팔이 겹쳐 도는지 보려고
+        try:
+            return real(*a, **kw)
+        finally:
+            live[0] -= 1
+
+    monkeypatch.setattr(sb, "go_fold", spy)
+    try:
+        b = two_arm_brain(hub, clock, said)
+        b.run_app(ac.AppCommand("connect_all"))
+        clock.t += 0.5
+        assert b.hear(br.Utterance("다 끝났어", "voice", started_at=clock.t)) == "fold"
+        assert b.question["fold"] == ("follower_1", "follower_2") and "같이" in b.question["prompt"]
+        assert answer(b, clock) == "answer"
+        finish(b, hub)
+        assert peak[0] == 2  # 두 팔이 동시에 움직였다
+        for a, p in tips(hub).items():
+            np.testing.assert_allclose(p, FOLD_TIPS[a], atol=1.5)
+    finally:
+        hub.close()
+
+
+def test_if_one_arm_cannot_go_neither_arm_moves(tmp_path, clock, monkeypatch):
+    said: list = []
+    hub = two_arm_hub(tmp_path, "standby")
+    real = sb.dry_run
+    monkeypatch.setattr(
+        sb,
+        "dry_run",
+        lambda kind, arm, a, *x, **kw: (
+            "막힘" if a == "follower_2" else real(kind, arm, a, *x, **kw)
+        ),
+    )
+    try:
+        b = two_arm_brain(hub, clock, said)
+        b.run_app(ac.AppCommand("connect_all"))
+        before = tips(hub)
+        clock.t += 0.5
+        b.hear(br.Utterance("다 끝났어", "voice", started_at=clock.t))
+        answer(b, clock)
+        finish(b, hub)
+        after = tips(hub)
+        for a in before:
+            np.testing.assert_allclose(after[a], before[a], atol=0.5)  # 팔 1 도 안 움직임
+    finally:
+        hub.close()
+
+
+def test_one_arm_stopping_stops_the_other():
+    # 같이 움직일 때 다른 팔이 멈추면 danger 가 이유를 돌려주고, 이 팔도 그 자리에서 멈춘다
+    arm = MockJointArm([*FOLD_LOW_1, 40.0], piece_grip=None)
+    r = sb.go_standby(
+        arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "다른 팔이 멈춰서 같이 멈췄어요"
+    )
+    assert r.status == "HOLD" and r.failure_code == "ESTOP"
+
+
+# ---------------- Codex 12/08 3차 리뷰 ----------------
+def test_r3_f4_lift_corridor_holds_from_the_actual_start():
+    # 실제 출발점이 계획 자리에서 9mm (반지름 8mm 밖) 밀려 있으면 들어 올리기를 막는다
+    start = [*motion.reach_pose(tip1, INSIDE_1, (150.0, 300.0, 35.0))[:5], 40.0]
+    plan = sb.plan_fold(tip1, start, FOLD_LOW_1, env=ENV_1, arm_id="follower_1", obstacle_top_mm=50)
+    first = plan.steps[0]
+    guard = motion.step_guard(tip1, AREA_1)
+    moved = [*motion.reach_pose(tip1, start, (159.0, 300.0, 35.0))[:5], 40.0]
+    args = (first.guard_area, first.guard_floor_mm, first.guard_tip)
+    assert guard(moved, first.joints, None, *args)
+    near = [*motion.reach_pose(tip1, start, (153.0, 300.0, 35.0))[:5], 40.0]
+    assert not guard(near, first.joints, None, *args)  # 3mm 는 읽기 흔들림 — 통과
+
+
+def test_r3_new_folded_lift_does_not_cross_the_mat_low():
+    # 접힌 자리에서 일어나는 첫 걸음: 출발점이 매트 쪽으로 밀렸으면 실행 직전에 막는다
+    plan = sb.plan_standby(
+        tip1, [*FOLD_LOW_1, 40.0], GOAL_1, AREA_1, env=ENV_1, obstacle_top_mm=50.0,
+        arm_id="follower_1",
+    )  # fmt: skip
+    first = plan.steps[0]
+    assert first.guard_tip is not None and not first.guard_floor_rel
+    guard = motion.step_guard(tip1, AREA_1)
+    p = tip1(FOLD_LOW_1)
+    slid = [*motion.reach_pose(tip1, FOLD_LOW_1, (p[0], p[1] - 14.0, p[2]))[:5], 40.0]
+    assert guard(slid, first.joints, None, first.guard_area, first.guard_floor_mm, first.guard_tip)
+
+
+def test_fold_arrival_allows_rest_pose_sag():
+    # 12/08 실물: 팔 2 가 15mm 덜 접힌 채 멈춤 → 접기는 FOLD_ARRIVE_TOL_MM(30) 까지 도착으로 본다
+    class Short(MockJointArm):
+        def move_joints(self, target, *a, **kw):
+            r = super().move_joints(target, *a, **kw)
+            p = tip1(self.joints)
+            self.joints = [*motion.reach_pose(tip1, self.joints, (p[0], p[1] - 20.0, p[2]))[:5],
+                           self.joints[5]]  # fmt: skip
+            return r
+
+    arm = Short(standby_q1(), piece_grip=None)
+    fold = tuple(float(v) for v in tip1([*FOLD_LOW_1, 40.0])[:3])
+    r = sb.go_fold(arm, "follower_1", fold, danger=lambda _a: lambda: "")
+    assert r.status == "SUCCESS", r.observations
+    assert sb.at_fold(tip1, arm.joints, fold)
+    assert sb.ARRIVE_TOL_MM == 15.0  # 대기 자세 기준은 그대로

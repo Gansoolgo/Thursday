@@ -457,6 +457,10 @@ class Brain:
                 self.thinking = None
                 self._start_assembly(text)
                 return "assembly"
+            if self.cfg.fold and self._is_fold_request(text):
+                self.thinking = None
+                self.offer_fold()
+                return "fold"
             cmd = self.app.parse(text)
             if cmd is not None:
                 self.thinking = None
@@ -847,8 +851,11 @@ class Brain:
         # World State 를 읽기 전에 막힌 팔을 적어 둔다. 읽은 뒤 들어온 손은 Skill 이 모르므로
         # 시작 직전(guard)에 새로 막힌 팔이 생겼으면 시작하지 않는다 (Codex F2)
         known = self._known_danger()
-        if p.get("standby"):  # 대기 자세로 옮기기 — Gate · World State 없이 그 팔 하나만
+        if p.get("standby"):  # 대기 자세로 옮기기 — Gate 없이 묻던 팔들만
             self._start_standby(p, asked, known)
+            return
+        if p.get("fold"):  # 접힌 자세로 — 대기 자세와 같은 길 (팔들을 같이)
+            self._start_fold(p, asked, known)
             return
         ws = self.parts.world_state()
         if ws is None:
@@ -1483,11 +1490,15 @@ class Brain:
 
         return pk.real_kinematics(arm_id)
 
-    def _ask_standby(self, arm_id: str, prompt: str) -> dict:
-        """대기 자세로 옮기기 질문. 로봇 계획 질문과 같은 자리 · 같은 대답(말 · 글자 칸 "응")."""
-        text = f"{_arm_name(arm_id)} 대기 자세로"
+    def _ask_standby(self, arm_ids, prompt: str) -> dict:
+        """대기 자세로 옮기기 질문. 로봇 계획 질문과 같은 자리 · 같은 대답(말 · 글자 칸 "응").
+
+        arm_ids: 팔 id 튜플 — 여럿이면 "응" 한 번에 같이 움직인다.
+        """
+        arm_ids = tuple(arm_ids)
+        text = f"{', '.join(_arm_name(a) for a in arm_ids)} 대기 자세로"
         lat = {"asr": None, "plan": None, "gate": None}
-        self.question = self._new_q("plan", prompt, text=text, plan=None, lat=lat, standby=arm_id)
+        self.question = self._new_q("plan", prompt, text=text, plan=None, lat=lat, standby=arm_ids)
         self._ask(prompt)
         return self.question
 
@@ -1511,14 +1522,15 @@ class Brain:
                 f"{_arm_name(arm_id)}을 대기 자세 ({x:.0f}, {y:.0f}, 높이 {z:.0f})로 "
                 "천천히 옮길까요?"
             )
-            self._ask_standby(arm_id, prompt)
+            self._ask_standby((arm_id,), prompt)
             return {"ok": True, "msg": f"{prompt} 말이나 글자 칸으로 '응' 하면 움직여요."}
 
     def _standby_outside(self, arm_id: str) -> tuple[float, float, float] | None:
         """대기 자세가 있는 팔의 지금 손끝이 Skill 출발 범위 밖이고 복귀 범위 안이면 그 손끝.
 
         복귀 범위 밖(사람 구역 · 건넴 띠 위 등)이면 묻지 않는다 — 옮길 수 없는 자리라
-        Skill 의 안내대로 사람이 옮긴다 (R-standby F1). 모르면 None.
+        Skill 의 안내대로 사람이 옮긴다 (R-standby F1). 받침 가까이 접힌 자세는 묻는다
+        (standby.folded, 12/08). 모르면 None.
         """
         from app.skills import motion
         from app.skills import standby as sb
@@ -1532,26 +1544,32 @@ class Brain:
                 return None
             tip = self._standby_kin(arm_id).tip
             out = sb.start_outside(tip, q, motion.CHECKED_AREA.get(arm_id))
-            return out if out is not None and sb.can_start(tip, q, sb.envelope(arm_id)) else None
+            env = sb.envelope(arm_id)
+            return out if out is not None and sb.can_start(tip, q, env, arm_id) else None
         except Exception:  # 계산이 깨져도 연결 결과는 그대로 — 묻지 않을 뿐
             return None
 
     def _offer_standby_outside(self, arm_ids=None, why: str = "") -> None:
-        """대기 자세가 있는 팔이 출발 범위 밖이면 한 팔만 묻는다 (질문 자리는 하나)."""
+        """대기 자세가 있는 팔이 출발 범위 밖이면 묻는다. 여럿이면 한 질문으로 (같이 움직임)."""
         if self.question is not None or self.hub.busy() or self.hub.estop:
             return
+        out = []
         for arm_id, _goal in self.cfg.standby:
             if arm_ids is not None and arm_id not in arm_ids:
                 continue
             tip = self._standby_outside(arm_id)
-            if tip is None:
-                continue
-            self._ask_standby(
-                arm_id,
-                f"{why}{_arm_name(arm_id)}이 매트 확인 범위 밖에 있어요 "
-                f"(지금 손끝 {tip[0]:.0f}, {tip[1]:.0f}). 대기 자세로 천천히 옮길까요?",
-            )
+            if tip is not None:
+                out.append((arm_id, tip))
+        if not out:
             return
+        where = ", ".join(
+            f"{_arm_name(a)} (지금 손끝 {tip[0]:.0f}, {tip[1]:.0f})" for a, tip in out
+        )
+        together = " 같이" if len(out) > 1 else ""
+        self._ask_standby(
+            tuple(a for a, _ in out),
+            f"{why}{where}이 매트 확인 범위 밖에 있어요. 대기 자세로{together} 천천히 옮길까요?",
+        )
 
     def _offer_standby_after(self, job: dict) -> None:
         """Skill 이 출발 범위 밖이라 못 간 팔에 대기 자세가 있으면 옮길지 묻는다."""
@@ -1562,55 +1580,170 @@ class Brain:
             self._offer_standby_outside(arms)
 
     def _start_standby(self, p: dict, asked: int, known: set) -> None:
-        """'응' 뒤: 그 팔 하나만 잡는 hub 작업으로 저속 이동 (■ · 손 정지 · 감시 그대로)."""
-        from app.core.types import SkillResult
-        from app.skills import standby as sb
-
-        arm_id = p["standby"]
-        goal = self.cfg.standby_mm(arm_id)
-        if goal is None:
+        """'응' 뒤: 묻던 팔들을 대기 자세로 같이 옮긴다 (_start_pose)."""
+        arm_ids = p["standby"] if isinstance(p["standby"], tuple) else (p["standby"],)
+        goals = {a: self.cfg.standby_mm(a) for a in arm_ids}
+        if any(v is None for v in goals.values()):
             self._hold(p, asked, "대기 자세가 설정에 없어요.")
             return
+        self._start_pose(p, asked, known, "standby", goals)
+
+    def _start_pose(self, p: dict, asked: int, known: set, kind: str, targets: dict) -> None:
+        """대기 자세 · 접힌 자세로 팔들을 같이 옮기는 hub 작업 (■ · 손 정지 · 감시 그대로).
+
+        두 팔이 다니는 범위는 x 300 경계의 제 쪽뿐이라 (standby.envelope · fold_envelope)
+        같이 움직여도 범위가 겹치지 않는다. 움직이기 전에 모든 팔의 길을 먼저 보고 (dry_run)
+        하나라도 못 가면 아무 팔도 움직이지 않는다. 움직이는 중 한 팔이 멈추면 다른 팔도 멈춘다.
+        """
+        from app.core.types import SkillResult
+        from app.skills import motion
+        from app.skills import standby as sb
+
+        arm_ids = list(targets)
         free = set(self.hub.follower_ids()) - self.hub.busy_arms() - set(self.hub.arm_stops)
         if self.assembly is not None:
             free -= self.assembly.holding_arms()
-        if arm_id not in free:
-            self._hold(p, asked, f"{_arm_name(arm_id)}을 지금 쓸 수 없어요 (다른 동작 · 정지 중).")
+        busy = [a for a in arm_ids if a not in free]
+        if busy:
+            names = ", ".join(_arm_name(a) for a in busy)
+            self._hold(p, asked, f"{names}을 지금 쓸 수 없어요 (다른 동작 · 정지 · 조각 쥠).")
             return
-        # 길 바닥 = 매트 위 가장 높은 물체 위 — 작업대를 모르면 움직이지 않는다 (R-standby F3)
+        # 길 바닥 = 매트 위 가장 높은 물체 위 — 작업대를 모르면 움직이지 않는다 (R-standby F3).
+        # 모든 팔이 같이 출발하므로 출발 전 한 번 본 작업대로 모두 계획한다 (움직인 팔이 없음)
         top = sb.obstacle_top(self.parts.world_state())
         if top is None:
             self._hold(p, asked, "작업대 칸 상태를 아직 몰라요.")
             return
         kin, hub = self._standby_kin, self.hub
+        go = sb.go_standby if kind == "standby" else sb.go_fold
 
         def work(cancelled, arms):
-            arm = (arms or {}).get(arm_id)
-            if arm is None:
-                t = time.time()
-                why = "쓸 수 있는 팔이 아니에요 (연결 · 원격조작 확인)"
+            t = time.time()
+            got = {a: (arms or {}).get(a) for a in arm_ids}
+            miss = [a for a, arm in got.items() if arm is None]
+            if miss:
+                names = ", ".join(_arm_name(a) for a in miss)
+                why = f"{names}: 쓸 수 있는 팔이 아니에요 (연결 · 원격조작 확인)"
                 return [SkillResult("HOLD", None, {"reason": why}, t, t)]
-            r = sb.go_standby(
-                arm, arm_id, goal, cancelled=cancelled, kinematics=kin, obstacle_top_mm=top
-            )
-            if (r.observations or {}).get("stop_failed"):
-                # 그 팔 정지 명령이 실패 → 모두 정지로 올려 실패를 기록한다 (멀티탭 경고, F2).
-                # 이동 결과(통신 오류 FAILED 등)와 상관없이 정지 결과로 알리게 ESTOP 으로 바꾼다
+            for a in arm_ids:  # 먼저 모든 팔의 길을 본다 — 하나라도 못 가면 아무도 안 움직임
+                why = sb.dry_run(kind, got[a], a, targets[a], kinematics=kin, obstacle_top_mm=top)
+                if why:
+                    obs = {"arm": a, "reason": why, "others": "다른 팔도 움직이지 않았어요"}
+                    return [SkillResult("FAILED", "OUT_OF_REACH", obs, t, time.time())]
+            halt = threading.Event()
+
+            def danger(arm):
+                d = motion.danger_check(arm)
+                return lambda: d() or ("다른 팔이 멈춰서 같이 멈췄어요" if halt.is_set() else "")
+
+            res: dict = {}
+
+            def one(a):
+                try:
+                    r = go(
+                        got[a],
+                        a,
+                        targets[a],
+                        cancelled=cancelled,
+                        kinematics=kin,
+                        danger=danger,
+                        obstacle_top_mm=top,
+                    )
+                except Exception as e:  # 한 팔 스레드가 깨져도 다른 팔은 멈추게
+                    got[a].stop()
+                    now = time.time()
+                    r = SkillResult("HOLD", "STATE_INVALID", {"arm": a, "error": str(e)}, t, now)
+                if r.status != "SUCCESS":
+                    halt.set()
+                res[a] = r
+
+            threads = [threading.Thread(target=one, args=(a,), daemon=True) for a in arm_ids]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join()
+            out = [res[a] for a in arm_ids]
+            if any((r.observations or {}).get("stop_failed") for r in out):
+                # 정지 명령 실패 → 모두 정지로 올려 실패를 기록한다 (멀티탭 경고, F2)
                 hub.stop_all()
-                r = replace(r, status="HOLD", failure_code="ESTOP")
-            return [r]
+                out = [
+                    replace(r, status="HOLD", failure_code="ESTOP")
+                    if (r.observations or {}).get("stop_failed")
+                    else r
+                    for r in out
+                ]
+            return out
 
         blocked: list[str] = []
-        steps = [{"skill": "standby", "args": {"arm": arm_id}}]
+        steps = [{"skill": kind, "args": {"arm": a}} for a in arm_ids]
         started, m = self.hub.start_job(
             f"v2: {p['text']}",
             work,
             pick=self.hub.skill_arms,
             heartbeat_s=self.cfg.heartbeat_s,
             guard=self._start_guard(p, known, blocked),
-            arms={arm_id},
+            arms=set(arm_ids),
         )
         self._job_started(p, asked, steps, started, m, blocked)
+
+    # ---------- 접힌 자세 (config fold, 12/08) ----------
+    def _is_fold_request(self, text: str) -> bool:
+        from app.skills import standby as sb
+
+        return sb.is_fold_request(text, self.cfg.wake_words)
+
+    def _fold_arms(self) -> list[str]:
+        """접을 팔: 접힌 자세가 있고 · 쓸 수 있고 (연결 · 정지 아님) · 아직 안 접힌 팔."""
+        from app.skills import standby as sb
+
+        arms = self.hub.skill_arms()
+        out = []
+        for arm_id, fold_q in self.cfg.fold:
+            arm = arms.get(arm_id)
+            if arm is None:
+                continue
+            try:
+                if sb.at_fold(self._standby_kin(arm_id).tip, arm.read_joints(), fold_q):
+                    continue  # 이미 접혀 있음 (관절로 판정 — 손끝만 보면 손목이 돈 자세도 맞음)
+            except Exception:  # 계산이 깨지면 묻기는 한다 — 움직이기 전에 Skill 이 다시 본다
+                pass
+            out.append(arm_id)
+        return out
+
+    def offer_fold(self) -> dict:
+        """접힌 자세로 옮기기: 묻기만 한다. 움직이는 것은 사람이 "응" 한 뒤 (안전 8)."""
+        with self._lock:
+            self.t_active = self.clock()
+            if self.question is not None:
+                self._drop_question()
+            self.gen += 1
+            self.thinking = None
+            if not self.cfg.fold:
+                msg = "접힌 자세가 설정에 없어요 (config/hanbang_v2.yaml 의 fold)."
+                self._say(msg)
+                return {"ok": False, "msg": msg}
+            arms = self._fold_arms()
+            if not arms:
+                msg = "접을 팔이 없어요 (연결 안 됨 · 원격조작 중 · 정지 · 이미 접힘)."
+                self._say(msg)
+                return {"ok": False, "msg": msg}
+            names = ", ".join(_arm_name(a) for a in arms)
+            together = " 같이" if len(arms) > 1 else ""
+            prompt = f"{names}을 접힌 자세로{together} 천천히 옮길까요?"
+            lat = {"asr": None, "plan": None, "gate": None}
+            self.question = self._new_q(
+                "plan", prompt, text=f"{names} 접힌 자세로", plan=None, lat=lat, fold=tuple(arms)
+            )
+            self._ask(prompt)
+            return {"ok": True, "msg": f"{prompt} 말이나 글자 칸으로 '응' 하면 움직여요."}
+
+    def _start_fold(self, p: dict, asked: int, known: set) -> None:
+        """'응' 뒤: 묻던 팔들을 접힌 자세로 같이 옮긴다 (_start_pose)."""
+        folds = {a: self.cfg.fold_joints(a) for a in p["fold"]}
+        if any(v is None for v in folds.values()):
+            self._hold(p, asked, "접힌 자세가 설정에 없어요.")
+            return
+        self._start_pose(p, asked, known, "fold", folds)
 
     def standby_note(self, arm_id: str) -> dict:
         """설정 탭 [지금 자세 기록]: 지금 손끝을 설정 파일 모양으로 보여 준다 (파일은 안 씀)."""
@@ -1624,21 +1757,32 @@ class Brain:
             q = self.hub.joints(slot) or arm.read_joints()
             if q is None:
                 return {"ok": False, "msg": "관절을 읽지 못했어요."}
-            x, y, z = (round(float(v), 1) for v in self._standby_kin(arm_id).tip(q)[:3])
+            tip = self._standby_kin(arm_id).tip
+            x, y, z = (round(float(v), 1) for v in tip(q)[:3])
+            from app.skills import standby as sb
+
+            is_folded = sb.folded(tip, q, arm_id)
         except Exception as e:
             return {"ok": False, "msg": f"손끝 계산 실패: {type(e).__name__}: {e}"}
+        fold_line = None
+        if is_folded:  # 받침 가까이 — 접힌 자세(fold) 값도 같이 보여 준다 (대기 자세 값은 그대로)
+            fold_line = f"{arm_id}: {[round(float(v), 1) for v in q[:5]]}"
         line = f"{arm_id}: [{x}, {y}, {z}]"
         try:
             cv.from_dict({"standby": {arm_id: [x, y, z]}})
             ok_text = "이 값은 쓸 수 있어요."
         except ValueError as e:
             ok_text = f"이 값은 지금은 못 써요: {e}"
-        return {
+        out = {
             "ok": True,
             "line": line,
             "msg": f"{line}  ← config/hanbang_v2.yaml 의 standby 에 붙여 넣고 앱을 다시 켜세요. "
             + ok_text,
         }
+        if fold_line is not None:
+            out["fold_line"] = fold_line
+            out["msg"] += f" 접힌 자세로 쓰려면: {fold_line}  ← fold 에 붙여 넣기."
+        return out
 
     # ---------- 조립 (건넴 띠 건네기, D-14 · D-20) ----------
     def attach_assembly(

@@ -40,6 +40,8 @@ DEFAULTS: dict = {
     "record": {"fps": 15, "max_minutes": 10, "min_free_gb": 2.0},
     # 팔마다 대기 자세 = 손끝 매트 좌표 [x, y, z] mm (작업대 좌표 table). null = 끔 (예전 동작)
     "standby": {"follower_1": None, "follower_2": None},
+    # 팔마다 접힌 자세 = 손끝 [x, y, z] mm 또는 관절 5개 (도). null = 끔. "팔 접어 줘" 등
+    "fold": {"follower_1": None, "follower_2": None},
 }
 # 대기 자세 손끝 높이 범위 (mm). 아래: 세운 조각(50mm) + 여유 2.5mm 위 — 가는 길의 바닥 기준
 # (app/skills/standby.path_floor) 보다 높아야 세운 조각이 있어도 갈 수 있다.
@@ -70,9 +72,16 @@ class V2Config:
     # ((팔 id, (x, y, z) mm), ...) — 값을 넣은 팔만. 비어 있으면 대기 자세 기능 꺼짐
     standby: tuple[tuple[str, tuple[float, float, float]], ...] = ()
 
+    # ((팔 id, (손끝 x, y, z) 또는 (관절 5개)), ...) — 값을 넣은 팔만. 비어 있으면 접기 꺼짐
+    fold: tuple[tuple[str, tuple[float, ...]], ...] = ()
+
     def standby_mm(self, arm_id: str) -> tuple[float, float, float] | None:
         """그 팔의 대기 자세 손끝 (x, y, z) mm. 설정하지 않았으면 None."""
         return dict(self.standby).get(arm_id)
+
+    def fold_joints(self, arm_id: str) -> tuple[float, ...] | None:
+        """그 팔의 접힌 자세: 손끝 (x, y, z) mm 또는 관절 5개 (도). 설정하지 않았으면 None."""
+        return dict(self.fold).get(arm_id)
 
 
 def _merge(base: dict, over: dict, where: str = "") -> dict:
@@ -151,6 +160,27 @@ def _standby(table: dict) -> tuple[tuple[str, tuple[float, float, float]], ...]:
     return tuple(out)
 
 
+def _fold(table: dict) -> tuple[tuple[str, tuple[float, ...]], ...]:
+    """fold 묶음 → ((팔 id, (손끝 3개 또는 관절 5개)), ...). 숫자 · 개수만 본다.
+
+    받침 가까이인지 · 관절 범위 안인지는 움직이기 전에 Skill(standby.plan_fold) 이 그 팔의
+    기구학으로 본다 (설정을 읽을 때는 팔 보정값을 모른다).
+    """
+    out = []
+    for arm_id, v in table.items():
+        if v is None:
+            continue
+        name = f"fold.{arm_id}"
+        if not isinstance(v, list) or len(v) not in (3, 5):
+            raise ValueError(
+                f"{name} 는 손끝 [x, y, z] (mm) · 관절 5개 [j1, j2, j3, j4, j5] (도) 또는 "
+                f"null 이어야 합니다: {v!r}"
+            )
+        lim = 1000 if len(v) == 3 else 180
+        out.append((arm_id, tuple(_num(n, name, -lim, lim) for n in v)))
+    return tuple(out)
+
+
 def from_dict(data: dict | None) -> V2Config:
     """dict(설정 파일 내용) → V2Config. 없는 값은 기본값."""
     if data is not None and not isinstance(data, dict):
@@ -194,6 +224,7 @@ def from_dict(data: dict | None) -> V2Config:
         record_max_minutes=_num(c["record"]["max_minutes"], "record.max_minutes", 0.1, 120),
         record_min_free_gb=_num(c["record"]["min_free_gb"], "record.min_free_gb", 0, 1000),
         standby=_standby(c["standby"]),
+        fold=_fold(c["fold"]),
     )
     if cfg.eyes_period_s * 2 > cfg.hand_fresh_s:
         # 손 감지 주기가 신선한 시간의 절반을 넘으면, 멀쩡히 돌아도 작업이 늘 멈춘다
