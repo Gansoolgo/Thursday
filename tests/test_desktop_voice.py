@@ -79,3 +79,58 @@ log("설정 오류")
         encoding="utf-8",
     )
     assert sorted(tv.fixed_phrases(tmp_path)) == ["알겠어요.", "취소했어요."]
+
+
+# ---- 작업 3.4: 끼어들기 — 미리 만든 소리도 끊는다 ----
+def test_stop_cuts_the_ready_sound_and_the_windows_voice(tmp_path):
+    import threading
+
+    class StoppableBase(Base):
+        stops = 0
+
+        def stop(self):
+            StoppableBase.stops += 1
+
+    o = opts(tmp_path)
+    tv.wav_path(o, "긴 문장이에요.").write_bytes(b"x")
+    started = threading.Event()
+    voice = None
+
+    def slow_play(path):
+        started.set()
+        assert voice._cut.wait(2.0)  # stop() 이 오면 바로 끝난다
+
+    voice = tv.CachedVoice(StoppableBase(), o, play=slow_play)
+    out = []
+    t = threading.Thread(target=lambda: out.append(voice.say("긴 문장이에요.")))
+    t.start()
+    assert started.wait(2.0)
+    voice.stop()
+    t.join(2.0)
+    assert out == [True] and StoppableBase.stops == 1
+
+
+def test_stop_without_a_stoppable_base_is_fine(tmp_path):
+    tv.CachedVoice(Base(), opts(tmp_path)).stop()
+
+
+def test_play_wav_stops_early_when_cut(tmp_path, monkeypatch):
+    import threading
+    import types
+    import wave
+
+    calls = []
+    fake = types.SimpleNamespace(
+        SND_FILENAME=1, SND_NODEFAULT=2, SND_ASYNC=4, PlaySound=lambda s, f: calls.append((s, f))
+    )
+    monkeypatch.setitem(sys.modules, "winsound", fake)
+    path = tmp_path / "a.wav"
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(bytes(16000 * 2 * 5))  # 5초
+    cut = threading.Event()
+    cut.set()
+    tv.play_wav(path, cut)  # 바로 끊김 — 5초 기다리지 않는다
+    assert calls == [(str(path), 1 | 2 | 4), (None, 0)]

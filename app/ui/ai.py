@@ -99,8 +99,18 @@ def is_silent(x: np.ndarray) -> bool:
     return len(x) < 1600 or float(np.sqrt(np.mean(x**2))) < SILENCE_RMS
 
 
-def transcribe(wav_bytes: bytes, device: str | None = None) -> dict:
-    """{text, ms, silent}. 조용하면 인식하지 않는다."""
+def transcribe(
+    wav_bytes: bytes,
+    device: str | None = None,
+    prompt: str | None = None,
+    max_diff: float | None = None,
+) -> dict:
+    """{text, ms, silent}. 조용하면 인식하지 않는다.
+
+    prompt(예문)를 주면 예문 없이 한 번 · 예문을 주고 한 번 듣는다. 두 결과가 가까우면 예문 쪽
+    ("티 조각초" → "T 조각 줘"), 멀면 예문 없는 쪽을 쓴다 (잡음을 예문 속 명령으로 지어낸 것).
+    이때 {plain: 예문 없이 들은 말, prompted: 예문 쪽을 썼는지} 도 붙는다.
+    """
     device = device or default_device("asr")
     x = wav_to_16k(wav_bytes)
     if is_silent(x):
@@ -110,10 +120,23 @@ def transcribe(wav_bytes: bytes, device: str | None = None) -> dict:
         raise FileNotFoundError("음성 인식 모델이 없습니다")
     t0 = time.perf_counter()
     text = backend.whisper_transcribe(path, device, x, "ko")
+    if not prompt:
+        return {
+            "text": text,
+            "ms": int((time.perf_counter() - t0) * 1000),
+            "silent": False,
+        }
+    from app.core import voice
+
+    hinted = backend.whisper_transcribe(path, device, x, "ko", initial_prompt=prompt)
+    limit = voice.PROMPT_MAX_DIFF if max_diff is None else max_diff
+    chosen = voice.pick_prompted(text, hinted, limit)
     return {
-        "text": text,
+        "text": chosen,
         "ms": int((time.perf_counter() - t0) * 1000),
         "silent": False,
+        "plain": text,
+        "prompted": chosen == hinted and hinted != text,
     }
 
 

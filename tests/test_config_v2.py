@@ -15,7 +15,8 @@ def test_repo_config_loads_and_matches_defaults():
     assert c.standby and not d.standby
     assert dataclasses.replace(c, standby=()) == d
     assert c.world == "soma"
-    assert c.wake_words == ("써스데이", "Thursday")
+    # "서스데이" = Whisper 가 적는 외래어 표기 (작업 3.4 측정: 호출어를 거의 늘 이렇게 적음)
+    assert c.wake_words == ("써스데이", "서스데이", "Thursday")
     assert c.heartbeat_s == 3.0 and c.hand_fresh_s == 4.0
 
 
@@ -130,3 +131,66 @@ def test_camera_assist_turns_on_per_arm():
 def test_camera_assist_bad_values_stop(bad):
     with pytest.raises(ValueError):
         cv.from_dict({"camera_assist": bad})
+
+
+# ---- 작업 3.4: 대화처럼 듣기 설정 ----
+def test_voice_conversation_defaults():
+    c = cv.from_dict(None)
+    assert (c.pre_roll_s, c.tail_s) == (0.3, 0.2)
+    assert c.follow_up_s == 10.0 and c.barge_in is True
+    assert c.mic_source == "local"
+    assert c.join_gap_s == 1.5 and c.gain_to_dbfs == -24.0
+
+
+def test_voice_conversation_values_can_be_changed():
+    c = cv.from_dict(
+        {"voice": {"follow_up_s": 0, "barge_in": False, "mic_source": "browser", "tail_s": 0}}
+    )
+    assert c.follow_up_s == 0.0 and c.barge_in is False
+    assert c.mic_source == "browser" and c.tail_s == 0.0
+
+
+@pytest.mark.parametrize(
+    "voice",
+    [
+        {"pre_roll_s": -0.1},
+        {"pre_roll_s": 2},
+        {"tail_s": 0.5},
+        {"follow_up_s": -1},
+        {"follow_up_s": 61},
+        {"barge_in": "yes"},
+        {"mic_source": "usb"},
+        {"mic_source": None},
+        {"join_gap_s": -1},
+        {"join_gap_s": 4},
+        {"gain_to_dbfs": 0},
+        {"gain_to_dbfs": "크게"},
+    ],
+)
+def test_bad_voice_conversation_values_stop(voice):
+    with pytest.raises(ValueError):
+        cv.from_dict({"voice": voice})
+
+
+def test_gain_can_be_turned_off_with_null():
+    assert cv.from_dict({"voice": {"gain_to_dbfs": None}}).gain_to_dbfs is None
+
+
+def test_asr_prompt_defaults_and_can_be_turned_off():
+    c = cv.from_dict(None)
+    assert "써스데이" in c.asr_prompt and c.asr_prompt_max_diff == 0.45
+    assert cv.from_dict({"voice": {"asr_prompt": None}}).asr_prompt is None
+
+
+@pytest.mark.parametrize(
+    "voice",
+    [
+        {"asr_prompt": 3},
+        {"asr_prompt": "  "},
+        {"asr_prompt_max_diff": -0.1},
+        {"asr_prompt_max_diff": 1.5},
+    ],
+)
+def test_bad_asr_prompt_values_stop(voice):
+    with pytest.raises(ValueError):
+        cv.from_dict({"voice": voice})

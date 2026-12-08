@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 SPOKEN_ENDINGS = ("요.", "요?", "요!")
@@ -70,24 +71,40 @@ def remember(opts: dict, text: str) -> None:
     )
 
 
-def play_wav(path: Path) -> None:
+def play_wav(path: Path, cut: threading.Event | None = None) -> None:
+    """소리 파일을 끝까지 튼다. cut 이 켜지면 바로 멈춘다 (끼어들기, 작업 3.4)."""
+    import wave
     import winsound
 
-    winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_NODEFAULT)
+    with wave.open(str(path), "rb") as w:
+        seconds = w.getnframes() / max(w.getframerate(), 1)
+    flags = winsound.SND_FILENAME | winsound.SND_NODEFAULT | winsound.SND_ASYNC
+    winsound.PlaySound(str(path), flags)
+    if (cut or threading.Event()).wait(seconds + 0.05):
+        winsound.PlaySound(None, 0)  # 끊으라고 했다 — 트는 소리를 멈춘다
 
 
 class CachedVoice:
     """speaker 모양(say · check · last_error)을 그대로 지킨다. say 는 말이 끝날 때까지 기다린다."""
 
-    def __init__(self, base, opts: dict, play=play_wav):
+    def __init__(self, base, opts: dict, play=None):
         self.base = base
         self.opts = opts
-        self.play = play
+        self._cut = threading.Event()
+        self.play = play or (lambda path: play_wav(path, self._cut))
         self.last_error = ""
+
+    def stop(self):
+        """하던 말을 끊는다 (끼어들기, 작업 3.4): 미리 만든 소리와 Windows 음성 둘 다."""
+        self._cut.set()
+        stop = getattr(self.base, "stop", None)
+        if stop is not None:
+            stop()
 
     def say(self, text):
         if not text:
             return True
+        self._cut.clear()
         path = wav_path(self.opts, text)
         try:
             if path.is_file():

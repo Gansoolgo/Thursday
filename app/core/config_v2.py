@@ -16,14 +16,29 @@ ROOT = Path(__file__).resolve().parents[2]
 CONFIG_PATH = ROOT / "config" / "hanbang_v2.yaml"
 HOST = "127.0.0.1"  # 바꿀 수 없음
 SUPPORTED_WORLDS = ("soma",)  # 한방 v2 는 소마 작업대만 쓴다 (design.md 5절)
+# 귀가 듣는 곳: local = 노트북 마이크 직접, browser = 화면(Chrome)이 보낸 소리 (작업 3.4)
+MIC_SOURCES = ("local", "browser")
+# Whisper 예문: "티 조각초" → "T 조각 줘", "소스디" → "써스데이" (작업 3.4 실험 (6))
+ASR_PROMPT = "써스데이, T 조각 줘. 써스데이, L 조각 줘. 녹화 시작해 줘. 사진 찍어 줘."
 
 DEFAULTS: dict = {
     "world": "soma",
     "voice": {
-        "wake_words": ["써스데이", "Thursday"],
+        "wake_words": ["써스데이", "서스데이", "Thursday"],
         "answer_timeout_s": 8.0,
         "threshold_dbfs": -38.0,
         "mic_device": None,
+        # 작업 3.4 — 대화처럼 듣기
+        "pre_roll_s": 0.3,
+        "tail_s": 0.2,
+        "follow_up_s": 10.0,
+        "barge_in": True,
+        "mic_source": "local",
+        "join_gap_s": 1.5,
+        "gain_to_dbfs": -24.0,
+        # 음성 인식에 미리 들려주는 예문 (우리 단어). null = 끔
+        "asr_prompt": ASR_PROMPT,
+        "asr_prompt_max_diff": 0.45,
     },
     "confirm_timeout_s": 10.0,
     "gate": {"max_steps": 12},
@@ -74,6 +89,16 @@ class V2Config:
     record_min_free_gb: float
     # ((팔 id, (x, y, z) mm), ...) — 값을 넣은 팔만. 비어 있으면 대기 자세 기능 꺼짐
     standby: tuple[tuple[str, tuple[float, float, float]], ...] = ()
+    # 작업 3.4 — 말 앞뒤 여유 · 이어 말하기 · 끼어들기 · 마이크 출처
+    pre_roll_s: float = 0.3
+    tail_s: float = 0.2
+    follow_up_s: float = 10.0
+    barge_in: bool = True
+    mic_source: str = "local"
+    join_gap_s: float = 1.5
+    gain_to_dbfs: float | None = -24.0
+    asr_prompt: str | None = ASR_PROMPT
+    asr_prompt_max_diff: float = 0.45
 
     # 손목 맞추기를 켠 팔 id. 비어 있으면 어느 팔도 맞추지 않음
     wrist_align_arms: tuple[str, ...] = ()
@@ -186,6 +211,20 @@ def from_dict(data: dict | None) -> V2Config:
     mic = c["voice"]["mic_device"]
     if mic is not None and (isinstance(mic, bool) or not isinstance(mic, (int, str))):
         raise ValueError(f"voice.mic_device 는 번호 · 이름 · null 이어야 합니다: {mic!r}")
+    barge = c["voice"]["barge_in"]
+    if not isinstance(barge, bool):
+        raise ValueError(f"voice.barge_in 는 true 또는 false 여야 합니다: {barge!r}")
+    source = c["voice"]["mic_source"]
+    if not isinstance(source, str) or source.strip() not in MIC_SOURCES:
+        raise ValueError(
+            f"voice.mic_source 는 {' · '.join(MIC_SOURCES)} 중 하나여야 합니다: {source!r}"
+        )
+    gain = c["voice"]["gain_to_dbfs"]
+    if gain is not None:
+        gain = _num(gain, "voice.gain_to_dbfs", -40, -6)
+    prompt = c["voice"]["asr_prompt"]
+    if prompt is not None and (not isinstance(prompt, str) or not prompt.strip()):
+        raise ValueError(f"voice.asr_prompt 는 글자 또는 null 이어야 합니다: {prompt!r}")
     pico = c["pico"]["port"]
     if pico is not None and (not isinstance(pico, str) or not pico.strip()):
         raise ValueError(f"pico.port 는 포트 이름 또는 null 이어야 합니다: {pico!r}")
@@ -216,6 +255,17 @@ def from_dict(data: dict | None) -> V2Config:
             if _bool(on, f"camera_assist.wrist_align.{arm}")
         ),
         side_assist=_bool(c["camera_assist"]["side"], "camera_assist.side"),
+        pre_roll_s=_num(c["voice"]["pre_roll_s"], "voice.pre_roll_s", 0, 1),
+        tail_s=_num(c["voice"]["tail_s"], "voice.tail_s", 0, 0.48),
+        follow_up_s=_num(c["voice"]["follow_up_s"], "voice.follow_up_s", 0, 60),
+        barge_in=barge,
+        mic_source=source.strip(),
+        join_gap_s=_num(c["voice"]["join_gap_s"], "voice.join_gap_s", 0, 3),
+        gain_to_dbfs=gain,
+        asr_prompt=prompt.strip() if prompt is not None else None,
+        asr_prompt_max_diff=_num(
+            c["voice"]["asr_prompt_max_diff"], "voice.asr_prompt_max_diff", 0, 1
+        ),
     )
     if cfg.eyes_period_s * 2 > cfg.hand_fresh_s:
         # 손 감지 주기가 신선한 시간의 절반을 넘으면, 멀쩡히 돌아도 작업이 늘 멈춘다

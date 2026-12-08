@@ -48,6 +48,7 @@ from app.ui.v2.downloads import DownloadError, Downloads
 
 ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
 MAX_MESSAGE_BYTES = 8 * 1024  # 화면이 보내는 조작은 작다. 큰 것은 받지 않는다
+MAX_MIC_BYTES = 32_000  # 화면 마이크 한 번에 1초(16 kHz · 16비트)까지 (작업 3.4)
 MAX_TEXT_CHARS = 500  # 글자 칸 한 번에
 MJPEG_BOUNDARY = "frame"
 SHUTDOWN_GRACE_S = 3.0  # Ctrl+C 뒤 열린 연결을 기다리는 최대 시간 (초)
@@ -753,6 +754,39 @@ class ScreenServer:
             pusher.cancel()
             # 이미 시작한 조작(특히 정지)은 연결이 끊겨도 끝까지 간다 — 취소하지 않는다
 
+    # ---------- 화면 마이크 (작업 3.4, voice.mic_source: browser) ----------
+    async def ws_mic(self, websocket: WebSocket) -> None:
+        """화면이 보낸 16 kHz · 16비트 · 모노 소리를 귀(BrowserMic)에 넣는다.
+
+        같은 화면(Origin = Host)에서 온 연결만, 귀가 화면 마이크를 쓸 때만 받는다.
+        소리는 저장하지 않는다.
+        """
+        mic = getattr(getattr(self.brain, "voice", None), "browser_mic", None)
+        if mic is None or not _same_origin_ws(websocket):
+            await websocket.close(code=1008)
+            return
+        await websocket.accept()
+        mic.senders += 1
+        try:
+            while True:
+                msg = await websocket.receive()
+                if msg["type"] == "websocket.disconnect":
+                    break
+                data = msg.get("bytes")
+                if data is None:
+                    continue  # 글자는 받지 않는다
+                if len(data) > MAX_MIC_BYTES:
+                    await websocket.close(code=1009)
+                    break
+                if len(data) % 2:
+                    await websocket.close(code=1003)  # 16비트가 아니다
+                    break
+                mic.push(data)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            mic.senders -= 1
+
 
 class _SecurityHeaders:
     """모든 응답에 붙이는 머리말: 저장 금지 · 형식 추측 금지 · 액자 금지 · 같은 곳 연결만."""
@@ -844,6 +878,7 @@ def create_app(
             Route("/api/photos/{name}/{kind}", server.dl_photo),
             Route("/cam/{slot}.mjpg", server.camera),
             WebSocketRoute("/ws", server.ws),
+            WebSocketRoute("/ws/mic", server.ws_mic),
             Mount("/static", StaticFiles(directory=STATIC_DIR), name="static"),
         ],
         middleware=[
