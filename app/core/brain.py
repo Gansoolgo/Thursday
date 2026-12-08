@@ -1897,7 +1897,7 @@ def default_parts(cfg: V2Config, world_state: Callable[[], dict | None] = lambda
     from app.ui import slots as sl
 
     if cfg.world != "soma":
-        raise ValueError(f"한방 v2 는 소마 작업대(soma)만 씁니다: {cfg.world}")
+        raise ValueError(f"이 앱은 소마 작업대(soma)만 씁니다: {cfg.world}")
     objects = list(planner.load_world(cfg.world))
     slots = [s.id for s in sl.soma_slots()]
     reach = sl.soma_reach()

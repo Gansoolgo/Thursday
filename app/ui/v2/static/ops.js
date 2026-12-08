@@ -495,7 +495,9 @@
 
   /* ---------- 호출 장면 (작업 4.6, F11) ----------
      귀 상태(s.ear)를 네 장면(부름 → 듣는 중 → 생각 중 → 대답)과 대기로 보여 준다.
-     여기서는 data-scene 과 글자, 막대 높이(--h)만 바꾼다. 링의 움직임은 CSS 가 한다. 읽기 전용. */
+     여기서는 data-scene · data-big 과 글자, 막대 높이(--h), 원 모양(d)만 바꾼다. 읽기 전용.
+     원은 상태 소식이 올 때마다 다시 그린다 (타이머 없음). 부름 · 듣는 중에는 마이크 소리만큼만 일렁이고,
+     대답 · 생각 중에는 소리 크기를 알 수 없어 CSS 가 돌린다. */
   const SCENE_OF_EAR = {
     "대기": "대기",
     "부름 받음": "부름",
@@ -511,9 +513,68 @@
   const BAR_COUNT = 40;
   const bars = [];
 
+  const ORB_POINTS = 10;
+  // 바깥 원부터 가운데까지: 반지름, 가장 크게 일렁일 때의 비율
+  const ORB_LAYERS = [[82, 0.14], [70, 0.11], [52, 0.15], [26, 0.18]];
+  let orbPhase = 0;
+
+  // 마이크 크기(0~1) → 일렁임 세기. 조용한 방(0.3 아래)은 0 이라 둥근 원 그대로다.
+  const orbAmp = (x) => Math.min(1, Math.max(0, (x - 0.3) / 0.4));
+
+  // 점 ORB_POINTS 개를 부드럽게 잇는 닫힌 곡선
+  function blobPath(radius, wave, amp, phase, seed) {
+    const pts = [];
+    for (let i = 0; i < ORB_POINTS; i++) {
+      const a = (i / ORB_POINTS) * 2 * Math.PI;
+      const k = 0.6 * Math.sin(2 * a + phase + seed) + 0.4 * Math.sin(3 * a - 1.7 * phase + 2.3 * seed);
+      const r = radius * (1 + wave * amp * k);
+      pts.push([r * Math.cos(a), r * Math.sin(a)]);
+    }
+    const at = (i) => pts[(i + ORB_POINTS) % ORB_POINTS];
+    const n = (x) => x.toFixed(1);
+    let d = `M ${n(pts[0][0])} ${n(pts[0][1])}`;
+    for (let i = 0; i < ORB_POINTS; i++) {
+      const [p0, p1, p2, p3] = [at(i - 1), at(i), at(i + 1), at(i + 2)];
+      d += ` C ${n(p1[0] + (p2[0] - p0[0]) / 6)} ${n(p1[1] + (p2[1] - p0[1]) / 6)}`;
+      d += ` ${n(p2[0] - (p3[0] - p1[0]) / 6)} ${n(p2[1] - (p3[1] - p1[1]) / 6)} ${n(p2[0])} ${n(p2[1])}`;
+    }
+    return `${d} Z`;
+  }
+
+  function drawOrb(amp) {
+    ORB_LAYERS.forEach(([radius, wave], i) => {
+      $(`#orb-p${i}`).style.setProperty("d", `path("${blobPath(radius, wave, amp, orbPhase, i * 1.9)}")`);
+    });
+    $(".orb").style.setProperty("--orb-scale", (1 + 0.07 * amp).toFixed(3));
+  }
+
+  const ALERTS = ".banners > .banner:not([hidden])"; // 정지 요청 실패 안내는 banner-note 로만 뜬다
+
+  // 화면 가운데에 크게 띄워도 되는가. 팔이 움직이거나(작업 · 원격조작), 대답을 기다리거나,
+  // 정지 · 경고 알림이 있으면 카메라 · 질문 · 알림이 보여야 하므로 작은 칸에 둔다.
+  function canShowBig(s) {
+    const busy = Boolean(s.devices && s.devices.busy);
+    const teleop = Object.values((s.devices && s.devices.teleop) || {}).some((t) => t && t.on);
+    return !busy && !teleop && !s.question && !document.querySelector(ALERTS);
+  }
+
+  // 크게 띄우는 동안 가려진 조작부는 inert: 누르기 · 키보드(Enter · Space)가 모두 닿지 않는다.
+  function setBig(box, on) {
+    if (on) box.dataset.big = "1";
+    else delete box.dataset.big;
+    for (const other of Array.from((box.parentElement && box.parentElement.children) || [])) {
+      if (other !== box) other.inert = on;
+    }
+  }
+
   function buildScene() {
     for (let i = 0; i < BAR_COUNT; i++) bars.push(el("span", "scene-bar"));
     $("#scene-bars").replaceChildren(...bars);
+    drawOrb(0);
+    // 연결 끊김 · 정지 실패 알림은 상태 소식 없이도 뜬다 (app.js). 뜨는 즉시 작게 한다.
+    new MutationObserver(() => {
+      if (document.querySelector(ALERTS)) setBig($("#call-scene"), false);
+    }).observe($(".banners"), { subtree: true, attributes: true, attributeFilter: ["hidden"] });
   }
 
   // steps 에서 k 가 "plan" 인 가장 마지막 줄의 글자. 없으면 빈 글자 (지어내지 않는다).
@@ -532,12 +593,29 @@
     box.hidden = !v; // 음성 기능이 없으면 영역을 숨긴다
     if (!v) {
       delete tab.dataset.call;
+      setBig(box, false);
       return;
     }
     const scene = Object.prototype.hasOwnProperty.call(SCENE_OF_EAR, s.ear) ? SCENE_OF_EAR[s.ear] : "대기";
     box.dataset.scene = scene;
     if (scene === "부름") tab.dataset.call = "1"; // 운영 탭 나머지를 살짝 어둡게 (CSS)
     else delete tab.dataset.call;
+    const big = scene !== "대기" && canShowBig(s);
+    if (big) {
+      const bar = document.querySelector(".topbar"); // ■ 정지가 있는 맨 위 줄은 가리지 않는다
+      box.style.setProperty("--topbar-h", `${bar ? bar.offsetHeight : 0}px`);
+    }
+    setBig(box, big);
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let amp = 0;
+    if (scene === "부름" || scene === "듣는 중") {
+      const recent = (v.levels || []).slice(-3).filter((x) => typeof x === "number");
+      amp = orbAmp(Math.max(0, ...recent));
+      orbPhase += 0.9 * amp;
+    } else if (scene === "대답") {
+      amp = 0.65;
+    }
+    drawOrb(still ? 0 : amp);
     let text = SCENE_TEXT[scene] || "";
     let plan = "";
     if (scene === "듣는 중") {
