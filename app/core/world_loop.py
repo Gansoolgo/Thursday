@@ -18,11 +18,15 @@ STATE_INVALID 로 거절한다. 그래서 아래 경우에는 믿을 수 있는 
 - 팔 상태 · 손 · 비상 정지는 비전이 모르는 값이라 읽을 때 `extras()` 로 지금 값을 채운다.
 - 추론은 밖에서 받는다(`build`). 이 파일은 cv2 · openvino 를 import 하지 않는다 (AGENTS 8번).
 - 화면은 저장하지 않는다.
+- 결과를 못 내는 까닭이 바뀔 때마다 `on_reason` 으로 알린다 (기록만 — 안전 판단과 무관).
+  "loop" 는 보기 스레드가 버린 까닭, "read" 는 결과가 있는데 읽을 때 못 쓴 까닭이다.
+  넘기는 값은 글 · 숫자뿐이다.
 """
 
 from __future__ import annotations
 
 import copy
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -30,6 +34,35 @@ from collections.abc import Callable
 from app.vision.world_state import SlotFilter
 
 _SAME = object()  # source 를 안 줄 때: 늘 같은 연결
+
+NOTES_LOGGED = 8  # 기록에 넘기는 notes 수
+UNTRUSTED = "못 믿는 화면"
+# valid=False 를 만드는 notes (app/vision/world_state.py) → 묶는 이름. 그 밖의 notes 는 참고 글이다.
+_CAUSES = (
+    ("확실하지 않은 검출", "칸에 확실하지 않은 검출"),
+    ("3프레임", "칸 상태 바뀌는 중 (3프레임 규칙)"),
+    ("움직이는 중에 찍은", "로봇이 움직이는 중에 찍은 사진"),
+    ("조각 분할 실패", "조각 분할 실패"),
+    ("카메라 사진 없음", "카메라 사진 없음"),
+    ("사진 크기", "사진 크기가 보정 크기와 다름"),
+    ("보정", "카메라 보정 문제"),
+)
+
+
+def reason_kind(reason: str | None, notes: list[str] = ()) -> str | None:
+    """까닭 글 → 묶어서 셀 이름. 매번 바뀌는 숫자(ms · 점수 · 초)는 지운다. 정상이면 None."""
+    if reason is None:
+        return None
+    if reason.startswith(UNTRUSTED):
+        causes = [name for key, name in _CAUSES if any(key in n for n in notes)]
+        return f"{UNTRUSTED}: " + (" + ".join(dict.fromkeys(causes)) or "그 밖")
+    return re.sub(r"\d+\.\d+|\d+(?= ?ms)", "#", reason)
+
+
+def _where(notes: list[str]) -> tuple:
+    """valid=False 를 만든 notes 가 가리키는 칸 (칸이 달라지면 새로 기록한다)."""
+    bad = " ".join(n for n in notes if any(key in n for key, _ in _CAUSES))
+    return tuple(sorted(set(re.findall(r"\b[SH]\d+\b", bad))))
 
 
 class Unavailable(Exception):
@@ -66,6 +99,8 @@ def _restart_chain(f: SlotFilter) -> SlotFilter:
 class WorldLoop:
     """작업대 보기 스레드. `start()` · `stop()` · `latest()` · `observe()` · `check()` · `status()`.
 
+    `why()` 는 지금 결과를 못 쓰는 까닭 (녹화 기록용).
+
     frame      () → (rgb | None, 받은 시각(time.time()) | None). 연결이 없으면 (None, None).
     build      (rgb, *, timestamp, slot_filter) → VisionResult (build_world_state 를 감싼 것).
                모델 · 보정이 없으면 Unavailable 또는 FileNotFoundError.
@@ -78,6 +113,9 @@ class WorldLoop:
     max_age_s  화면 · 결과가 이보다 오래되면 쓰지 않는다 (설정 safety.world_fresh_s).
                observe() 가 새 결과를 기다리는 한도이기도 하다.
     settle_s   팔이 멈춘 뒤 이만큼 지나 찍힌 화면부터 쓴다 (카메라 지연 · 흔들림)
+    on_reason  (까닭 | None, info) — 까닭의 종류(reason_kind)나 걸린 칸이 바뀔 때만 부른다.
+               정상으로 돌아오면 None 으로 한 번. info: src("loop" | "read") · kind · frame_t ·
+               ms · valid · notes · objects (read 는 robots 도). 여기서 난 오류는 무시한다.
     """
 
     def __init__(
@@ -93,6 +131,7 @@ class WorldLoop:
         settle_s: float = 0.5,
         wall: Callable[[], float] = time.time,
         off_reason: str = "작업대 보기가 꺼져 있어요",
+        on_reason: Callable[[str | None, dict], None] | None = None,
     ):
         self.frame, self.build, self.extras, self.moving = frame, build, extras, moving
         self.source = source
@@ -114,6 +153,13 @@ class WorldLoop:
         self._gen = 0  # invalidate() 횟수 — 바뀌기 전 값으로 계산한 결과는 버린다
         self._filter_gen = 0
         self._changed_at = float("-inf")  # 마지막 invalidate() 벽시계 시각
+        # 기록 (안전 판단에는 쓰지 않는다)
+        self.on_reason = on_reason
+        self._note_lock = threading.Lock()
+        self._noted: tuple = (None, ())  # 마지막으로 알린 (kind, 칸)
+        self._kind_since = 0.0
+        self._totals: dict[str, list] = {}  # kind → [횟수, 끝난 구간의 초 합]
+        self._read: tuple[str | None, str | None] = (None, None)  # (읽을 때 까닭, kind)
 
     # ---------- 켜고 끄기 ----------
     def start(self) -> None:
@@ -125,6 +171,7 @@ class WorldLoop:
         ev = threading.Event()
         self._stop = ev
         self.running = True
+        self._notify(None, {"src": "loop", "kind": None, "start": True})  # 기록의 실행 경계
         self._thread = threading.Thread(target=self._run, args=(ev,), name="world", daemon=True)
         self._thread.start()
 
@@ -140,6 +187,8 @@ class WorldLoop:
         else:
             self._thread = None
         self.running = False
+        if th is not None:  # 켠 적이 있을 때만 (기록만, 화면의 reason 은 그대로)
+            self._note("작업대 보기를 멈췄어요")
 
     def invalidate(self, reason: str) -> None:
         """카메라 보정이 바뀜: 지금 결과 · 계산 중인 결과 · 칸 상태 연속을 모두 버린다."""
@@ -149,6 +198,84 @@ class WorldLoop:
             self._result = None
             self._last_t = None
             self.reason = reason
+        self._note(reason)
+
+    # ---------- 기록 ----------
+    def _notify(self, reason: str | None, info: dict) -> None:
+        if self.on_reason is None:
+            return
+        try:
+            self.on_reason(reason, info)
+        except Exception:  # 기록이 안 돼도 보기 스레드 · 두뇌는 계속 돈다
+            pass
+
+    def _note(
+        self,
+        reason: str | None,
+        *,
+        frame_t: float | None = None,
+        ms: int | None = None,
+        world: dict | None = None,
+        notes: list[str] = (),
+    ) -> None:
+        """보기 스레드의 까닭: 종류 · 칸이 바뀌면 알리고, 종류별 횟수 · 시간을 센다."""
+        notes = list(notes)
+        kind = reason_kind(reason, notes)
+        key = (kind, _where(notes) if kind else ())
+        with self._note_lock:
+            if key == self._noted:
+                return
+            now = self.wall()
+            old = self._noted[0]
+            if kind != old:
+                if old is not None:
+                    self._totals[old][1] += max(0.0, now - self._kind_since)
+                if kind is not None:
+                    self._totals.setdefault(kind, [0, 0.0])[0] += 1
+                self._kind_since = now
+            self._noted = key
+            self._notify(
+                reason,
+                {
+                    "src": "loop",
+                    "kind": kind,
+                    "frame_t": None if frame_t is None else round(frame_t, 3),
+                    "ms": ms,
+                    "valid": None if world is None else bool(world.get("valid")),
+                    "notes": notes[:NOTES_LOGGED],
+                    "objects": None if world is None else len(world.get("objects") or []),
+                },
+            )
+
+    def _note_read(self, reason: str | None, frame_t: float, robots: dict | None = None) -> None:
+        """읽을 때의 까닭: 결과는 있는데 지금 못 쓰거나 valid=False 로 바뀜. 바뀔 때만 알린다."""
+        kind = reason_kind(reason)
+        with self._note_lock:
+            changed = kind != self._read[1]
+            self._read = (reason, kind)
+            if not changed:
+                return
+            info = {"src": "read", "kind": kind, "frame_t": round(frame_t, 3)}
+            if robots is not None:
+                info["robots"] = {a: r.get("state") for a, r in robots.items()}
+            self._notify(reason, info)
+
+    def why(self) -> str | None:
+        """지금 결과를 못 쓰거나 못 믿는 까닭 (마지막으로 본 것 기준, 새로 재지 않는다)."""
+        if not self._alive():
+            return self.reason or "작업대 보기가 멈췄어요"
+        return self._read[0] or self.reason
+
+    def _reason_totals(self) -> dict:
+        with self._note_lock:
+            now, cur = self.wall(), self._noted[0]
+            return {
+                k: {
+                    "n": n,
+                    "s": round(s + (max(0.0, now - self._kind_since) if k == cur else 0), 1),
+                }
+                for k, (n, s) in self._totals.items()
+            }
 
     # ---------- 스레드 ----------
     def _run(self, ev: threading.Event) -> None:
@@ -176,12 +303,13 @@ class WorldLoop:
             if time.monotonic() >= end:
                 return
 
-    def _drop(self, reason: str) -> None:
+    def _drop(self, reason: str, **seen) -> None:
         """이번 화면을 쓰지 않음: 결과를 지우고 칸 상태 연속을 끊는다 (R6-F3)."""
         with self._lock:
             self._result = None
         self.slot_filter = _restart_chain(self.slot_filter)
         self.reason = reason
+        self._note(reason, **seen)  # seen: frame_t · ms · world · notes (기록용)
 
     def _saw_moving(self) -> bool:
         try:
@@ -217,25 +345,25 @@ class WorldLoop:
             self._drop("정면 카메라 화면이 없어요 (연결 · 카메라 확인)")
             return True
         if self.wall() - t > self.max_age_s:
-            self._drop("정면 카메라 화면이 멈췄어요 (오래된 화면은 쓰지 않아요)")
+            self._drop("정면 카메라 화면이 멈췄어요 (오래된 화면은 쓰지 않아요)", frame_t=t)
             return True
         if t <= self._changed_at:  # 보정이 바뀌기 전 화면은 새 값으로도 내지 않는다
-            self._drop("카메라 보정이 바뀌어 새 화면을 기다려요")
+            self._drop("카메라 보정이 바뀌어 새 화면을 기다려요", frame_t=t)
             return True
         if t == self._last_t:
             return True  # 같은 화면은 다시 보지 않는다 (결과는 화면 시각으로 낡아 간다)
         if self._saw_moving() or t <= self._moved_at + self.settle_s:
-            self._drop("팔이 움직이는 중이라 작업대를 보지 않아요")
+            self._drop("팔이 움직이는 중이라 작업대를 보지 않아요", frame_t=t)
             return True
         f = copy.deepcopy(self.slot_filter)  # 버리는 화면이 필터에 남지 않게 (R6-F3)
         t0 = time.perf_counter()
         try:
             res = self.build(rgb, timestamp=t, slot_filter=f)
         except (Unavailable, FileNotFoundError) as e:
-            self._drop(f"작업대 보기를 못 해요: {e}")
+            self._drop(f"작업대 보기를 못 해요: {e}", frame_t=t)
             return False
         except Exception as e:
-            self._drop(f"작업대 보기 오류: {type(e).__name__}: {e}")
+            self._drop(f"작업대 보기 오류: {type(e).__name__}: {e}", frame_t=t)
             return True
         finally:
             del rgb  # 화면은 저장하지 않는다
@@ -243,15 +371,16 @@ class WorldLoop:
             return True  # 계산하는 사이 보정이 바뀜 (다음 화면부터 새 값)
         self._last_t = t
         ms = round((time.perf_counter() - t0) * 1000)
+        world = res.world
+        notes = list(res.notes)
+        seen = {"frame_t": t, "ms": ms, "world": world, "notes": notes}  # 기록용
         if self.wall() - t > self.max_age_s:
-            self._drop(f"작업대 계산이 느려서 결과가 낡았어요 ({ms} ms) — 쓰지 않아요")
+            self._drop(f"작업대 계산이 느려서 결과가 낡았어요 ({ms} ms) — 쓰지 않아요", **seen)
             return True
         why = self._unusable(t, src)  # 계산하는 사이 팔이 움직임 · 카메라가 끊기거나 바뀜
         if why is not None:
-            self._drop(why)
+            self._drop(why, **seen)
             return True
-        world = res.world
-        notes = list(res.notes)
         with self._lock:
             if ev is not None and ev.is_set():
                 return False  # 멈춘 뒤 끝난 계산은 내지 않는다 (R6-F6)
@@ -264,8 +393,9 @@ class WorldLoop:
         self.reason = (
             None
             if world.get("valid")
-            else "못 믿는 화면: " + (" · ".join(notes[:3]) or "이유 없음")
+            else f"{UNTRUSTED}: " + (" · ".join(notes[:3]) or "이유 없음")
         )
+        self._note(self.reason, **seen)
         return True
 
     # ---------- 두뇌 ----------
@@ -279,13 +409,23 @@ class WorldLoop:
             return None
         with self._lock:
             r = self._result
-        if r is None or self._unusable(r["t"], r["src"]) is not None:
+        if r is None:
+            self._read = (None, None)  # 까닭은 보기 스레드 쪽(reason)에 있다
+            return None
+        why = self._unusable(r["t"], r["src"])
+        if why is not None:
+            self._note_read(why, r["t"])
             return None  # 낡음 · 팔이 움직이기 전 화면 · 카메라 끊김
         try:
             ex = self.extras()
-        except Exception:
+        except Exception as e:
+            self._note_read(f"팔 · 손 상태를 못 읽어요: {type(e).__name__}", r["t"])
             return None
-        return apply_extras(r["world"], ex)
+        w = apply_extras(r["world"], ex)
+        flipped = r["world"].get("valid") and not w.get("valid")
+        why = "읽을 때 팔이 MOVING 이라 valid=False" if flipped else None
+        self._note_read(why, r["t"], w.get("robots") if flipped else None)
+        return w
 
     def observe(self) -> dict | None:
         """놓은 뒤 확인 · 다음 단계용 World State (R6-F1).
@@ -329,6 +469,7 @@ class WorldLoop:
                 "count": self.count,
                 "last_ms": self.last_ms,
             }
+        out["reasons"] = self._reason_totals()  # 까닭별 횟수 · 누적 초
         if r is None:
             return dict(out, valid=None, age_s=None, objects=0, notes=[])
         w = r["world"]
