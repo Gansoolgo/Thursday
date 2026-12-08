@@ -431,6 +431,7 @@ flowchart TD
         EAR[voice_loop.py<br/>귀 · 입]
         EYE[eyes_loop.py<br/>위 카메라 손 감지]
         GES[gesture_loop.py<br/>손짓]
+        WLD[world_loop.py<br/>작업대 보기 · World State]
     end
 
     subgraph Plan[계획과 검사]
@@ -450,6 +451,8 @@ flowchart TD
     EAR -->|말| BR
     EYE -->|손 목록| BR
     GES -->|status| BR
+    WLD -->|World State| BR
+    WLD -.놓은 뒤 확인.-> SK
     BR --> PL --> GT --> SK
     BR --> APP
     BR --> EV
@@ -460,13 +463,14 @@ flowchart TD
     HUB --> DEV
     DEV -.화면.-> EYE
     DEV -.화면.-> GES
+    DEV -.화면.-> WLD
     DEV -.화면.-> REC
     PICO -.상태.-> SRV
 
     classDef ai fill:#ffe5cc,stroke:#e67e22
     classDef det fill:#dbeafe,stroke:#2563eb
     class PL ai
-    class BR,APP,GT,SK,HUB,EYE,GES det
+    class BR,APP,GT,SK,HUB,EYE,GES,WLD det
 ```
 
 | 구성 요소 | 파일 | 하는 일 | 하지 않는 일 |
@@ -477,10 +481,11 @@ flowchart TD
 | 귀·입 | `app/core/voice_loop.py` | 마이크 → 말 조각 → 음성 인식 → 호출어 판단 → 두뇌, 두뇌의 말을 소리로 | 로봇 움직이기, 음성 원본 저장 |
 | 눈 | `app/core/eyes_loop.py` | 위 카메라에서 손을 찾아 두뇌에 알림 | 팔 세우기 판단 (두뇌가 한다), 화면 저장 |
 | 손짓 | `app/core/gesture_loop.py` | 노트북 카메라 → 손 커서·집기 → 화면 버튼 누르기 | 로봇 움직이기, 두뇌·hub 만지기 |
+| 작업대 보기 | `app/core/world_loop.py` | 위 카메라 마지막 화면으로 World State를 만들어 들고 있기, 두뇌·Skill이 읽음 | 모델 추론 직접 하기 (`app/vision/world_state.py`가 한다), 화면 저장 |
 | 화면 서버 | `app/ui/v2/server.py` | WebSocket으로 상태 보내기·조작 받기, 카메라 영상, 녹화 내려받기 | 팔을 움직이는 함수 부르기, 로봇 계획 승인 |
 | 녹화 | `app/core/recorder.py` | 위·손목 카메라 마지막 화면을 MP4로, 인식 결과를 JSON 줄로 | 측면·손짓 카메라 녹화, 로봇 움직이기 |
 | 사건 기록 | `app/core/eventlog.py` | 진행 줄을 `logs/hanbang2/<날짜>.jsonl`에 쓰기, 그래프 자료 | 음성 원본·얼굴 저장 |
-| 조립 | `app/ui/v2/runtime.py` | 장치 모음, 두뇌, 귀·눈·손짓 스레드를 만들어 연결 | |
+| 조립 | `app/ui/v2/runtime.py` | 장치 모음, 두뇌, 귀·눈·손짓·작업대 보기 스레드를 만들어 연결 | |
 
 ### 10-2. 말에서 결과까지
 
@@ -537,7 +542,9 @@ sequenceDiagram
 - 질문이 나오기 전에 한 대답은 대답으로 받지 않는다.
 - 확인 질문은 계획기가 쓴 문장이 아니라 Gate가 검사한 단계(물건과 칸)로 만든 문장과 맞는지 본다. 실행 직전에 다시 검사한 동작이 확인한 동작과 다르면 실행하지 않는다.
 - 정리 제안("정리해 줘" 또는 로봇이 먼저 거는 말)은 계산하고 안전 검사한 뒤 묻는다. "응" 직전에 다시 계산하고 검사한다. 로봇이 먼저 거는 제안은 전달 칸에 조각이 남아 있고 한동안 조용할 때만 건다.
-- 작업대 칸 상태(World State)를 읽는 스레드는 이 브랜치에 연결되어 있지 않다. 그래서 로봇 명령은 확인 질문 없이 보류되고 이유를 말로 알린다. 연결 시점은 (확인 필요).
+- World State는 작업대 보기 스레드가 위 카메라 화면으로 만든다. `--mock`에서는 손으로 쓴 샘플(T 조각이 S3)을 쓴다. 샘플로는 놓은 결과를 확인하지 못한다.
+- 믿을 수 있는 World State가 없으면 로봇 명령은 확인 질문 없이 보류되고 이유를 말로 알린다. 위 카메라 보정이나 분할 모델이 없을 때, 화면이 `world_fresh_s`보다 오래됐을 때, 팔이 움직인 뒤 새 화면을 아직 못 봤을 때가 그렇다.
+- Skill은 첫 단계 직전에 Gate가 본 World State가 낡지 않았는지 다시 본다. 놓은 뒤에는 팔이 멈춘 뒤 찍힌 새 화면으로 결과를 확인한다.
 - 실행이 끝났어도 정지나 화면 소식 끊김이 걸렸으면 성공으로 기록하지 않는다.
 
 ### 10-3. 스레드 구성
@@ -551,14 +558,15 @@ sequenceDiagram
 | 입 | `voice-mouth` | 두뇌가 할 말을 큐에 받아 한 문장씩 소리 내기 | 문장마다 |
 | 눈 | `eyes` | 위 카메라 마지막 화면에서 손 감지 → 두뇌 | 0.5초 (`safety.eyes_period_s`) |
 | 손짓 | `gesture` | 노트북 카메라 → 손 커서·집기 | 약 14번/초 (최대치, 추론이 느리면 느려짐) |
+| 작업대 보기 | `world` | 위 카메라 마지막 화면 → World State. 밀린 화면은 쌓지 않고 최신 화면만 본다 | 1초 (`safety.world_period_s`, 계산이 더 느리면 그만큼 늦어짐) |
 | 작업 | `skill-job` | Skill 단계 실행 | 실행 동안 |
 | 화면 소식 감시 | `skill-job-watch` | 실행 중 `beat`가 끊겼는지 0.2초마다 봄 | 실행 동안 |
 | 녹화 | (녹화 한 번마다 하나) | 위·손목 카메라 마지막 화면을 MP4와 JSON 줄로 | 설정 fps (기본 15) |
 | 카메라·팔·원격조작 일꾼 | 허브 안 | 마지막 화면 들고 있기, 관절값·모터 온도 읽기, 리더 → 팔로워 | 카메라 속도, 30번/초(온도 2초), 60번/초 |
 
 - 화면 서버 안에는 ■ 정지, 정지 풀기, 화면 소식(`beat`), 일반 조작, 내려받기를 각각 따로 맡는 일꾼 묶음이 있다. 일반 조작이 밀려도 ■ 정지와 `beat`는 바로 간다.
-- 카메라는 허브가 한 번만 연다. 눈, 손짓, 녹화는 허브가 들고 있는 마지막 화면을 읽기만 한다.
-- 귀·눈·손짓 스레드는 로봇에 직접 닿지 않는다. 두뇌의 함수(`hear`, `eyes`)나 화면을 거친다.
+- 카메라는 허브가 한 번만 연다. 눈, 손짓, 작업대 보기, 녹화는 허브가 들고 있는 마지막 화면을 읽기만 한다.
+- 귀·눈·손짓 스레드는 로봇에 직접 닿지 않는다. 두뇌의 함수(`hear`, `eyes`)나 화면을 거친다. 작업대 보기 스레드도 로봇을 움직이지 않고, 허브의 카메라와 팔 상태를 읽기만 한다.
 
 ### 10-4. 설정
 
@@ -569,6 +577,8 @@ sequenceDiagram
 | `safety.heartbeat_s` | 3.0초 | 실행 중 화면 소식이 이만큼 끊기면 팔을 세운다 |
 | `safety.hand_fresh_s` | 4.0초 | 손 감지가 이만큼 안 돌았으면 팔을 움직이지 않는다 |
 | `safety.eyes_period_s` | 0.5초 | 위 카메라 손 감지 주기 (노트북 부하는 확인 필요) |
+| `safety.world_period_s` | 1.0초 | 위 카메라로 World State를 만드는 주기 |
+| `safety.world_fresh_s` | 10.0초 | 이보다 오래된 화면으로 만든 World State는 쓰지 않는다 |
 | `confirm_timeout_s` | 10.0초 | 토크 끄기 확인 창 제한 시간 |
 | `voice.answer_timeout_s` | 8.0초 | 물은 뒤 호출어 없이 대답을 받는 시간 |
 | `gate.max_steps` | 12 | 계획 단계 수 상한 |
