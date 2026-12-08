@@ -428,6 +428,12 @@ class CalibWindow:
 
         self.font = ImageFont.truetype(str(FONT_PATH), 17) if FONT_PATH.exists() else None
         self.font_b = ImageFont.truetype(str(FONT_PATH), 18) if FONT_PATH.exists() else None
+        # 칸이 좁을 때(카메라 하나 · 버튼 많음) 글이 겹치지 않게 줄여 쓰는 크기들
+        self.fonts = (
+            [ImageFont.truetype(str(FONT_PATH), s) for s in (17, 15, 13, 12, 11)]
+            if FONT_PATH.exists()
+            else []
+        )
         cv2.namedWindow(title)
         cv2.setMouseCallback(title, self._on_mouse)
 
@@ -478,6 +484,13 @@ class CalibWindow:
             cv2.drawMarker(img, (u, v), (255, 0, 255), cv2.MARKER_CROSS, 22, 2)
         return cv2.resize(img, (TILE_W, TILE_H))
 
+    def _fit(self, d, text: str, room: float):
+        """room(px) 안에 들어가는 가장 큰 글꼴 (안 되면 가장 작은 것)."""
+        for f in self.fonts:
+            if d.textlength(text, font=f) <= room:
+                return f
+        return self.fonts[-1] if self.fonts else self.font
+
     def show(self, lines, buttons, marks=None, done=None, highlight=None, tip=None) -> str | None:
         """한 장 그리고 눌린 키를 돌려준다 (버튼 클릭도 같은 키로). buttons = [(키, 글, 강조)]."""
         from PIL import Image, ImageDraw
@@ -501,15 +514,24 @@ class CalibWindow:
                 fill=(255, 255, 0),
             )
         for k, t in enumerate(lines[:4]):
-            d.text((10, TILE_H + 6 + 22 * k), t, font=self.font, fill=(235, 235, 235))
+            f = self._fit(d, t, self.width - 20)
+            d.text((10, TILE_H + 6 + 22 * k), t, font=f, fill=(235, 235, 235))
         for (x0, y0, x1, y1), (_, label, _) in zip(self.rects, buttons, strict=True):
-            tw = d.textlength(label, font=self.font) if self.font else 6 * len(label)
-            d.text(
-                ((x0 + x1 - tw) / 2, (y0 + y1) / 2 - 11),
-                label,
-                font=self.font,
-                fill=(255, 255, 255),
-            )
+            room = x1 - x0 - 6
+            f = self._fit(d, label, room)
+            rows = [label]
+            if self.fonts and d.textlength(label, font=f) > room and " " in label:
+                cut = label.find(" [")  # 이름 / [키] 두 줄로, 키가 없으면 가운데쯤 띄어쓰기
+                if cut <= 0:
+                    cut = label.rfind(" ", 0, len(label) // 2 + 3)
+                    cut = cut if cut > 0 else label.find(" ")
+                rows = [label[:cut], label[cut + 1 :]]
+                f = self._fit(d, max(rows, key=lambda r: d.textlength(r, font=self.fonts[0])), room)
+            lh = (f.size + 2) if f is not None else 12
+            top = (y0 + y1) / 2 - lh * len(rows) / 2
+            for i, r in enumerate(rows):
+                tw = d.textlength(r, font=f) if f else 6 * len(r)
+                d.text(((x0 + x1 - tw) / 2, top + i * lh), r, font=f, fill=(255, 255, 255))
         cv2.imshow(self.title, np.asarray(pil)[:, :, ::-1])
         k = cv2.waitKey(30) & 0xFF
         if self.click is not None:

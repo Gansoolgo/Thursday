@@ -7,6 +7,7 @@ Windows는 내장 음성(System.Speech), 그 밖의 OS와 테스트는 mock이�
 import os
 import subprocess
 import sys
+import threading
 import time
 
 NO_VOICE_MESSAGE = "한국어 음성이 설치돼 있지 않습니다"
@@ -68,11 +69,49 @@ def _powershell_command(script):
 class WindowsSpeaker:
     """Windows 내장 음성으로 말한다."""
 
-    def __init__(self, culture="ko-KR", timeout_s=30.0, run=subprocess.run):
+    def __init__(self, culture="ko-KR", timeout_s=30.0, run=subprocess.run, popen=subprocess.Popen):
         self.culture = culture
         self.timeout_s = timeout_s
         self._run = run
+        self._popen = popen
+        self._proc = None  # 지금 말하는 PowerShell (stop 으로 끊는다)
+        self._cut = False
+        self._lock = threading.Lock()
         self.last_error = ""
+
+    def stop(self):
+        """하던 말을 끊는다 (끼어들기, 작업 3.4). 말하는 중이 아니면 아무것도 안 한다."""
+        with self._lock:
+            self._cut = True
+            proc = self._proc
+        if proc is not None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    def _say_run(self, cmd, **kw):
+        """subprocess.run 과 같은 결과. 기본(진짜 run)일 때는 끊을 수 있게 Popen 으로 돌린다."""
+        if self._run is not subprocess.run:  # 시험용 가짜 run
+            return self._run(cmd, **kw)
+        timeout = kw.pop("timeout")
+        kw.pop("capture_output", None)
+        with self._popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kw) as proc:
+            with self._lock:
+                self._proc = proc
+                cut = self._cut
+            if cut:  # 시작하기 전에 이미 끊으라고 했다
+                proc.kill()
+            try:
+                out, err = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                raise
+            finally:
+                with self._lock:
+                    self._proc = None
+        return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
 
     def _env(self, text=None):
         env = {key: os.environ[key] for key in _PASSTHROUGH_ENV if key in os.environ}
@@ -85,8 +124,10 @@ class WindowsSpeaker:
         """말이 끝날 때까지 기다린다. 성공이면 True, 실패면 False와 last_error."""
         if not text:
             return True
+        with self._lock:
+            self._cut = False
         try:
-            result = self._run(
+            result = self._say_run(
                 _powershell_command(_SAY_SCRIPT),
                 env=self._env(text),
                 capture_output=True,
@@ -104,6 +145,8 @@ class WindowsSpeaker:
         except (OSError, ValueError) as error:  # ValueError: 환경 변수에 넣을 수 없는 글자 (NUL 등)
             self.last_error = f"말하기 실행 오류: {error}"
             return False
+        if self._cut:  # 끼어들기로 끊었다 — 실패가 아니다
+            return True
         if result.returncode == _NO_VOICE_EXIT_CODE:
             self.last_error = NO_VOICE_MESSAGE
             return False
@@ -147,6 +190,7 @@ class MockSpeaker:
     def __init__(self, delay_s=0.0):
         self.delay_s = delay_s
         self.said = []
+        self.stops = 0  # stop() 이 불린 횟수 (끼어들기 시험용, 소리가 없으니 끊을 것도 없다)
         self.last_error = ""
 
     def say(self, text):
@@ -156,6 +200,9 @@ class MockSpeaker:
         if self.delay_s > 0:
             time.sleep(self.delay_s)
         return True
+
+    def stop(self):
+        self.stops += 1
 
     def check(self):
         return True, "mock"

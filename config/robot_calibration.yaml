@@ -7,32 +7,32 @@
 # 모양은 app/skills/ik.py ArmMount · ArmCalib 와 같음. 팔이나 카메라를 옮기면 다시 보정.
 arms:
   follower_1:
-    x_mm: 48.82
-    y_mm: 536.34
-    z_mm: -46.47
-    forward_deg: -92.343
+    x_mm: 53.36
+    y_mm: 509.48
+    z_mm: -22.79
+    forward_deg: -91.082
     table_y_is_left: true
     offsets_deg:
       shoulder_pan: 0.0
-      shoulder_lift: -1.342
-      elbow_flex: -23.268
-      wrist_flex: 14.302
+      shoulder_lift: -8.785
+      elbow_flex: -4.76
+      wrist_flex: 4.167
       wrist_roll: 0.0
     stats:
       fit:
-        points: 11
-        xy_mean_mm: 7.75
-        xy_max_mm: 8.16
-        z_mean_mm: 3.67
-        z_max_mm: 7.12
+        points: 22
+        xy_mean_mm: 7.66
+        xy_max_mm: 15.13
+        z_mean_mm: 4.22
+        z_max_mm: 12.36
       holdout:
         points: 2
-        xy_mean_mm: 5.38
-        xy_max_mm: 8.87
-        z_mean_mm: 5.19
-        z_max_mm: 6.18
-      points_file: 20261202_175709_follower_1.json
-      date: 2026-12-02 18:00
+        xy_mean_mm: 6.6
+        xy_max_mm: 8.78
+        z_mean_mm: 4.36
+        z_max_mm: 5.87
+      points_file: 20261208_110521_follower_1.json
+      date: 2026-12-08 11:09
   follower_2:
     x_mm: 529.87
     y_mm: 523.57

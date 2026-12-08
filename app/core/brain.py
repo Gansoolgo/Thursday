@@ -116,6 +116,8 @@ class Parts:
     world_state: Callable[[], dict | None]  # 지금 World State (#195 병합 전에는 None)
     layout: object | None = None  # propose(ws) · execute(step, ws) — app.skills.optimize_layout
     system_command: Callable[[str], str | None] = lambda text: None  # "다 했어" → step_done
+    # 질문 · 인사 → {"text", "ms", "route"} 이면 말로만 대답, None 이면 계획기로 (작업 3.5)
+    answer: Callable[[str, dict], dict | None] = lambda text, c: None
 
 
 def layout_offer_plan(proposal: dict) -> dict:
@@ -702,7 +704,23 @@ class Brain:
                 self._say("계획을 만들지 못했어요. 설정 화면에서 계획 모델을 확인해 주세요.")
                 self._event(text, "FAILED", {"asr": utt.asr_ms, "plan": None, "gate": None})
                 return
+            if "answer" in r:  # 질문 · 인사 — 말로만 대답 (작업 3.5, 팔은 안 움직임)
+                said = r["answer"]["text"]
+                self._step("say", self.log.fsm, f'대답: "{said}"', r["answer"].get("ms"))
+                self._talk(said)
+                self._event(text, "ANSWER", r["lat"])
+                return
             self._after_plan(text, r, seq0)
+
+    def _doing(self) -> str:
+        """대답할 때 쓰는 '지금 하는 일' 한 줄 (없으면 빈 글자)."""
+        with self._lock:
+            job, q = self.job, self.question
+        if job is not None and not job["m"]["done"]:
+            return str(job["m"]["label"])
+        if q is not None:
+            return f'대답을 기다리는 중: "{q["prompt"]}"'
+        return ""
 
     def _gate(self, text: str, plan, check: bool, ws, ctx: dict | None = None) -> dict:
         ctx = ctx or self.parts.context()
@@ -731,6 +749,11 @@ class Brain:
         ctx = self.parts.context()
         ws = self.parts.world_state()
         sc = self.parts.system_command(text)
+        if not sc:
+            # 질문 · 인사는 계획기 · Gate 로 가지 않고 말로만 대답 (작업 3.5)
+            a = self.parts.answer(text, dict(ctx, world_state=ws, doing=self._doing()))
+            if a:
+                return {"answer": a, "lat": {"asr": asr_ms, "plan": a.get("ms"), "gate": None}}
         raw, plan_ms = "", 0
         if sc:
             plan = {"decision": "act", "steps": [], "system": sc, "reply": "단계 진행"}
@@ -2078,8 +2101,31 @@ def default_parts(cfg: V2Config, world_state: Callable[[], dict | None] = lambda
             "route": route,
         }
 
+    def answer(text: str, c: dict) -> dict | None:
+        """질문 · 인사면 Phi 가 작업대 사실을 보고 말로 대답 (작업 3.5). 아니면 None → 계획기."""
+        from app.core import answer as an
+
+        catalog = planner.load_world(cfg.world)  # 색 · 이름이 있는 전체 목록
+        if not an.is_question(text, catalog):
+            return None
+        t0 = time.perf_counter()
+
+        def generate(messages):
+            from app.ui import ai
+            from app.vision import backend
+
+            path = ai.model_path("llm")
+            if path is None:
+                raise FileNotFoundError("AI 계획 모델이 없습니다")
+            device = ai.default_device("llm")
+            return backend.llm_generate_json(path, device, messages, None, max_new_tokens=96)
+
+        r = an.reply(text, c.get("world_state"), catalog, generate, c.get("doing", ""))
+        return {**r, "ms": int((time.perf_counter() - t0) * 1000)}
+
     return Parts(
         plan=plan,
+        answer=answer,
         gate=logic.gate_plan,
         # 둘째 단계부터는 새 World State 로 (observe 가 없으면 둘째 단계가 HOLD 가 된다)
         run_steps=lambda steps, ws, arms, cancelled: registry.run_steps(

@@ -39,17 +39,87 @@ class VoiceInput:
     stop: bool = False
 
 
+WAKE_FUZZ = 1  # 한글 호출어는 자음 · 모음이 이만큼 달라도 호출어로 본다 ("소스데이" · "서스테이")
+_WAKE_END = " ,!.?"
+
+
+def _is_hangul(ch: str) -> bool:
+    return "가" <= ch <= "힣"
+
+
+def _jamo(word: str) -> list[int]:
+    """한글 낱자 번호: 음절마다 (첫소리, 가운뎃소리, 끝소리). 서로 다른 칸이라 섞이지 않는다."""
+    out = []
+    for ch in word:
+        i = ord(ch) - 0xAC00
+        out += [i // 588, 100 + (i % 588) // 28, 200 + i % 28]
+    return out
+
+
+def _edits(a: list[int], b: list[int]) -> int:
+    """a 를 b 로 바꾸는 가장 적은 고침 수 (넣기 · 빼기 · 바꾸기)."""
+    row = list(range(len(b) + 1))
+    for i, x in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, y in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (x != y))
+    return row[-1]
+
+
+# ---- 예문(initial_prompt) 을 준 인식 결과를 믿을지 ----
+PROMPT_MAX_DIFF = 0.45  # 예문 없이 들은 말과 이만큼(비율)까지 다르면 예문 쪽을 쓴다
+# 저장한 말 38개: 예문이 고친 말은 0.42 이하, 잡음을 예문 속 명령으로 지어낸 말은 0.52 이상
+_LETTER = {
+    "A": "에이", "B": "비", "C": "씨", "D": "디", "E": "이", "F": "에프", "G": "지",
+    "H": "에이치", "I": "아이", "J": "제이", "K": "케이", "L": "엘", "M": "엠", "N": "엔",
+    "O": "오", "P": "피", "Q": "큐", "R": "알", "S": "에스", "T": "티", "U": "유", "V": "브이",
+    "W": "더블유", "X": "엑스", "Y": "와이", "Z": "지",
+}  # fmt: skip
+
+
+def _sound(text: str) -> list[int]:
+    """비교용 소리 번호: 영어 글자 → 한글 이름 → 낱자, 숫자는 그대로 (띄어쓰기 · 부호는 뺌)."""
+    out: list[int] = []
+    for ch in "".join(_LETTER.get(c, c) for c in text.upper()):
+        if _is_hangul(ch):
+            out += _jamo(ch)
+        elif ch.isdigit():
+            out.append(1000 + int(ch))
+    return out
+
+
+def asr_diff(a: str, b: str) -> float:
+    """두 인식 결과가 다른 정도 (0 = 같음, 1 = 전부 다름)."""
+    sa, sb = _sound(a), _sound(b)
+    longest = max(len(sa), len(sb))
+    return 0.0 if longest == 0 else _edits(sa, sb) / longest
+
+
+def pick_prompted(plain: str, prompted: str, max_diff: float = PROMPT_MAX_DIFF) -> str:
+    """예문 쪽 결과가 예문 없는 결과와 가까우면 예문 쪽, 멀면(지어낸 말) 예문 없는 쪽."""
+    return prompted if asr_diff(plain, prompted) <= max_diff else plain
+
+
 class VoiceTurn:
     """오디오는 받지 않고, 녹음 시작·종료 시각과 인식 결과로 입력을 고른다."""
 
-    def __init__(self, wake_words=("써스데이", "Thursday"), timeout_s=8.0):
+    def __init__(self, wake_words=("써스데이", "서스데이", "Thursday"), timeout_s=8.0):
         wake_words = tuple(word.strip() for word in wake_words)
         if not wake_words or any(not word for word in wake_words) or not timeout_s > 0:
             raise ValueError("호출어와 양수인 대기 시간이 필요합니다.")
+        # 글자 사이 띄어쓰기는 무시한다 — Whisper 가 "써스 데이" 로 적어도 호출어 (작업 3.4)
+        spaced = (r"\s*".join(re.escape(ch) for ch in word.replace(" ", "")) for word in wake_words)
         self._wake = re.compile(
-            r"^(?:" + "|".join(re.escape(word) for word in wake_words) + r")(?=$|[\s,!.?])",
+            r"^(?:" + "|".join(spaced) + r")(?=$|[\s,!.?])",
             re.IGNORECASE,
         )
+        # 한글 호출어의 낱자 (Whisper 가 한 소리만 다르게 적어도 받으려고, 작업 3.4 측정)
+        self._hangul_wakes = [
+            _jamo(w.replace(" ", ""))
+            for w in wake_words
+            if all(map(_is_hangul, w.replace(" ", "")))
+        ]
+        self._sizes = sorted({len(j) // 3 for j in self._hangul_wakes})
         self._timeout_s = timeout_s
         self.state = Listening.WAKE
         self._question_id = None
@@ -77,11 +147,55 @@ class VoiceTurn:
         if self.state in (Listening.COMMAND, Listening.ANSWER) and now > self._deadline:
             self.reset()
 
+    def _wake_end(self, text: str) -> int | None:
+        """text 가 호출어로 시작하면 호출어가 끝나는 자리, 아니면 None.
+
+        글자 그대로(띄어쓰기 무시) 맞거나, 한글 호출어와 같은 길이의 첫 낱말이 자음 · 모음
+        WAKE_FUZZ 개 이하로 다르면 호출어다. 호출어 뒤에는 끝 · 빈칸 · 문장부호만 온다.
+        """
+        m = self._wake.match(text)
+        if m is not None:
+            return m.end()
+        for size in self._sizes:
+            syllables, end = [], None
+            for i, ch in enumerate(text):
+                if _is_hangul(ch):
+                    syllables.append(ch)
+                    if len(syllables) == size:
+                        end = i + 1
+                        break
+                elif ch != " ":
+                    break
+            if end is None or (end < len(text) and text[end] not in _WAKE_END):
+                continue
+            got = _jamo("".join(syllables))
+            if any(len(w) == len(got) and _edits(got, w) <= WAKE_FUZZ for w in self._hangul_wakes):
+                return end
+        return None
+
+    def _split(self, text: str) -> tuple[bool, str]:
+        """(호출어로 시작하나, 호출어를 뗀 나머지)."""
+        end = self._wake_end(text)
+        return (False, text) if end is None else (True, text[end:].lstrip(_WAKE_END))
+
+    def addressed(self, text: str) -> bool:
+        """말이 호출어로 시작하는가 (끼어들기 판단용). 대화 상태는 안 바꾼다."""
+        return self._wake_end(text.strip()) is not None
+
+    def open_follow_up(self, now: float, seconds: float) -> None:
+        """이어 말하기 창 (작업 3.4): 대기 상태일 때만 seconds 동안 호출어 없이 받는다.
+
+        질문 중(SPEAKING · ANSWER)이면 그 규칙을 그대로 둔다. now 전에 시작한 말은 받지 않는다.
+        """
+        if seconds <= 0 or self.state is not Listening.WAKE:
+            return
+        self.state = Listening.COMMAND
+        self._listen_from = now
+        self._deadline = now + seconds
+
     def is_stop_text(self, text: str) -> bool:
         """말 전체가 정지 말("멈춰" 류)인가. 호출어가 붙어도 된다. 대화 상태는 안 바꾼다."""
-        text = text.strip()
-        wake = self._wake.match(text)
-        addressed = text[wake.end() :].lstrip(" ,!.?") if wake else text
+        _, addressed = self._split(text.strip())
         return addressed.lower().rstrip(".!?").strip() in STOP
 
     def accept(self, text: str, started_at: float, finished_at: float) -> VoiceInput | None:
@@ -89,8 +203,7 @@ class VoiceTurn:
         if started_at > finished_at:
             return None
         text = text.strip()
-        wake = self._wake.match(text)
-        addressed = text[wake.end() :].lstrip(" ,!.?") if wake else text
+        wake, addressed = self._split(text)
         if addressed.lower().rstrip(".!?").strip() in STOP:
             self.reset()
             return VoiceInput(addressed, stop=True)
@@ -114,7 +227,7 @@ class VoiceTurn:
             self.reset()
             return VoiceInput(addressed, question_id)  # 호출어는 떼고 넘긴다
 
-        if wake is None:
+        if not wake:
             return None
         if addressed:
             return VoiceInput(addressed)
@@ -125,11 +238,45 @@ class VoiceTurn:
 
 
 class SpeechSegment:
-    """음량과 0.5초 무음으로 발화를 분리한다. 긴 소리는 끝날 때까지 버린다."""
+    """음량과 0.5초 무음으로 발화를 분리한다. 긴 소리는 끝날 때까지 버린다.
 
-    def __init__(self, threshold_dbfs):
+    pre_roll_s: 큰 소리가 나기 전 이만큼(문턱 아래 첫소리 "ㅆ" · "ㅎ")을 앞에 붙인다 (작업 3.4).
+    tail_s: 끝 무음 0.5초 중 이만큼은 자르지 않고 남긴다 (끝소리가 작게 사라지는 말).
+    둘 다 0 이면 예전과 같다. 시각(started_at · finished_at)도 붙인 만큼 넓어진다.
+
+    join_gap_s: 짧은 조각(말이 join_short_s 이하, 예 "써스데이,")은 바로 내보내되 기억해 둔다.
+    그 끝에서 join_gap_s 안에 다음 말이 시작하면 다음 조각을 짧은 조각부터 붙여 내보낸다.
+    호출어만 따로 들어가면 Whisper 가 "Because the" 처럼 적어 명령을 버리던 문제 (작업 3.4 측정).
+    앞 조각을 이미 받았으면 부르는 쪽이 drop_carry() 로 지운다 (같은 명령이 두 번 가지 않게).
+    0 이면 끈다.
+    """
+
+    def __init__(
+        self,
+        threshold_dbfs,
+        pre_roll_s: float = 0.0,
+        tail_s: float = 0.0,
+        join_gap_s: float = 0.0,
+        join_short_s: float = 1.2,
+    ):
+        if pre_roll_s < 0 or not 0 <= tail_s < END_SILENCE_BLOCKS * BLOCK_SECONDS:
+            raise ValueError("앞 여유는 0 이상, 뒤 여유는 0 이상 0.5초 미만이어야 합니다.")
+        if join_gap_s < 0 or join_short_s < 0:
+            raise ValueError("붙이기 시간은 0 이상이어야 합니다.")
         self.threshold = 32768 * 10 ** (threshold_dbfs / 20)
+        self.pre_blocks = round(pre_roll_s / BLOCK_SECONDS)
+        self.tail_blocks = round(tail_s / BLOCK_SECONDS)
+        self.join_blocks = round(join_gap_s / BLOCK_SECONDS)
+        self.short_blocks = round(join_short_s / BLOCK_SECONDS)
+        self._pre: deque = deque(maxlen=max(self.pre_blocks, 1))
+        self.carry: array | None = None  # 붙일 짧은 조각 (끝 무음 포함)
+        self._carry_start = 0.0
+        self._carry_quiet = 0
         self.reset()
+
+    def drop_carry(self) -> None:
+        """기억해 둔 짧은 조각을 버린다 (이미 받은 말이라 다음 조각에 붙이지 않는다)."""
+        self.carry = None
 
     def reset(self):
         self.samples = array("h")
@@ -137,6 +284,7 @@ class SpeechSegment:
         self.blocks = 0
         self.quiet = 0
         self.discard = False
+        self._pre.clear()  # 앞 말 조각의 꼬리를 다음 조각 앞 여유로 다시 쓰지 않는다
 
     def feed(self, data, finished_at):
         block = array("h")
@@ -146,8 +294,24 @@ class SpeechSegment:
         loud = math.sqrt(sum(x * x for x in block) / len(block)) >= self.threshold
         if not self.blocks:
             if not loud:
+                if self.carry is not None:
+                    self._carry_quiet += 1
+                    if self._carry_quiet > self.join_blocks:
+                        self.carry = None  # 쉼이 길다 — 다른 말이다
+                    else:
+                        self.carry.extend(block)
+                if self.pre_blocks:
+                    self._pre.append(block)
                 return None
-            self.started_at = finished_at - len(block) / SAMPLE_RATE
+            if self.carry is not None:  # 짧은 조각 + 쉼 + 지금 말 = 한 조각
+                self.samples = self.carry
+                self.started_at = self._carry_start
+                self.carry = None
+            else:
+                for old in self._pre:
+                    self.samples.extend(old)
+                self.started_at = finished_at - (len(self.samples) + len(block)) / SAMPLE_RATE
+            self._pre.clear()
         self.blocks += 1
         self.quiet = 0 if loud else self.quiet + 1
         if self.blocks > MAX_BLOCKS:
@@ -158,8 +322,15 @@ class SpeechSegment:
             return None
         utterance = None
         if not self.discard and self.blocks - self.quiet >= 5:
-            speech = self.samples[: -self.quiet * BLOCK_SIZE]
-            utterance = speech, self.started_at, finished_at - self.quiet * BLOCK_SECONDS
+            cut = self.quiet - min(self.tail_blocks, self.quiet)  # 끝 무음 중 잘라 낼 블록 수
+            speech = self.samples[: len(self.samples) - cut * BLOCK_SIZE]
+            utterance = speech, self.started_at, finished_at - cut * BLOCK_SECONDS
+            if self.join_blocks and self.blocks - self.quiet <= self.short_blocks:
+                self.carry = array("h", self.samples)  # 끝 무음까지 — 쉼도 그대로 붙인다
+                self._carry_start = self.started_at
+                self._carry_quiet = self.quiet
+            else:
+                self.carry = None
         self.reset()
         return utterance
 
@@ -198,6 +369,27 @@ class EchoGuard:
             if self._open_since is not None and finished_at >= self._open_since:
                 return True
             return any(started_at <= end and finished_at >= start for start, end in self._spans)
+
+
+def level_up(samples, target_dbfs: float = -24.0, max_gain_db: float = 24.0) -> array:
+    """작은 목소리를 target_dbfs 까지 키운다 (작업 3.4, v1 의 Chrome 자동 음량 대신).
+
+    - 이미 큰 소리는 그대로 둔다 (줄이지 않는다).
+    - 많이 키워도 max_gain_db 까지만 (잡음을 말처럼 키우지 않게).
+    - 가장 큰 순간 소리가 최대의 95% 를 넘지 않게 한다 (찢어지는 소리 방지).
+    """
+    pcm = array("h", samples)
+    if not pcm:
+        return pcm
+    rms = math.sqrt(sum(x * x for x in pcm) / len(pcm))
+    peak = max(abs(x) for x in pcm)
+    if rms <= 0:
+        return pcm
+    gain_db = min(target_dbfs - 20 * math.log10(rms / 32768), max_gain_db)
+    gain = min(10 ** (gain_db / 20), 0.95 * 32767 / peak)
+    if gain <= 1.0:
+        return pcm
+    return array("h", (int(x * gain) for x in pcm))  # 버림 — 95% 를 넘지 않게
 
 
 def samples_to_wav(samples, sample_rate: int = SAMPLE_RATE) -> bytes:

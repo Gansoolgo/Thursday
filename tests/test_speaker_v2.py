@@ -197,3 +197,59 @@ def test_text_that_cannot_go_into_the_environment_is_a_failed_say_not_an_excepti
     assert "embedded null byte" in speaker.last_error
     ok, why = WindowsSpeaker(run=run).check()
     assert ok is False and "embedded null byte" in why
+
+
+# ---- 작업 3.4: 끼어들기 — 말하는 PowerShell 을 끊는다 ----
+class FakePopen:
+    """진짜 run 경로(Popen)를 흉내 낸다: kill 되면 communicate 가 바로 끝난다."""
+
+    made = []
+
+    def __init__(self, cmd, **kw):
+        import threading as _t
+
+        self.killed = _t.Event()
+        self.returncode = None
+        FakePopen.made.append(self)
+
+    def communicate(self, timeout=None):
+        if not self.killed.wait(timeout):
+            raise subprocess.TimeoutExpired("powershell", timeout)
+        self.returncode = 1
+        return "", ""
+
+    def kill(self):
+        self.killed.set()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_stop_cuts_the_windows_voice_and_is_not_an_error():
+    import threading as _t
+
+    FakePopen.made.clear()
+    spk = WindowsSpeaker(timeout_s=5.0, popen=FakePopen)
+    out = []
+    t = _t.Thread(target=lambda: out.append(spk.say("긴 문장")))
+    t.start()
+    for _ in range(200):
+        if FakePopen.made and spk._proc is not None:
+            break
+        import time as _time
+
+        _time.sleep(0.005)
+    spk.stop()
+    t.join(2.0)
+    assert out == [True] and FakePopen.made[0].killed.is_set()
+
+
+def test_stop_when_not_speaking_does_nothing_and_next_say_still_speaks():
+    FakePopen.made.clear()
+    spk = WindowsSpeaker(timeout_s=0.05, popen=FakePopen)
+    spk.stop()
+    assert spk.say("안녕") is False  # 가짜는 끝나지 않으니 시간 초과 — 앞의 stop 이 끊지 않았다
+    assert "시간 초과" in spk.last_error
