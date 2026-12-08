@@ -62,6 +62,8 @@
         </div>
       </div>
       <p id="ops-msg" class="result-msg" role="status" hidden></p>
+      <!-- 카메라 보정 경고: 알림만 (작업을 막지 않는다) -->
+      <ul id="calib-warn-main" class="calib-warn" role="status" hidden></ul>
 
       <!-- 호출 장면 (작업 4.6, F11): 귀 상태를 링 · 색 · 글자로 보여 준다. 읽기 전용 — 누르는 곳이 없다. -->
       <div id="call-scene" class="scene" data-scene="대기" role="group" aria-label="호출 장면" hidden>
@@ -88,7 +90,18 @@
           <div id="ops-ask" class="card card-ask" hidden>
             <h2>로봇이 묻고 있어요</h2>
             <p id="ops-ask-text"></p>
-            <p class="hint">말로 "응" 또는 "아니" 하고 대답해 주세요. 화면에는 승인 버튼이 없어요.</p>
+            <p class="hint">말로 "응" 또는 "아니" 하고 대답해 주세요 (아래 글자 칸에 넣어도 돼요). 화면에는 승인 버튼이 없어요.</p>
+          </div>
+          <!-- 말 대신 글자 넣기: 운영 탭에서 바로 쓰게 펼쳐 둔다 (12/07 통합 시험, 설정 탭에서 옮김) -->
+          <div id="text-box" class="card">
+            <h2>말 대신 글자 넣기</h2>
+            <form id="text-form" class="text-form" autocomplete="off">
+              <label class="sr-only" for="text-input">말 대신 넣을 글자</label>
+              <input id="text-input" type="text" maxlength="500" placeholder="예: T 조각 줘 / 응 / 아니">
+              <button class="btn btn-primary" type="submit" data-no-hand>보내기</button>
+            </form>
+            <p class="hint">넣은 글자는 들은 말과 똑같이 처리돼요. 로봇이 물으면 여기에 "응" 이라고 넣어 대답해요.</p>
+            <p id="text-result" class="result-msg" role="status" hidden></p>
           </div>
           <div class="card">
             <h2>녹화 · 사진</h2>
@@ -194,6 +207,7 @@
         </div>
       </div>
       <p id="settings-msg" class="result-msg" role="status" hidden></p>
+      <ul id="calib-warn-settings" class="calib-warn" role="status" hidden></ul>
 
       <div class="card">
         <h2>장치별 연결 결과</h2>
@@ -204,11 +218,35 @@
       <h2 class="group">로봇팔</h2>
       <div id="arm-cards" class="grid"></div>
 
+      <h2 class="group">대기 자세</h2>
+      <p class="hint">[대기 자세로] 는 묻기만 해요. 말이나 글자 칸으로 "응" 하면 천천히 옮겨요. [지금 자세 기록] 은 값을 보여 주기만 해요.</p>
+      <p id="standby-msg" class="result-msg" role="status" hidden></p>
+      <div id="standby-cards" class="grid"></div>
+
       <h2 class="group">원격조작</h2>
       <div id="teleop-cards" class="grid"></div>
 
       <h2 class="group">카메라 미리보기</h2>
       <div id="cam-cards" class="grid grid-cams"></div>
+
+      <h2 class="group">카메라 보정</h2>
+      <div id="calib-cards" class="grid"></div>
+      <p class="hint">매트 네 모서리 마커(0~3번)로 검사해요. "다시 맞추기"는 마커 4개가 다 보일 때만 이 PC 값에
+        저장하고 바로 적용해요. 팀 값은 바꾸지 않아요. 팔 · 손 · 물건을 마커에서 치우고 눌러 주세요.</p>
+      <p id="calib-msg" class="result-msg" role="status" hidden></p>
+      <div class="card">
+        <h2>보정 기록</h2>
+        <p class="hint">최근 20줄, 새 것이 위예요. 어긋남은 검사 · 다시 맞추기 직전 값 기준이에요.</p>
+        <div class="table-scroll">
+          <table class="calib-table">
+            <thead>
+              <tr><th>시각</th><th>카메라</th><th>한 일</th><th>결과</th><th>마커별 어긋남 (mm)</th>
+                <th>쓴 값</th><th>매트 모서리 이동 (mm)</th></tr>
+            </thead>
+            <tbody id="calib-history"></tbody>
+          </table>
+        </div>
+      </div>
 
       <div class="two-col">
         <div class="card">
@@ -221,17 +259,6 @@
           <p class="hint">상태를 보기만 해요. 정지 · 풀기 명령은 보내지 않아요.</p>
         </div>
       </div>
-
-      <details id="text-box" class="card">
-        <summary>말 대신 글자 넣기</summary>
-        <form id="text-form" class="text-form" autocomplete="off">
-          <label class="sr-only" for="text-input">말 대신 넣을 글자</label>
-          <input id="text-input" type="text" maxlength="500" placeholder="예: 팔 1 토크 켜 줘 / 정리해 줘">
-          <button class="btn btn-primary" type="submit" data-no-hand>보내기</button>
-        </form>
-        <p class="hint">넣은 글자는 들은 말과 똑같이 처리돼요. 로봇이 물으면 여기에 "응" 이라고 넣어 대답해요.</p>
-        <p id="text-result" class="result-msg" role="status" hidden></p>
-      </details>
     </section>
   </main>
 
@@ -255,9 +282,11 @@
 
   <script src="/static/app.js" defer></script>
   <script src="/static/settings.js" defer></script>
+  <script src="/static/standby.js" defer></script>
   <script src="/static/ops.js" defer></script>
   <script src="/static/confirm.js" defer></script>
   <script src="/static/log.js" defer></script>
+  <script src="/static/calib.js" defer></script>
   <script src="/static/hand.js" defer></script>
 </body>
 </html>

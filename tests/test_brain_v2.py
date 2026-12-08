@@ -393,21 +393,219 @@ def test_layout_mixed_with_other_steps_is_refused(b, hub, world, clock, said):
     assert b.question is None and "따로 말해" in said[-1]
 
 
-def test_nudge_offers_tidy_after_quiet_and_stable_table(b, hub, world, clock, said):
-    world.ws = {
-        "objects": [{"id": "T", "slot_id": "H1"}],
-        "slots": {"H1": {"zone": "handover", "occupied_by": "T"}},
-        "valid": True,
-        "timestamp": 1,
+def _table(ts, on_h1="T", hands=(), valid=True):
+    return {
+        "objects": [{"id": on_h1, "slot_id": "H1"}] if on_h1 else [],
+        "slots": {"H1": {"zone": "handover", "occupied_by": on_h1, "center_mm": [100, 100, 0]}},
+        "hands": list(hands),
+        "valid": valid,
+        "timestamp": ts,
     }
-    b.tick()
+
+
+def _look(b, world, stamps, **kw):
+    for ts in stamps:
+        world.ws = _table(ts, **kw)
+        b.tick()
+
+
+def test_nudge_offers_tidy_after_quiet_and_stable_table(b, hub, world, clock, said):
+    """먼저 묻는 틀: 이유가 있으면 조용하고 작업대가 그대로일 때 묻기만 한다."""
+    b._tidy_reason = lambda ws: "정리할 것이 있어요."
+    _look(b, world, [1])
     assert b.question is None  # 아직 조용한 시간이 짧음
     clock.t += br.NUDGE_IDLE_S + 1
-    for ts in (2, 3, 4):
-        world.ws = dict(world.ws, timestamp=ts)
-        b.tick()
-    assert b.question is not None and "전달 칸에 조각(T)" in b.question["prompt"]
+    _look(b, world, (2, 3, 4))
+    assert b.question is not None and "정리할 것이 있어요." in b.question["prompt"]
     assert hub.motion is None  # 먼저 묻기만 한다
+
+
+# ---------------- 전달 칸 · 쓴 조각 (decisions 9-2 #8) ----------------
+def _hand_over(b, hub, world, clock, placed_on="H1", status="SUCCESS", **obs):
+    """'T 조각 줘' → '응' → hand_over 결과가 placed_on."""
+    world.plan = dict(PLAN, steps=[{"skill": "hand_over", "args": {"object_id": "T"}}])
+    world.ws = _table(1, on_h1=None)
+    world.run_steps = lambda steps, ws, arms, cancelled: [
+        SkillResult(status, None, {"placed_on": placed_on, **obs}, 0.0, 0.0)
+    ]
+    b.parts.run_steps = world.run_steps
+    voice(b, "T 조각 줘", clock)
+    voice(b, "응", clock)
+    finish(b, hub)
+
+
+def test_no_tidy_offer_for_a_piece_just_handed_over(b, hub, world, clock, said):
+    """12/07 실물: 전달 칸에 막 놓은 조각은 조용해도 정리를 제안하지 않는다."""
+    _hand_over(b, hub, world, clock)
+    clock.t += br.NUDGE_IDLE_S + 1
+    _look(b, world, range(2, 8))
+    assert b.question is None and b.used == []
+
+
+def test_piece_gone_from_handover_slot_is_recorded_as_used(b, hub, world, clock, said):
+    _hand_over(b, hub, world, clock)
+    _look(b, world, (2, 3))
+    _look(b, world, (4, 5), on_h1=None)
+    _look(b, world, [6])  # 다시 보임 → 처음부터 다시 센다
+    _look(b, world, (7, 8), on_h1=None)
+    _look(b, world, [8, 8], on_h1=None)  # 같은 판단을 다시 읽은 것
+    _look(b, world, [9], on_h1=None, valid=False)  # 못 믿는 판단
+    assert b.used == []
+    _look(b, world, [10], on_h1=None)
+    assert b.used_pieces() == ["T"]
+    assert b.used[0]["via"] == "H1" and b.used[0]["at"] == clock.t
+    assert b.snapshot()["used"] == b.used
+    json.dumps(b.snapshot()["used"])
+
+
+def test_hand_over_the_slot_does_not_count_as_used(b, hub, world, clock, said):
+    _hand_over(b, hub, world, clock)
+    near = [{"pose_mm": [120, 100, 0], "zone": "human", "still": False}]
+    _look(b, world, range(2, 8), on_h1=None, hands=near)
+    assert b.used == []
+    far = [{"pose_mm": [400, 100, 0], "zone": "human", "still": False}]
+    _look(b, world, range(8, 8 + br.USED_MISSES), on_h1=None, hands=far)
+    assert b.used_pieces() == ["T"]
+
+
+def test_stopped_hand_detection_does_not_count_as_use(b, hub, world, clock, said):
+    """손 감지가 멈추면 빈 손 목록은 근거가 아니다 — 손이 칸을 가리고 있을 수 있다."""
+    _hand_over(b, hub, world, clock)  # 실행을 마친 tick 이 빈 칸을 1번 센다
+    _look(b, world, [2], on_h1=None)
+    assert b.used == []
+    clock.t += b.cfg.hand_fresh_s + 1
+    _look(b, world, range(4, 10), on_h1=None)
+    assert b.used == []
+    b.eyes([], t=clock.t)  # 손 감지가 다시 돎 → 처음부터 다시 센다
+    _look(b, world, (10, 11), on_h1=None)
+    assert b.used == []
+    _look(b, world, [12], on_h1=None)
+    assert b.used_pieces() == ["T"]
+
+
+def test_failure_before_the_skill_ran_keeps_watching(b, hub, world, clock, said):
+    """Skill 을 만들지 못한 실패(팔 안 움직임)는 앞에서 보던 것을 지우지 않는다."""
+    _hand_over(b, hub, world, clock)
+    world.run_steps = lambda steps, ws, arms, cancelled: [
+        SkillResult("FAILED", None, {"error": "ValueError: 설정"}, 0.0, 0.0)
+    ]
+    b.parts.run_steps = world.run_steps
+    world.ws = _table(2)
+    voice(b, "T 조각 줘", clock)
+    voice(b, "응", clock)
+    finish(b, hub)
+    _look(b, world, range(3, 3 + br.USED_MISSES), on_h1=None)
+    assert b.used_pieces() == ["T"]
+
+
+def test_hand_to_hand_is_recorded_as_used(b, hub, world, clock, said):
+    _hand_over(b, hub, world, clock, placed_on="hand")
+    assert b.used_pieces() == ["T"] and b.used[0]["via"] == "hand"
+
+
+def test_failed_place_counts_only_after_the_piece_was_seen_there(b, hub, world, clock, said):
+    """놓은 뒤 확인이 안 된 실행: 그 칸에서 한 번도 못 본 조각은 쓴 것으로 적지 않는다."""
+    _hand_over(b, hub, world, clock, status="HOLD", run_status="ESTOP")
+    _look(b, world, range(2, 8), on_h1=None)
+    assert b.used == []
+    _look(b, world, [8])
+    _look(b, world, range(9, 9 + br.USED_MISSES), on_h1=None)
+    assert b.used_pieces() == ["T"]
+
+
+def test_robot_moving_the_piece_again_is_not_use(b, hub, world, clock, said):
+    _hand_over(b, hub, world, clock)
+    _hand_over(b, hub, world, clock, placed_on="S1")  # 로봇이 도로 옮김
+    _look(b, world, range(2, 8), on_h1=None)
+    assert b.used == []
+
+
+class Gives:
+    """조립 흐름 가짜: 건넨 기록(given)만 바꿔 끼운다 (next-piece-flow.md 5장)."""
+
+    given: list = []  # (조각, "hand" 또는 전달 칸 id, 그때 쓴 조각 수)
+    holding: dict = {}
+    slot_wait: dict = {}
+    asking = None
+    active = False
+
+    def tick(self, fresh, danger):
+        return []
+
+    def holding_arms(self):
+        return set()
+
+    def arms_in_jobs(self):
+        return set()
+
+    def job_starts(self):
+        return {}
+
+    def status(self):
+        return {}
+
+
+def test_assembly_hand_gives_are_recorded_as_used(b, hub, world, clock, said):
+    b.assembly = Gives()
+    b.assembly.given = [("soma_t", "hand", 0)]
+    b.tick()
+    b.tick()
+    assert b.used_pieces() == ["soma_t"]
+    b.assembly.given = []  # 조립 새로 시작
+    b.tick()
+    b.assembly.given = [("soma_l", "hand", 0)]
+    b.tick()
+    assert b.used_pieces() == ["soma_t", "soma_l"]
+    # 사람이 도로 둔 조각을 조립이 다시 집어 쥐면 더는 쓴 조각이 아니다
+    b.assembly.holding = {"follower_1": ("soma_t", "soma_t_0")}
+    b.tick()
+    assert b.used_pieces() == ["soma_l"]
+
+
+def _soma_table(ts, on_h1=None, valid=True):
+    oid = f"{on_h1}_0" if on_h1 else None
+    return {
+        "objects": [{"id": oid, "slot_id": "H1"}] if oid else [],
+        "slots": {"H1": {"zone": "handover", "occupied_by": oid, "center_mm": [100, 100, 0]}},
+        "hands": [],
+        "valid": valid,
+        "timestamp": ts,
+    }
+
+
+def test_assembly_slot_drop_is_used_only_after_it_is_seen_and_gone(b, hub, world, clock, said):
+    """전달 칸에 놓은 조각은 놓자마자 쓴 것이 아니다 — 칸에서 본 뒤 사라져야 쓴 것."""
+    b.assembly = Gives()
+    b.assembly.given = [("soma_t", "H1", 0)]
+    b.assembly.slot_wait = {"H1": "placed"}
+    for ts in range(1, 1 + br.USED_MISSES):  # 카메라가 늦어 아직 빈 칸으로 봄
+        world.ws = _soma_table(ts)
+        b.tick()
+    assert b.used == []
+    world.ws = _soma_table(10, on_h1="soma_t")
+    b.tick()
+    for ts in range(11, 11 + br.USED_MISSES):  # 사람이 가져감
+        world.ws = _soma_table(ts)
+        b.tick()
+    assert b.used_pieces() == ["soma_t"] and b.used[0]["via"] == "H1"
+
+
+def test_assembly_slot_the_camera_never_saw_counts_once_the_flow_clears_it(
+    b, hub, world, clock, said
+):
+    """카메라가 못 본 사이 가져간 조각: 조립 흐름이 칸을 비었다고 확인한 뒤부터 센다."""
+    b.assembly = Gives()
+    b.assembly.given = [("soma_t", "H1", 0)]
+    b.assembly.slot_wait = {"H1": "placed"}
+    for ts in range(1, 6):
+        world.ws = _soma_table(ts)
+        b.tick()
+    assert b.used == []
+    b.assembly.slot_wait = {}  # "조립 시작" 뒤 믿을 수 있는 빈 칸을 봄
+    for ts in range(6, 6 + br.USED_MISSES):
+        world.ws = _soma_table(ts)
+        b.tick()
+    assert b.used_pieces() == ["soma_t"]
 
 
 # ---------------- 말 나누기 네 갈래 (1.8) ----------------
@@ -600,7 +798,7 @@ def test_layout_offer_passes_gate_with_piece_instance_ids(hub, clock, said):
     from app.skills import optimize_layout
 
     fx = runpy.run_path(str(ROOT / "tests" / "test_optimize_layout_skill.py"))
-    ws = fx["_world"](fx["L_ON_H1"])
+    ws = fx["_world"](fx["L_LOOSE"])  # L 이 팔 1 범위 칸 밖 (전달 칸 조각은 정리 안 함)
     for o in ws["objects"]:  # 카메라가 본 조각 하나하나 = 종류 + 번호
         o["id"] = o["cls"] + "_0"
         for s in ws["slots"].values():
@@ -734,3 +932,227 @@ def test_hand_seen_while_arms_are_picked_stops_the_job(b, hub, world, clock, sai
     assert hub.estop and hub.arms["follower_a"].stopped
     finish(b, hub)
     assert results(b)[-1] == "ESTOP"
+
+
+# ---------------- D-20 (12/07): 구역별 손 정지 ----------------
+HAND = {"u": 1, "v": 1, "depth_mm": None}
+
+
+def _view(zone, arm="follower_1", handover_arm=None):
+    return {"x_mm": 100.0, "y_mm": 300.0, "zone": zone, "arm": arm, "handover_arm": handover_arm}
+
+
+def _zones(b, *views, moving=("follower_1",)):
+    """구역 판단기 · 움직이는 팔을 가짜로 끼운다 (runtime 이 하는 일)."""
+    b.judge_hands = lambda hands: [dict(v) for v in views][: len(hands)]
+    b.moving_arms = lambda: set(moving)
+
+
+def _running_job(b, hub, world, clock, settle=True):
+    world.wait_cancel = True
+    voice(b, ROBOT, clock)
+    voice(b, "응", clock)
+    assert hub.busy()
+    if settle:  # 시작 직후(명령한 팔이 관절값에 안 잡혔을 수 있는 때)를 지난 뒤
+        clock.t += br.HAND_START_S + 0.1
+
+
+@pytest.mark.parametrize("zone", ["human", "handover_band"])
+def test_d20_human_and_band_hands_do_not_stop_a_moving_arm(b, hub, world, clock, said, zone):
+    _zones(b, _view(zone))
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    assert not hub.estop and not hub.arms["follower_a"].stopped and hub.busy()
+    assert b.hand_seen[1][0]["zone"] == zone
+    b.stop()
+    finish(b, hub)
+
+
+def test_d20_robot_zone_hand_stops_only_its_near_arm_and_releases_it(b, hub, world, clock, said):
+    """로봇 구역 손 → 가까운 팔만 세우고 (모두 정지 아님), 손이 3번 연속 안 보이면 푼다."""
+    _zones(b, _view("robot", "follower_1"), moving=("follower_1",))
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    assert not hub.estop and "follower_1" in hub.arm_stops and hub.arms["follower_a"].stopped
+    assert "팔 1을 멈췄어요" in said[-1]
+    assert any("팔 1" in s["t"] for s in b.log.steps() if s["k"] == "see")
+    finish(b, hub)
+    assert results(b)[-1] == "ESTOP" and "손이 비키면" in said[-1]
+    for i in range(3):
+        assert "follower_1" in hub.arm_stops, i
+        b.eyes([], t=clock.t)  # 손이 안 보임
+    assert "follower_1" not in hub.arm_stops and not hub.arms["follower_a"].stopped
+    assert "정지를 풀었어요" in said[-1]
+    assert not hub.estop
+
+
+def test_d20_robot_zone_hand_near_the_idle_arm_lets_the_far_arm_work(b, hub, world, clock, said):
+    _zones(b, _view("robot", "follower_2"), moving=("follower_1",))
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    assert not hub.estop and hub.busy()
+    b.stop()
+    finish(b, hub)
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        lambda b: setattr(b, "judge_hands", None),  # 판단기 없음
+        lambda b: setattr(b, "judge_hands", lambda hands: None),  # 판단 못 함 (보정 없음 등)
+        lambda b: setattr(b, "judge_hands", lambda hands: 1 / 0),  # 판단 오류
+        lambda b: setattr(b, "judge_hands", lambda hands: []),  # 손 수와 판단 수가 다름
+        lambda b: setattr(b, "moving_arms", None),  # 움직이는 팔을 모름
+        lambda b: setattr(b, "moving_arms", lambda: 1 / 0),
+        lambda b: setattr(b, "judge_hands", lambda hands: [_view("robot", None)]),  # 팔 모름
+        lambda b: setattr(b, "judge_hands", lambda hands: [_view("?", "follower_1")]),  # 구역 값
+    ],
+)
+def test_d20_unknown_falls_back_to_stopping_all(b, hub, world, clock, said, setup):
+    """손 인식이 불안정할 때의 대비책: 구역 · 가까운 팔 · 움직이는 팔 중 하나라도 모르면 다 멈춤.
+
+    바탕: 쉬는 팔 2 가까이 로봇 구역 손 (이것만으로는 안 섬) — 모르는 것이 생기면 선다.
+    """
+    _zones(b, _view("robot", "follower_2"), moving=("follower_1",))
+    setup(b)
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    assert hub.estop and hub.arms["follower_a"].stopped
+    finish(b, hub)
+
+
+def test_d20_one_robot_hand_among_safe_ones_still_stops(b, hub, world, clock, said):
+    _zones(b, _view("human"), _view("robot", "follower_1"), moving=("follower_1",))
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND, HAND], t=clock.t)
+    assert "follower_1" in hub.arm_stops and hub.arms["follower_a"].stopped
+    finish(b, hub)
+
+
+@pytest.mark.parametrize("zone", ["human", "handover_band", "robot"])
+def test_d20_job_starts_with_a_known_zone_hand(b, hub, world, clock, said, zone):
+    """로봇 구역 손도 시작은 막지 않는다 — Skill 이 그 손에서 가까운 팔을 빼고 고른다."""
+    _zones(b, _view(zone))
+    voice(b, ROBOT, clock)
+    b.eyes([HAND], t=clock.t)
+    voice(b, "응", clock)
+    finish(b, hub)
+    assert world.run_calls == [PLAN["steps"]]
+
+
+def test_d20_unknown_zone_hand_still_blocks_the_start(b, hub, world, clock, said):
+    _zones(b, _view("human"))
+    b.judge_hands = lambda hands: None
+    voice(b, ROBOT, clock)
+    b.eyes([HAND], t=clock.t)
+    voice(b, "응", clock)
+    assert hub.motion is None and "손이 보여요" in said[-1]
+
+
+def test_d20_teleop_is_not_turned_on_with_a_robot_zone_hand(b, hub, clock):
+    from app.core import app_control as ac
+
+    hub.connect_arm("leader_a", "P2")
+    _zones(b, _view("robot"))
+    b.eyes([HAND], t=clock.t)
+    r = b.run_app(ac.AppCommand("teleop", target="a", on=True))
+    assert not r.ok and "로봇 구역" in r.say and not hub.teleop.get("a")
+    _zones(b, _view("human"))
+    b.eyes([HAND], t=clock.t)
+    assert b.run_app(ac.AppCommand("teleop", target="a", on=True)).ok
+
+
+def test_d20_teleop_keeps_going_with_a_human_zone_hand(b, hub, clock, said):
+    hub.connect_arm("leader_a", "P2")
+    assert hub.teleop_set("a", True).ok
+    _zones(b, _view("human"))
+    b.eyes([HAND], t=clock.t)
+    assert hub.teleop.get("a") and not hub.estop
+    _zones(b, _view("robot", "follower_1"))
+    b.eyes([HAND], t=clock.t)
+    assert "follower_1" in hub.arm_stops and not hub.teleop.get("a") and not hub.estop
+
+
+# ---------------- Codex 리뷰 (12/07) 뒤 고친 것 ----------------
+@pytest.mark.parametrize(("moving", "stops"), [(("follower_1",), True), (("follower_2",), False)])
+def test_hand_at_a_handover_slot_stops_the_arm_placing_there(
+    b, hub, world, clock, said, moving, stops
+):
+    """F1: 전달 칸(사람 구역 안) 손 → 그 칸 팔이 움직이면 세운다 (D-01)."""
+    _zones(b, _view("human", "follower_1", handover_arm="follower_1"), moving=moving)
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    assert ("follower_1" in hub.arm_stops) is stops and not hub.estop
+    if not stops:
+        b.stop()
+    finish(b, hub)
+
+
+def test_right_after_start_a_robot_hand_stops_even_near_the_idle_arm(b, hub, world, clock, said):
+    """F3 (선택 A): 시작 직후에는 명령한 팔이 관절값에 아직 안 잡혔을 수 있다 → 다 멈춤."""
+    _zones(b, _view("robot", "follower_2"), moving=())
+    _running_job(b, hub, world, clock, settle=False)
+    b.eyes([HAND], t=clock.t)
+    assert hub.estop
+    assert any("막 시작" in s["t"] for s in b.log.steps() if s["k"] == "see")
+    finish(b, hub)
+
+
+def test_a_hand_that_came_after_the_world_state_read_blocks_the_start(b, hub, world, clock, said):
+    """F2: World State 를 읽은 뒤 로봇 구역 손이 들어오면 Skill 이 모르므로 시작하지 않는다."""
+    _zones(b, _view("human"))
+    voice(b, ROBOT, clock)
+    b.eyes([HAND], t=clock.t)
+    read = b.parts.world_state
+
+    def read_then_hand():
+        ws = read()
+        _zones(b, _view("robot", "follower_2"))
+        b.eyes([HAND], t=clock.t)  # 읽은 뒤 들어온 손
+        return ws
+
+    b.parts.world_state = read_then_hand
+    voice(b, "응", clock)
+    assert hub.motion is None and world.run_calls == []
+    assert "손이 들어왔어요" in said[-1]
+
+
+def test_a_robot_hand_already_in_the_world_state_still_lets_the_job_start(b, hub, world, clock):
+    """F2 의 반대: 읽기 전에 있던 로봇 구역 손은 Skill 이 보고 팔을 고르므로 시작한다."""
+    _zones(b, _view("robot", "follower_2"))
+    voice(b, ROBOT, clock)
+    b.eyes([HAND], t=clock.t)
+    voice(b, "응", clock)
+    finish(b, hub)
+    assert world.run_calls == [PLAN["steps"]]
+
+
+def test_a_hand_that_moved_from_a_handover_slot_into_the_robot_zone_blocks_the_start(
+    b, hub, world, clock, said
+):
+    """재검토 F2: 같은 팔이 막혀도 까닭이 바뀌면(전달 칸 → 로봇 구역) Skill 이 모르므로 막는다."""
+    _zones(b, _view("human", "follower_1", handover_arm="follower_1"))
+    voice(b, ROBOT, clock)
+    b.eyes([HAND], t=clock.t)
+    read = b.parts.world_state
+
+    def read_then_move():
+        ws = read()
+        _zones(b, _view("robot", "follower_1"))
+        b.eyes([HAND], t=clock.t)
+        return ws
+
+    b.parts.world_state = read_then_move
+    voice(b, "응", clock)
+    assert hub.motion is None and world.run_calls == []
+
+
+def test_teleop_is_not_turned_on_with_a_hand_at_a_handover_slot(b, hub, clock):
+    """재검토 NEW: 전달 칸 손도 원격조작 켜기를 막는다."""
+    from app.core import app_control as ac
+
+    hub.connect_arm("leader_a", "P2")
+    _zones(b, _view("human", "follower_1", handover_arm="follower_1"))
+    b.eyes([HAND], t=clock.t)
+    r = b.run_app(ac.AppCommand("teleop", target="a", on=True))
+    assert not r.ok and "전달 칸" in r.say and not hub.teleop.get("a")
