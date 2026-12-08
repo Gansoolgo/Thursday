@@ -175,6 +175,14 @@ def load_ref(path: Path) -> RefSet:
     elif m.get("j_name"):
         with np.load(path.parent / f"{m['j_name']}.npz") as j:
             J, k_yaw = j["J"], float(j["k_yaw"])
+            j_yaw = float(j["view_yaw"]) if "view_yaw" in j.files else None
+        # J 를 다른 방향으로 다시 재서 덮어썼으면 이 세트의 사진 방향과 안 맞는다 → 쓰지 않음
+        # (12/09 Codex F6: 맞지 않는 J 로는 고칠 방향이 틀린다)
+        if j_yaw is not None and abs(wrap180(j_yaw - float(m["view_yaw"]))) > 0.5:
+            raise ValueError(
+                f"{path.name}: J 파일 {m['j_name']} 을 잰 방향 {j_yaw:g}° 이 "
+                f"정답 사진 방향 {m['view_yaw']:g}° 과 다릅니다 — 정답 세트를 다시 찍으세요"
+            )
     else:
         raise ValueError(f"{path}: J 가 없고 쓸 J 파일 이름(j_name)도 없습니다")
     seed = m.get("view_seed")

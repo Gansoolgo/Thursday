@@ -1243,9 +1243,16 @@ def execute(
             g = None if now is None else now[GRIPPER]
             if st.kind == "close" and not held(cur[GRIPPER], g, close_pct):
                 msg = f"집게 닫기 전 {cur[GRIPPER]} → 뒤 {g} (닫기 {close_pct}, 열기 {open_pct})"
-                # 남은 걸음은 보내지 않고, 팔은 세우지 않음. 집게를 못 읽었으면 (g None) MISSED 가
-                # 확인된 게 아니므로 예전대로 세운다 (12/07 Codex)
-                if not stop_on_missed and g is not None:
+                # 남은 걸음은 보내지 않고, 팔은 세우지 않음. 집게를 못 읽었거나
+                # (g None, 12/07 Codex) 닫기값 가까이까지 닫히지 않았으면 (걸림 · 막힘,
+                # 12/09 Codex F2) 빈 집게가 다 닫힌 MISSED 가 확인된 게 아니므로 예전대로 세운다.
+                # 닫기 전부터 닫기값 가까이에 걸려 안 움직인 것도 다 닫힘이 아니다 (재검토 F2)
+                empty = (
+                    g is not None
+                    and g < close_pct + HOLD_MARGIN_PCT
+                    and cur[GRIPPER] - g >= HOLD_MARGIN_PCT
+                )
+                if not stop_on_missed and empty:
                     return RunResult("MISSED", st.name, time.time() - t0, msg)
                 return halt("MISSED", st.name, msg)
             if st.kind == "close":

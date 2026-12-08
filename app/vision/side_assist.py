@@ -71,6 +71,10 @@ class SideConfig:
     step_deg: float = 6.0
     # '모름'(측면이 도움이 안 됨 포함)인 조각은 집지 않고 알린다 (12/08 사용자 결정)
     block_unsure: bool = True
+    # 앱은 조각이 기본 자세(grasp.SHAPES, pick_place.canonical_posture)라고 보고 집는다. 맞춘 자세가
+    # 기본 자세가 아니면 yaw 가 다른 칸 기준이라 엉뚱한 곳을 잡는다 → 집지 않고 알린다.
+    # 맞춘 칸을 Skill 에 넘기는 PR #212 가 들어오면 False 로 바꾼다 (12/09 Codex F1).
+    canonical_only: bool = True
 
 
 # ---------------- 시차 보정 (spikes/arm_follow.py #209 박휘성 에서 옮김) ----------------
@@ -399,6 +403,42 @@ def _check_side_only(d: Decision, side: SideCamera) -> Decision:
     return replace(d, status="unsure", reason=text, blocked=True)
 
 
+def _norm_cells(cells) -> list[tuple[int, int, int]]:
+    low = [min(c[i] for c in cells) for i in range(3)]
+    return sorted(tuple(int(round(c[i] - low[i])) for i in range(3)) for c in cells)
+
+
+def _check_canonical(d: Decision, piece: str, shapes, cfg: SideConfig) -> Decision:
+    """답 자세가 기본 자세가 아니면 집지 않게 (cfg.canonical_only)."""
+    if not cfg.canonical_only or d.blocked or d.fit is None:
+        return d
+    cells = (shapes or sp.SHAPES).get(piece)
+    if cells is None or _norm_cells(d.fit.cells) == _norm_cells(cells):
+        return d
+    text = f"{d.reason} · 기본 자세가 아님 ({d.fit.posture}번) — 앱은 기본 자세만 집음"
+    return replace(d, status="unsure", reason=text, blocked=True)
+
+
+def _top_canonical_only(res: vw.VisionResult, cfg: SideConfig) -> vw.VisionResult:
+    """측면 화면 없이 위 카메라만으로 낸 결과에도 기본 자세 약속을 건다 (재검토 F1).
+
+    측면 도움을 켰는데 측면 화면이 끊겨도 기본 자세가 아닌 조각은 집지 않게 한다.
+    """
+    if not cfg.canonical_only:
+        return res
+    world = copy.deepcopy(res.world)
+    fits, notes = dict(res.fits), list(res.notes)
+    for o in world["objects"]:
+        fit = fits.get(o["id"])
+        cells = sp.SHAPES.get(o["cls"])
+        if fit is None or cells is None or _norm_cells(fit.cells) == _norm_cells(cells):
+            continue
+        o["yaw_deg"] = None
+        fits.pop(o["id"])
+        notes.append(f"{o['id']}: 기본 자세가 아님 ({fit.posture}번) — 집지 않음")
+    return vw.VisionResult(world, fits, notes)
+
+
 def _slot_of(xy, slots: Mapping) -> str | None:
     return next((sid for sid, s in slots.items() if vw.in_slot(xy, s)), None)
 
@@ -607,7 +647,7 @@ def apply(
         )
         if d is None:
             continue
-        d = _check_side_only(d, side)
+        d = _check_canonical(_check_side_only(d, side), piece, shapes, cfg)
         # 측면이 같은 자리에서 다른 종류를 본다 (같은 종류는 어디에도 없을 때)
         if side_mask is None:
             for raw, _, m in found:
@@ -664,6 +704,7 @@ def apply(
             d = _check_side_only(
                 _single(side_fits, "side", "위에서 안 보여 측면으로만 찾음", cfg), side
             )
+            d = _check_canonical(d, piece, shapes, cfg)
             taken = {o["id"] for o in world["objects"]}
             oid = next(f"{piece}_{n}" for n in range(len(taken) + 1) if f"{piece}_{n}" not in taken)
             world["objects"].append(
@@ -722,7 +763,9 @@ class SideBuilder:
         if side_rgb is None:
             res = vw.build_world_state(rgb, segment=segment, slot_filter=slot_filter, **top)
             note = "측면 도움 없음: 측면 카메라 화면 없음 (연결 확인)"
-            return vw.VisionResult(res.world, res.fits, [*res.notes, note])
+            return _top_canonical_only(
+                vw.VisionResult(res.world, res.fits, [*res.notes, note]), self.cfg
+            )
         rec = RecordingSegmenter(segment)
         res = vw.build_world_state(rgb, segment=rec, **top)  # 3프레임 규칙은 apply 에서
         try:

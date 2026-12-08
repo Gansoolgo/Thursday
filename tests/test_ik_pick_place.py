@@ -213,6 +213,18 @@ def test_execute_missed_without_stop_still_stops_when_gripper_unreadable():
     assert r.status == "MISSED" and arm.stops == 1
 
 
+def test_execute_missed_without_stop_still_stops_when_gripper_barely_moved():
+    # 집게가 거의 안 닫힘 (걸림 · 막힘) 은 "빈 집게가 다 닫힘" 이 아니다 → 세움 (12/09 Codex F2)
+    arm = FakeArm(gripper_after_close=39.0)  # 열기 40 → 39: 3% 도 안 닫힘
+    r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0, stop_on_missed=False)
+    assert r.status == "MISSED" and r.at == "집게 닫기"
+    assert len(arm.sent) == 3 and arm.stops == 1
+    # 닫기 전부터 닫기값 가까이 (7%) 에 걸려 안 움직임 — 다 닫힌 것처럼 보여도 세움 (재검토 F2)
+    arm = FakeArm(stuck_gripper=7.0)
+    r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0, stop_on_missed=False)
+    assert r.status == "MISSED" and arm.stops == 1
+
+
 def test_execute_danger_stops():
     arm = FakeArm()
     r = pp.execute(arm, _plan(), 10, 5, 40, danger=lambda: "3 elbow_flex 부하 90%", settle_s=0)

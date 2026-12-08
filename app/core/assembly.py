@@ -799,6 +799,10 @@ class Assembly:
                 slot = self.handover_slot.get(arm)
                 if slot is not None:
                     words += f" 손이 없으면 {wb.slot_word(slot)}이 빌 때 거기에 놓을게요."
+                if obs.get("wrist_aligned") is False and obs.get("wrist_reason"):
+                    # 맞추기를 켰는데 못 쓰고 위 카메라 값으로 집음
+                    # — 맞춘 성공으로 세지 않게 (12/09 Codex F7)
+                    words += f" (손목 맞추기 없이 집었어요: {obs['wrist_reason']})"
                 return [words]
             self.order = [x for x in self.order if x != j.piece]
             if stopped:
@@ -824,6 +828,18 @@ class Assembly:
             # 손이 없으면 두뇌가 풀고 (자동 풀림), 그다음 tick 에서 다시 집는다
             if latched and not self.hub.stop_arm(arm, "집기 실패 — 다시 집기 전"):
                 return self._halt(f"{name}을 못 집었는데 {arm_name(arm)}을 세워 두지 못했어요.")
+            tried = obs.get("attempts")
+            if (
+                r is not None
+                and r.failure_code == "GRASP_FAILED"
+                and obs.get("wrist_aligned")
+                and isinstance(tried, int)
+                and tried > 0
+            ):
+                # 손목 맞추기가 Skill 안에서 이미 다시 잡아 봤다 → 또 집지 않고 뺀다
+                # (12/09 Codex F3, 설계 docs/plan/proposals/2026-12-07_wrist-grasp-auto.md 3))
+                self.excluded.add(j.piece)
+                return [f"{name}을 {tried}번 못 집어서 뺄게요. 사람이 직접 가져가 주세요. ({why})"]
             self.fails[j.piece] = self.fails.get(j.piece, 0) + 1
             if self.fails[j.piece] >= TRIES:
                 self.excluded.add(j.piece)

@@ -768,6 +768,33 @@ def test_wrist_cameras_wrapper_gives_nothing_when_read_fails():
     assert w.snapshot(CAM) == (None, None)
 
 
+class SeqCam:
+    """HP60C bridge 처럼 마지막 화면만 주고 순번(frame_seq)을 남기는 가짜 카메라."""
+
+    def __init__(self, clock, advance_after=None):
+        self.clock, self.advance_after = clock, advance_after
+        self.frame_seq, self.initial_seq, self.reads = 4, 4, 0
+
+    def read(self):
+        self.reads += 1
+        if self.advance_after is not None and self.reads > self.advance_after:
+            self.frame_seq = 6
+        return np.full((2, 2, 3), self.frame_seq, np.uint8), None
+
+
+def test_wrist_cameras_wrapper_refuses_a_frozen_bridge_frame():
+    # 12/09 Codex F5: bridge 가 멈추면 같은 화면 · 같은 순번이 계속 읽힌다 → 새 시각을 붙이지 않음
+    clock = Clock()
+    frozen = WristCameras({CAM: SeqCam(clock)}, clock, seq_wait_s=0.5, sleep=clock.sleep)
+    assert frozen.snapshot(CAM) == (None, None)
+    clock2 = Clock()
+    live = WristCameras({CAM: SeqCam(clock2, advance_after=3)}, clock2, sleep=clock2.sleep)
+    t_before = clock2.t
+    img, t = live.snapshot(CAM)
+    assert int(img[0, 0, 0]) == 6  # 시작 뒤에 bridge 가 쓴 화면
+    assert t_before - 0.1 < t <= t_before - 0.1 + 1e-3
+
+
 def test_hub_wrapper_takes_rgb_and_drops_frame_replaced_mid_read():
     # 12/07 Codex: hub.frame 은 (rgb, depth), frame 과 frame_time 사이에 새 사진이 올 수 있음
     class Hub:

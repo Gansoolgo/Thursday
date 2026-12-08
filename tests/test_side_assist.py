@@ -248,7 +248,9 @@ def pair(piece, posture, yaw, xy, top_cam=TOP, side_xy=None, score=0.9):
 
 def test_apply_confirms_and_keeps_input_untouched():
     t, s = pair("soma_a", 1, 0.0, (135.0, 365.0), top_cam=OVERHEAD)
-    res, out, calls = run([t], [s], top_cam=OVERHEAD)
+    # 기본 자세가 아닌 자세도 확인하는지 본다 (canonical_only 는 아래 따로)
+    cfg = sa.SideConfig(canonical_only=False)
+    res, out, calls = run([t], [s], top_cam=OVERHEAD, cfg=cfg)
     before = [dict(o) for o in res.world["objects"]]
     o = one(out, "soma_a_0")
     assert out.result.world["valid"] and o["slot_id"] == "S1" and o["yaw_deg"] is not None
@@ -256,6 +258,40 @@ def test_apply_confirms_and_keeps_input_untouched():
     assert [a.decision.source for a in out.assists] == ["top+side"]
     assert not out.alerts and len(calls) == 1
     assert res.world["objects"] == before  # 받은 결과는 바꾸지 않는다
+
+
+@pytest.mark.parametrize("posture, picks", [(1, False), (2, True)])
+def test_apply_blocks_pieces_not_in_the_default_posture(posture, picks):
+    """앱은 기본 자세(grasp.SHAPES)로 집는다 → 다른 자세로 맞춘 조각은 집지 않음 (12/09 Codex F1).
+
+    soma_a 의 기본 자세는 바닥 자세 2번이다 (wrist_ref.canonical_index).
+    """
+    t, s = pair("soma_a", posture, 0.0, (135.0, 365.0), top_cam=OVERHEAD)
+    _, out, _ = run([t], [s], top_cam=OVERHEAD)
+    o = one(out, "soma_a_0")
+    assert (o["yaw_deg"] is not None) is picks
+    assert out.assists[0].decision.blocked is not picks
+    if not picks:
+        assert "기본 자세가 아님" in out.assists[0].decision.reason
+
+
+@pytest.mark.parametrize("posture, picks", [(1, False), (2, True)])
+def test_builder_without_side_frame_still_blocks_other_postures(posture, picks):
+    """측면 도움을 켰는데 측면 화면이 끊겨도 기본 자세 약속은 그대로 (재검토 F1)."""
+    t, _ = pair("soma_a", posture, 0.0, (135.0, 365.0), top_cam=OVERHEAD)
+    build = sa.SideBuilder(lambda: (None, None))
+    res = build(
+        RGB,
+        H=homography(OVERHEAD),
+        slots=SLOTS,
+        image_size=SIZE,
+        segment=lambda rgb: [t],
+        slot_filter=None,
+        timestamp=T0,
+    )
+    o = next(o for o in res.world["objects"] if o["id"] == "soma_a_0")
+    assert (o["yaw_deg"] is not None) is picks
+    assert (res.posture(o) is not None) is picks
 
 
 def test_apply_conflict_blocks_pick_and_alerts():
