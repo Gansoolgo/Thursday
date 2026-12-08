@@ -104,6 +104,7 @@ class AppResult:
     tab: str | None = None
     rows: list[dict] = field(default_factory=list)
     asking: bool = False  # 확인을 기다리는 중 (토크 끄기)
+    need_input: bool = False  # 빠진 것을 사람이 다시 말해야 함 (두뇌가 소리로 낸다)
 
 
 @dataclass(frozen=True)
@@ -267,7 +268,8 @@ class AppControl:
 
     def _run_torque(self, cmd: AppCommand) -> AppResult:
         if cmd.target is None:
-            return AppResult(cmd, False, "어느 팔인지 말해 주세요. 예: 팔 1 토크 꺼 줘.")
+            say = "어느 팔인지 말해 주세요. 예: 팔 1 토크 꺼 줘."
+            return AppResult(cmd, False, say, need_input=True)
         name = self._arm_name(cmd.target)
         if self.hub.arm(cmd.target) is None:
             return AppResult(cmd, False, f"{name} 연결이 안 돼 있어요.")
@@ -284,9 +286,8 @@ class AppControl:
     def _run_teleop(self, cmd: AppCommand) -> AppResult:
         if cmd.target is None:
             if cmd.on:
-                return AppResult(
-                    cmd, False, "몇 번 원격조작인지 말해 주세요. 예: 원격조작 1 켜 줘."
-                )
+                say = "몇 번 원격조작인지 말해 주세요. 예: 원격조작 1 켜 줘."
+                return AppResult(cmd, False, say, need_input=True)
             for p in hb.PAIRS:  # 번호 없이 끄기는 둘 다 끈다 (끄는 쪽은 안전)
                 self.hub.teleop_set(p, False)
             return AppResult(cmd, True, "원격조작을 모두 껐어요.")

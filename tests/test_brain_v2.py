@@ -180,6 +180,11 @@ def results(b):
     return [e["res"] for e in b.log.events()]
 
 
+def shown(b):
+    """화면 자막 (소리로 낸 말 · 안 낸 말 모두)."""
+    return [x["text"] for x in b.said]
+
+
 # ---------------- D-18: 사람이 시킨 일은 바로 (confirm_commands: false, 12/08) ----------------
 def test_d18_person_command_runs_without_asking(hub, world, clock, said):
     b = make(hub, world, clock, said, confirm_commands=False)
@@ -345,7 +350,7 @@ def test_voice_answer_started_before_question_is_ignored(b, hub, world, clock, s
     asked = b.question["asked_t"]
     early = br.Utterance("응", "voice", started_at=asked - 0.2)
     assert b.hear(early) == "ignored"
-    assert b.question is not None and hub.motion is None and "질문이 나오기 전" in said[-1]
+    assert b.question is not None and hub.motion is None and "질문이 나오기 전" in shown(b)[-1]
     assert b.hear(br.Utterance("응", "voice", started_at=None)) == "ignored"  # 모르면 안 받음
     assert voice(b, "응", clock) == "answer"
 
@@ -367,7 +372,7 @@ def test_new_utterance_cancels_pending_proposal(b, hub, world, clock, said):
     step = {"skill": "pick_place", "args": {"object_id": "L", "slot_id": "S1"}}
     world.plan = dict(PLAN, steps=[step], reply="L 조각을 S1 칸에 놓을게요")
     voice(b, "L 조각을 S1 칸에 놔 줘", clock)
-    assert "취소했어요" in " ".join(said[-3:])
+    assert "취소했어요" in " ".join(shown(b)[-3:])
     assert b.question["qid"] != first and "L 조각" in b.question["prompt"]
     assert "CANCEL" in results(b)
 
@@ -411,7 +416,7 @@ def test_layout_offer_is_recomputed_before_yes(b, hub, world, clock, said):
     world.layout.steps = [{"skill": "pick_place", "object_id": "T", "slot_id": "S3"}]  # 바뀜
     voice(b, "응", clock)
     assert hub.motion is None and world.run_calls == []
-    assert "다시 만들었어요" in " ".join(said[-2:])
+    assert "다시 만들었어요" in " ".join(shown(b)[-2:])
     assert b.question["layout"]["steps"] == world.layout.steps  # 새 제안으로 다시 물음
     voice(b, "응", clock)
     finish(b, hub)
@@ -698,7 +703,7 @@ def test_torque_confirm_times_out_in_tick(b, hub, clock, said):
     voice(b, "팔 1 토크 꺼 줘", clock)
     clock.t += 10.5
     b.tick()
-    assert b.question is None and "취소" in said[-1]
+    assert b.question is None and "취소" in shown(b)[-1]
     assert hub.arms["follower_a"].torque_on is True
 
 
@@ -721,7 +726,7 @@ def test_step_done_and_reject_and_plan_error(b, hub, world, clock, said):
     assert results(b)[-1] == "REJECT" and said[-1] == "칸이 찼어요"
     world.plan_error = FileNotFoundError("AI 계획 모델이 없습니다")
     voice(b, ROBOT, clock)
-    assert results(b)[-1] == "FAILED" and "계획을 만들지 못했어요" in said[-1]
+    assert results(b)[-1] == "FAILED" and "계획을 만들지 못했어요" in shown(b)[-1]
 
 
 def test_estop_blocks_execution_until_release(b, hub, world, clock, said):
@@ -1734,3 +1739,74 @@ def test_answer_tells_what_robot_is_doing(hub, world, clock, said):
 def test_default_parts_have_no_answer_so_old_brains_are_unchanged(b, world, clock, said):
     voice(b, "V 조각 어디 있어?", clock)
     assert world.plan_calls == ["V 조각 어디 있어?"]
+
+
+# ---------------- 소리로 내는 말 · 화면에만 두는 말 (12/08 사용자 결정) ----------------
+def test_questions_and_safety_stops_are_spoken_and_logged(b, hub, world, clock, said):
+    voice(b, ROBOT, clock)
+    assert said == [b.question["prompt"]] == shown(b)  # 질문은 반드시 소리
+    voice(b, "응", clock)
+    finish(b, hub)
+    assert said[-1] == "다 했어요."
+    b.stop()
+    assert said[-1] == "멈췄어요." == shown(b)[-1]
+
+
+def test_internal_notices_are_captions_only(b, hub, world, clock, said):
+    voice(b, ROBOT, clock)
+    prompt = b.question["prompt"]
+    b.hear(br.Utterance("응", "voice", started_at=b.question["asked_t"] - 0.2))
+    assert "질문이 나오기 전" in shown(b)[-1] and said == [prompt]
+    voice(b, "기록 보여 줘", clock)  # 제안 취소 + 앱 조작 결과
+    assert any("앞의 제안" in t for t in shown(b)) and said == [prompt]
+    voice(b, "다 했어", clock)
+    assert "단계 진행" in shown(b)[-1] and said == [prompt]
+    b.stop()
+    b.release()
+    assert "정지 풀림" in shown(b)[-1] and said == [prompt, "멈췄어요."]
+    # 진행 기록에는 소리를 안 낸 말도 남는다
+    logged = " ".join(s["t"] for s in b.log.steps())
+    assert all(w in logged for w in ("질문이 나오기 전", "앞의 제안", "단계 진행", "정지 풀"))
+
+
+def test_reject_is_spoken(b, hub, world, clock, said):
+    world.reject_if = lambda ws: True
+    voice(b, ROBOT, clock)
+    assert said == ["칸이 찼어요"]
+
+
+def test_torque_question_is_spoken_but_its_result_is_not(b, hub, clock, said):
+    voice(b, "팔 1 토크 꺼 줘", clock)
+    prompt = b.question["prompt"]
+    assert said == [prompt]
+    voice(b, "응", clock)
+    assert hub.arms["follower_a"].torque_on is False
+    assert len(shown(b)) == 2 and said == [prompt]
+
+
+def test_hand_release_notice_is_caption_only(b, hub, world, clock, said):
+    _zones(b, _view("robot", "follower_1"), moving=("follower_1",))
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    assert "팔 1을 멈췄어요" in said[-1]  # 안전 정지는 소리
+    finish(b, hub)
+    b.resume = None  # 이어 가지 않는 경우
+    before = list(said)
+    for _ in range(3):
+        b.eyes([], t=clock.t)
+    assert "follower_1" not in hub.arm_stops
+    assert "정지를 풀었어요" in shown(b)[-1] and said == before
+
+
+@pytest.mark.parametrize("words", ["토크 꺼 줘", "원격조작 켜 줘"])
+def test_app_request_for_missing_target_is_spoken(b, clock, said, words):
+    voice(b, words, clock)
+    assert "말해 주세요" in shown(b)[-1] and said == [shown(b)[-1]]  # 사람이 다시 말해야 함
+
+
+@pytest.mark.parametrize("error", [RuntimeError("검사 중 오류"), FileNotFoundError("파일 없음")])
+def test_pipeline_error_is_spoken_short_and_guidance_is_caption_only(b, world, clock, said, error):
+    world.plan_error = error
+    voice(b, ROBOT, clock)
+    assert said == ["명령을 처리하지 못했어요. 다시 말해 주세요."]
+    assert "계획 모델을 확인" in shown(b)[-1]  # 개발자용 안내는 자막에만
