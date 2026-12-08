@@ -230,6 +230,35 @@ def test_a_piece_that_fails_twice_is_left_out(two):
     assert [c[2] for c in sk.calls] == ["soma_p", "soma_p", "soma_t"]
 
 
+def test_a_piece_the_wrist_retries_used_up_is_left_out_at_once(two):
+    """손목 맞추기가 Skill 안에서 이미 다시 잡아 봤으면 조립이 또 집지 않는다 (12/09 Codex F3).
+
+    맞추기 없는 집기 (attempts 없음) 는 위 테스트처럼 TRIES 번 그대로.
+    """
+    sk = Skills(ok_arms=("follower_1",))
+    used_up = ("FAILED", "GRASP_FAILED", {"stage": "run", "wrist_aligned": True, "attempts": 3})
+    sk.pick = lambda arm, obj: used_up if obj.cls == "soma_p" else "SUCCESS"
+    a = flow(two, sk, lambda: ws(("soma_p", "S1"), ("soma_t", "S2")))
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    assert "3번 못 집어서 뺄게요" in said[0] and a.excluded == {"soma_p"}
+    settle(a, two)
+    assert [c[2] for c in sk.calls] == ["soma_p", "soma_t"]
+
+
+def test_a_pick_without_wrist_alignment_says_why(two):
+    """맞추기를 켰는데 못 쓰고 위 카메라 값으로 집었으면 그 이유를 말한다 (12/09 Codex F7)."""
+    sk = Skills(ok_arms=("follower_1",))
+    skipped = ("SUCCESS", None, {"wrist_aligned": False, "wrist_reason": "정답 세트 없음"})
+    sk.pick = lambda arm, obj: skipped
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    assert "들고 기다릴게요" in said[0] and "손목 맞추기 없이 집었어요: 정답 세트 없음" in said[0]
+
+
 def test_a_pick_refused_while_planning_waits_for_the_piece_to_move(two):
     """팔이 움직이기 전 계획에서 거절(확인 안 한 칸 · 방향)은 못 쥔 것이 아니다 (Codex 리뷰).
 

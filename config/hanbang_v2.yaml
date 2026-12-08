@@ -80,3 +80,15 @@ fold:
 wrist_roll:
   follower_1: null
   follower_2: null
+# 집을 때 카메라 보조. 기본은 모두 꺼짐 = 지금 방식 (위 카메라만으로 집기) 그대로.
+# wrist_align: 집기 직전에 손목 카메라로 다시 재서 고치고 집는다 (팔마다).
+#   그 팔 · 조각의 기준 사진(config/calibration/wrist_ref)이 없으면 켜도 맞추지 않고 집는다고 알린다.
+# side: 측면 카메라로 자세 · 가림 · 칸 · 각도를 돕는다. 앱에서 측면(side) 카메라를 연결하고, 앱을
+#   돌리는 폴더에 지금 카메라 자리로 맞춘 보정(logs/hanbang/camera_calibration.yaml)이 있어야 한다.
+#   위 · 측면이 크게 다른 조각은 방향을 모르는 것으로 두어 집지 않는다.
+# 무엇을 켤지는 실물 시험 결과를 보고 팀이 정한다.
+camera_assist:
+  wrist_align:
+    follower_1: false
+    follower_2: false
+  side: false

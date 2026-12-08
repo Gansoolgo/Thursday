@@ -170,7 +170,7 @@ def build_brain(
         speak=lambda text: holder["voice"].say(text) if holder.get("voice") else None,
     )
     holder["brain"] = brain
-    attach_assembly(brain)
+    attach_assembly(brain, wrist_aligner(cfg, hub))
     if voice is not None:
         brain.voice = holder["voice"] = voice(brain)
     if gesture is not None:
@@ -313,7 +313,21 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
     return make
 
 
-def attach_assembly(brain: br.Brain) -> None:
+def wrist_aligner(cfg: V2Config, hub: hb.Hub) -> Callable | None:
+    """손목 맞추기를 켠 팔이 있으면 pick_hold 에 줄 함수, 없으면 None (지금 방식 그대로).
+
+    config/hanbang_v2.yaml camera_assist.wrist_align.<팔> (기본 꺼짐).
+    """
+    if not cfg.wrist_align_arms:
+        return None
+    from app.hw import wrist_camera as wc
+    from app.skills import wrist_pick
+
+    cams = wc.HubWristCameras(hub, rotate=wc.rotations(hub._devices()))
+    return wrist_pick.factory(cfg.wrist_align_arms, cams)
+
+
+def attach_assembly(brain: br.Brain, aligner: Callable | None = None) -> None:
     """조립 흐름(건넴 띠 건네기, D-14 · D-20)을 두뇌에 끼운다.
 
     config/handover_band.yaml · config/zones.yaml · config/slots_soma.yaml 을 읽는다. 하나라도
@@ -354,6 +368,7 @@ def attach_assembly(brain: br.Brain) -> None:
             slots=slots,
             handover_slots=hand_slots,
             handover_poses=poses,
+            aligner=aligner,
         ),
         settings,
         storage_arm,
@@ -447,14 +462,18 @@ def load_hand_judge(frame_size: Callable | None = None) -> Callable[[list], list
     )
 
 
-def _top_frame(hub: hb.Hub) -> tuple:
-    """위 카메라 마지막 화면과 그 화면을 받은 시각. 읽는 사이 새 화면이 오면 다시 읽는다."""
+def _cam_frame(hub: hb.Hub, slot: str) -> tuple:
+    """카메라 마지막 화면과 그 화면을 받은 시각. 읽는 사이 새 화면이 오면 다시 읽는다."""
     for _ in range(3):
-        t1 = hub.frame_time("top")
-        rgb, _ = hub.frame("top")
-        if t1 and rgb is not None and hub.frame_time("top") == t1:
+        t1 = hub.frame_time(slot)
+        rgb, _ = hub.frame(slot)
+        if t1 and rgb is not None and hub.frame_time(slot) == t1:
             return rgb, t1
     return None, None
+
+
+def _top_frame(hub: hb.Hub) -> tuple:
+    return _cam_frame(hub, "top")
 
 
 class ArmMotion:
@@ -609,6 +628,8 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
     실장비: 위 카메라("top") 마지막 화면 → app/vision/world_state.build_world_state
         (팀 보정 H · config/slots_soma.yaml 칸 · 팀 분할 모델). 모델 · 보정이 없으면 스레드는
         멈추고 World State 는 없음(None) → 로봇 명령은 보류된다.
+    설정 camera_assist.side 가 켜져 있으면 측면 카메라("side")로 자세 · 가림 · 칸 · 각도를
+    다시 본다 (app/vision/side_assist.py). 꺼져 있으면 위 카메라만 본다.
     --mock: 손으로 쓴 샘플(mock_world)을 낸다. 팔 · 손 · 비상 정지는 가짜 장비 값으로 채운다.
     모델은 처음 계산할 때 불러온다. 결과를 버린 까닭은 바뀔 때마다 사건 기록 파일에
     {"type": "world", ...} 한 줄로 남는다 (진행 줄 · 화면은 그대로).
@@ -645,6 +666,11 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
     calib = {"top": read_h()}  # (H, 화면 크기, 이유) — 다시 맞추면 통째로 바꾼다
     slots = sl.soma_slots()
     seg: dict = {}
+    side = None
+    if cfg.side_assist:
+        from app.vision import side_assist
+
+        side = side_assist.SideBuilder(lambda: _cam_frame(hub, "side"))
 
     def build(rgb, *, timestamp, slot_filter):
         H, size, why = calib["top"]
@@ -652,6 +678,16 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
             raise Unavailable(why)
         if "run" not in seg:
             seg["run"] = vw.default_segmenter()  # 모델이 없으면 FileNotFoundError → 스레드 멈춤
+        if side is not None:
+            return side(
+                rgb,
+                H=H,
+                slots=slots,
+                image_size=size,
+                segment=seg["run"],
+                slot_filter=slot_filter,
+                timestamp=timestamp,
+            )
         return vw.build_world_state(
             rgb,
             H=H,
@@ -684,11 +720,21 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
         def reload_calib() -> None:
             """위 카메라를 다시 맞춘 뒤: 새 H 를 읽고 옛 결과를 버린다. 멈춰 있었으면 다시 켠다."""
             calib["top"] = read_h()
+            if side is not None:
+                side.reset()
             loop.invalidate("카메라 보정이 바뀌어 새 화면을 기다려요")
             if loop._thread is not None:  # 서버가 켠 적이 있을 때만
                 loop.start()  # 돌고 있으면 아무것도 안 한다
 
         loop.reload_calib = reload_calib
+        if side is not None:
+
+            def reload_side() -> None:
+                """측면 카메라를 다시 맞춘 뒤: 앞 계산을 버린다."""
+                side.reset()
+                loop.invalidate("측면 카메라 보정이 바뀌어 새 화면을 기다려요")
+
+            loop.reload_side = reload_side
         return loop
 
     return make

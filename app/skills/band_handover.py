@@ -18,14 +18,16 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
 from app.core.types import ObjectInfo, SkillResult, Slot
 from app.skills import grasp, motion
 from app.skills import pick_place as pk
+from app.skills import wrist_grasp as wg
 
 SETTINGS_PATH = Path(__file__).resolve().parents[2] / "config" / "handover_band.yaml"
 Box = tuple[tuple[float, float], tuple[float, float]]
@@ -494,6 +496,21 @@ def plan_go_wait(
 
 
 # ---------------- 실행 ----------------
+class _Planned(NamedTuple):
+    """pick_hold 가 고른 계획."""
+
+    plan: motion.Plan
+    grasp: grasp.Grasp
+    down: motion.Step  # "A 로 내려감"
+    corners: list  # 조각 칸 꼭짓점 (매트)
+
+
+def _split(plan: motion.Plan, last: str) -> tuple[list[motion.Step], list[motion.Step]]:
+    """이름이 last 인 걸음까지 · 그 뒤."""
+    i = next(i for i, st in enumerate(plan.steps) if st.name == last) + 1
+    return plan.steps[:i], plan.steps[i:]
+
+
 class _Sent:
     """팔 감싸기: 실제로 보낸 move_joints 목표를 적는다 (열기 명령을 보냈는지 알려고, P2-2)."""
 
@@ -554,8 +571,12 @@ class BandHandover:
         slots: Mapping[str, Slot] | None = None,
         handover_slots: Mapping[str, Slot] | None = None,
         handover_poses: Mapping[str, Mapping[str, motion.TaughtPlace]] | None = None,
+        aligner: Callable | None = None,
     ):
         self.arms = dict(arms)
+        # 손목 맞추기 (app/skills/wrist_pick.py). None (기본) 이면 pick_hold 는 지금 방식 그대로
+        self.aligner = aligner
+        self.cancelled: Callable[[], bool] | None = None  # 작업 취소를 보는 함수 (맞추기만 씀)
         # 전달 칸 {칸 ID: Slot} · 칸 → 팔 → 가르친 놓는 자세 (place_held, 없으면 전달 칸에 안 놓음)
         self.handover_slots = dict(handover_slots or {})
         self.handover_poses = {k: dict(v) for k, v in (handover_poses or {}).items()}
@@ -675,11 +696,53 @@ class BandHandover:
             return self._result(
                 "FAILED", "STATE_INVALID", {**obs, "reason": "집게 축 계산 없음"}, t0
             )
-        wait = self.settings.wait_mm[arm_id]
-        wait_box = self.settings.side_box(arm_id, self.band_x)
         start = self.arms[arm_id].read_joints()
         if start is None:
             return self._result("HOLD", "STATE_INVALID", {**obs, "reason": "관절 읽기 실패"}, t0)
+        try:
+            found, reasons, grasps = self._plan_hold(arm_id, obj, cells, start, obstacle_top_mm)
+        except motion.StartOutsideArea as e:
+            obs.update(reason=str(e), start_outside={arm_id: {"tip_mm": list(e.tip_mm)}})
+            return self._result("FAILED", "OUT_OF_REACH", obs, t0)
+        if found is None:
+            code = "GRASP_FAILED" if not grasps else "OUT_OF_REACH"
+            # 잡는 법마다 자리 · 방향 · 확인 범위로 거절 — 조각을 옮기거나 돌리면 풀릴 수 있다
+            obs["piece_pose_refused"] = True
+            return self._result("FAILED", code, {**obs, "reasons": reasons}, t0)
+        if self.aligner is not None:
+            arm = self.arms[arm_id]
+            made = self.aligner(
+                arm_id,
+                arm,
+                obj,
+                cells,
+                setup=s,
+                kin=kin,
+                danger=self.danger(arm),
+                cancelled=self.cancelled,
+            )
+            if isinstance(made, str):  # 맞추기를 못 씀 → 위 카메라 값으로 집는다
+                obs.update(wrist_aligned=False, wrist_reason=made)
+            elif made is not None:
+                return self._pick_aligned(made, arm_id, obj, cells, found, obstacle_top_mm, obs, t0)
+        return self._run_hold(arm_id, found, obs, t0)
+
+    def _plan_hold(
+        self,
+        arm_id: str,
+        obj: ObjectInfo,
+        cells,
+        start: Sequence[float],
+        obstacle_top_mm: float,
+    ) -> tuple[_Planned | None, list[str], list]:
+        """잡는 법을 차례로 풀어 처음 되는 계획. → (계획 | None, 거절 이유들, 잡는 법 후보).
+
+        출발 자세가 네모 밖이면 motion.StartOutsideArea (잡는 법을 바꿔도 같다).
+        """
+        s = self.setups[arm_id]
+        kin = self.kinematics(arm_id)
+        wait = self.settings.wait_mm[arm_id]
+        wait_box = self.settings.side_box(arm_id, self.band_x)
         corners = grasp.piece_corners(cells, obj.pose_mm[:2], obj.yaw_deg, pk.CUBE_MM)
         reasons: list[str] = []
         grasps = grasp.plan_grasps(cells, obj.pose_mm[:2], obj.yaw_deg, pk.CUBE_MM, s.max_open_mm)
@@ -720,24 +783,120 @@ class BandHandover:
                 bad = motion.jaw_problem(kin.axes, down.joints, ga)
                 if bad:
                     raise ValueError(bad)
-            except motion.StartOutsideArea as e:
-                obs.update(reason=str(e), start_outside={arm_id: {"tip_mm": list(e.tip_mm)}})
-                return self._result("FAILED", "OUT_OF_REACH", obs, t0)
+            except motion.StartOutsideArea:
+                raise
             except Exception as e:  # IK 못 풂 · 범위 밖 → 다음 잡는 법
                 reasons.append(f"{g.cells}: {e}")
                 continue
-            obs.update(stage="run", grasp_cells=[list(c) for c in g.cells], notes=plan.notes)
-            # 쥔 조각 모양: 전달 칸에 놓을 때 (place_held) 쥔 조각의 가장 낮은 점 · 가운데를 본다
-            obs["held"] = {
-                "q_grasp": [float(v) for v in down.joints[:5]],
-                "corners": [[float(v) for v in c] for c in corners],
-            }
-            box = motion.cover_area(s.area, wait_box)
-            return self._run(arm_id, plan, obs, t0, box)
-        code = "GRASP_FAILED" if not grasps else "OUT_OF_REACH"
-        # 잡는 법마다 자리 · 방향 · 확인 범위로 거절 — 조각을 옮기거나 돌리면 풀릴 수 있다
-        obs["piece_pose_refused"] = True
-        return self._result("FAILED", code, {**obs, "reasons": reasons}, t0)
+            return _Planned(plan, g, down, corners), reasons, grasps
+        return None, reasons, grasps
+
+    def _hold_box(self, arm_id: str):
+        wait_box = self.settings.side_box(arm_id, self.band_x)
+        return motion.cover_area(self.setups[arm_id].area, wait_box)
+
+    def _note_hold(self, found: _Planned, obs: dict) -> None:
+        obs.update(
+            stage="run", grasp_cells=[list(c) for c in found.grasp.cells], notes=found.plan.notes
+        )
+        # 쥔 조각 모양: 전달 칸에 놓을 때 (place_held) 쥔 조각의 가장 낮은 점 · 가운데를 본다
+        obs["held"] = {
+            "q_grasp": [float(v) for v in found.down.joints[:5]],
+            "corners": [[float(v) for v in c] for c in found.corners],
+        }
+
+    def _run_hold(self, arm_id: str, found: _Planned, obs: dict, t0: float) -> SkillResult:
+        self._note_hold(found, obs)
+        return self._run(arm_id, found.plan, obs, t0, self._hold_box(arm_id))
+
+    def _pick_aligned(
+        self,
+        aligner,
+        arm_id: str,
+        obj: ObjectInfo,
+        cells,
+        first: _Planned,
+        obstacle_top_mm: float,
+        obs: dict,
+        t0: float,
+    ) -> SkillResult:
+        """손목으로 맞춘 자리로 다시 계획해 집고, 잡힘을 확인한 뒤 대기 자리로.
+
+        순서: 위 카메라 계획의 "조각 위" 까지 → 손목 맞추기 → 고친 자리로 계획해 "A 위로 들기" 까지
+        → 잡힘 확인 (aligner) → 남은 걸음. 맞추기를 건너뛰면 팔을 움직이기 전이라 위 계획 그대로.
+        """
+        arm = self.arms[arm_id]
+        s = self.setups[arm_id]
+        box = self._hold_box(arm_id)
+        tip = self.kinematics(arm_id).tip
+        done: dict = {}
+
+        def run_steps(steps, who, **kw) -> motion.RunResult:
+            return motion.execute(
+                who,
+                motion.Plan(steps),
+                s.speed_pct,
+                s.close_pct,
+                s.open_pct,
+                self.danger(arm),
+                guard=motion.step_guard(tip, box),
+                squeeze_pct=s.squeeze_pct,
+                **kw,
+            )
+
+        def approach() -> tuple[str, str] | None:
+            r = run_steps(_split(first.plan, "A 위 (집게 열기)")[0], arm)
+            if r.status == "DONE":
+                return None
+            return ("ESTOP" if r.status == "ESTOP" else "STATE_INVALID"), f"{r.at}: {r.message}"
+
+        def grasp_once(obj_c: ObjectInfo) -> wg.GraspRun:
+            now = arm.read_joints()
+            if now is None:
+                return wg.GraspRun("FAILED", message="관절 읽기 실패")
+            try:
+                got, reasons, _ = self._plan_hold(arm_id, obj_c, cells, now, obstacle_top_mm)
+            except motion.StartOutsideArea as e:
+                return wg.GraspRun("OUT_OF_REACH", message=str(e))
+            if got is None:
+                return wg.GraspRun("OUT_OF_REACH", message="; ".join(reasons))
+            head, tail = _split(got.plan, "A 위로 들기")
+            sent: list = []
+            r = run_steps(head, _Sent(arm, sent), stop_on_missed=False)
+            up = tuple(head[-1].joints[:5])
+            if r.status != "DONE":
+                return wg.GraspRun(r.status, up, f"{r.at}: {r.message}")
+            # 마지막에 보낸 집게 값 = 쥔 위치 − squeeze. 남은 걸음도 이 값으로 (과열 방지)
+            done.update(planned=got, tail=tail, grip=float(sent[-1][motion.GRIPPER]))
+            return wg.GraspRun("LIFTED", up)
+
+        try:
+            res = aligner.run(obj, grasp=grasp_once, approach=approach)
+        except Exception as e:  # 카메라 · 모델 · 통신 오류 — 팔을 세우고 실패로
+            pk._MoveSkill._stop(arm)
+            obs.update(stage="run", error=str(e), run_status="FAILED")
+            return self._result("HOLD", "STATE_INVALID", obs, t0)
+        obs.update(res.observations())
+        if res.status == "SKIPPED":
+            return self._run_hold(arm_id, first, obs, t0)
+        obs.update(stage="run", wrist_steps=res.steps)
+        if res.status != "SUCCESS":
+            obs["reason"] = res.reason
+            # 멈추고 사람이 볼 일 (HOLD) · 손이 보임: 팔을 세운다
+            if res.status == "HOLD" or res.code == "ARM_CONFLICT":
+                pk._MoveSkill._stop(arm)
+            if bool(getattr(arm, "stopped", False)):
+                obs["run_status"] = "ESTOP" if res.code == "ESTOP" else "FAILED"
+            return self._result(res.status, res.code, obs, t0)
+        got = done["planned"]
+        tail = [
+            replace(st, joints=(*st.joints[:5], done["grip"]))
+            if st.joints[motion.GRIPPER] == s.close_pct
+            else st
+            for st in done["tail"]
+        ]
+        self._note_hold(got, obs)
+        return self._run(arm_id, motion.Plan(tail, got.plan.notes), obs, t0, box)
 
     def hand_over(
         self,

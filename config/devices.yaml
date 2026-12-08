@@ -18,6 +18,9 @@ cameras:           # 기본 연결: none | usb:<번호> | usb@<허브 안 구멍
   side: none
   top: none
 
+camera_rotate_deg: # 손목 맞추기가 사진을 돌려 읽는 각도 (0 | 180). 화면 미리보기는 돌리지 않는다
+  right: 180       # 팔로워 2 손목 — 거꾸로 달림 (spikes/wrist_align_check.py ROT 와 같음)
+
 inference:         # 추론 장치 (OpenVINO: CPU | GPU | NPU)
   asr: GPU         # 음성 인식 (Whisper) — #29 새 녹음 20개 GPU 비교에서 turbo 글자 오류율 9.6% 로 최저, 예열 뒤 인식 최대 0.677초 (첫 호출은 모델 올리기로 더 걸림)
   llm: GPU         # AI 계획 (소형 언어 모델)

@@ -190,6 +190,41 @@ def test_execute_missed_stops_after_close():
     assert len(arm.sent) == 3 and arm.stops == 1
 
 
+def test_execute_missed_without_stop_keeps_arm_free_but_sends_no_more_steps():
+    # 손목 다시 잡기 (설계 Q3, 12/07 리뷰 ②): 팔은 세우지 않고, 남은 걸음 (들기 · 옮기기) 은 0번
+    arm = FakeArm(gripper_after_close=5.0)
+    r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0, stop_on_missed=False)
+    assert r.status == "MISSED" and r.at == "집게 닫기"
+    assert len(arm.sent) == 3 and arm.stops == 0
+
+
+def test_execute_missed_without_stop_still_stops_when_gripper_unreadable():
+    # 닫은 뒤 집게를 못 읽으면 MISSED 가 확인된 게 아니다 → 예전대로 세움 (12/07 Codex)
+    class NoReadAfterClose(FakeArm):
+        def move_joints(self, target, speed, should_stop=None):
+            self.sent_close = target[pp.GRIPPER] <= 5.0
+            return super().move_joints(target, speed, should_stop)
+
+        def read_joints(self):
+            return None if getattr(self, "sent_close", False) else super().read_joints()
+
+    arm = NoReadAfterClose(gripper_after_close=5.0)
+    r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0, stop_on_missed=False)
+    assert r.status == "MISSED" and arm.stops == 1
+
+
+def test_execute_missed_without_stop_still_stops_when_gripper_barely_moved():
+    # 집게가 거의 안 닫힘 (걸림 · 막힘) 은 "빈 집게가 다 닫힘" 이 아니다 → 세움 (12/09 Codex F2)
+    arm = FakeArm(gripper_after_close=39.0)  # 열기 40 → 39: 3% 도 안 닫힘
+    r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0, stop_on_missed=False)
+    assert r.status == "MISSED" and r.at == "집게 닫기"
+    assert len(arm.sent) == 3 and arm.stops == 1
+    # 닫기 전부터 닫기값 가까이 (7%) 에 걸려 안 움직임 — 다 닫힌 것처럼 보여도 세움 (재검토 F2)
+    arm = FakeArm(stuck_gripper=7.0)
+    r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0, stop_on_missed=False)
+    assert r.status == "MISSED" and arm.stops == 1
+
+
 def test_execute_danger_stops():
     arm = FakeArm()
     r = pp.execute(arm, _plan(), 10, 5, 40, danger=lambda: "3 elbow_flex 부하 90%", settle_s=0)

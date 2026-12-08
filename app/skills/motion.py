@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from app.skills import ik
+from app.skills.sag import SagStuck
 
 # 집어 옮기기를 실제 팔로 확인한 매트 범위 (IK 좌표). 이 밖은 --allow-outside 가 있어야 한다.
 # follower_2 는 12/04 에 조각 가운데 (390, 370) · (470, 370) · (390, 290) 사이를 옮긴 범위 ± 10mm
@@ -112,6 +113,9 @@ class Step:
     # 내려가지만 않으면 된다. 출발점이 기준 이상이면 기준 그대로 (Codex R9).
     # 칸 위 ↔ 놓기 · 집게 열기처럼 비어 있는 칸에서만 쓴다.
     guard_floor_rel: bool = False
+    # 처짐 보정 (execute 에 sag 를 줄 때만): "measure" = 도착 뒤 읽고 다시 명령,
+    # "apply" = 앞에서 구한 값을 더해 보냄, "" = 안 씀 (app/skills/sag.py)
+    sag: str = ""
 
 
 @dataclass
@@ -1134,6 +1138,8 @@ def execute(
     settle_s: float = 0.6,
     guard: Callable[..., str] | None = None,
     squeeze_pct: float = SQUEEZE_PCT,
+    stop_on_missed: bool = True,
+    sag=None,
 ) -> RunResult:
     """자세를 차례로 보낸다. arm = app.hw.robot.SO101Arm 과 같은 모양 (테스트는 가짜 팔).
 
@@ -1142,6 +1148,11 @@ def execute(
     guard(cur, target): 걸음마다 지금 읽은 자세에서 목표까지 길을 본다 (step_guard). 문제면 이유 글.
     squeeze_pct: 쥔 것을 확인한 뒤로는 집게를 닫기값 대신 "쥔 위치 − squeeze_pct" 로 명령한다.
         닫기값(빈 집게 끝)까지 계속 밀면 조각에 막힌 모터가 최대 힘을 써서 과열된다 (12/03 65°C).
+    stop_on_missed: False 면 집게가 다 닫혀도 (MISSED) 팔을 세우지 않는다 (손목 다시 잡기용,
+        docs/plan/proposals/2026-12-07_wrist-grasp-auto.md Q3). 그래도 그 걸음에서 바로 MISSED 를
+        돌려주고 남은 걸음은 보내지 않는다. 손 · 부하 · 온도 · step_guard 로 세우는 것은 그대로다.
+    sag: app.skills.sag.SagComp. 주면 Step.sag 표시대로 읽은 관절로 다시 명령한다.
+        None (기본) 이면 표시를 보지 않고 지금과 똑같이 돈다.
     """
     t0 = time.time()
 
@@ -1150,7 +1161,10 @@ def execute(
 
     def settle() -> str:
         """집게가 다 닫히고 / 열리기를 기다리며 모터 검사."""
-        end = time.time() + settle_s
+        return wait(settle_s)
+
+    def wait(seconds: float) -> str:
+        end = time.time() + seconds
         while True:
             msg = check()
             left = end - time.time()
@@ -1174,17 +1188,14 @@ def execute(
         why["msg"] = danger()
         return bool(why["msg"])
 
-    hold: float | None = None  # 쥔 뒤 집게 명령
-    for st in plan.steps:
-        target = list(st.joints)
-        if hold is not None and st.kind == "move" and target[GRIPPER] == close_pct:
-            target[GRIPPER] = hold
+    def send(st: Step, target: list[float]) -> tuple[list[float] | None, RunResult | None]:
+        """검사 → 한 걸음 보내기. → (출발 때 읽은 관절, 문제면 끝낸 결과)."""
         msg = check()
         if msg:
-            return halt("ESTOP", st.name, msg)
+            return None, halt("ESTOP", st.name, msg)
         cur = arm.read_joints()
         if cur is None:
-            return halt("FAILED", st.name, "관절 읽기 실패")
+            return None, halt("FAILED", st.name, "관절 읽기 실패")
         if guard is not None:
             if st.guard_area is None and st.guard_floor_mm is None:
                 bad = guard(cur, target, st.spot_xy)
@@ -1194,11 +1205,55 @@ def execute(
                     cur, target, st.spot_xy, st.guard_area, st.guard_floor_mm, st.guard_tip, **extra
                 )
             if bad:
-                return halt("ESTOP", st.name, bad)
+                return cur, halt("ESTOP", st.name, bad)
         res = arm.move_joints(target, speed, should_stop)
         if res != "SUCCESS":
             msg = why["msg"] or getattr(arm, "error", "")
-            return halt("ESTOP" if res == "ESTOP" else "FAILED", st.name, msg)
+            return cur, halt("ESTOP" if res == "ESTOP" else "FAILED", st.name, msg)
+        return cur, None
+
+    def correct(st: Step, target: list[float]) -> RunResult | None:
+        """도착한 관절을 읽어 처진 만큼 다시 명령한다 (상한 · 걸림 검사는 sag)."""
+        tries = 0
+        while True:
+            msg = wait(sag.config.settle_s)
+            if msg:
+                return halt("ESTOP", st.name, msg)
+            now = arm.read_joints()
+            if now is None:
+                return halt("FAILED", st.name, "관절 읽기 실패")
+            try:
+                if tries >= sag.config.max_tries:
+                    sag.check_stuck(st.joints, now)  # 마지막으로 읽은 값도 걸림 검사
+                    break
+                again = sag.update(st.joints, now)
+            except SagStuck as e:
+                return halt("FAILED", st.name, str(e))
+            if not again:
+                break
+            moved_to = sag.command(st.joints)
+            moved_to[GRIPPER] = target[GRIPPER]
+            _, done = send(st, moved_to)
+            if done is not None:
+                return done
+            tries += 1
+        notes.append(sag.record(st.name, st.joints, now, tries))
+        return None
+
+    hold: float | None = None  # 쥔 뒤 집게 명령
+    for st in plan.steps:
+        target = list(st.joints)
+        if sag is not None and st.sag:
+            target = sag.command(target)
+        if hold is not None and st.kind == "move" and target[GRIPPER] == close_pct:
+            target[GRIPPER] = hold
+        cur, done = send(st, target)
+        if done is not None:
+            return done
+        if sag is not None and st.sag == "measure" and st.kind == "move":
+            done = correct(st, target)
+            if done is not None:
+                return done
         if st.kind in ("close", "open"):
             msg = settle()
             if msg:
@@ -1206,11 +1261,19 @@ def execute(
             now = arm.read_joints()
             g = None if now is None else now[GRIPPER]
             if st.kind == "close" and not held(cur[GRIPPER], g, close_pct):
-                return halt(
-                    "MISSED",
-                    st.name,
-                    f"집게 닫기 전 {cur[GRIPPER]} → 뒤 {g} (닫기 {close_pct}, 열기 {open_pct})",
+                msg = f"집게 닫기 전 {cur[GRIPPER]} → 뒤 {g} (닫기 {close_pct}, 열기 {open_pct})"
+                # 남은 걸음은 보내지 않고, 팔은 세우지 않음. 집게를 못 읽었거나
+                # (g None, 12/07 Codex) 닫기값 가까이까지 닫히지 않았으면 (걸림 · 막힘,
+                # 12/09 Codex F2) 빈 집게가 다 닫힌 MISSED 가 확인된 게 아니므로 예전대로 세운다.
+                # 닫기 전부터 닫기값 가까이에 걸려 안 움직인 것도 다 닫힘이 아니다 (재검토 F2)
+                empty = (
+                    g is not None
+                    and g < close_pct + HOLD_MARGIN_PCT
+                    and cur[GRIPPER] - g >= HOLD_MARGIN_PCT
                 )
+                if not stop_on_missed and empty:
+                    return RunResult("MISSED", st.name, time.time() - t0, msg)
+                return halt("MISSED", st.name, msg)
             if st.kind == "close":
                 hold = max(close_pct, g - max(0.0, squeeze_pct))  # 음수면 집게가 열린다
                 notes.append(f"쥔 집게 {g:.1f} → 옮기는 동안 {hold:.1f}")

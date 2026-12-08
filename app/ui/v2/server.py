@@ -419,7 +419,12 @@ class ScreenServer:
             return dumps(fallback)
 
     def apply_calibration(self, slot: str) -> None:
-        """다시 맞춘 값을 앱이 바로 쓰게 한다 (재시작 없이). 측면 H 를 쓰는 곳은 아직 없다."""
+        """다시 맞춘 값을 앱이 바로 쓰게 한다 (재시작 없이)."""
+        if slot == "side":  # 측면 H 는 측면 도움(camera_assist.side)이 켜졌을 때만 쓴다
+            loop = getattr(self.brain, "world_loop", None)
+            reload_side = getattr(loop, "reload_side", None)
+            if reload_side is not None:
+                reload_side()
         if slot != "top":
             return
         # 손 구역 판단 (안전) → 작업대 보기 → 화면 도형
