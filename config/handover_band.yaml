@@ -1,0 +1,29 @@
+# 건넴 띠 건네기 (D-14 · D-20, docs/interfaces.md 5장 "손이 보일 때"). 사람만 고친다.
+# 읽는 곳: app/skills/band_handover.py (load_settings) — 한방 v2 조립 흐름(app/core/assembly.py)이 쓴다.
+# 좌표: 매트 눈금 mm (D-16) — 원점 = 사용자가 볼 때 매트 왼쪽 아래 눈금, x = 오른쪽, y = 로봇 쪽.
+# 건넴 띠 자리 자체는 config/zones.yaml 의 handover_band 다.
+# 아래 숫자는 모두 시작값이다 (실제 팔로 아직 확인하지 않음). 시험하며 고친다.
+
+split_x_mm: 300            # 띠를 나누는 x (D-20): 이하 = 왼쪽 팔, 초과 = 오른쪽 팔
+arms: {left: follower_1, right: follower_2}
+
+# 멈춘 손 (interfaces 1장 HandInfo.still): window_s 동안 tol_mm 이내로만 움직인 손
+still: {window_s: 0.5, tol_mm: 20}
+
+# 팔 하나만 세운 뒤 (D-20 로봇 구역 손): 그 팔 가까이 위험한 손이 이만큼 연속 안 보이면 정지를 푼다
+release_frames: 3
+
+# 손 위에 놓는 높이: 손끝(손가락 끝 사이 점)의 매트 위 높이. 손 높이는 위 카메라로 모른다.
+hand_z_mm: 130
+
+# 집게를 열기 직전 · 여는 동안: 받을 손(띠 위 그 팔 쪽 손)이 놓을 곳에서 이만큼(mm) 안에 있어야 한다.
+# 손이 미끄러져 나가면 열지 않고 그 자리에 선다 (빈 띠 위에서 놓지 않게)
+release_near_mm: 40
+
+# 집어 든 뒤 기다리는 자리: 건넴 띠 근처 그 팔 쪽, 손끝 매트 좌표 [x, y, 높이] (로봇 구역 안, y > 200)
+wait_mm:
+  follower_1: [150, 235, 150]
+  follower_2: [450, 235, 150]
+
+# 손 위로 가는 길이 지나도 되는 네모의 y 범위 (x 는 그 팔 쪽 띠 범위). 이 밖으로 가는 계획은 거절
+path_y_mm: [150, 270]

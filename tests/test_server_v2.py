@@ -266,6 +266,10 @@ def test_no_screen_op_can_approve_a_robot_plan():
         "record_start",
         "record_stop",
         "photo",
+        "standby_go",  # 묻기만 한다 (대답은 말 · 글자 칸)
+        "standby_note",
+        "calib_check",
+        "calib_fit",
     }
     for name in ("approve", "yes", "confirm", "confirm_plan", "run", "execute", "start_job"):
         assert name not in server.OPS
@@ -693,6 +697,9 @@ def test_screen_only_sends_known_ops_and_has_no_plan_approval():
     need = {"connect_all", "disconnect_all", "connect_arm", "disconnect_arm"}
     assert need | {"torque", "teleop", "say"} <= sused
     assert sused <= server.OPS
+    kjs = read_static("calib.js")  # 카메라 보정: send(자리, "조작", ...)
+    assert set(re.findall(r'send\(slot, "(\w+)"', kjs)) == {"calib_check", "calib_fit"}
+    assert "innerHTML" not in kjs
     assert {"stop", "release", "beat"} <= used
     labels = re.findall(r"<button[^>]*>([^<]*)</button>", html)
     assert labels

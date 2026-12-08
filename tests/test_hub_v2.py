@@ -214,6 +214,131 @@ def test_beat_keeps_job_alive(hub):
     assert m["lost"] is False
 
 
+# ---------------- 팔별 작업 · 팔 하나 정지 (D-20) ----------------
+def _long(cancelled, picked):
+    wait_until(cancelled, 3.0)
+    return picked
+
+
+def test_jobs_on_different_arms_run_together(hub):
+    """건네는 동안 다른 팔은 자기 작업을 계속한다 — 잡은 팔이 안 겹치면 동시에."""
+    connect_pair(hub, "a")
+    connect_pair(hub, "b")
+    s1, m1 = hub.start_job("팔1", _long, arms={"follower_1"}, heartbeat_s=None)
+    s2, m2 = hub.start_job("팔2", _long, arms={"follower_2"}, heartbeat_s=None)
+    assert (s1, s2) == ("STARTED", "STARTED")
+    assert hub.busy_arms() == {"follower_1", "follower_2"} and len(hub.running_jobs()) == 2
+    assert hub.start_job("겹침", _long, arms={"follower_1"})[0] == "BUSY"
+    assert hub.start_job("전부", _long)[0] == "BUSY"  # 팔을 안 정한 작업은 모든 팔을 잡는다
+    hub.stop_all()
+    assert wait_until(lambda: m1["done"] and m2["done"])
+
+
+def test_job_with_all_arms_blocks_a_job_on_one_arm(hub):
+    connect_pair(hub, "a")
+    hub.start_job("전부", _long, heartbeat_s=None)
+    assert hub.start_job("팔1", _long, arms={"follower_1"})[0] == "BUSY"
+    hub.stop_all()
+
+
+def test_job_gets_only_its_arms_and_marks_the_commanded_one(hub):
+    """작업에는 잡은 팔만 넘기고, 움직이라고 명령한 팔은 관절값이 바뀌기 전에 '명령 중'이 된다."""
+    connect_pair(hub, "a")
+    connect_pair(hub, "b")
+    go = []
+
+    def work(cancelled, picked):
+        assert set(picked) == {"follower_1"}
+        assert hub.commanded_arms() == set()  # 아직 명령 안 함
+        picked["follower_1"].move_joints(list(picked["follower_1"].read_joints()), 50)
+        go.append(hub.commanded_arms())
+        wait_until(cancelled, 2.0)
+
+    _, m = hub.start_job("팔1", work, pick=hub.skill_arms, arms={"follower_1"}, heartbeat_s=None)
+    assert wait_until(lambda: go)
+    assert go[0] == {"follower_1"} and hub.commanded_arms() == {"follower_1"}
+    m["cancel"] = True
+    assert wait_until(lambda: m["done"])
+    assert hub.commanded_arms() == set()  # 작업이 끝나면 명령 중 표시도 사라진다
+
+
+def test_stop_arm_stops_only_that_arm_and_its_job(hub):
+    _, f1 = connect_pair(hub, "a")
+    _, f2 = connect_pair(hub, "b")
+    _, m1 = hub.start_job("팔1", _long, arms={"follower_1"}, heartbeat_s=None)
+    _, m2 = hub.start_job("팔2", _long, arms={"follower_2"}, heartbeat_s=None)
+    assert hub.stop_arm("follower_1", "로봇 구역 손") is True
+    assert f1.stopped and not f2.stopped and not hub.estop
+    assert m1["cancel"] and not m2["cancel"]
+    assert hub.arm_stops == {"follower_1": "로봇 구역 손"}
+    assert "follower_1" not in hub.skill_arms()
+    assert wait_until(lambda: m1["done"])
+    assert hub.start_job("다시", _long, arms={"follower_1"})[0] == "ARM_STOPPED"
+    assert hub.status()["arm_stops"] == {"follower_1": "로봇 구역 손"}
+    m2["cancel"] = True
+    assert wait_until(lambda: m2["done"])
+
+
+def test_stop_arm_turns_off_its_teleop_only(hub):
+    connect_pair(hub, "a")
+    connect_pair(hub, "b")
+    assert hub.teleop_set("a", True).ok and hub.teleop_set("b", True).ok
+    hub.stop_arm("follower_1")
+    assert hub.teleop.get("a") is False and hub.teleop.get("b") is True
+
+
+def test_stop_arm_of_unknown_or_failing_arm_reports_false(hub, made):
+    assert hub.stop_arm("follower_2") is False  # 연결 안 됨 → 부르는 쪽이 모두 정지로
+    _, f1 = connect_pair(hub, "a")
+    f1.fail_next("stop")
+    assert hub.stop_arm("follower_1") is False
+
+
+def test_release_arm_waits_for_its_job_and_estop(hub):
+    _, f1 = connect_pair(hub, "a")
+    hub.start_job("팔1", lambda c, p: time.sleep(0.3), arms={"follower_1"}, heartbeat_s=None)
+    hub.stop_arm("follower_1")
+    assert not hub.release_arm("follower_1").ok  # 그 팔 작업이 아직 끝나지 않음
+    assert wait_until(lambda: not hub.busy())
+    hub.stop_all()
+    assert not hub.release_arm("follower_1").ok  # 모두 정지는 사람이 화면에서 푼다
+    assert hub.release_all().ok
+    assert hub.arm_stops == {} and not f1.stopped
+
+
+def test_release_arm_frees_only_that_arm(hub):
+    _, f1 = connect_pair(hub, "a")
+    _, f2 = connect_pair(hub, "b")
+    hub.stop_arm("follower_1")
+    hub.stop_arm("follower_2")
+    assert hub.release_arm("follower_1").ok
+    assert not f1.stopped and f2.stopped and hub.arm_stops == {"follower_2": "정지"}
+    assert hub.release_arm("follower_1").ok  # 이미 풀린 팔 — 할 일 없음
+
+
+def test_stop_all_cancels_every_running_job(hub):
+    connect_pair(hub, "a")
+    connect_pair(hub, "b")
+    _, m1 = hub.start_job("팔1", _long, arms={"follower_1"}, heartbeat_s=None)
+    _, m2 = hub.start_job("팔2", _long, arms={"follower_2"}, heartbeat_s=None)
+    hub.stop_all()
+    assert m1["cancel"] and m2["cancel"]
+    assert wait_until(lambda: not hub.busy())
+
+
+def test_beat_keeps_every_job_alive(hub):
+    connect_pair(hub, "a")
+    connect_pair(hub, "b")
+    ms = [
+        hub.start_job(n, lambda c, p: time.sleep(0.6), arms={a}, heartbeat_s=0.3)[1]
+        for n, a in (("1", "follower_1"), ("2", "follower_2"))
+    ]
+    while not all(m["done"] for m in ms):
+        hub.beat()
+        time.sleep(0.05)
+    assert not any(m["lost"] for m in ms) and not hub.estop
+
+
 def test_release_refused_while_job_runs(hub):
     connect_pair(hub)
     hub.start_job("시험", lambda cancelled, _: time.sleep(0.5), heartbeat_s=None)

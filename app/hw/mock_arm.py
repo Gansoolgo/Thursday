@@ -35,15 +35,22 @@ class MockSO101Arm:
         fail_connect: str | None = None,
         temps_c: list[float | None] | None = None,
         step_s: float = 0.0,
+        joints: list[float] | None = None,
+        grip_hold_pct: float | None = None,
     ):
         if role not in ("follower", "leader"):
             raise ValueError("role 은 follower 또는 leader")
+        if joints is not None and len(joints) != len(JOINTS):
+            raise ValueError(f"joints 는 관절 {len(JOINTS)}개 값이어야 합니다")
         if temps_c is not None and len(temps_c) != len(JOINTS):
             raise ValueError(f"temps_c 는 모터 {len(JOINTS)}개 값이어야 합니다")
         self.port, self.role, self.arm_id = port, role, arm_id or role
         self.fail_connect = fail_connect
         self.temps_c = list(temps_c) if temps_c is not None else [_DEFAULT_TEMP_C] * len(JOINTS)
         self.step_s = step_s  # move_joints 걸음 사이 쉬는 시간 (테스트는 작게)
+        # 집게를 닫으면 이 값에서 멈춘다 (손가락 사이에 조각이 있는 것처럼). None = 끝까지 닫힘.
+        # --mock 에서 집기 · 건네기 Skill 이 "쥐었다" 로 판정하게 할 때 쓴다 (motion.held).
+        self.grip_hold_pct = grip_hold_pct
         self.status = "연결 안 됨"
         self.error = ""
         self.stopped = False
@@ -51,7 +58,7 @@ class MockSO101Arm:
         self.torque_motors: list[int] | None = None
         self.lock = threading.RLock()
         self.calls: list[tuple] = []  # 부른 함수 기록 (테스트용)
-        self._joints = list(_HOME)
+        self._joints = clamp(list(joints)) if joints is not None else list(_HOME)  # 시작 자세
         self._teleop_goal: list[float] | None = None  # 원격조작의 이전 목표 (실제 팔과 같다)
         self._fail_next: set[str] = set()
 
@@ -143,7 +150,11 @@ class MockSO101Arm:
         cur = self.read_joints()  # 실제 팔처럼 시작 자세를 읽지 못하면 움직이지 않는다
         if cur is None:
             return "FAILED"
-        for j in steps_toward(cur, clamp(target), speed_pct):
+        target = clamp(target)
+        g, hold = len(JOINTS) - 1, self.grip_hold_pct
+        if hold is not None and target[g] < hold <= cur[g]:
+            target[g] = hold  # 조각에 막혀 더 닫히지 않음
+        for j in steps_toward(cur, target, speed_pct):
             if self.stopped or (should_stop and should_stop()):
                 self.stop()
                 return "ESTOP"

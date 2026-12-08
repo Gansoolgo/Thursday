@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import pytest
+
 from app.core import soma
 from app.skills.grasp import SHAPES
 
 
+@pytest.mark.slow
 def test_solution_counts_match_known_numbers():
     """돌리고 뒤집은 것 모두 11520, 돌리기만 같게 보면 480, 거울까지 같게 보면 240."""
     sols = soma.solutions()

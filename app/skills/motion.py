@@ -426,6 +426,8 @@ def plan_pick_place(
         paths.insert(0, ("출발→A 위", start, poses["a_above"]))
     for name, q0, q1 in paths:
         pts = path_tips(tip, q0, q1)
+        if name.startswith("출발"):
+            _start_area_problem(name, pts, area)
         bad = area_problem(pts, area) or floor_problem(pts, MIN_PATH_Z_MM)
         if bad:
             raise ValueError(f"{name}: {bad}")
@@ -569,6 +571,74 @@ def lift_pose(
     return tuple(float(v) for v in x)
 
 
+def reach_pose(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    q: Sequence[float],
+    goal_mm: Sequence[float],
+    limits=JOINT_LIMITS,
+    tol_mm: float = 1.0,
+    iters: int = 300,
+) -> tuple[float, ...]:
+    """손끝을 매트 위 goal_mm (x, y, z) 로 — 관절 1~4 만 바꾸고 집게 기울기는 따지지 않는다.
+
+    건넴 띠 위처럼 집게를 수직으로 세우면 닿지 않는 곳에 쓴다 (D-20: 건넬 때는 기울여도 된다).
+    q 에서 출발해 관절 변화가 작은 해를 찾는다 (감쇠 최소제곱, 관절 범위 안으로 자름).
+    손목 돌리기(관절 5)는 q 그대로. 못 맞추면 ValueError.
+    """
+    x = np.array([float(v) for v in q[:5]])
+    goal = np.asarray([float(v) for v in goal_mm[:3]])
+    lo = None if limits is None else np.asarray(limits[0], float)
+    hi = None if limits is None else np.asarray(limits[1], float)
+    for _ in range(iters):
+        f = np.asarray(tip(x), float) - goal
+        if np.linalg.norm(f) < tol_mm / 10:
+            break
+        jac = np.zeros((3, 4))
+        for k in range(4):
+            d = np.zeros(5)
+            d[k] = 1e-3
+            jac[:, k] = (np.asarray(tip(x + d), float) - np.asarray(tip(x), float)) / 1e-3
+        x[:4] += np.linalg.solve(jac.T @ jac + 0.5 * np.eye(4), -jac.T @ f)
+        if lo is not None:
+            x = np.clip(x, lo, hi)
+    err = float(np.linalg.norm(np.asarray(tip(x), float) - goal))
+    if not math.isfinite(err) or err > tol_mm:
+        raise ValueError(
+            f"손끝을 ({goal[0]:.0f}, {goal[1]:.0f}, 높이 {goal[2]:.0f}) 로 보낼 수 없습니다 "
+            f"(남는 거리 {err:.0f}mm)"
+        )
+    return tuple(float(v) for v in x)
+
+
+def park_pose(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    seed: Sequence[float],
+    q_from: Sequence[float],
+    park: Sequence[float],
+    area,
+    guard: dict,
+    limits=JOINT_LIMITS,
+) -> tuple[float, ...]:
+    """놓은 뒤 쉬는 자세: 손끝을 park (x, y, z) 로 (reach_pose, seed 에서 출발). 못 쓰면 ValueError.
+
+    - park 손끝은 확인 범위 area 안 (여유 없이) → 다음 명령의 출발 검사를 넉넉히 통과한다.
+    - q_from (전달 칸 위) → 쉬는 자세 길이 guard (guard_area · guard_floor_mm) 를 지킨다.
+    """
+    x, y, z = (float(v) for v in park[:3])
+    if not all(math.isfinite(v) for v in (x, y, z)):
+        raise ValueError("쉬는 자리: 숫자가 아닙니다")
+    if area is not None and not inside(area, x, y):
+        raise ValueError(f"쉬는 자리 ({x:.0f}, {y:.0f}) 가 확인 범위 밖")
+    q = reach_pose(tip, seed, (x, y, z), limits)
+    pts = path_tips(tip, q_from, q)
+    bad = area_problem(pts, guard.get("guard_area")) or floor_problem(
+        pts, float(guard.get("guard_floor_mm") or 0.0)
+    )
+    if bad:
+        raise ValueError(f"전달 칸 위→쉬는 자리: {bad}")
+    return q
+
+
 def cover_area(*boxes):
     """네모들 ((x0, x1), (y0, y1)) 을 함께 덮는 네모. 하나라도 None 이면 None (범위 검사 없음)."""
     if any(b is None for b in boxes):
@@ -598,6 +668,7 @@ def plan_pick_taught(
     rolls: Sequence[float] = (0.0,),
     lift_mm: float = LIFT_MM,
     a_seed: Sequence[float] | None = None,
+    park: Sequence[float] | None = None,
 ) -> Plan:
     """A 에서 수직으로 집어, 손으로 가르친 자세(place)로 전달 칸(slot_area)에 놓는 자세 목록.
 
@@ -614,6 +685,10 @@ def plan_pick_taught(
       (obstacle_top_mm: 매트 위 다른 물체 중 가장 높은 꼭대기 — 세운 조각은 50mm).
     - 칸 위 ↔ 놓는 자세 · 집게 열기: 칸 ± AREA_MARGIN_MM 안, 가장 낮은 점 ≥ 0 (매트를 누르지 않게).
     - 놓은 뒤 빈 집게로 칸 위 → A 위 (확인 범위 안) 로 돌아온다 → 다음 명령도 확인 범위에서 출발.
+    park: 매트 (x, y, z) mm. 주면 A 위 대신 이 자리로 돌아온다 — A 위에서 쉬면 팔이
+      위 카메라에서 A 칸을 가려 다음 명령이 조각을 못 본다 (12/07 통합 시험).
+      손끝이 확인 범위 area 안이고, 칸 위 → 그 자리 길이 돌아오는 길 기준을 지킬 때만 쓴다.
+      못 가면 예전처럼 A 위로 돌아오고 notes 에 이유.
     실제로 움직일 때도 같은 기준으로 걸음마다 다시 본다
     (Step.guard_area · guard_floor_mm · guard_tip).
     lift_mm: A 위에서 쥔 채 이만큼 더 들어 올린 뒤 (lift_pose) 칸 위로 옮긴다. A 위 (수직 IK,
@@ -715,17 +790,31 @@ def plan_pick_taught(
             "guard_floor_rel": True,
         }
         back = {"guard_area": wide, "guard_floor_mm": MIN_PATH_Z_MM}
+        rest, rest_name, rest_guard = up, "확인 범위로 돌아오기 (A 위)", back
+        if park is not None:
+            # A 위는 이미 carry_z 위라 옆 조각을 넘는다. 쉬는 자리는 아무 데나 될 수 있으니
+            # 빈 집게도 매트 위 가장 높은 물체(obstacle_top_mm) 위로만 지나고 멈춘다
+            # (Codex R-park F2).
+            park_guard = {"guard_area": wide, "guard_floor_mm": max(MIN_PATH_Z_MM, carry_z)}
+            try:
+                rest = park_pose(tip, up, t_up, park, area, park_guard, limits)
+                rest_name, rest_guard = "쉬는 자리로 비키기 (칸을 가리지 않게)", park_guard
+            except ValueError as e:
+                rest = up
+                notes.append(f"쉬는 자리 못 감 → A 위로 돌아옴: {e}")
         paths = [
             ("A 위→들어 올리기", up, hi_q, lift_guard),
             ("들어 올린 자세→전달 칸 위", hi_q, t_up, carry),
             ("전달 칸 위→놓는 자세", t_up, t_rel, near),
             ("놓는 자세→전달 칸 위 (빈 집게)", t_rel, t_up, leave),
-            ("전달 칸 위→A 위 (돌아오기)", t_up, up, back),
+            ("전달 칸 위→돌아오기", t_up, rest, rest_guard),
         ]
         if start is not None:
             paths.insert(0, ("출발→A 위", tuple(start[:5]), up, out))
         for name, q0, q1, g in paths:
             pts = path_tips(g.get("guard_tip") or tip, q0, q1)
+            if name.startswith("출발"):
+                _start_area_problem(name, pts, g["guard_area"])
             bad = area_problem(pts, g["guard_area"]) or floor_problem(pts, g["guard_floor_mm"])
             if bad:
                 raise ValueError(f"{name}: {bad}")
@@ -748,7 +837,7 @@ def plan_pick_taught(
             Step("놓는 자세 (가르친 자세)", j(t_rel, close_pct), **near),
             Step("집게 열기", j(t_rel, open_pct), "open", **near),
             Step("전달 칸 위로 빠지기", j(t_up, open_pct), **leave),
-            Step("확인 범위로 돌아오기 (A 위)", j(up, open_pct), **back),
+            Step(rest_name, j(rest, open_pct), **rest_guard),
         ]
         return Plan(steps, notes)
 
@@ -765,9 +854,32 @@ def plan_pick_taught(
                 continue
         try:
             return build(t_up, t_rel, float(droll))
+        except StartOutsideArea:
+            raise  # 출발 자세 문제는 손목 후보와 상관없다 — 이유를 그대로 올려 보낸다
         except ValueError as e:
             errors.append(f"손목 {droll:+.0f}°: {e}" if droll else str(e))
     raise ValueError(" / ".join(errors))
+
+
+class StartOutsideArea(ValueError):
+    """출발 자세(지금 팔 위치)가 확인한 범위 밖 — 계획 자체는 맞고, 팔을 먼저 옮겨야 하는 경우.
+
+    tip_mm: 출발 손끝 (x, y, z) — 시작점 자체가 범위 밖일 때만 던진다. out_mm 은 같은 점 (x, y).
+    """
+
+    def __init__(self, message: str, tip_mm, out_mm):
+        super().__init__(message)
+        self.tip_mm = tuple(float(v) for v in tip_mm)
+        self.out_mm = (float(out_mm[0]), float(out_mm[1]))
+
+
+def _start_area_problem(name: str, pts, area) -> None:
+    """출발 손끝이 확인 범위 밖이면 StartOutsideArea, 아니면 아무 일 없음."""
+    bad = area_problem(pts, area)
+    # 시작점 자체가 밖일 때만 "팔을 옮기라"는 안내가 맞다. 시작점이 안이고 지나는 길 중간만
+    # 밖이면 길 거절 (일반 ValueError, 뒤의 검사) 로 둔다.
+    if bad and not inside(area, pts[0][0], pts[0][1], AREA_MARGIN_MM):
+        raise StartOutsideArea(f"{name}: {bad}", pts[0], pts[0])
 
 
 def area_problem(pts, area) -> str:
