@@ -11,7 +11,10 @@
 쓰기 (저장소 맨 위, 시스템 Python: opencv · ultralytics · lerobot):
     python spikes/arm_follow.py --arm follower_1 --ik-py logs/robot_calib/ik126_d454958.py
     - 클릭 모드: 위 · 측면 화면을 누르면 그 자리 위 50mm 가 목표
-    - 물체 모드: 고른 소마 블록(위 카메라로 인식) 위 50mm 를 따라감
+    - 물체 모드: 고른 소마 블록 위 50mm 를 따라감. 위 카메라로 찾고, 팔에 가려 안 보이면 측면
+      카메라로 찾는다. 블록 높이(--block-mm, 기본 25)만큼 시차 보정
+    - 화면 표시는 실제 높이에 그린다: 목표 = 그리퍼가 갈 높이, 블록 = 윗면, 보라 + = 그리퍼 끝.
+      회색 선 · 점은 그 아래 매트 바닥 점. 인식 결과(위 · 측면 좌표 · 차이)는 logs/arm_follow/*.csv
 필요한 것: config/robot_calibration.yaml (robot_calib.py fit --save), 카메라 보정, 소마 모델
 (config/devices.yaml models.soma_seg → models/soma_seg/…).
 """
@@ -69,6 +72,36 @@ CONF = 0.5
 def pixel_to_table(h: np.ndarray, u: float, v: float) -> tuple[float, float]:
     p = h @ np.array([u, v, 1.0])
     return float(p[0] / p[2]), float(p[1] / p[2])
+
+
+def camera_center(h: np.ndarray, size=(640, 480)) -> np.ndarray:
+    """카메라 보정 H(픽셀 → 작업대 mm)에서 카메라 위치 (x, y, z) mm.
+    주점 = 화면 가운데 · 정사각 픽셀이라고 가정해 초점거리를 구한다 (시차 보정용, 대략값)."""
+    g = np.linalg.inv(np.asarray(h, float))
+    cx, cy = size[0] / 2, size[1] / 2
+    a = np.array([[1, 0, -cx], [0, 1, -cy], [0, 0, 1]]) @ g
+    h1, h2 = a[:, 0], a[:, 1]
+    cands = [-(h1[0] * h2[0] + h1[1] * h2[1]) / (h1[2] * h2[2])]
+    den = h1[2] ** 2 - h2[2] ** 2
+    if abs(den) > 1e-12:
+        cands.append(-(h1[0] ** 2 + h1[1] ** 2 - h2[0] ** 2 - h2[1] ** 2) / den)
+    f = float(np.sqrt(np.mean([v for v in cands if v > 0])))
+    m = np.linalg.inv(np.array([[f, 0, cx], [0, f, cy], [0, 0, 1]])) @ g
+    lam = 2 / (np.linalg.norm(m[:, 0]) + np.linalg.norm(m[:, 1]))
+    r1, r2, t = m[:, 0] * lam, m[:, 1] * lam, m[:, 2] * lam
+    if t[2] < 0:
+        r1, r2, t = -r1, -r2, -t
+    c = -np.c_[r1, r2, np.cross(r1, r2)].T @ t
+    c[2] = abs(c[2])  # 매트 위
+    return c
+
+
+def at_height(cam_c, floor_xy, h: float) -> tuple[float, float]:
+    """바닥이라고 본 점(floor_xy) → 같은 시선에서 높이 h 인 곳의 (x, y). 시차 보정."""
+    c = np.asarray(cam_c, float)
+    s = (c[2] - h) / c[2]
+    x, y = c[:2] + (np.asarray(floor_xy, float) - c[:2]) * s
+    return float(x), float(y)
 
 
 def in_workspace(x: float, y: float, margin: float = EDGE_MARGIN_MM) -> bool:
@@ -351,6 +384,12 @@ def main(argv=None) -> None:
     ap.add_argument("--height-mm", type=float, default=HEIGHT_MM)
     ap.add_argument("--cams", default="0,1")
     ap.add_argument(
+        "--block-mm",
+        type=float,
+        default=25.0,
+        help="물체 모드 시차 보정 높이 (블록 윗면, 0 이면 보정 안 함)",
+    )
+    ap.add_argument(
         "--vertical", action="store_true", help="그리퍼를 수직으로만 (집기용 IK, 닿는 범위 좁음)"
     )
     args = ap.parse_args(argv)
@@ -375,7 +414,24 @@ def main(argv=None) -> None:
 
     cams = tool.parse_ids(args.cams)
     hs = {c: tool.camera_h(c)[0] for c in cams}
+
+    def obj_xy_of(cam, d):
+        """인식 결과 → 작업대 (x, y). 블록 높이만큼 시차 보정."""
+        xy = pixel_to_table(hs[cam], *d["center"])
+        if args.block_mm <= 0:
+            return xy
+        if cam not in cam_cs:
+            f = win.last[cam]
+            cam_cs[cam] = camera_center(hs[cam], (f.shape[1], f.shape[0]))
+        return at_height(cam_cs[cam], xy, args.block_mm)
+
     win = tool.CalibWindow(f"arm_follow {args.arm}", {c: cal.Source(c, None) for c in cams}, hs)
+    cam_cs = win.cam_cs  # 카메라 위치 (시차 보정 · 높이 표시), 처음 화면 크기로 계산
+    log_path = ROOT / "logs" / "arm_follow" / f"{time.strftime('%Y%m%d_%H%M%S')}_{args.arm}.csv"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_f = log_path.open("w", encoding="utf-8", newline="")
+    log_f.write("t,cls,cam,x,y,conf,top_x,top_y,side_x,side_y,diff_mm,used\n")
+
     tq = tool.Torque(args.arm)
     mover = Mover(tq, solver)
     mover.height = args.height_mm
@@ -418,35 +474,74 @@ def main(argv=None) -> None:
                         msg = f"목표 ({tx:.0f}, {ty:.0f}) — {tool.CAM_NAMES.get(cam)} 화면에서 누름"
                     else:
                         msg = f"작업 영역 밖이라 무시 ({tx:.0f}, {ty:.0f})"
-            # 물체 인식 (위 카메라)
+            # 물체 인식: 위 카메라 먼저, 가려서 안 보이면 측면 카메라 (블록 높이 시차 보정)
+            for cam in cams:  # 높이 표시용 카메라 위치 (화면이 들어오면 한 번)
+                if cam not in cam_cs and win.last[cam] is not None:
+                    f = win.last[cam]
+                    cam_cs[cam] = camera_center(hs[cam], (f.shape[1], f.shape[0]))
             if mode == "object" and time.time() - last_det_t > DETECT_EVERY_S:
                 last_det_t = time.time()
-                frame = win.last[cams[0]]
-                if frame is not None:
-                    if detector is None:
-                        msg = "소마 모델 불러오는 중…"
-                        detector = Detector()
-                    dets = detector(frame[:, :, ::-1].copy())
-                    d = pick_detection(dets, cls)
-                    if d is None:
-                        msg = f"{CLASS_LABELS[cls]} 블록이 안 보임"
+                if detector is None:
+                    msg = "소마 모델 불러오는 중…"
+                    detector = Detector()
+                found = {}  # cam → (xy, det)
+                dets = {}
+                for cam in cams:
+                    frame = win.last[cam]
+                    if frame is None:
+                        continue
+                    dets[cam] = detector(frame[:, :, ::-1].copy())
+                    d = pick_detection(dets[cam], cls)
+                    if d is not None:
+                        found[cam] = (obj_xy_of(cam, d), d)
+                if not found:
+                    msg = f"{CLASS_LABELS[cls]} 블록이 두 카메라 모두 안 보임"
+                else:
+                    cam = next(c for c in cams if c in found)  # 앞 순서(위) 우선
+                    xy, d = found[cam]
+                    diff, dmm = "", None
+                    if len(found) > 1:
+                        a, b = (found[c][0] for c in cams if c in found)
+                        dmm = float(np.hypot(a[0] - b[0], a[1] - b[1]))
+                        diff = f" · 위·측면 차이 {dmm:.0f}mm"
+                    tp = found.get(cams[0], ((None, None), None))[0]
+                    sp = (
+                        found.get(cams[1], ((None, None), None))[0]
+                        if len(cams) > 1
+                        else (None, None)
+                    )
+                    vals = [time.time(), CLASSES[cls], cam, xy[0], xy[1], d["conf"], *tp, *sp, dmm]
+                    log_f.write(
+                        ",".join(
+                            "" if v is None else (f"{v:.1f}" if isinstance(v, float) else str(v))
+                            for v in vals
+                        )
+                        + f",{'top' if cam == cams[0] else 'side'}\n"
+                    )
+                    log_f.flush()
+                    src = tool.CAM_NAMES.get(cam, str(cam))
+                    if moved_enough(obj_xy, xy):
+                        obj_xy = xy
+                        if in_workspace(*xy):
+                            mover.set_target(xy)
+                            msg = (
+                                f"{CLASS_LABELS[cls]} ({xy[0]:.0f}, {xy[1]:.0f}) {src} "
+                                f"신뢰 {d['conf']:.2f}{diff}"
+                            )
+                        else:
+                            msg = f"{CLASS_LABELS[cls]} 가 작업 영역 밖 ({xy[0]:.0f}, {xy[1]:.0f})"
                     else:
-                        xy = pixel_to_table(hs[cams[0]], *d["center"])
-                        if moved_enough(obj_xy, xy):
-                            obj_xy = xy
-                            if in_workspace(*xy):
-                                mover.set_target(xy)
-                                msg = f"{CLASS_LABELS[cls]} ({xy[0]:.0f}, {xy[1]:.0f}) 신뢰 {d['conf']:.2f}"
-                            else:
-                                msg = f"{CLASS_LABELS[cls]} 가 작업 영역 밖 ({xy[0]:.0f}, {xy[1]:.0f})"
+                        msg = f"{CLASS_LABELS[cls]} ({xy[0]:.0f}, {xy[1]:.0f}) {src}{diff}"
             tgt = mover.target
             marks = {}
             if tgt is not None:
-                marks["T"] = tgt  # 목표 (빨간 원으로 그림)
-            if mode == "object":
-                for i, d in enumerate(dets):
-                    if d["cls"] == cls and d["conf"] >= CONF:
-                        marks[f"*{i}"] = pixel_to_table(hs[cams[0]], *d["center"])
+                marks["T"] = (*tgt, mover.height)  # 목표 = 그리퍼가 갈 높이에 그림 (빨간 원)
+            if mode == "object" and isinstance(dets, dict):
+                for cam, cd in dets.items():
+                    for i, d in enumerate(cd):
+                        if d["cls"] == cls and d["conf"] >= CONF:
+                            bx, by = obj_xy_of(cam, d)
+                            marks[f"{'t' if cam == cams[0] else 's'}{i}"] = (bx, by, args.block_mm)
             lines = [
                 f"{args.arm} · 토크 {tool.TORQUE_TEXT.get(tq.torque_on, '?')} · "
                 f"움직이기 {'켜짐' if mover.enabled else '꺼짐'} · 속도 {mover.speed}% · 높이 {mover.height:.0f}mm · "
@@ -504,6 +599,8 @@ def main(argv=None) -> None:
         mover.quit()
         win.close()
         tq.close()  # 토크는 그대로 (팔이 떨어지지 않게)
+        log_f.close()
+        print(f"인식 기록: {log_path}")
 
 
 if __name__ == "__main__":
