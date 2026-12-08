@@ -53,6 +53,12 @@ class HP60CCamera:
         self.index = index
         self.buf = None
         self.status, self.error = "연결 안 됨", ""
+        # bridge 가 마지막으로 쓴 프레임의 쓰기 순번. bridge 가 멈추면 같은 프레임이 계속 읽히는데
+        # 이 값이 안 바뀐다 → 일꾼이 "새 프레임이 아님"을 알아본다 (작업 4.8 리뷰 R3-F1)
+        self.frame_seq: int | None = None
+        # 연결한 순간 공유 메모리에 남아 있던 프레임의 순번. 일꾼이 이 순번의 화면은 새 것으로
+        # 치지 않는다 (bridge 가 멈춘 채 다시 연결해도 낡은 화면이 신선해지지 않게, R3 재검토)
+        self.initial_seq: int | None = None
 
     def open(self, wait_s: float = 1.0) -> str:
         if sys.platform != "win32":
@@ -72,6 +78,7 @@ class HP60CCamera:
                 )
                 return self.status
             time.sleep(0.05)
+        self.initial_seq = struct.unpack_from("<I", self.buf, 28)[0]
         self.status, self.error = "연결됨", ""
         return self.status
 
@@ -101,6 +108,7 @@ class HP60CCamera:
                     .copy()
                 )
             if struct.unpack_from("<I", self.buf, 28)[0] == s1:
+                self.frame_seq = s1
                 return (bgr[:, :, ::-1].copy() if bgr is not None else None), depth
         return None, None
 

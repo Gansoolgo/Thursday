@@ -89,6 +89,33 @@ def columns(view: TopView, pose: CubePose, inner: float = 0.6) -> tuple[np.ndarr
     return hts, cols
 
 
+def outside_height(
+    view: TopView,
+    pose: CubePose,
+    base: TopView | None = None,
+    near: float = 10.0,
+    far: float = 30.0,
+) -> float:
+    """큐브 바깥 띠(테두리에서 near~far mm)의 높이 90% 값. base(빈 받침 지도)가 있으면 뺀다.
+
+    흐림이 큐브 안 높이를 바깥으로 번지게 하므로 테두리 10 mm 안은 보지 않는다 (시그마 7 mm 에서
+    50 mm 턱이 10 mm 밖에서 약 4 mm). 받침 · 모서리 자는 base 로 빠진다.
+    """
+    X, Y = view.grid()
+    u, v = pose.to_cube(X, Y)
+    side = 3 * CUBE_MM
+    du = np.maximum(np.maximum(-u, u - side), 0)
+    dv = np.maximum(np.maximum(-v, v - side), 0)
+    dist = np.hypot(du, dv)
+    band = (dist >= near) & (dist <= far)
+    h = view.height
+    if base is not None and base.height.shape == h.shape:
+        h = h - base.height
+    vals = h[band]
+    vals = vals[~np.isnan(vals)]
+    return float(np.percentile(vals, 90)) if vals.size > 20 else 0.0
+
+
 def _levels(asm: dict[str, frozenset]) -> tuple[np.ndarray, list]:
     """조립 상태 → 기둥 높이 (mm) · 맨 위 조각."""
     hts = np.zeros((3, 3))
@@ -165,6 +192,11 @@ def read_placement(
     still_mm: float = 6.0,
     seat_mm: float = 6.0,
     blur_mm: float = 0.0,
+    lift_mm: float = 3.5,
+    new_col_mm: float = 7.0,
+    clear_rule: bool = True,
+    outside_mm: float = 12.0,
+    base: TopView | None = None,
 ) -> Guess:
     """놓기 전 조립 상태 + 지금 본 지도 → 새로 놓인 조각과 자리.
 
@@ -172,7 +204,9 @@ def read_placement(
     점수: 기둥마다 |측정 높이 − 예상 높이| 의 평균 (mm) + 색이 다른 기둥 수 × color_weight / 9.
     blur_mm > 0 (실물 카메라): 예상 높이도 그만큼 흐려 비교하고, 층 사이 높이 검사 대신
     가장 잘 맞는 후보와 어느 기둥이든 seat_mm + 2 * still_mm / 3 넘게 다르면
-    '덜 끼움 · 걸침'으로 본다.
+    '덜 끼움 · 걸침'으로 본다. 또 새 조각이 맨 위인 기둥들이 예상보다 평균 lift_mm 넘게
+    높으면(부호 있는 평균 — 잡음은 상쇄되고 뜬 조각은 쌓인다) 덜 끼움으로 본다.
+    흐림만으로는 9 mm 뜬 조각의 기둥이 6~8 mm 만 높아 보여 한 기둥 한도(10 mm)를 빠져나갔다.
     """
     left = left if left is not None else [p for p in soma.SHAPES if p not in before]
     filled = frozenset().union(*before.values()) if before else frozenset()
@@ -193,6 +227,10 @@ def read_placement(
         return Guess(None, None, 0.0, 0.0, 0, "새로 놓인 조각이 없어요")
     if float(np.nanmax(hts)) > 3 * CUBE_MM + 20:
         return Guess(None, None, math.inf, 0.0, 0, "큐브 위에 손 · 다른 물건이 있어요")
+    # 큐브 밖으로 삐져나온 조각은 9칸 안만 보면 작은 조각처럼 맞아 버린다 (12/08 실사진에서
+    # 주황 L · 초록 조각을 V 로 읽음) → 큐브 바로 바깥에 높은 게 있으면 묻는다.
+    if outside_height(view, pose, base) > outside_mm:
+        return Guess(None, None, math.inf, 0.0, 0, "큐브 밖으로 삐져나온 조각 · 물건이 있어요")
     off = np.abs(hts - np.round(hts / CUBE_MM) * CUBE_MM)  # 층(25 mm) 사이에 뜬 기둥
     if not blur_mm and ok.any() and float(np.nanmax(np.where(ok, off, 0))) > seat_mm:
         return Guess(None, None, math.inf, 0.0, 0, "조각이 덜 들어갔거나 걸쳐 있어요 — 눌러 주세요")
@@ -203,7 +241,10 @@ def read_placement(
         d = np.abs(hts - e)[ok]
         err = float(d.mean()) if ok.any() else 0.0
         bad = sum(1 for i in range(3) for j in range(3) if cols[i][j] and cols[i][j] != et[i][j])
-        scored.append((err + bad * color_weight / 9, p, c, float(d.max())))
+        new = ok & np.array([[et[i][j] == p for j in range(3)] for i in range(3)])
+        lift = float((hts - e)[new].mean()) if new.any() else 0.0
+        top = float((hts - e)[new].max()) if new.any() else 0.0  # 새 조각 기둥 중 가장 뜬 곳
+        scored.append((err + bad * color_weight / 9, p, c, float(d.max()), lift, top))
     if not scored:
         return Guess(None, None, math.inf, 0.0, 0, "놓을 수 있는 조각 · 자리가 없어요")
     scored.sort(key=lambda t: (t[0], t[1], sorted(t[2])))
@@ -218,7 +259,9 @@ def read_placement(
             len(scored),
             "어느 조각 하나로도 설명이 안 돼요 (둘 이상 · 덜 끼움?)",
         )
-    if blur_mm and best[3] > seat_mm + 2 * still_mm / 3:
+    if blur_mm and (
+        best[3] > seat_mm + 2 * still_mm / 3 or best[4] > lift_mm or best[5] > new_col_mm
+    ):
         return Guess(
             None,
             None,
@@ -228,7 +271,14 @@ def read_placement(
             "조각이 덜 들어갔거나 걸쳐 있어요 — 눌러 주세요",
         )
     if margin < min_margin:
-        return Guess(None, None, best[0], margin, len(scored), "두 가지 이상으로 보여요")
+        # 평균 차이는 9기둥으로 나눠 작아진다 (한 기둥 25 mm 차이 = 2.8). 1등이 모든 기둥을
+        # 잘 설명하고, 가까운 경쟁자는 모두 어느 기둥에서 반 층(12.5 mm) 넘게 어긋나면 정한다.
+        rivals = [t for t in scored[1:] if t[0] - best[0] < min_margin]
+        # 자리를 옮겨 읽을 때(clear_rule=False)는 이 규칙 없이 평균 차이만 (툭 친 큐브 2/140 틀림)
+        # 1등은 거의 완벽해야 한다 (평균 1.5 · 기둥 5 mm 안): 큐브가 밀린 채 평균 2.1 로 틀린 일
+        clear = best[0] <= 1.5 and best[3] <= 5.0 and all(t[3] >= CUBE_MM / 2 for t in rivals)
+        if not (clear_rule and clear):
+            return Guess(None, None, best[0], margin, len(scored), "두 가지 이상으로 보여요")
     return Guess(best[1], best[2], best[0], margin, len(scored))
 
 
@@ -278,6 +328,9 @@ def read_with_tracking(before, view, pose, **kw) -> Guess:
 
     처음부터 자리를 찾으면 조각이 적을 때(빈 기둥이 많을 때) 엉뚱한 자리에 맞춰질 수 있다.
     """
+    if kw.get("blur_mm") and "min_margin" not in kw:
+        # 실물 흐림에서는 1 · 2등 차이를 더 요구한다 (툭 친 큐브에서 차이 3.1 로 틀린 일, 12/08)
+        kw = {**kw, "min_margin": 4.0}
     if not before:  # 첫 조각: 쌓인 게 없어 자리를 맞춰 볼 기준이 없다 → 자리와 답을 함께 찾음
         return _first_piece(view, pose, **kw)
     g = read_placement(before, view, pose, **kw)
@@ -287,11 +340,13 @@ def read_with_tracking(before, view, pose, **kw) -> Guess:
     # 것이라 자리를 옮기지 않는다 (track_pose 의 min_gain) — 옮겨 보면 뜬 기둥을 피해 걸침을 놓쳤음.
     if g.piece is not None or not g.reason.startswith(("어느 조각", "두 가지", "조각이 덜")):
         return g
+    if kw.get("blur_mm") and g.reason.startswith("조각이 덜"):
+        return g  # 흐림에서는 자리를 옮겨 보면 뜬 조각이 가려진다 (걸침 1/140 틀림, 12/08)
     moved = track_pose(before, view, pose, blur_mm=kw.get("blur_mm", 0.0))
     if moved == pose:
         return g
     # 자리를 새로 찾은 뒤엔 더 확실할 때만 받는다 (12° 에서 1/140 틀림 → 2등과 차이를 두 배로)
-    kw2 = {**kw, "min_margin": 2 * kw.get("min_margin", 3.0)}
+    kw2 = {**kw, "min_margin": 2 * kw.get("min_margin", 3.0), "clear_rule": False}
     g2 = read_placement(before, view, moved, **kw2)
     if g2.piece is not None:
         return g2
@@ -308,6 +363,8 @@ def _first_piece(view: TopView, pose: CubePose, **kw) -> Guess:
     '조각이 한 칸 옆'이 똑같이 보인다 (±25 mm 로 넓혔더니 기본 상황에서도 9% 틀림).
     그래서 첫 조각은 큐브 자리를 정해 주는 기준(조립 받침 · 모서리 자)이 있어야 한다.
     가장 잘 맞는 자리가 찾는 범위 끝이면 믿지 않는다.
+    자리는 덜 끼움 검사를 끈 채 점수로만 고르고, 고른 자리에서 검사를 켜고 다시 읽는다
+    (검사를 켠 채 고르면 '뜬 게 안 보이는 자리'를 골라 덜 끼움 · 걸침을 놓쳤다, 12/08).
     """
     best: tuple[float, Guess, CubePose] | None = None
 
@@ -317,18 +374,37 @@ def _first_piece(view: TopView, pose: CubePose, **kw) -> Guess:
             for dx in shifts:
                 for dy in shifts:
                     q = CubePose(c.x + dx, c.y + dy, c.yaw_deg + dyaw)
-                    g = read_placement({}, view, q, **{**kw, "min_margin": 0.0})
-                    if g.piece is not None and (best is None or g.score < best[0]):
-                        best = (g.score, g, q)
+                    g = read_placement({}, view, q, **{**kw, **loose})
+                    # 점수가 같으면 받침 자리에 가까운 쪽 (선명한 지도에서 여러 자리가 똑같이 맞음)
+                    key = g.score + 0.02 * (abs(dx) + abs(dy) + abs(dyaw))
+                    if g.piece is not None and (best is None or key < best[0]):
+                        best = (key, g, q)
 
+    loose = {"min_margin": 0.0, "seat_mm": math.inf, "lift_mm": math.inf, "new_col_mm": math.inf}
     search(pose, np.arange(-15.0, 15.1, 3.0), np.arange(-8.0, 8.1, 4.0))
     if best is None:
         return read_placement({}, view, pose, **kw)
     _, g, q = best
+    g = read_placement({}, view, q, **{**kw, "clear_rule": q == pose})  # 검사까지 켜고 다시
+    if g.piece is None:
+        return g
+    # 받침이 정한 자리에서도 뜬 곳이 없어야 한다 (자리를 옮기면 뜬 기둥이 가려짐, 12/08 1/140)
+    g0 = read_placement({}, view, pose, **{**kw, "min_margin": 0.0})
+    if g0.reason.startswith("조각이 덜"):
+        return g0
+    # 받침 자리에서는 어느 조각으로도 설명이 안 되는데 자리를 옮겨야만 맞으면 믿지 않는다
+    # (두 조각을 한꺼번에 놓은 모양이 옮긴 자리의 한 조각처럼 보인 일, 12/08 1/140)
+    if q != pose and g0.piece is None and g0.reason.startswith("어느 조각"):
+        return Guess(
+            None,
+            None,
+            g.score,
+            g.margin,
+            g.n_cand,
+            "큐브가 움직였거나 두 조각 이상이 놓였어요 — 확인해 주세요",
+        )
     if abs(q.yaw_deg - pose.yaw_deg) >= 15 or max(abs(q.x - pose.x), abs(q.y - pose.y)) >= 8:
         return Guess(
             None, None, g.score, g.margin, g.n_cand, "큐브가 많이 움직였어요 — 반듯이 놓아 주세요"
         )
-    if g.margin < kw.get("min_margin", 3.0):
-        return Guess(None, None, g.score, g.margin, g.n_cand, "두 가지 이상으로 보여요")
     return g
