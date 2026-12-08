@@ -288,6 +288,22 @@ def test_without_held_box_it_aligns_then_holds_before_grasping(tmp_path):
     assert arm.stopped and all(t[5] == OPEN for t in arm.sent)  # 닫은 적 없음
 
 
+def test_piece_gone_after_a_miss_stops_without_looking_again_from_above(tmp_path):
+    """놓친 뒤 조각이 손목 화면에서 사라지면 위 카메라로 다시 보지 않고 멈춘다 (가이드 3-4)."""
+    save_ref_set(tmp_path)
+    arm = MockJointArm(START, piece_grip=None)  # 빈 집게 → 다 닫힘 (MISSED)
+    first = render_for(arm, (4, -3))
+
+    def render(name):
+        missed = any(t[5] < OPEN - 1 for t in arm.sent)  # 한 번 닫은 뒤 (놓침) 조각이 밀려 사라짐
+        return np.zeros_like(MASK) if missed else first(name)
+
+    r = skill(arm, make_factory(tmp_path, arm, render=render)).pick_hold("follower_1", piece())
+    assert (r.status, r.failure_code) == ("HOLD", "STATE_INVALID"), r.observations
+    assert "다시 못 찾음" in r.observations["reason"]
+    assert arm.stopped and arm.sent[-1][5] == OPEN  # 집게를 연 채 멈춤
+
+
 def test_cancel_from_the_job_ends_before_any_move(tmp_path):
     save_ref_set(tmp_path)
     arm = MockJointArm(START)
