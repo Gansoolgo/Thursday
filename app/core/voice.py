@@ -46,8 +46,10 @@ class VoiceTurn:
         wake_words = tuple(word.strip() for word in wake_words)
         if not wake_words or any(not word for word in wake_words) or not timeout_s > 0:
             raise ValueError("호출어와 양수인 대기 시간이 필요합니다.")
+        # 글자 사이 띄어쓰기는 무시한다 — Whisper 가 "써스 데이" 로 적어도 호출어 (작업 3.4)
+        spaced = (r"\s*".join(re.escape(ch) for ch in word.replace(" ", "")) for word in wake_words)
         self._wake = re.compile(
-            r"^(?:" + "|".join(re.escape(word) for word in wake_words) + r")(?=$|[\s,!.?])",
+            r"^(?:" + "|".join(spaced) + r")(?=$|[\s,!.?])",
             re.IGNORECASE,
         )
         self._timeout_s = timeout_s
@@ -76,6 +78,21 @@ class VoiceTurn:
     def expire(self, now: float):
         if self.state in (Listening.COMMAND, Listening.ANSWER) and now > self._deadline:
             self.reset()
+
+    def addressed(self, text: str) -> bool:
+        """말이 호출어로 시작하는가 (끼어들기 판단용). 대화 상태는 안 바꾼다."""
+        return self._wake.match(text.strip()) is not None
+
+    def open_follow_up(self, now: float, seconds: float) -> None:
+        """이어 말하기 창 (작업 3.4): 대기 상태일 때만 seconds 동안 호출어 없이 받는다.
+
+        질문 중(SPEAKING · ANSWER)이면 그 규칙을 그대로 둔다. now 전에 시작한 말은 받지 않는다.
+        """
+        if seconds <= 0 or self.state is not Listening.WAKE:
+            return
+        self.state = Listening.COMMAND
+        self._listen_from = now
+        self._deadline = now + seconds
 
     def is_stop_text(self, text: str) -> bool:
         """말 전체가 정지 말("멈춰" 류)인가. 호출어가 붙어도 된다. 대화 상태는 안 바꾼다."""
@@ -125,10 +142,20 @@ class VoiceTurn:
 
 
 class SpeechSegment:
-    """음량과 0.5초 무음으로 발화를 분리한다. 긴 소리는 끝날 때까지 버린다."""
+    """음량과 0.5초 무음으로 발화를 분리한다. 긴 소리는 끝날 때까지 버린다.
 
-    def __init__(self, threshold_dbfs):
+    pre_roll_s: 큰 소리가 나기 전 이만큼(문턱 아래 첫소리 "ㅆ" · "ㅎ")을 앞에 붙인다 (작업 3.4).
+    tail_s: 끝 무음 0.5초 중 이만큼은 자르지 않고 남긴다 (끝소리가 작게 사라지는 말).
+    둘 다 0 이면 예전과 같다. 시각(started_at · finished_at)도 붙인 만큼 넓어진다.
+    """
+
+    def __init__(self, threshold_dbfs, pre_roll_s: float = 0.0, tail_s: float = 0.0):
+        if pre_roll_s < 0 or not 0 <= tail_s < END_SILENCE_BLOCKS * BLOCK_SECONDS:
+            raise ValueError("앞 여유는 0 이상, 뒤 여유는 0 이상 0.5초 미만이어야 합니다.")
         self.threshold = 32768 * 10 ** (threshold_dbfs / 20)
+        self.pre_blocks = round(pre_roll_s / BLOCK_SECONDS)
+        self.tail_blocks = round(tail_s / BLOCK_SECONDS)
+        self._pre: deque = deque(maxlen=max(self.pre_blocks, 1))
         self.reset()
 
     def reset(self):
@@ -137,6 +164,7 @@ class SpeechSegment:
         self.blocks = 0
         self.quiet = 0
         self.discard = False
+        self._pre.clear()  # 앞 말 조각의 꼬리를 다음 조각 앞 여유로 다시 쓰지 않는다
 
     def feed(self, data, finished_at):
         block = array("h")
@@ -146,8 +174,13 @@ class SpeechSegment:
         loud = math.sqrt(sum(x * x for x in block) / len(block)) >= self.threshold
         if not self.blocks:
             if not loud:
+                if self.pre_blocks:
+                    self._pre.append(block)
                 return None
-            self.started_at = finished_at - len(block) / SAMPLE_RATE
+            for old in self._pre:
+                self.samples.extend(old)
+            self.started_at = finished_at - (len(self.samples) + len(block)) / SAMPLE_RATE
+            self._pre.clear()
         self.blocks += 1
         self.quiet = 0 if loud else self.quiet + 1
         if self.blocks > MAX_BLOCKS:
@@ -158,8 +191,9 @@ class SpeechSegment:
             return None
         utterance = None
         if not self.discard and self.blocks - self.quiet >= 5:
-            speech = self.samples[: -self.quiet * BLOCK_SIZE]
-            utterance = speech, self.started_at, finished_at - self.quiet * BLOCK_SECONDS
+            cut = self.quiet - min(self.tail_blocks, self.quiet)  # 끝 무음 중 잘라 낼 블록 수
+            speech = self.samples[: len(self.samples) - cut * BLOCK_SIZE]
+            utterance = speech, self.started_at, finished_at - cut * BLOCK_SECONDS
         self.reset()
         return utterance
 

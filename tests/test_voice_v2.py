@@ -294,3 +294,107 @@ def test_r5_answer_and_command_drop_the_wake_word_before_reaching_the_brain():
     assert t.accept("써스데이", 1.0, 2.0) is None and t.state is Listening.COMMAND
     vi = t.accept("써스데이 불 켜 줘", 3.0, 4.0)
     assert vi is not None and vi.text == "불 켜 줘"
+
+
+# ---- 작업 3.4: 말 앞뒤 여유 (말 첫소리 · 끝소리가 잘리지 않게) ----
+
+
+def _blocks(value, n):
+    return [array("h", [value] * BLOCK_SIZE).tobytes()] * n
+
+
+def _feed_all(detector, blocks):
+    out = None
+    for index, block in enumerate(blocks, start=1):
+        result = detector.feed(block, index * BLOCK_SECONDS)
+        out = result if result is not None else out
+    return out
+
+
+def test_segment_keeps_soft_sound_before_and_after_the_loud_part():
+    """작은 첫소리(문턱 아래) 0.3초와 끝 뒤 0.2초를 붙인다."""
+    detector = SpeechSegment(-38, pre_roll_s=0.3, tail_s=0.2)
+    soft, loud, silence = 100, 3000, 0
+    blocks = _blocks(soft, 20) + _blocks(loud, 5) + _blocks(silence, END_SILENCE_BLOCKS)
+    samples, started, finished = _feed_all(detector, blocks)
+    assert len(samples) == (15 + 5 + 10) * BLOCK_SIZE
+    assert list(samples[:BLOCK_SIZE]) == [soft] * BLOCK_SIZE  # 앞 여유 = 문턱 아래 첫소리
+    assert round(started, 2) == round(5 * BLOCK_SECONDS, 2)  # 블록 6 부터 (20 - 15)
+    assert round(finished, 2) == round((25 + 10) * BLOCK_SECONDS, 2)
+
+
+def test_segment_pre_roll_is_shorter_when_little_sound_came_before():
+    detector = SpeechSegment(-38, pre_roll_s=0.3, tail_s=0.0)
+    blocks = _blocks(0, 3) + _blocks(3000, 5) + _blocks(0, END_SILENCE_BLOCKS)
+    samples, started, _ = _feed_all(detector, blocks)
+    assert len(samples) == (3 + 5) * BLOCK_SIZE
+    assert round(started, 2) == 0.0
+
+
+def test_segment_pre_roll_does_not_reuse_the_last_utterance():
+    """앞 말 조각의 꼬리가 다음 조각 앞 여유로 다시 들어가지 않는다."""
+    detector = SpeechSegment(-38, pre_roll_s=0.3, tail_s=0.2)
+    first = _blocks(3000, 5) + _blocks(0, END_SILENCE_BLOCKS)
+    second = _blocks(2000, 5) + _blocks(0, END_SILENCE_BLOCKS)
+    assert _feed_all(detector, first) is not None
+    samples, _, _ = _feed_all(detector, second)
+    assert 3000 not in samples
+
+
+def test_segment_default_is_the_old_behaviour():
+    assert SpeechSegment(-38).pre_blocks == 0
+    assert SpeechSegment(-38).tail_blocks == 0
+
+
+@pytest.mark.parametrize("kw", [{"pre_roll_s": -0.1}, {"tail_s": -1}, {"tail_s": 0.6}])
+def test_segment_rejects_bad_margins(kw):
+    with pytest.raises(ValueError):
+        SpeechSegment(-38, **kw)
+
+
+# ---- 작업 3.4: 호출어 띄어쓰기 · 이어 말하기 ----
+
+
+@pytest.mark.parametrize("text", ["써스 데이, 불 켜", "써 스 데 이 불 켜", "thurs day 불 켜"])
+def test_wake_word_with_spaces_inside_is_still_the_wake_word(text):
+    assert VoiceTurn().accept(text, 0.0, 1.0) == VoiceInput("불 켜")
+
+
+def test_addressed_tells_if_the_text_starts_with_the_wake_word():
+    turn = VoiceTurn()
+    assert turn.addressed("써스데이, 설정 열어 줘")
+    assert turn.addressed("써스 데이")
+    assert not turn.addressed("설정 열어 줘 써스데이")
+
+
+def test_follow_up_window_accepts_speech_without_the_wake_word():
+    turn = VoiceTurn()
+    turn.open_follow_up(10.0, 5.0)
+    assert turn.state is Listening.COMMAND
+    assert turn.accept("그래프 보여 줘", 11.0, 12.0) == VoiceInput("그래프 보여 줘")
+    assert turn.state is Listening.WAKE  # 한 번 받으면 닫힌다 (다음 대답 뒤 다시 열린다)
+
+
+def test_follow_up_window_closes_after_its_time():
+    turn = VoiceTurn()
+    turn.open_follow_up(20.0, 5.0)
+    assert turn.accept("그래프 보여 줘", 26.0, 27.0) is None
+    assert turn.state is Listening.WAKE
+
+
+def test_follow_up_ignores_speech_that_started_before_the_window():
+    turn = VoiceTurn()
+    turn.open_follow_up(10.0, 5.0)
+    assert (
+        turn.accept("그래프 보여 줘", 9.5, 10.5) is None
+    )  # Thursday 가 말하던 중 시작 = 자기 목소리
+
+
+def test_follow_up_does_not_touch_a_question_or_a_zero_time():
+    turn = VoiceTurn()
+    turn.question_started("q1")
+    turn.open_follow_up(10.0, 5.0)
+    assert turn.state is Listening.SPEAKING
+    plain = VoiceTurn()
+    plain.open_follow_up(10.0, 0.0)
+    assert plain.state is Listening.WAKE

@@ -118,7 +118,7 @@ def parts():
 
 
 class Rig:
-    def __init__(self, *texts, speaker=None, mic_fail=None, transcribe=None):
+    def __init__(self, *texts, speaker=None, mic_fail=None, transcribe=None, **kw):
         self.clock = Clock()
         self.hub = runtime.build_mock_hub(CFG)
         self.hub.arm_hz = 100.0
@@ -134,6 +134,7 @@ class Rig:
             speaker=self.speaker,
             clock=self.clock,
             answer_timeout_s=8.0,
+            **kw,
         )
         self.brain.speak = self.loop.say
         self.brain.voice = self.loop
@@ -670,3 +671,86 @@ def test_second_restart_still_waits_for_the_first_mouth():
     finally:
         release.set()
         loop.stop()
+
+
+# ---------------- 작업 3.4: 이어 말하기 · 끼어들기 ----------------
+def test_after_a_spoken_reply_the_next_command_needs_no_wake_word(rig):
+    r = rig("써스데이 그래프 보여 줘", "설정 열어 줘", follow_up_s=10.0)
+    r.mic.feed_speech()
+    assert wait_until(lambda: r.brain.tab == "graph")
+    assert wait_until(lambda: any("그래프" in s for s in r.speaker.said))
+    assert wait_until(lambda: r.loop.turn.state is Listening.COMMAND)  # 이어 듣는 창
+    r.wait_clock(1.0)
+    r.mic.feed_speech()  # 호출어 없는 "설정 열어 줘"
+    assert wait_until(lambda: r.brain.tab == "settings")
+
+
+def test_follow_up_is_off_by_default(rig):
+    r = rig("써스데이 그래프 보여 줘", "설정 열어 줘")
+    r.mic.feed_speech()
+    assert wait_until(lambda: any("그래프" in s for s in r.speaker.said))
+    r.wait_clock(1.0)
+    r.mic.feed_speech()
+    assert wait_until(lambda: r.texts.calls >= 2)
+    assert wait_until(lambda: r.loop.status()["heard"]["text"] == "설정 열어 줘")
+    assert r.loop.status()["heard"]["accepted"] is False and r.brain.tab == "graph"
+
+
+def test_follow_up_window_runs_out(rig):
+    r = rig("써스데이 그래프 보여 줘", "설정 열어 줘", follow_up_s=2.0)
+    r.mic.feed_speech()
+    assert wait_until(lambda: r.loop.turn.state is Listening.COMMAND)
+    r.wait_clock(3.0)
+    r.mic.feed_speech()
+    assert wait_until(lambda: r.loop.status()["heard"]["text"] == "설정 열어 줘")
+    assert r.brain.tab == "graph"
+
+
+def test_follow_up_does_not_open_for_typed_commands(rig):
+    r = rig(follow_up_s=10.0)
+    r.brain.hear(br.Utterance(text="그래프 보여 줘", source="text"))
+    assert wait_until(lambda: any("그래프" in s for s in r.speaker.said))
+    r.wait_clock(0.5)
+    assert r.loop.turn.state is Listening.WAKE
+
+
+def test_wake_word_over_the_robots_voice_cuts_it_off_and_is_obeyed(rig):
+    """끼어들기: Thursday 가 말하는 중 "써스데이, ○○" 는 말을 끊고 받는다."""
+    r = rig("써스데이 설정 열어 줘", barge_in=True)
+    r.loop.guard.speaking_started(500.0)
+    with r.loop._lock:
+        r.loop._queue.append(("아직 남은 말", None))
+    r.loop._handle_segment([1000] * 400, 501.0, 501.5)
+    assert r.speaker.stops == 1 and not r.loop._queue  # 하던 말 · 남은 말 모두 멈춤
+    assert wait_until(lambda: r.brain.tab == "settings")
+    assert r.loop.dropped_echo == 0
+
+
+def test_long_echo_with_the_wake_word_is_still_dropped(rig):
+    r = rig("써스데이 설정 열어 줘", barge_in=True)
+    r.loop.guard.speaking_started(500.0)
+    r.loop._handle_segment([1000] * 400, 500.0, 506.0)  # 5초 넘는 겹침 = 자기 목소리
+    assert r.speaker.stops == 0 and r.loop.dropped_echo == 1 and r.brain.tab == "main"
+
+
+def test_runtime_passes_the_conversation_settings_and_browser_mic():
+    import dataclasses
+
+    from app.hw.browser_mic import BrowserMic
+
+    hub = runtime.build_mock_hub(CFG)
+    try:
+        brain = br.Brain(hub, parts(), config=CFG)
+        loop = runtime.build_voice(CFG, mock=False)(brain)
+        assert loop.follow_up_s == 10.0 and loop.barge_in is True
+        assert (loop._segment.pre_blocks, loop._segment.tail_blocks) == (15, 10)
+        assert loop.browser_mic is None and loop.status()["mic_source"] == "local"
+        cfg = dataclasses.replace(CFG, mic_source="browser")
+        bloop = runtime.build_voice(cfg, mock=False)(brain)
+        assert isinstance(bloop.browser_mic, BrowserMic) and bloop._open_mic is bloop.browser_mic
+        st = bloop.status()
+        assert st["mic_source"] == "browser" and "화면" in st["mic"]  # 아직 소리가 안 옴
+        bloop.browser_mic.push(bytes(640))
+        assert bloop.status()["mic"] is None
+    finally:
+        hub.close()

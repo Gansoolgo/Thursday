@@ -47,6 +47,8 @@ ECHO_STOP_MAX_S = (
     5.0  # 말하는 동안 겹친 조각 중 이보다 짧은 것만 정지 말인지 확인한다 (인식 비용 한도)
 )
 SHORT_STOP_WORDS = 2  # 호출어 없이 두뇌가 정지로 읽는 말("그만")은 이 낱말 수까지만 받는다
+# 이어 말하기: 음성으로 받은 말 뒤 이 시간 안에 Thursday 가 한 말만 "대답" 으로 본다
+FOLLOW_REPLY_S = 30.0
 
 EAR_IDLE, EAR_CALLED, EAR_LISTENING, EAR_THINKING, EAR_SPEAKING = (
     "대기",
@@ -106,6 +108,10 @@ class VoiceLoop:
         transcribe: Callable[[bytes], dict] | None = None,
         speaker=None,
         clock: Callable[[], float] | None = None,
+        pre_roll_s: float = 0.0,
+        tail_s: float = 0.0,
+        follow_up_s: float = 0.0,
+        barge_in: bool = False,
     ):
         self.brain = brain
         self.clock = clock or brain.clock
@@ -115,7 +121,12 @@ class VoiceLoop:
         self.speaker = speaker
         self.turn = VoiceTurn(wake_words, answer_timeout_s)
         self.guard = EchoGuard()
-        self._segment = SpeechSegment(threshold_dbfs)
+        self._segment = SpeechSegment(threshold_dbfs, pre_roll_s, tail_s)
+        self.follow_up_s = follow_up_s  # 대답 뒤 호출어 없이 이어 듣는 시간 (0 = 끔, 작업 3.4)
+        self._voice_at: float | None = None  # 마지막으로 음성 명령을 두뇌에 넘긴 시각
+        self.barge_in = barge_in  # 말하는 중 "써스데이, ○○" 로 끊기 (끄면 예전처럼 버림)
+        self.barge_ins = 0  # 끼어들기로 말을 끊은 횟수
+        self.browser_mic = None  # 화면 마이크 (mic_source: browser 일 때 runtime 이 넣는다)
         self._lock = threading.RLock()  # turn · 질문 기록을 귀 · 입 스레드가 같이 만진다
         self._stop = threading.Event()
         self._ear_off = threading.Event()  # 귀만 끈다 (모델 없음) — 입은 계속 돈다
@@ -258,7 +269,31 @@ class VoiceLoop:
             self.guard.speaking_finished(self.clock())
             self._speaking = False
         self._question_spoken(text, qid)
+        self._maybe_follow_up()
         self._publish_ear()
+
+    def _maybe_follow_up(self) -> None:
+        """음성 명령에 대한 대답을 다 말했으면 follow_up_s 동안 호출어 없이 이어 듣는다."""
+        if self.follow_up_s <= 0 or self._voice_at is None:
+            return
+        now = self.clock()
+        if now - self._voice_at > FOLLOW_REPLY_S:
+            return
+        with self._lock:
+            if self._queue:  # 아직 할 말이 남았다 — 마지막 문장 뒤에 연다
+                return
+            self.turn.open_follow_up(now, self.follow_up_s)
+
+    def interrupt(self) -> None:
+        """끼어들기: 하던 말과 남은 말을 모두 멈춘다."""
+        with self._lock:
+            self._queue.clear()
+        stop = getattr(self.speaker, "stop", None)
+        if stop is not None:
+            try:
+                stop()
+            except Exception as e:  # 못 끊어도 말은 받는다
+                self.speaker_state = {**self.speaker_state, "error": f"말 끊기 실패: {e}"}
 
     def _question_spoken(self, text: str, qid: int | None = None) -> None:
         """방금 말한 것이 지금도 떠 있는 그 질문이면 지금부터 대답을 받는다 (소리가 안 나도 연다).
@@ -375,6 +410,22 @@ class VoiceLoop:
                     Utterance(text=text, source="voice", asr_ms=res.get("ms"), started_at=started),
                     stop=True,
                 )
+            elif self.barge_in and self.turn.addressed(text):
+                # 끼어들기 (작업 3.4): 호출어로 시작하는 말은 Thursday 의 말을 끊고 받는다.
+                # 자기 목소리가 호출어로 시작할 일은 드물다. 긴 겹침(5초 넘음)은 위에서 버렸다.
+                self.barge_ins += 1
+                self.interrupt()
+                with self._lock:
+                    self.turn.reset()
+                    vi = self.turn.accept(text, started, finished)
+                self.heard = {"text": text, "accepted": vi is not None, "at": self.clock()}
+                if vi is not None:
+                    self._deliver(
+                        Utterance(
+                            text=vi.text, source="voice", asr_ms=res.get("ms"), started_at=started
+                        ),
+                        stop=vi.stop or self._is_stop_text(vi.text),
+                    )
             else:
                 self.dropped_echo += 1
             self._publish_ear()
@@ -406,6 +457,7 @@ class VoiceLoop:
                 self._hearq.clear()
             self.brain.hear(utt)
             return
+        self._voice_at = self.clock()
         with self._lock:
             self._hearq.append((utt, self._stop_seq, self._estop()))
             t = self._hear_thread
@@ -446,12 +498,19 @@ class VoiceLoop:
             turn_state=self.turn.state,
         )
 
+    def _mic_note(self) -> str | None:
+        if self._open_mic is None:
+            return "마이크가 꺼져 있어요 (--mock)"
+        if self.browser_mic is not None and not self.browser_mic.connected():
+            return "화면에서 '마이크 켜기' 를 눌러 주세요 (화면 마이크 소리가 안 와요)"
+        return None
+
     def status(self) -> dict:
         """화면(스냅숏)에 보낼 값 (JSON 으로 바꿀 수 있음)."""
         return {
             "ear_on": self._ear_thread is not None and self._ear_thread.is_alive(),
-            "mic": self.mic_error
-            or (None if self._open_mic is not None else "마이크가 꺼져 있어요 (--mock)"),
+            "mic": self.mic_error or self._mic_note(),
+            "mic_source": "browser" if self.browser_mic is not None else "local",
             "asr": self.asr_error,
             "speaker": dict(self.speaker_state),
             "levels": list(self._levels),

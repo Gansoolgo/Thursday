@@ -98,3 +98,37 @@ def test_r4_duplicate_yaml_key_is_an_error(tmp_path):
     p.write_text("safety:\n  heartbeat_s: 0\n  heartbeat_s: 3\n", encoding="utf-8")
     with pytest.raises(ValueError, match="두 번"):
         cv.load(p)
+
+
+# ---- 작업 3.4: 대화처럼 듣기 설정 ----
+def test_voice_conversation_defaults():
+    c = cv.from_dict(None)
+    assert (c.pre_roll_s, c.tail_s) == (0.3, 0.2)
+    assert c.follow_up_s == 10.0 and c.barge_in is True
+    assert c.mic_source == "local"
+
+
+def test_voice_conversation_values_can_be_changed():
+    c = cv.from_dict(
+        {"voice": {"follow_up_s": 0, "barge_in": False, "mic_source": "browser", "tail_s": 0}}
+    )
+    assert c.follow_up_s == 0.0 and c.barge_in is False
+    assert c.mic_source == "browser" and c.tail_s == 0.0
+
+
+@pytest.mark.parametrize(
+    "voice",
+    [
+        {"pre_roll_s": -0.1},
+        {"pre_roll_s": 2},
+        {"tail_s": 0.5},
+        {"follow_up_s": -1},
+        {"follow_up_s": 61},
+        {"barge_in": "yes"},
+        {"mic_source": "usb"},
+        {"mic_source": None},
+    ],
+)
+def test_bad_voice_conversation_values_stop(voice):
+    with pytest.raises(ValueError):
+        cv.from_dict({"voice": voice})

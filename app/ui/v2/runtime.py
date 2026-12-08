@@ -186,24 +186,36 @@ def build_voice(cfg: V2Config, *, mock: bool) -> Callable:
             answer_timeout_s=cfg.answer_timeout_s,
             threshold_dbfs=cfg.threshold_dbfs,
             mic_device=cfg.mic_device,
+            pre_roll_s=cfg.pre_roll_s,
+            tail_s=cfg.tail_s,
+            follow_up_s=cfg.follow_up_s,
+            barge_in=cfg.barge_in,
         )
         if mock:
             return VoiceLoop(brain, speaker=spk.make_speaker("mock"), **kw)
 
         from app.hw.microphone import open_microphone
 
+        browser = None
+        if cfg.mic_source == "browser":  # 화면(Chrome)이 보낸 소리 (작업 3.4)
+            from app.hw.browser_mic import BrowserMic
+
+            browser = BrowserMic()
+
         def transcribe(wav: bytes) -> dict:
             from app.ui import ai  # 모델은 처음 말을 알아들을 때 읽는다
 
             return ai.transcribe(wav)
 
-        return VoiceLoop(
+        loop = VoiceLoop(
             brain,
-            open_mic=open_microphone,
+            open_mic=browser or open_microphone,
             transcribe=transcribe,
             speaker=spk.make_speaker(),
             **kw,
         )
+        loop.browser_mic = browser  # 서버 /ws/mic 가 여기에 소리를 넣는다
+        return loop
 
     return make
 
