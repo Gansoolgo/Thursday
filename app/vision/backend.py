@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -87,6 +88,37 @@ def hand_centers(model_path: Path, rgb: np.ndarray) -> list[tuple[int, int]]:
         (int(np.mean([p.x for p in hand]) * w), int(np.mean([p.y for p in hand]) * h))
         for hand in res.hand_landmarks
     ]
+
+
+def _wide(v: float) -> float:
+    return min(2.0, max(-1.0, v))
+
+
+def hand_landmarks(model_path: Path, rgb: np.ndarray) -> list[list[tuple[float, float]]]:
+    """손마다 마디 21개 (x, y). 0~1 정규화 좌표 (MediaPipe Hand Landmarker)."""
+
+    def make():
+        import mediapipe as mp
+        from mediapipe.tasks.python import vision
+        from mediapipe.tasks.python.core.base_options import BaseOptions
+
+        opts = vision.HandLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=str(model_path)), num_hands=2
+        )
+        return mp, vision.HandLandmarker.create_from_options(opts)
+
+    mp, lm = _get(f"hand:{model_path}", make)
+    res = lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb)))
+    # 화면 가장자리에서는 MediaPipe 좌표가 0~1 밖으로 나올 수 있다. 0~1 로 잘라 버리면 화면 밖의
+    # 두 손끝이 같은 점이 되어 손가락을 벌려도 '집기' 로 읽히므로, 거리가 보존되도록 넓은 범위
+    # (-1~2)까지만 제한한다 (화면에 쓰는 쪽이 커서 위치를 0~1 로 자른다). 숫자가 아닌 손은 뺀다.
+    hands = []
+    for hand in res.hand_landmarks:
+        pts = [(float(p.x), float(p.y)) for p in hand]
+        if not all(math.isfinite(v) for pt in pts for v in pt):
+            continue
+        hands.append([(_wide(x), _wide(y)) for x, y in pts])
+    return hands
 
 
 def soma_segmentation(

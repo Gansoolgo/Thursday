@@ -1,0 +1,219 @@
+# 한방 v2 설계
+
+결론: 두뇌(`app/core/brain.py`)와 장치 모음(`app/hw/hub.py`)을 Streamlit 없는 모듈로 새로 만들고, 화면은 같은 프로세스 안의 웹 서버 + 손으로 쓴 HTML · JS로 만든다.
+
+- 상태: 승인 (2026-12-06)
+- 요구사항: [prd.md](prd.md) (승인 2026-12-06)
+- 화면 기술: B. Starlette · uvicorn + HTML · JS (3절)
+
+## 1. 전체 구조
+
+한 노트북, 한 Python 프로세스 안에서 돈다. 화면은 브라우저 창 하나다.
+
+```text
+[브라우저]   운영 · 기록 · 그래프 · 설정 탭 (HTML · CSS · JS)
+     │  WebSocket: 상태 받기(초당 10번) · 조작 보내기 / HTTP: 카메라 영상(MJPEG)
+[화면 서버]  app/ui/v2/server.py  — 127.0.0.1 에만 열림, 두뇌를 부르기만 함
+     │  함수 호출
+[두뇌]       app/core/brain.py     — 6단계 진행, 말 나누기, 확인 대기, 안전 감시
+             app/core/app_control.py — 앱 조작 (Gate 없음, 팔을 움직이는 함수는 모름)
+             app/core/voice.py     — 계속 듣기 · 호출어 · 말하기 순서
+             app/core/eventlog.py  — 사건 기록 · 그래프 자료
+             app/core/recorder.py  — 녹화 · 사진 (위 · 손목 원본 + 인식 결과 JSON)
+     │  함수 호출
+[몸 연결]    app/hw/hub.py         — 팔 4 · 카메라 5 · 일꾼 스레드 · 원격조작 · ■ 정지
+             app/hw/speaker.py · app/hw/pico.py · app/hw/microphone.py(있음)
+[눈]         app/vision/gesture.py · app/vision/overlay.py · app/vision/render.py · app/vision/backend.py(있음)
+[그대로 씀]  app/ui/ai.py(계획 · 음성 인식 · 손) · app/ui/logic.py(Gate) · app/ui/slots.py · app/skills/registry.py
+```
+
+- 그대로 쓰는 `app/ui/ai.py` · `logic.py` · `slots.py` · `settings.py`는 Streamlit을 import하지 않음을 확인했다. 그래서 두뇌가 바로 부를 수 있다.
+- v1 파일은 고치지 않는다. `pages_auto.py` · `devices.py`의 로직은 새 모듈로 옮겨 적는다. v1과 v2에 같은 로직이 두 벌 있게 된다 (7절 위험 2).
+- v1과 v2를 동시에 켜지 않는다. 같은 COM 포트 · 카메라 · 마이크를 잡기 때문이다.
+
+## 2. 스레드와 데이터 흐름
+
+| 스레드 | 하는 일 | 주기 |
+|---|---|---|
+| 화면 서버 (주 스레드) | WebSocket · MJPEG, 상태 내보내기 | 상태 초당 10번 |
+| 카메라 일꾼 × 5 | 마지막 화면만 들고 있음 (v1 `CamWorker`) | 카메라 속도 |
+| 팔 일꾼 × 4 | 관절값 · 토크 · 모터 온도 (v1 `ArmWorker` + 온도) | 30번/초, 온도 2초 |
+| 원격조작 일꾼 × 2 | 리더 → 팔로워 (v1 `TeleopWorker`) | 60번/초 |
+| 눈 | 위 카메라 손 감지 → 손 정지 · 손 겹쳐 그리기 · 먼저 말 걸기 | 설정값 (확인 필요) |
+| 작업대 읽기 | World State 갱신 (#195 병합 뒤) | 몇 초마다 |
+| 귀 | 마이크 → 말 조각 → Whisper → 호출어 판단 → 두뇌 | 말 한 마디마다 |
+| 입 | 말할 문장 줄 → Windows 음성 | 문장마다 |
+| 손짓 | 노트북 카메라 → 손 커서 · 집기 | 카메라 속도 |
+| 작업 | Skill 실행 (v1 `start_job`) + 화면 소식 감시 | 실행 동안 |
+| 녹화 | 위 · 손목 카메라 마지막 화면 → MP4, 인식 결과 → JSON 줄 | 녹화 동안, 설정 fps |
+
+화면은 두뇌의 "스냅숏"만 그린다. 스냅숏은 지금 단계, 지금 하는 일, 질문, 귀 상태(대기 · 듣는 중 · 생각 중 · 말하는 중), 장치 상태, 경고를 담은 dict다.
+화면이 보내는 조작은 `{"op": ..., "args": ...}` 하나의 모양이다. 서버는 이것을 두뇌 함수에 넘기기만 한다.
+
+### 말 한 마디가 지나는 길
+
+```text
+말 → 귀(VoiceTurn) → Utterance ─┬─ "멈춰"            → hub.stop_all()  (계획기 · Gate 안 거침)
+                                ├─ 질문에 대한 대답  → 기다리던 질문 처리
+                                ├─ 앱 조작 목록에 있음 → app_control (Gate 없음, 팔 안 움직임)
+                                └─ 그 밖             → 계획기 → Gate → 묻기 → "응" → 다시 Gate → Skill
+```
+
+- 설정 탭의 글자 칸도 같은 `Utterance`(source="text")로 들어온다.
+- 로봇 계획의 "응"은 말(또는 글자 칸)로만 받는다. 화면 버튼으로 받는 함수 자체를 만들지 않는다.
+- 질문 자리는 하나다. 새 질문이 오면 앞 질문은 취소된다 (v1과 같다).
+
+### 6단계 진행
+
+| 단계 | v1 기록 종류 | v1 상태 |
+|---|---|---|
+| 듣기 | hear | OBSERVE |
+| 계획 | plan | PLAN |
+| 안전 | gate | VALIDATE |
+| 확인 | ask | ASK |
+| 실행 | act | EXECUTE · HOLD · ESTOP |
+| 결과 | say | DONE · HOLD |
+
+v1의 기록 모양(`stream`, `events`)을 그대로 써서 그래프와 사건 기록을 같은 자료에서 만든다.
+
+## 3. 화면 기술
+
+B(Starlette · uvicorn + HTML · JS)로 정했다 (2026-12-06).
+처음에는 A를 골랐다. 그 이유였던 "새 패키지 없음"이 사실이 아니어서 다시 골랐다.
+STEP 05에서 실제로 설치해 보니 Streamlit 1.67.0은 tornado가 아니라 starlette · uvicorn · websockets를 쓴다.
+intent에 적힌 대로 호출 장면 애니메이션 때문에 Streamlit은 쓰지 않는다. 고친 비교는 아래와 같다.
+
+| 비교 | A. Tornado + HTML · JS | B. Starlette · uvicorn + HTML · JS | C. PySide6 (Qt · QML) |
+|---|---|---|---|
+| 새 패키지 | tornado | 없음 | PySide6 (수백 MB) |
+| 노트북에서 돈 기록 | 없음 | Streamlit 1.67.0 안에서 돎 | 없음 |
+| 애니메이션 | CSS · JS로 매끄러움 | A와 같음 | QML로 매끄러움 |
+| 카메라 영상 | 브라우저 MJPEG | A와 같음 | Qt 위젯 |
+| 손 커서 누르기 | JS가 그 자리 버튼을 누름 | A와 같음 | Qt 이벤트 |
+| Pi(2단계) | 브라우저만 있으면 됨 | A와 같음 | ARM용 설치 확인 필요 |
+
+- 확인한 것: 맥 `.venv`에 `requirements.txt`를 설치하면 starlette 1.10.0 · uvicorn 0.55.0 · websockets 17.4가 streamlit 의존으로 들어온다. tornado는 들어오지 않는다.
+- B는 FastAPI 없이 Starlette만 쓴다. FastAPI는 Starlette 위에 얹은 것이라 이 화면에는 필요 없다.
+- 셋을 `requirements.txt`에 직접 `==`로 적는다. 노트북에 설치된 버전이 맥과 같은지는 확인하지 못했다.
+- 어느 쪽이든 JS는 빌드 도구(npm) 없이 파일 3개(`index.html` · `app.js` · `style.css`)로 둔다. 인터넷이 없어도 된다.
+- 서버는 AGENTS.md의 "서버 추가 금지"에 걸릴 수 있다. 하지만 Streamlit도 같은 프로세스 안의 웹 서버이고, 다른 기계와 통신하지 않는다. 그래서 같은 구조로 본다. PR 본문에 이 이유를 적는다.
+
+## 4. 모듈별 설계
+
+### app/hw/hub.py — 장치 모음 (F1 · F4 · F6 · F7)
+
+- v1 `app/ui/devices.py`의 `Registry` · 일꾼 · `stop_all` · `set_torque` · `teleop_set` · `start_job` · `release_all`을 Streamlit 없이 옮긴다.
+- 새로 더한다: `connect_all()` · `disconnect_all()`은 장치마다 결과를 담은 목록을 돌려준다. 하나가 실패해도 나머지를 계속한다.
+- 새로 더한다: 팔 일꾼이 2초마다 모터 온도를 읽어 둔다 (그래프 F5).
+- 새로 더한다: 노트북 손짓 카메라 자리 `gesture`.
+- 토크 끄기는 `set_torque(slot, False, confirmed=True)`일 때만 된다. 확인을 거치지 않는 길은 `stop_all()` 하나뿐이다.
+- 작업(Skill)이 도는 중이면 팔로워 토크 끄기와 원격조작 켜기를 거절하고 이유를 돌려준다.
+- 장치 포트 · 카메라 번호 · 보정 id는 v1과 같은 곳(`config/devices.yaml`, `logs/hanbang/` 짝 맞추기)에서 읽는다.
+- mock: `app/hw/mock_arm.py`(SO101Arm과 같은 모양), `app/hw/mock_camera.py`(그림을 만들어 주는 카메라). 테스트와 `--mock` 실행에 쓴다.
+
+### app/core/brain.py — 두뇌 (F1 · F3 · F8 · F13)
+
+- v1 `pages_auto.py`의 말 처리 · 확인 · 실행 · 정리 제안 · 먼저 말 걸기 · 손 정지 · 화면 소식 감시를 옮긴다.
+- 필요한 것을 생성자로 받는다: 장치 모음, 계획 함수, Gate 함수, Skill 실행 함수, World State 읽기, 말하기, 시계.
+  그래서 테스트에서는 모두 가짜로 바꿔 끼운다.
+- PRD F1의 안전 동작 8개는 이 모듈의 테스트로 하나씩 확인한다.
+- 작업대 종류는 `soma`로 고정한다. v1은 `config/devices.yaml`의 `planner_world`(지금 `color_blocks`)를 쓰므로, v2는 자기 설정 파일에서 읽는다.
+- World State가 없으면 로봇 명령은 HOLD이고 이유를 말로 한다. #195가 병합되면 "작업대 읽기" 스레드 한 곳만 연결한다.
+
+### app/core/app_control.py — 앱 조작 (F9 · F6)
+
+- 정해진 문장 목록 → `AppCommand(종류, 대상, 확인 필요 여부)`. 규칙으로 맞추고 LLM은 쓰지 않는다.
+- 실행은 장치 모음의 연결 · 끊기 · 토크 · 원격조작 · 화면 이동만 부른다. 계획기와 Skill 모듈은 import하지 않는다.
+- 위험한 조작(토크 끄기)은 확인 요청을 만든다. 10초 안에 말 · 마우스 · 손짓 집기로 확인하지 않으면 취소한다.
+- 테스트: 앱 조작 문장이 계획기 · Skill을 부르지 않는다. 로봇 명령 문장은 앱 조작으로 잡히지 않는다.
+
+### app/core/voice.py — 귀와 입 순서 (F8)
+
+- `spikes/voice_turn.py`의 `VoiceTurn`과 `spikes/voice_listen.py`의 `SpeechSegment`를 옮긴다. spike 테스트(`tests/test_voice_turn.py`)도 같이 옮겨 돌린다.
+- 소리 크기로 말 조각을 잘라 그때만 Whisper를 부른다. 그래서 Whisper가 쉬지 않고 도는 것은 아니다.
+- 말 조각은 WAV로 감싸 `app/ui/ai.transcribe`를 그대로 부른다. 새 추론 코드는 없다.
+- Thursday가 말하는 동안과 겹친 말 조각은 버린다 (자기 목소리를 듣지 않게).
+- 귀 상태를 스냅숏에 넣는다: 대기 · 부름 받음 · 듣는 중 · 생각 중 · 말하는 중.
+
+### app/hw/speaker.py — 소리 내어 말하기
+
+- Windows: `spikes/voice_listen.speak_text`처럼 PowerShell의 System.Speech로 말한다.
+- 그 밖의 OS와 테스트: 말하지 않고 기록만 하는 mock.
+- 한국어 음성이 없으면 화면 자막만 보이고 설정 탭에 경고를 띄운다.
+
+### app/hw/pico.py — Pico 비상 정지 상태 (F4)
+
+- `firmware/pico_estop/tools/pico_link.py`의 `PicoLink`(상태 묻기 · 응답 읽기)를 감싼다.
+- 상태 묻기(STATUS)만 한다. 정지 · heartbeat · 풀기 명령은 보내지 않는다. heartbeat를 켜면 v2가 느려지거나 멈출 때 Pico가 팔을 세우는데, 켤지는 #13 담당이 정한다.
+- Pico 제어 포트는 한 프로그램만 열 수 있다. `estop_panel.py`와 같이 켜지 않는다.
+- Pico 포트는 설정에서 읽는다. 없으면 "연결 안 됨".
+
+### app/vision/gesture.py — 손짓 (F10)
+
+- 노트북 카메라 화면 → 손 마디 21개 → 손 커서 위치와 집기(엄지 · 검지 끝 거리).
+- 커서는 흔들림을 줄이게 부드럽게 따라가고, 집기는 켜짐 · 꺼짐 기준을 다르게 둬 깜빡이지 않게 한다.
+- 손 마디를 얻는 함수 `hand_landmarks`를 `app/vision/backend.py`에 하나 더한다 (AGENTS.md 8번: 추론은 backend 한 곳). 지금 backend에는 손 중심만 있다.
+- 브라우저에는 커서 위치와 "누름" 사건만 보낸다. JS가 그 자리의 버튼을 누른다.
+
+### app/vision/overlay.py — 겹쳐 그리기 (F12)
+
+- 손 위치 · 작업 구역 경계 · 칸 상태를 화면 좌표 도형 목록으로 바꾼다. 그리기는 브라우저가 한다.
+- 칸 상태가 없으면 "칸 상태 모름" 도형만 보낸다.
+
+### app/core/eventlog.py — 기록 (F5)
+
+- 모든 진행 줄을 `logs/hanbang2/<날짜>.jsonl`에 쓴다. 완료 · 보류 · 정지 · 거절은 `important: true`로 표시한다.
+- 그래프 자료: 사건마다 단계별 시간, 팔마다 모터 온도(켜진 뒤부터 메모리에).
+- 음성 원본 · 얼굴 · 손짓 카메라 화면은 저장하지 않는다.
+
+### app/core/recorder.py — 녹화 · 사진 (F14)
+
+- 녹화 스레드가 정해진 fps로 장치 모음의 마지막 화면(위 · 손목 2대)을 읽어 카메라마다 MP4(OpenCV `mp4v`)에 쓴다. 카메라 일꾼을 기다리게 하지 않는다.
+- 같은 박자에 `frames.jsonl`에 한 줄을 쓴다: 시각, 카메라별 프레임 번호, 그 순간의 World State(없으면 null과 이유), 손 위치.
+- 녹화 폴더: `logs/hanbang2/recordings/<YYYYMMDD-HHMMSS>/` 안에 `top.mp4` · `left.mp4` · `right.mp4` · `frames.jsonl` · `meta.json`(카메라 이름 · 해상도 · fps · 시작 · 끝 · 끝난 이유).
+- 녹화할 카메라 목록은 코드에 `("top", "left", "right")`로 고정한다. 설정으로 측면 · 손짓 카메라를 넣을 수 없게 한다 (얼굴).
+- 최대 길이 · 남은 디스크 하한 · fps는 `config/hanbang_v2.yaml`에서 읽는다.
+- 사진: 위 카메라 원본 PNG + 같은 모양의 JSON 한 개.
+- 녹화는 로봇을 움직이지 않는다. 앱 조작 길(`app_control`)에서 켜고 끈다.
+
+### app/vision/render.py — 그림 넣어 내보내기 (F14)
+
+- `overlay.py`가 만든 도형 목록을 OpenCV로 원본 프레임에 그린다. 화면(브라우저)과 같은 도형을 쓰므로 화면에서 보던 그림과 같다.
+- 내려받기를 누를 때 녹화 폴더의 MP4 · JSON을 읽어 그림 넣은 MP4를 새로 만든다. 원본은 바꾸지 않는다.
+- 조각 윤곽 · 각도 · 점은 World State에 그 값이 있을 때만 그린다 (#195 · #182 병합 뒤).
+
+### app/ui/v2/ — 화면
+
+- `server.py`: Starlette 앱을 uvicorn으로 띄운다. 127.0.0.1에만 연다. 페이지 · WebSocket · 카메라 MJPEG · 녹화 내려받기.
+- `static/index.html` · `app.js` · `style.css`: 탭 4개, ■ 정지 고정, 버튼 높이 44px 이상, 확인 창, 손 커서.
+- 브라우저는 0.5초마다 살아 있다는 신호를 보낸다. 실행 중 3초 넘게 끊기면 두뇌가 팔을 세운다.
+- 실행: `python -m app.ui.v2` (실장비), `python -m app.ui.v2 --mock` (가짜 장비, 맥에서 개발 · 확인용).
+
+## 5. 설정
+
+- 새 파일 `config/hanbang_v2.yaml`: 작업대 종류(soma), 호출어, 대답 대기 8초, 확인 창 10초, 화면 소식 3초, 손 감지 4초, 눈 주기, 손짓 카메라, Pico 포트, 서버 포트, 녹화 fps · 최대 길이 · 디스크 하한.
+- 기존 `config/devices.yaml`은 읽기만 하고 고치지 않는다.
+- 비밀값은 없다. 외부 서비스와 통신하지 않는다.
+
+## 6. 보안 · 안전 점검
+
+- 서버는 127.0.0.1에만 열려 같은 노트북 밖에서는 조작할 수 없다. WebSocket은 같은 출처(127.0.0.1 화면)에서 온 연결만 받는다.
+- LLM 출력은 Plan JSON → Gate → 등록된 Skill로만 간다. 앱 조작 모듈은 Skill을 import하지 않는다 (테스트로 확인).
+- ■ 정지는 화면 서버 → `hub.stop_all()` 한 번의 함수 호출이다. 귀 · 손짓 스레드가 죽어도 동작한다.
+- 하드웨어 비상 정지는 Pico 버튼이 따로 맡는다. 화면은 상태만 보여 준다.
+- AI는 실제 팔로 시험하지 않는다. 실물 시험은 사람이 하고 기록 초안만 AI가 쓴다.
+
+## 7. 위험과 대안
+
+| 위험 | 영향 | 대안 |
+|---|---|---|
+| 1. 5일에 기능 11개 | 마감 못 맞춤 | WBS를 S1~S4 순서로, F11 · F12 일부는 P1 |
+| 2. v1 로직 두 벌 | v1 버그 수정이 v2에 안 감 | 옮길 때 테스트를 같이 옮김, v1을 새 모듈로 바꾸는 일은 v2 다음 |
+| 3. 한국어 Windows 음성 없음 | 소리로 못 물음 | 자막으로 대신, 설정에 경고 |
+| 4. 손짓 잘못 누름 | 원하지 않는 조작 | 로봇 계획은 손짓으로 못 시킴, 토크 끄기는 두 번 집기 |
+| 5. 손 감지 속도 | 손 겹쳐 그리기가 늦음 | 노트북에서 재고 눈 주기를 설정으로 조정 |
+| 6. #182 · #195 병합 시점 | 실제로 옮기지 못함 | HOLD로 표시, 병합 뒤 연결 한 곳만 고침 |
+| 7. Whisper 부하 | 노트북 느려짐 | 말 조각이 있을 때만 인식, 노트북에서 실제로 잼 |
+| 8. 녹화 3대 동시 저장 부하 · 용량 | 화면 · 손 감지가 느려짐 | fps를 설정으로 낮춤, 최대 길이 · 디스크 하한 |
+| 9. 노트북 OpenCV의 MP4 저장 | 녹화 안 됨 | 맥에서는 mp4v 저장 · 읽기 확인, 노트북은 STEP 05 0.3에서 같이 확인 |
+| 10. F14 추가로 P0 늘어남 | 12/11 마감 위험 | M2 끝에 일정 다시 보고 미룰 것을 사용자가 정함 |

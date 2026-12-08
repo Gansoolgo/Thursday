@@ -10,6 +10,10 @@
 streamlit==1.67.0
 PyYAML==6.0.4
 psutil==7.2.2  # 0-6 장치 부하 (CPU · 메모리 실제 측정, #69)
+# 한방 v2 화면 서버 (app/ui/v2/server.py) — 맥 .venv 에서 설치·실행 확인. 노트북 버전은 확인 필요
+starlette==1.10.0
+uvicorn==0.55.0
+websockets==17.4
 
 # ── Robotics (구경윤·신재석) — #3 결과로 lerobot 버전 고정 ──
 # SO-101 팔 연결 (app/hw/robot.py, #67) — Windows 11 · Python 3.12 설치 확인. 실제 팔 확인은 #3

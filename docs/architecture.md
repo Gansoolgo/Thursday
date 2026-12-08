@@ -1,12 +1,14 @@
 # 시스템 아키텍처 (High Level Design)
 
-> **📌 3줄 요약**
-> - 흐름: **말 → LLM 계획(JSON) → Safety Gate → 로봇 실행 → 카메라로 확인 → 실패하면 재계획.**
-> - AI가 판단하는 부분(Planner, 인식)과 결정론적으로 계산·검사하는 부분(좌표, 최적화, Gate, 실행)을 분리.
-> - 모든 계산은 노트북 한 대: LLM은 iGPU, 인식은 NPU, 제어는 CPU (M1에서 실측 후 확정).
-> 📖 낯선 말은 👉 [용어집](guide/glossary.md)
+결론: 말을 로컬 LLM 계획으로 바꾸고, Safety Gate가 검사한 뒤에만 Skill로 SO-101을 움직이고, 카메라로 결과를 확인한다. 이 흐름을 실제로 돌리는 앱은 한방 v2이고, 10장에 정리했다.
 
-> 상태: 초안 v0.2 (2026-11-26). M1 기술 검증 결과에 따라 바뀔 수 있습니다. 아직 구현된 코드는 없습니다.
+- 흐름: 말 → LLM 계획(JSON) → Safety Gate → 사람 확인 → 로봇 실행 → 카메라로 확인.
+- AI가 판단하는 부분(Planner, 인식)과 결정론적으로 계산·검사하는 부분(좌표, 최적화, Gate, 실행)을 분리한다.
+- 모든 계산은 노트북 한 대에서 한다. LLM은 iGPU, 인식은 NPU, 제어는 CPU다 (M1에서 실측 후 확정).
+
+낯선 말은 [용어집](guide/glossary.md)에 있다.
+
+> 상태: 초안 v0.3 (2026-12-07). 1~9장은 M1 기술 검증 결과에 따라 바뀔 수 있다. 10장은 한방 v2 코드를 읽고 쓴 것이다.
 
 ## 목차
 1. [전체 구조](#1-전체-구조)
@@ -18,6 +20,7 @@
 7. [범용성을 만드는 구조](#7-범용성을-만드는-구조)
 8. [안전 설계](#8-안전-설계)
 9. [폴더 구조](#9-폴더-구조)
+10. [한방 v2 앱 흐름](#10-한방-v2-앱-흐름)
 
 ---
 
@@ -99,12 +102,13 @@ flowchart LR
         subgraph NPU[NPU]
             DET[물체 인식 모델<br/>OpenVINO INT8]
         end
-        UI[대시보드<br/>Streamlit]
+        UI[한방 v2 화면 서버<br/>127.0.0.1:8502 · 브라우저 화면]
     end
     CAM[HP60C 깊이 카메라 ×2<br/>상부·측면] -->|USB| PC
     WCAM[손목 카메라 ×1~2] -->|USB| PC
+    MIC[노트북 마이크 · 스피커] --> PC
     PC -->|USB 직렬| ARM[SO-101 팔로워 ×2]
-    ESTOP[비상 정지 버튼] --> PC
+    ESTOP[비상 정지 버튼 · Pico] -->|상태 읽기만| PC
 ```
 
 | 장치 | 맡는 일 | 이유 |
@@ -371,19 +375,227 @@ notes: 사용자 쪽 칸(A1)부터 먼 쪽으로 순서대로 놓는다   # 전�
 | 좌표 오차로 물건 떨어뜨림 | 고정 지그·칸, 가벼운 물체, 보정 후 오차 측정, 행동 후 결과 확인 |
 | 장치 통신 끊김 | 시간 제한, watchdog, 안전 정지 |
 
-## 9. 폴더 구조 (예정)
+한방 v2에서 이 대응을 어떤 코드가 맡는지는 [10-5. 안전 장치](#10-5-안전-장치)에 있다.
+
+## 9. 폴더 구조
 
 ```text
 Thursday/
 ├── app/
-│   ├── ui/          # Streamlit 대시보드, CLI
-│   ├── core/        # WorldState, Planner, SafetyGate, ActionManager, Optimizer
-│   ├── vision/      # 인식, 좌표 변환
-│   ├── skills/      # Skill 구현 (pick_place, hand_over ...)
-│   └── hw/          # SO-101·카메라 접근 (실제 + mock)
+│   ├── ui/          # v1 Streamlit 화면(pages_*.py 등), v2 화면 서버(ui/v2/: server · runtime · static)
+│   ├── core/        # 두뇌(brain), Planner, Safety Gate, 귀·눈·손짓 스레드, 녹화, 사건 기록
+│   ├── vision/      # 인식, 좌표 변환, 손 감지·손짓, 겹쳐 그리기
+│   ├── skills/      # Skill 구현 (grasp, ik, optimize_layout, registry)
+│   └── hw/          # SO-101·카메라·마이크·스피커·Pico 접근 (실제 + mock), 장치 모음(hub)
 ├── tasks/           # 작업 설명서 (*.yaml)
-├── config/          # 물건 목록, 칸 좌표, 보정값
+├── config/          # 물건 목록, 칸 좌표, 보정값, 한방 v2 설정(hanbang_v2.yaml)
+├── models/          # 우리가 학습한 작은 모델 (예: soma_seg)
+├── firmware/        # Pico 비상 정지 펌웨어
+├── spikes/          # 시험용 짧은 스크립트
 ├── tests/           # pytest (하드웨어는 mock)
 ├── docs/            # 이 문서들
 └── requirements.txt
 ```
+
+
+## 10. 한방 v2 앱 흐름
+
+결론: 한방 v2는 한 노트북, 한 Python 프로세스 안에서 돈다. 두뇌가 말을 받아 계획, 검사, 확인, 실행, 결과의 6단계로 나누고, 팔과 카메라는 장치 모음(hub)만 만진다.
+
+v2는 v1 Streamlit 화면을 대신하는 새 앱이다. 설계 이유와 요구사항은 [design.md](plan/hanbang-v2/design.md)와 [prd.md](plan/hanbang-v2/prd.md)에 있다. v1 코드는 저장소에 남아 있지만 v1과 v2를 동시에 켜지 않는다. 같은 COM 포트, 카메라, 마이크를 잡기 때문이다.
+
+실행은 `python -m app.ui.v2` (실장비) 또는 `python -m app.ui.v2 --mock` (가짜 장비)이다. 화면은 `http://127.0.0.1:8502`에서 열린다. 이 주소는 설정으로 바꿀 수 없어서 같은 노트북 밖에서는 조작할 수 없다. 작업대는 소마(`soma`)만 지원한다.
+
+### 10-1. 구성 요소
+
+```mermaid
+flowchart TD
+    subgraph Browser[브라우저 화면]
+        WEB[운영 · 기록 · 그래프 · 설정 탭<br/>■ 정지 고정]
+    end
+
+    subgraph Server[화면 서버 app/ui/v2]
+        SRV[server.py<br/>WebSocket · 카메라 영상 · 내려받기]
+        RT[runtime.py<br/>부품 조립]
+    end
+
+    subgraph Core[두뇌 app/core]
+        BR[brain.py<br/>말 나누기 · 6단계 · 확인 대기 · 안전 감시]
+        APP[app_control.py<br/>앱 조작 · Gate 없음]
+        EV[eventlog.py<br/>사건 기록]
+        REC[recorder.py<br/>녹화 · 사진]
+    end
+
+    subgraph Threads[스레드]
+        EAR[voice_loop.py<br/>귀 · 입]
+        EYE[eyes_loop.py<br/>위 카메라 손 감지]
+        GES[gesture_loop.py<br/>손짓]
+    end
+
+    subgraph Plan[계획과 검사]
+        PL[계획기 LLM<br/>Plan JSON]
+        GT[Safety Gate]
+        SK[Skill 실행<br/>skills/registry]
+    end
+
+    HUB[장치 모음 app/hw/hub.py<br/>팔 4 · 카메라 5 · 일꾼 · ■ 정지 · 작업 스레드]
+    DEV[SO-101 · 카메라 · 마이크 · 스피커]
+    PICO[Pico 비상 정지<br/>상태 읽기만]
+
+    WEB <--> SRV
+    RT -.조립.-> BR
+    SRV -->|조작 · beat| BR
+    BR -->|snapshot| SRV
+    EAR -->|말| BR
+    EYE -->|손 목록| BR
+    GES -->|status| BR
+    BR --> PL --> GT --> SK
+    BR --> APP
+    BR --> EV
+    BR --> REC
+    SK --> HUB
+    APP --> HUB
+    BR -->|stop_all| HUB
+    HUB --> DEV
+    DEV -.화면.-> EYE
+    DEV -.화면.-> GES
+    DEV -.화면.-> REC
+    PICO -.상태.-> SRV
+
+    classDef ai fill:#ffe5cc,stroke:#e67e22
+    classDef det fill:#dbeafe,stroke:#2563eb
+    class PL ai
+    class BR,APP,GT,SK,HUB,EYE,GES det
+```
+
+| 구성 요소 | 파일 | 하는 일 | 하지 않는 일 |
+|---|---|---|---|
+| 두뇌 | `app/core/brain.py` | 말 나누기, 6단계 진행, 확인 대기, 실행 결과 기록, 손 정지 | 모터를 직접 만지기 (hub를 거친다) |
+| 앱 조작 | `app/core/app_control.py` | 연결·끊기·토크·원격조작·녹화·화면 이동 | 계획기·Gate·Skill 부르기, 정지 풀기 |
+| 장치 모음 | `app/hw/hub.py` | 팔 4·카메라 5의 연결, 일꾼 스레드, ■ 정지, 작업 스레드, 화면 소식 감시 | 판단 |
+| 귀·입 | `app/core/voice_loop.py` | 마이크 → 말 조각 → 음성 인식 → 호출어 판단 → 두뇌, 두뇌의 말을 소리로 | 로봇 움직이기, 음성 원본 저장 |
+| 눈 | `app/core/eyes_loop.py` | 위 카메라에서 손을 찾아 두뇌에 알림 | 팔 세우기 판단 (두뇌가 한다), 화면 저장 |
+| 손짓 | `app/core/gesture_loop.py` | 노트북 카메라 → 손 커서·집기 → 화면 버튼 누르기 | 로봇 움직이기, 두뇌·hub 만지기 |
+| 화면 서버 | `app/ui/v2/server.py` | WebSocket으로 상태 보내기·조작 받기, 카메라 영상, 녹화 내려받기 | 팔을 움직이는 함수 부르기, 로봇 계획 승인 |
+| 녹화 | `app/core/recorder.py` | 위·손목 카메라 마지막 화면을 MP4로, 인식 결과를 JSON 줄로 | 측면·손짓 카메라 녹화, 로봇 움직이기 |
+| 사건 기록 | `app/core/eventlog.py` | 진행 줄을 `logs/hanbang2/<날짜>.jsonl`에 쓰기, 그래프 자료 | 음성 원본·얼굴 저장 |
+| 조립 | `app/ui/v2/runtime.py` | 장치 모음, 두뇌, 귀·눈·손짓 스레드를 만들어 연결 | |
+
+### 10-2. 말에서 결과까지
+
+말 한 마디는 두뇌의 `hear`에서 네 갈래로 나뉜다. 설정 탭 글자 칸에 쓴 말도 같은 길로 들어온다.
+
+```mermaid
+flowchart TD
+    U[말 또는 글자 칸] --> H{hear}
+    H -->|멈춰 류| S[stop<br/>계획기 · Gate 안 거침]
+    H -->|기다리던 질문의 대답| A[그 질문 처리]
+    H -->|앱 조작 목록| AC[app_control<br/>Gate 없음 · 팔 안 움직임]
+    H -->|그 밖| T[계획 스레드<br/>계획기 → Gate]
+    T -->|REJECT| SAY[이유를 말하고 끝]
+    T -->|ASK| ASK2[다시 말해 달라고 말하기]
+    T -->|OK| Q[확인 질문<br/>괜찮으세요?]
+    Q -->|응| RE[다시 Gate<br/>지금 World State로]
+    Q -->|아니 · 새 말 · 정지| X[취소]
+    RE -->|통과 + 손 감지 신선 + 손 없음| J[hub.start_job<br/>Skill 실행 스레드]
+    RE -->|그 밖| HOLD[보류 + 이유 말하기]
+    J --> R[결과 기록 · 말하기]
+```
+
+6단계는 화면에 듣기, 계획, 안전, 확인, 실행, 결과로 보인다. 정지와 앱 조작은 6단계를 움직이지 않는다.
+
+```mermaid
+sequenceDiagram
+    actor User as 작업자
+    participant Ear as 귀 스레드
+    participant Brain as 두뇌
+    participant Plan as 계획기 (별도 스레드)
+    participant Gate as Safety Gate
+    participant Hub as 장치 모음
+    participant Arm as SO-101
+
+    User->>Ear: "써스데이, 노랑 블록 줘"
+    Ear->>Brain: hear(Utterance)
+    Brain->>Plan: 말 + World State + Skill 목록
+    Plan-->>Brain: Plan JSON
+    Brain->>Gate: 검사
+    Gate-->>Brain: OK
+    Brain-->>User: "...괜찮으세요?" (말하고 질문 번호를 붙임)
+    User->>Ear: "응"
+    Ear->>Brain: hear(Utterance)
+    Brain->>Gate: 지금 World State로 다시 검사
+    Gate-->>Brain: OK + 검사한 단계
+    Brain->>Hub: start_job (손 감지 · 정지 번호를 마지막으로 확인)
+    Hub->>Arm: Skill 단계 실행
+    Hub-->>Brain: 작업 끝 (tick이 결과 기록)
+    Brain-->>User: "다 했어요."
+```
+
+- 로봇 계획의 "응"은 말이나 글자 칸으로만 받는다. 화면 버튼으로 승인하는 조작은 만들지 않았다. 화면 확인 창은 앱 조작(토크 끄기)만 확인한다.
+- 질문 자리는 하나다. 새 말이 오면 기다리던 질문은 취소한다.
+- 질문이 나오기 전에 한 대답은 대답으로 받지 않는다.
+- 확인 질문은 계획기가 쓴 문장이 아니라 Gate가 검사한 단계(물건과 칸)로 만든 문장과 맞는지 본다. 실행 직전에 다시 검사한 동작이 확인한 동작과 다르면 실행하지 않는다.
+- 정리 제안("정리해 줘" 또는 로봇이 먼저 거는 말)은 계산하고 안전 검사한 뒤 묻는다. "응" 직전에 다시 계산하고 검사한다. 로봇이 먼저 거는 제안은 전달 칸에 조각이 남아 있고 한동안 조용할 때만 건다.
+- 작업대 칸 상태(World State)를 읽는 스레드는 이 브랜치에 연결되어 있지 않다. 그래서 로봇 명령은 확인 질문 없이 보류되고 이유를 말로 알린다. 연결 시점은 (확인 필요).
+- 실행이 끝났어도 정지나 화면 소식 끊김이 걸렸으면 성공으로 기록하지 않는다.
+
+### 10-3. 스레드 구성
+
+| 스레드 | 이름 | 하는 일 | 주기 |
+|---|---|---|---|
+| 화면 서버 | uvicorn | WebSocket 상태 보내기, 조작 받기, 카메라 영상 | 상태 초당 10번 (기본값) |
+| 두뇌 시계 | `brain-tick` | 실행 결과 기록, 손 감지 멈춤 정지, 확인 시간, 먼저 말 걸기 | 0.2초쯤마다 |
+| 계획 | `brain-think` | 계획기(LLM)와 Gate. 계획하는 동안 귀는 "멈춰"를 계속 듣는다 | 말 한 마디마다 |
+| 귀 | `voice-ear` | 마이크 → 말 조각 → 음성 인식 → 호출어 판단 → 두뇌 | 말 한 마디마다 |
+| 입 | `voice-mouth` | 두뇌가 할 말을 큐에 받아 한 문장씩 소리 내기 | 문장마다 |
+| 눈 | `eyes` | 위 카메라 마지막 화면에서 손 감지 → 두뇌 | 0.5초 (`safety.eyes_period_s`) |
+| 손짓 | `gesture` | 노트북 카메라 → 손 커서·집기 | 약 14번/초 (최대치, 추론이 느리면 느려짐) |
+| 작업 | `skill-job` | Skill 단계 실행 | 실행 동안 |
+| 화면 소식 감시 | `skill-job-watch` | 실행 중 `beat`가 끊겼는지 0.2초마다 봄 | 실행 동안 |
+| 녹화 | (녹화 한 번마다 하나) | 위·손목 카메라 마지막 화면을 MP4와 JSON 줄로 | 설정 fps (기본 15) |
+| 카메라·팔·원격조작 일꾼 | 허브 안 | 마지막 화면 들고 있기, 관절값·모터 온도 읽기, 리더 → 팔로워 | 카메라 속도, 30번/초(온도 2초), 60번/초 |
+
+- 화면 서버 안에는 ■ 정지, 정지 풀기, 화면 소식(`beat`), 일반 조작, 내려받기를 각각 따로 맡는 일꾼 묶음이 있다. 일반 조작이 밀려도 ■ 정지와 `beat`는 바로 간다.
+- 카메라는 허브가 한 번만 연다. 눈, 손짓, 녹화는 허브가 들고 있는 마지막 화면을 읽기만 한다.
+- 귀·눈·손짓 스레드는 로봇에 직접 닿지 않는다. 두뇌의 함수(`hear`, `eyes`)나 화면을 거친다.
+
+### 10-4. 설정
+
+설정은 `config/hanbang_v2.yaml`이고 읽는 코드는 `app/core/config_v2.py`다. 장치 포트와 카메라 번호는 `config/devices.yaml`을 그대로 읽는다. 값이 틀리면 켜기 전에 멈춘다. 틀린 안전 값으로 조용히 켜지지 않게 하려는 것이다.
+
+| 설정 | 기본값 | 뜻 |
+|---|---|---|
+| `safety.heartbeat_s` | 3.0초 | 실행 중 화면 소식이 이만큼 끊기면 팔을 세운다 |
+| `safety.hand_fresh_s` | 4.0초 | 손 감지가 이만큼 안 돌았으면 팔을 움직이지 않는다 |
+| `safety.eyes_period_s` | 0.5초 | 위 카메라 손 감지 주기 (노트북 부하는 확인 필요) |
+| `confirm_timeout_s` | 10.0초 | 토크 끄기 확인 창 제한 시간 |
+| `voice.answer_timeout_s` | 8.0초 | 물은 뒤 호출어 없이 대답을 받는 시간 |
+| `gate.max_steps` | 12 | 계획 단계 수 상한 |
+| `record.*` | 15 fps, 10분, 2GB | 녹화 박자, 최대 길이, 남은 디스크 하한 |
+
+### 10-5. 안전 장치
+
+두뇌는 팔을 움직이기 전과 움직이는 동안 아래를 지킨다. 하나씩 `tests/test_brain_v2.py`로 확인한다 (테스트를 이 문서 작성 중에 실행하지는 않았다).
+
+| 안전 장치 | 하는 일 | 맡은 곳 |
+|---|---|---|
+| 실행 직전 다시 검사 | "응"을 받은 뒤 지금 World State로 Gate를 다시 통과해야 한다 | 두뇌 |
+| 손 감지 신선도 | 손 감지가 `hand_fresh_s`보다 오래 안 돌았으면 시작하지 않는다 | 두뇌 `_hand_fresh` |
+| 시작 직전 마지막 확인 | `start_job`이 자리를 잡는 같은 잠금 안에서 정지 번호와 손을 한 번 더 본다 | 두뇌 → hub `guard` |
+| 손 정지 | 팔이 움직이는 중(원격조작 포함) 손이 보이면 모든 팔을 세운다 | 두뇌 `eyes` |
+| 손 감지 멈춤 정지 | 실행·원격조작 중 손 감지가 멈추면 팔을 세운다 | 두뇌 `tick` |
+| 화면 소식 감시 | 실행 중 `beat`가 `heartbeat_s` 넘게 끊기면 팔을 세운다 | hub `skill-job-watch` |
+| ■ 정지 | `stop_all` 한 번의 호출. 팔로워는 그 자리에서 멈추고 리더는 토크가 풀린다. 계획기·Gate를 거치지 않는다 | hub, 화면 서버 전용 스레드 |
+| 정지 뒤 옛 계획 버리기 | 정지가 있으면 기다리던 질문과 생각 중이던 계획을 버린다. 정지 전에 말하기 시작한 명령은 실행하지 않는다 | 두뇌 |
+| 정지 풀기는 사람만 | 화면에서만 푼다. 말로는 풀지 못한다. 풀기를 누른 뒤 정지가 다시 눌렸거나 작업이 안 끝났으면 풀지 않는다 | hub `release_all` |
+| 정지 실패 알림 | 정지 명령이 실패한 팔이 있으면 "멀티탭을 꺼 주세요"라고 알린다 | 두뇌 |
+| 움직이기 전에는 늘 묻는다 | v2에는 자동 모드가 없다 | 두뇌 |
+
+손이 보일 때의 규칙은 팀 결정 D-20(12/07, [decisions.md](plan/decisions.md))을 따른다.
+- 사람 구역과 건넴 띠의 손은 무시한다.
+- 로봇 구역의 손은 가까운 팔만 멈춘다.
+- 구역을 모르면 모든 팔을 멈춘다.
+
+눈 스레드는 위 카메라가 없거나, 화면이 오래됐거나, 같은 화면이거나, 모델이 없거나, 추론이 실패하면 두뇌를 부르지 않는다. 손이 없다고 거짓으로 알리지 않기 위해서다. 알리지 않으면 두뇌의 손 감지 시각이 낡아져서 새 작업이 시작되지 않고, 도는 작업은 두뇌 시계가 세운다.
+
+카메라 손 감지만으로 안전을 보장하지 않는다는 8장의 원칙은 그대로다. 하드웨어 비상 정지는 Pico 버튼이 따로 맡고, 화면은 Pico 상태를 읽기만 한다.
