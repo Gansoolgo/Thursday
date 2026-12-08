@@ -78,6 +78,14 @@ def build_hub(cfg: V2Config, *, mock: bool) -> hb.Hub:
     return hb.Hub(gesture_source=cfg.gesture_camera)
 
 
+def _world_why(world) -> str | None:
+    """작업대 보기가 지금 결과를 못 내는 까닭 (녹화 기록용)."""
+    if world is None:
+        return None
+    why = getattr(world, "why", None)
+    return why() if why is not None else getattr(world, "reason", None)
+
+
 def build_brain(
     cfg: V2Config,
     hub: hb.Hub,
@@ -117,6 +125,7 @@ def build_brain(
         min_free_gb=cfg.record_min_free_gb,
         world=lambda: holder["brain"].parts.world_state(),
         hands=lambda: list(holder["brain"].hands),
+        world_reason=lambda: _world_why(holder.get("world")),
     )
 
     def world_state() -> dict | None:
@@ -601,7 +610,8 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
         (팀 보정 H · config/slots_soma.yaml 칸 · 팀 분할 모델). 모델 · 보정이 없으면 스레드는
         멈추고 World State 는 없음(None) → 로봇 명령은 보류된다.
     --mock: 손으로 쓴 샘플(mock_world)을 낸다. 팔 · 손 · 비상 정지는 가짜 장비 값으로 채운다.
-    모델은 처음 계산할 때 불러온다.
+    모델은 처음 계산할 때 불러온다. 결과를 버린 까닭은 바뀔 때마다 사건 기록 파일에
+    {"type": "world", ...} 한 줄로 남는다 (진행 줄 · 화면은 그대로).
     """
     from app.core.world_loop import SampleWorld, Unavailable, WorldLoop
     from app.vision import robot_calib
@@ -654,7 +664,13 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
 
     def make(brain) -> WorldLoop:
         motion = ArmMotion(hub)
+        log = getattr(brain, "log", None)
+
+        def on_reason(reason: str | None, info: dict) -> None:
+            log.note("world", {"reason": reason, **info})
+
         loop = WorldLoop(
+            on_reason=None if log is None else on_reason,
             frame=lambda: _top_frame(hub),
             build=build,
             extras=lambda: world_extras(hub, brain, calib["top"][0], calibrated, motion),

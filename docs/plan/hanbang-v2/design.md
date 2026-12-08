@@ -165,6 +165,15 @@ intent에 적힌 대로 호출 장면 애니메이션 때문에 Streamlit은 쓰
 - 모든 진행 줄을 `logs/hanbang2/<날짜>.jsonl`에 쓴다. 완료 · 보류 · 정지 · 거절은 `important: true`로 표시한다.
 - 그래프 자료: 사건마다 단계별 시간, 팔마다 모터 온도(켜진 뒤부터 메모리에).
 - 음성 원본 · 얼굴 · 손짓 카메라 화면은 저장하지 않는다.
+- 작업대 보기가 결과를 못 내는 까닭이 바뀔 때마다 같은 파일에 `{"type": "world", ...}` 한 줄을 쓴다 (글 · 숫자만). 진행 줄 · 화면에는 보이지 않는다. `src`는 `loop`(보기 스레드가 버림 · 못 믿음) 또는 `read`(읽는 순간 못 씀)이고, `reason`이 null이면 정상으로 돌아온 것이다.
+
+**실물 시험 뒤 "작업대 칸 상태를 아직 몰라요" · STATE_INVALID 원인 보기** (파일만 읽는다):
+
+```powershell
+.venv\Scripts\python.exe -X utf8 spikes\world_reason_summary.py logs\hanbang2\<날짜>.jsonl
+```
+
+`[막힌 때의 까닭 합계]`에서 가장 많은 까닭부터 본다. 칸 · 점수는 그 시각의 `world` 줄 `notes`에 있다. `정상`으로 나오면 같은 줄의 "앞 까닭"을 보고, 그것도 없으면 팔 연결 · 보정(Gate의 쓸 수 있는 팔)을 확인한다.
 
 ### app/core/recorder.py — 녹화 · 사진 (F14)
 
