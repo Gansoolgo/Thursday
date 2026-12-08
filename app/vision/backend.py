@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import numpy as np
@@ -89,10 +90,52 @@ def hand_centers(model_path: Path, rgb: np.ndarray) -> list[tuple[int, int]]:
     ]
 
 
+def _wide(v: float) -> float:
+    return min(2.0, max(-1.0, v))
+
+
+def hand_landmarks(model_path: Path, rgb: np.ndarray) -> list[list[tuple[float, float]]]:
+    """손마다 마디 21개 (x, y). 0~1 정규화 좌표 (MediaPipe Hand Landmarker)."""
+
+    def make():
+        import mediapipe as mp
+        from mediapipe.tasks.python import vision
+        from mediapipe.tasks.python.core.base_options import BaseOptions
+
+        opts = vision.HandLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=str(model_path)), num_hands=2
+        )
+        return mp, vision.HandLandmarker.create_from_options(opts)
+
+    mp, lm = _get(f"hand:{model_path}", make)
+    res = lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb)))
+    # 화면 가장자리에서는 MediaPipe 좌표가 0~1 밖으로 나올 수 있다. 0~1 로 잘라 버리면 화면 밖의
+    # 두 손끝이 같은 점이 되어 손가락을 벌려도 '집기' 로 읽히므로, 거리가 보존되도록 넓은 범위
+    # (-1~2)까지만 제한한다 (화면에 쓰는 쪽이 커서 위치를 0~1 로 자른다). 숫자가 아닌 손은 뺀다.
+    hands = []
+    for hand in res.hand_landmarks:
+        pts = [(float(p.x), float(p.y)) for p in hand]
+        if not all(math.isfinite(v) for pt in pts for v in pt):
+            continue
+        hands.append([(_wide(x), _wide(y)) for x, y in pts])
+    return hands
+
+
 def soma_segmentation(
-    model_path: Path, device: str, rgb: np.ndarray, confidence: float = 0.5
+    model_path: Path,
+    device: str,
+    rgb: np.ndarray,
+    confidence: float = 0.5,
+    box_grow: float = 0.0,
 ) -> list[tuple[str, float, np.ndarray]]:
-    """팀 YOLO OpenVINO 모델에서 (조각 ID, 점수, 원본 해상도 마스크)를 얻는다."""
+    """팀 YOLO OpenVINO 모델에서 (조각 ID, 점수, 원본 해상도 마스크)를 얻는다.
+
+    마스크는 모델 상자 안으로 자른다. box_grow 만큼 상자를 넓혀 자를 수 있다 (0.15 = 가로 · 세로
+    15%). 손목 카메라처럼 조각이 가까우면 상자가 조각 끝보다 짧게 나와 끝 칸이 잘린다 (#183).
+    넓히면 상자 밖 배경 조각이 섞일 수 있어, 쓰는 쪽에서 가장 큰 덩어리만 남긴다.
+    """
+    if box_grow < 0:
+        raise ValueError("box_grow 는 0 이상이어야 합니다.")
     import openvino as ov
     from PIL import Image
 
@@ -129,6 +172,8 @@ def soma_segmentation(
         union = np.maximum(area[idx] + area[rest] - intersection, 1e-6)
         remaining = rest[(classes[rest] != classes[idx]) | (intersection / union <= 0.5)]
         left, top, right, bottom = boxes[idx]
+        gx, gy = (right - left) * box_grow / 2, (bottom - top) * box_grow / 2
+        left, top, right, bottom = left - gx, top - gy, right + gx, bottom + gy
         mask = (rows[idx, 11:] @ proto[0].reshape(32, -1)).reshape(160, 160) > 0
         mask &= ((axis >= top) & (axis < bottom))[:, None]
         mask &= ((axis >= left) & (axis < right))[None, :]

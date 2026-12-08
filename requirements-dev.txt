@@ -1,3 +1,4 @@
 # 개발·CI용 도구 (실행용 패키지는 requirements.txt에 따로 둔다)
 ruff==0.17.6
 pytest==9.2.0
+httpx==0.29.0  # starlette TestClient (한방 v2 화면 서버 테스트)

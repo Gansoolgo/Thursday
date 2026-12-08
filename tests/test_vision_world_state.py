@@ -278,6 +278,7 @@ def test_moved_piece_is_invalid_until_slot_settles():
     assert seen[-1]["slots"]["S1"]["occupied_by"] is None
 
 
+@pytest.mark.slow
 def test_move_then_other_piece_enters_source_slot():
     """A 가 S1 → S2, 셋째 프레임에 B 가 S1 에 들어옴 → valid=True 인 사진은 늘 서로 맞다."""
     a1 = piece_mask("soma_z", 0.0, (135.0, 365.0))

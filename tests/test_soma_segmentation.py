@@ -73,3 +73,15 @@ def test_rejects_unknown_output_shape(monkeypatch):
 def test_rejects_non_rgb_image(monkeypatch):
     with pytest.raises(ValueError):
         run(monkeypatch, fake_outputs(), np.zeros((64, 64), np.uint8))
+
+
+def test_box_grow_widens_crop(monkeypatch):
+    """box_grow 0.2 → 상자 100px 가 120px 로 넓어져 마스크도 그만큼 (기본 0 은 그대로)."""
+    monkeypatch.setattr(backend, "_get", lambda name, make: FakeModel(fake_outputs()))
+    rgb = np.zeros((320, 640, 3), np.uint8)
+    out = backend.soma_segmentation(Path("fake.xml"), "CPU", rgb, box_grow=0.2)
+    ys, xs = np.nonzero(out[0][2])
+    assert abs(xs.min() - 140) <= 4 and abs(xs.max() - 260) <= 4
+    assert abs(ys.min() - 80) <= 4 and abs(ys.max() - 200) <= 4
+    with pytest.raises(ValueError):
+        backend.soma_segmentation(Path("fake.xml"), "CPU", rgb, box_grow=-0.1)

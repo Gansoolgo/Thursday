@@ -457,8 +457,35 @@ def test_default_setups_use_only_checked_values():
     assert s.area == ((380.0, 480.0), (280.0, 375.0))
     assert (s.open_pct, s.close_pct, s.squeeze_pct) == (90.0, 5.0, 5.0)
     assert s.mat_bias == (0.0, 0.0) and s.grasp_shift == (0.0, 0.0) and s.min_grasp_z is None
-    front, side = pk.SlotGrip(90.0, -8.0, 9.0), pk.SlotGrip(0.0, -2.0, 11.0)
-    assert s.slot_grips == {"S4": (front,), "S5": (front, side), "S6": (side,)}
+    front, side = (
+        pk.SlotGrip(90.0, -8.0, 9.0, (390.0, 370.0)),
+        pk.SlotGrip(0.0, -2.0, 11.0, (390.0, 290.0)),
+    )
+    s5 = (
+        pk.SlotGrip(90.0, -8.0, 9.0, (470.0, 370.0)),
+        pk.SlotGrip(0.0, -2.0, 11.0, (470.0, 370.0)),
+    )
+    assert s.slot_grips == {"S4": (front,), "S5": s5, "S6": (side,)}
+    assert pk.SLOT_GRIP_NEAR_MM == 10.0
+
+
+@pytest.mark.parametrize(
+    ("obj_xy", "dst"),
+    [
+        ((385.0, 342.0), "S5"),  # S4 칸 안 · 확인 범위 안이지만 집어 본 (390, 370) 에서 28mm
+        ((465.0, 345.0), "S4"),  # S5 안, (470, 370) 에서 y 25mm
+    ],
+)
+def test_arm2_refuses_low_grasp_away_from_the_measured_spot(obj_xy, dst):
+    """칸별 값은 집어 본 자리 ±10mm 안에서만 쓴다 (칸 전체가 아님, Codex 리뷰)."""
+    choice, why = _arm2(obj_xy, dst, posture=CUBE_ONLY, yaw=90.0)
+    assert choice is None
+    assert any("집어 본 자리" in r and "±10mm 밖" in r for r in why["reasons"])
+
+
+def test_arm2_accepts_within_10mm_of_the_measured_spot():
+    choice, why = _arm2((398.0, 362.0), "S5", yaw=90.0)  # (390, 370) 에서 x +8 · y -8
+    assert choice is not None, why
 
 
 # ---------------- 팔 2 칸별 확인 값 (12/04) ----------------
@@ -531,6 +558,7 @@ def test_arm2_uses_the_measured_shift_and_height(src, dst, close_yaw, shift, gz)
         ("S6", "S5", 0.0, "오른쪽(+x)"),
     ],
 )
+@pytest.mark.slow
 def test_arm2_real_ik_plans_between_measured_slots(src, dst, close_yaw, fixed):
     """실제 IK · 저장소 칸 좌표로 계획이 서고, 고정 손가락 쪽이 12/04 명령 (90° · 0°) 과 같다."""
     choice, why = _arm2(_center(src), dst, kinematics=None)
@@ -615,12 +643,14 @@ def _real_choose(cls, yaw, src, dst):
     return sk.choose(PlanStep("pick_place", "P", "D"), w, w.objects[0])
 
 
+@pytest.mark.slow
 def test_real_ik_slot_3_to_slot_2():
     choice, why = _real_choose("soma_v", 90.0, (135.0, 295.0), (215.0, 365.0))
     assert choice is not None, why
     assert choice.arm_id == "follower_1" and len(choice.plan.steps) == 8
 
 
+@pytest.mark.slow
 def test_grasp_wrist_does_not_depend_on_start_pose():
     """A 는 지금 자세와 상관없이 푼다 (12/04 팔 2: 출발 자세 따라 손목 180° 뒤집힌 해)."""
     w = world(
@@ -642,6 +672,7 @@ def test_grasp_wrist_does_not_depend_on_start_pose():
     assert len(set(firsts)) == 1, firsts
 
 
+@pytest.mark.slow
 def test_real_ik_refuses_lower_row_it_cannot_reach_vertically():
     """칸 1 → 옛 칸 4 (215, 285): 놓는 점 위 50mm 를 수직으로 못 풀어 출발 전에 막힌다 (12/04)."""
     choice, why = _real_choose("soma_v", 0.0, (135.0, 365.0), (215.0, 285.0))
@@ -1276,6 +1307,96 @@ def test_off_center_grasp_is_refused_when_piece_center_leaves_slot():
         plan(60.0)  # 가운데 85 → 칸 밖
 
 
+def _taught_plan(kin, park, start=None, a=(175.0, 320.0), top=25.0):
+    return motion.plan_pick_taught(
+        kin.solve,
+        kin.tip,
+        start,
+        motion.Spot(a[0], a[1], 0.0),
+        TAUGHT_H1,
+        ((20.0, 70.0), (120.0, 170.0)),
+        OPEN,
+        CLOSE,
+        area=CHECKED,
+        limits=None,
+        obstacle_top_mm=top,
+        park=park,
+    )
+
+
+def test_taught_plan_parks_off_the_pick_slot_and_next_start_passes():
+    """놓은 뒤 A 위가 아니라 쉬는 자리로 비킨다 (12/07: A 위에서 쉬면 위 카메라에서 A 를 가림)."""
+    kin = fake_kin("follower_1")
+    plan = _taught_plan(kin, (100.0, 330.0, 120.0))
+    last = plan.steps[-1]
+    assert last.name.startswith("쉬는 자리로")
+    assert tuple(kin.tip(last.joints)) == pytest.approx((100.0, 330.0, 120.0), abs=1.0)
+    assert last.joints[-1] == OPEN
+    assert last.guard_floor_mm == 25.0 + motion.CARRY_MARGIN_MM  # 옆 조각 꼭대기 위
+    assert not any("쉬는 자리 못 감" in n for n in plan.notes)
+    # 다음 명령은 그 자리에서 출발해도 출발 검사를 통과한다
+    _taught_plan(kin, (100.0, 330.0, 120.0), start=list(last.joints[:5]), a=(135.0, 295.0))
+
+
+@pytest.mark.parametrize(
+    "park, why",
+    [
+        ((300.0, 330.0, 120.0), "확인 범위 밖"),  # 팔 1 범위 x 95~255
+        ((100.0, 330.0, 5.0), "내려갑니다"),  # 돌아오는 길 바닥 15mm 아래
+        ((float("nan"), 330.0, 120.0), "숫자"),
+    ],
+)
+def test_taught_plan_falls_back_to_above_a_when_park_is_unusable(park, why):
+    kin = fake_kin("follower_1")
+    plan = _taught_plan(kin, park)
+    last = plan.steps[-1]
+    assert last.name == "확인 범위로 돌아오기 (A 위)"
+    assert tuple(kin.tip(last.joints))[:2] == pytest.approx((175.0, 320.0), abs=1.0)
+    assert any("쉬는 자리 못 감" in n and why in n for n in plan.notes), plan.notes
+
+
+def test_taught_plan_park_stays_above_tallest_piece_on_the_mat():
+    """세운 조각(50mm)이 있으면 쉬는 자리 · 그 길도 그 위여야 한다 (Codex R-park F2)."""
+    kin = fake_kin("follower_1")
+    ok = _taught_plan(kin, (100.0, 330.0, 120.0), top=50.0).steps[-1]
+    assert ok.name.startswith("쉬는 자리로") and ok.guard_floor_mm == 50.0 + motion.CARRY_MARGIN_MM
+    plan = _taught_plan(kin, (100.0, 330.0, 40.0), top=50.0)
+    assert plan.steps[-1].name == "확인 범위로 돌아오기 (A 위)"
+    assert any("쉬는 자리 못 감" in n and "내려갑니다" in n for n in plan.notes), plan.notes
+
+
+def test_taught_plan_without_park_returns_above_a_as_before():
+    kin = fake_kin("follower_1")
+    last = _taught_plan(kin, None).steps[-1]
+    assert last.name == "확인 범위로 돌아오기 (A 위)"
+
+
+@pytest.mark.slow
+def test_follower_1_park_is_reachable_with_real_kinematics_and_taught_h1():
+    """실제 팔 1 계산 · 저장소 H1 가르친 자세로: S3 에서 집어 H1 에 놓은 뒤 쉬는 자리로 간다."""
+    kin = pk.real_kinematics("follower_1")
+    taught = pk.load_handover_poses()["H1"]["follower_1"]
+    h1 = ((35.0, 85.0), (105.0, 155.0))  # config/slots_soma.yaml H1 (60, 130) ± 25
+    plan = motion.plan_pick_taught(
+        kin.solve,
+        kin.tip,
+        None,
+        motion.Spot(135.0, 295.0, 0.0),
+        taught,
+        h1,
+        OPEN,
+        CLOSE,
+        area=motion.CHECKED_AREA["follower_1"],
+        limits=kin.limits,
+        park=pk.FOLLOWER_1_PARK_MM,
+    )
+    last = plan.steps[-1]
+    assert last.name.startswith("쉬는 자리로"), plan.notes
+    assert tuple(kin.tip(last.joints)) == pytest.approx(pk.FOLLOWER_1_PARK_MM, abs=2.0)
+    assert pk.DEFAULT_SETUPS["follower_1"].park_mm == pk.FOLLOWER_1_PARK_MM
+    assert pk.DEFAULT_SETUPS["follower_2"].park_mm is None  # 팔 2 는 아직 정하지 않음
+
+
 def test_hand_blocked_slot_that_would_work_is_arm_conflict_not_out_of_reach():
     """H1 은 손이 막고 H2 는 가르친 자세가 안 맞으면: 손이 비키면 되니 기다린다 (Codex R8)."""
     bad_h2 = motion.TaughtPlace((535.0, 160.0, 70.0, 0.0, 0.0), (535.0, 150.0, 5.0, 0.0, 0.0))
@@ -1294,6 +1415,7 @@ def test_hand_blocked_slot_that_would_work_is_arm_conflict_not_out_of_reach():
     assert sk.execute(GIVE, w2).observations["placed_on"] == "H1"
 
 
+@pytest.mark.slow
 def test_try_handover_refuses_low_standby_and_low_path():
     from spikes import try_handover as tr
 
@@ -1311,6 +1433,7 @@ def test_try_handover_refuses_low_standby_and_low_path():
         assert "내려갑니다" in tr.path_problem("follower_1", up[:5], low[:5], leg)
 
 
+@pytest.mark.slow
 def test_try_handover_guards_every_step_from_actual_pose(monkeypatch):
     """실제로 움직일 때 걸음마다 지금 읽은 자세에서 길을 다시 본다 (Codex R8)."""
     import builtins
@@ -1497,6 +1620,7 @@ def test_skill_tries_release_rolls():
     assert pk.RELEASE_ROLLS[0] == 0.0 and {90.0, -90.0} <= set(pk.RELEASE_ROLLS)
 
 
+@pytest.mark.slow
 def test_ik_pick_place_to_slot_plan_only(capsys):
     """전달 칸 모드: 팔 없이 HandOverSkill 계획을 보여 준다 (실제 IK · 가르친 자세 파일)."""
     from spikes import ik_pick_place as ipp
@@ -1601,6 +1725,7 @@ def test_ik_pick_place_to_slot_asks_slot_is_clear_before_moving(monkeypatch, tmp
     assert arm.sent == []  # 칸 확인에서 q → 움직이지 않음
 
 
+@pytest.mark.slow
 def test_ik_pick_place_to_slot_reconfirms_when_plan_changes(monkeypatch, tmp_path, capsys):
     """확인한 뒤 다시 계산한 계획이 다르면 다시 보여 주고 다시 묻는다 (Codex R9)."""
     from spikes import ik_pick_place as ipp
@@ -1623,6 +1748,7 @@ def test_ik_pick_place_to_slot_reconfirms_when_plan_changes(monkeypatch, tmp_pat
     assert sum("출발" in t for t in prompts) == 2 and arm.sent == []  # 두 번째 확인에서 q
 
 
+@pytest.mark.slow
 def test_ik_pick_place_to_slot_does_not_run_a_plan_other_than_confirmed(
     monkeypatch, tmp_path, capsys
 ):

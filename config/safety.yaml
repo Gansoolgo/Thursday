@@ -21,3 +21,12 @@ confidence_min: 0.6
 #    작업대(D-18): 수납칸 1~7 + 전달 칸. 칸 ID 형식은 interfaces.md 1장에서 미정이고,
 #    칸마다 닿는 팔은 IK 로 확인해 정한다 (decisions.md D-18). 정해지면 로봇 담당이 채운다.
 reach: {}
+
+# 검사 7번: 칸 밖에 놓인 물건을 집어도 되는 범위 (팔마다 [[x_min, x_max], [y_min, y_max]] mm, 매트 좌표).
+# 다 쓴 소마 조각을 수납칸 근처 팔이 닿는 곳에 두면 정리한다 (D-01 · D-02).
+# 칸 밖 물건은 pose_mm (x, y)가 쓸 수 있는 팔의 범위 안이고 그 팔이 목표 칸에도 닿을 때만 허용.
+# 여기 없는 팔은 칸 밖 물건을 집지 않는다. 값은 app/skills/motion.py CHECKED_AREA 와 같아야 한다
+# (tests/test_safety_gate.py 가 확인). 범위를 넓히려면 실제로 집어 본 뒤 둘을 같이 고친다.
+checked_area_mm:
+  follower_1: [[95, 255], [260, 375]]
+  follower_2: [[380, 480], [280, 375]]

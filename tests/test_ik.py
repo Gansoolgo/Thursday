@@ -206,6 +206,7 @@ def test_arm2_lift_hold_bias_always_added():
         assert sagged[2, 3] < got[2] - 3
 
 
+@pytest.mark.slow
 def test_hold_and_folded_bias_add_up(monkeypatch):
     # 늘 더하는 보정과 접힌 자세 보정이 둘 다 있으면 둘 다 더한다
     import app.skills.ik as ik
@@ -224,6 +225,7 @@ def test_hold_and_folded_bias_add_up(monkeypatch):
         assert np.linalg.norm(got - c.mount.to_base((160, 370, 40))) < 1.0
 
 
+@pytest.mark.slow
 def test_elbow_command_bias_only_from_folded():
     # 팔 1: 접힌 자세에서 내려오면 팔꿈치가 약 2.3° 더 굽어 덜 굽게 명령 (12/02 F: 30.5 → 28.2)
     plain = mat_to_joints("follower_1", 160, 370, 40, 0)
@@ -233,6 +235,7 @@ def test_elbow_command_bias_only_from_folded():
     assert folded.q_deg[3:] == pytest.approx(plain.q_deg[3:], abs=1e-3)
 
 
+@pytest.mark.slow
 def test_biased_command_stays_in_joint_range():
     # 명령 보정을 더한 값이 관절 한계에 잘려 위치가 틀어지지 않게, 찾을 때부터 범위를 지킨다
     c = CALIB_MAT["follower_1"]
@@ -265,6 +268,7 @@ def test_wrist_range_kept_during_search():
     assert -70.0 - 1e-6 <= r.q_deg[4] <= -60.0
 
 
+@pytest.mark.slow
 def test_small_wrist_roll_preferred_and_blocked_side_refused():
     # 시작값이 없으면 손목 돌리기가 작은 해 (12/02 1차: -126.9° 를 골라 손목이 막혀 과열)
     r = mat_to_joints("follower_1", 160, 370, 40, 0)

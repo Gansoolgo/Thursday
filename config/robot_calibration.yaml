@@ -33,3 +33,30 @@ arms:
         z_max_mm: 6.18
       points_file: 20261202_175709_follower_1.json
       date: 2026-12-02 18:00
+  follower_2:
+    x_mm: 529.87
+    y_mm: 523.57
+    z_mm: -33.86
+    forward_deg: -88.528
+    table_y_is_left: true
+    offsets_deg:
+      shoulder_pan: 0.0
+      shoulder_lift: 3.621
+      elbow_flex: -22.23
+      wrist_flex: 9.14
+      wrist_roll: 0.0
+    stats:
+      fit:
+        points: 19
+        xy_mean_mm: 7.17
+        xy_max_mm: 11.7
+        z_mean_mm: 2.84
+        z_max_mm: 8.83
+      holdout:
+        points: 2
+        xy_mean_mm: 9.39
+        xy_max_mm: 16.29
+        z_mean_mm: 6.52
+        z_max_mm: 9.7
+      points_file: 20261207_163454_nobox8_follower_2.json
+      date: 2026-12-07 16:45

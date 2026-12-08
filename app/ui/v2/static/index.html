@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>써스데이 한방</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <!-- 맨 위 줄: 탭 4개와 ■ 정지. 탭을 바꿔도 이 줄은 그대로라 ■ 정지는 늘 같은 자리에 있다. -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">T</span>
+      <span class="brand-name">써스데이 한방</span>
+    </div>
+
+    <nav class="tabs" role="tablist" aria-label="화면">
+      <button class="tab" role="tab" id="tab-btn-main" data-tab="main"
+              aria-controls="tab-main" aria-selected="true">운영</button>
+      <button class="tab" role="tab" id="tab-btn-log" data-tab="log"
+              aria-controls="tab-log" aria-selected="false" tabindex="-1">기록</button>
+      <button class="tab" role="tab" id="tab-btn-graph" data-tab="graph"
+              aria-controls="tab-graph" aria-selected="false" tabindex="-1">그래프</button>
+      <button class="tab" role="tab" id="tab-btn-settings" data-tab="settings"
+              aria-controls="tab-settings" aria-selected="false" tabindex="-1">설정</button>
+    </nav>
+
+    <div class="topbar-right">
+      <span id="rec-chip" class="chip" data-state="stop" role="status" hidden>녹화 중</span>
+      <span id="link-chip" class="chip" data-state="connecting">서버 연결 중</span>
+      <button id="stop-btn" class="btn btn-stop" type="button"
+              aria-label="정지: 모든 팔을 바로 세웁니다">■ 정지</button>
+    </div>
+  </header>
+
+  <!-- 알림 줄: 정지 중 · 정지 실패 · 서버 끊김. 있을 때만 보인다. -->
+  <div class="banners" aria-live="assertive">
+    <div id="banner-link" class="banner banner-warn" hidden>
+      화면 서버와 연결이 끊겼어요. 다시 잇는 중이에요. 팔이 움직이는 중이었다면 3초 뒤 저절로 멈춰요.
+      ■ 정지는 지금도 눌러요.
+    </div>
+    <div id="banner-stopfail" class="banner banner-stop" hidden>
+      <strong>정지 명령이 실패한 팔이 있어요.</strong>
+      <span id="stopfail-list"></span>
+      멀티탭을 꺼 주세요.
+    </div>
+    <div id="banner-estop" class="banner banner-stop" hidden>
+      <span><strong>정지 중이에요.</strong> 팔이 멈춰 있어요. 카메라로 팔 주변을 확인한 뒤에 풀어 주세요.</span>
+      <button id="release-btn" class="btn btn-release" type="button" data-no-hand>정지 풀기</button>
+    </div>
+    <div id="banner-note" class="banner banner-info" hidden></div>
+  </div>
+
+  <main class="stage">
+    <!-- 운영: 카메라 · 6단계 진행 막대 · 단계 목록 · 팔 카드 · 원격조작 (작업 2.6, F3) -->
+    <section class="panel" role="tabpanel" id="tab-main" aria-labelledby="tab-btn-main">
+      <div class="panel-head">
+        <h1>운영</h1>
+        <div class="actions">
+          <span id="ear-chip" class="chip" data-state="idle">귀: 대기</span>
+          <span id="fsm-chip" class="chip" data-state="idle">대기</span>
+        </div>
+      </div>
+      <p id="ops-msg" class="result-msg" role="status" hidden></p>
+      <!-- 카메라 보정 경고: 알림만 (작업을 막지 않는다) -->
+      <ul id="calib-warn-main" class="calib-warn" role="status" hidden></ul>
+
+      <!-- 호출 장면 (작업 4.6, F11): 귀 상태를 링 · 색 · 글자로 보여 준다. 읽기 전용 — 누르는 곳이 없다. -->
+      <div id="call-scene" class="scene" data-scene="대기" role="group" aria-label="호출 장면" hidden>
+        <div class="scene-ring" aria-hidden="true"></div>
+        <div class="scene-body">
+          <p id="scene-name" class="scene-name"></p>
+          <p id="scene-text" class="scene-text" aria-live="polite"></p>
+          <p id="scene-plan" class="scene-plan"></p>
+          <div id="scene-bars" class="scene-bars" aria-hidden="true"></div>
+        </div>
+      </div>
+
+      <div class="ops-grid">
+        <div class="ops-left">
+          <div id="cam-big"></div>
+          <div id="cam-small" class="grid grid-cams"></div>
+        </div>
+        <div class="ops-right">
+          <div class="card">
+            <h2>지금 하는 일</h2>
+            <p id="doing" class="doing">아직 아무것도 안 했어요.</p>
+            <p id="said" class="hint"></p>
+          </div>
+          <div id="ops-ask" class="card card-ask" hidden>
+            <h2>로봇이 묻고 있어요</h2>
+            <p id="ops-ask-text"></p>
+            <p class="hint">말로 "응" 또는 "아니" 하고 대답해 주세요 (아래 글자 칸에 넣어도 돼요). 화면에는 승인 버튼이 없어요.</p>
+          </div>
+          <!-- 말 대신 글자 넣기: 운영 탭에서 바로 쓰게 펼쳐 둔다 (12/07 통합 시험, 설정 탭에서 옮김) -->
+          <div id="text-box" class="card">
+            <h2>말 대신 글자 넣기</h2>
+            <form id="text-form" class="text-form" autocomplete="off">
+              <label class="sr-only" for="text-input">말 대신 넣을 글자</label>
+              <input id="text-input" type="text" maxlength="500" placeholder="예: T 조각 줘 / 응 / 아니">
+              <button class="btn btn-primary" type="submit" data-no-hand>보내기</button>
+            </form>
+            <p class="hint">넣은 글자는 들은 말과 똑같이 처리돼요. 로봇이 물으면 여기에 "응" 이라고 넣어 대답해요.</p>
+            <p id="text-result" class="result-msg" role="status" hidden></p>
+          </div>
+          <div class="card">
+            <h2>녹화 · 사진</h2>
+            <div class="actions">
+              <button id="rec-toggle" class="btn" type="button" data-op="record_start">녹화 시작</button>
+              <button id="photo-btn" class="btn" type="button">사진 찍기</button>
+            </div>
+            <p id="rec-info" class="hint"></p>
+            <p class="hint">위 카메라와 손목 카메라 2대만 녹화해요 (음성과 측면 카메라는 안 해요).
+              말로는 "녹화 시작해 줘" · "녹화 끝" · "사진 찍어 줘". 내려받기는 기록 탭에 있어요.</p>
+          </div>
+          <div class="card">
+            <h2>진행</h2>
+            <ol id="stage-bar" class="stage-bar" aria-label="아직 시작 전"></ol>
+          </div>
+          <div class="card">
+            <h2>단계 목록</h2>
+            <ol id="step-list" class="step-list"></ol>
+          </div>
+          <div class="card">
+            <h2>아직 없는 부분</h2>
+            <ul id="missing" class="plain-list"></ul>
+          </div>
+        </div>
+      </div>
+
+      <h2 class="group">팔 · 원격조작</h2>
+      <div id="ops-arms" class="grid"></div>
+
+      <div class="two-col">
+        <div class="card">
+          <h2>음성</h2>
+          <canvas id="wave" class="graph wave" aria-label="마이크 소리 크기"></canvas>
+          <p id="voice-heard" class="voice-line"></p>
+          <p id="voice-said" class="voice-line"></p>
+          <p id="voice-note" class="hint"></p>
+        </div>
+        <div class="card">
+          <h2>손짓 안내</h2>
+          <p id="hand-line" class="dev-line"></p>
+          <p id="gesture-line" class="dev-line"></p>
+          <p class="hint">엄지와 검지를 모으면 누르기예요. 마우스로 되는 것만 되고, 로봇 계획은 시킬 수 없어요. 토크 끄기는 집기를 한 번 더 해야 꺼져요.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 기록 (작업 2.8, F5): 기본은 중요한 것만, 전체 로그는 따로 연다 -->
+    <section class="panel" role="tabpanel" id="tab-log" aria-labelledby="tab-btn-log" hidden>
+      <div class="panel-head">
+        <h1>기록</h1>
+        <div class="actions">
+          <button id="log-show-all" class="btn" type="button" aria-pressed="false">전체 로그 열기</button>
+        </div>
+      </div>
+      <p id="log-msg" class="result-msg" role="status" hidden></p>
+      <div class="card">
+        <h2>중요한 것만</h2>
+        <p class="hint">완료 · 보류 · 정지 · 거절을 한 줄씩 보여 줘요.</p>
+        <ol id="log-important" class="log-list"></ol>
+      </div>
+      <div class="card">
+        <h2>녹화 · 사진 내려받기</h2>
+        <p class="hint">원본 zip은 카메라별 영상과 인식 결과를 묶은 학습용이에요. 그림 넣은 파일은 내려받을 때
+          원본에 인식 결과를 다시 그려 만들어서 시간이 걸려요. 원본은 바뀌지 않아요.</p>
+        <ul id="dl-recordings" class="dl-list"></ul>
+        <ul id="dl-photos" class="dl-list"></ul>
+      </div>
+      <div id="log-full-card" class="card" hidden>
+        <h2>전체 로그</h2>
+        <p class="hint">마지막 진행 줄 300개까지 보여 줘요. 음성 원본과 얼굴 사진은 저장하지 않아요.</p>
+        <ol id="log-full" class="log-list log-mono"></ol>
+      </div>
+    </section>
+
+    <!-- 그래프 (작업 2.8, F5): 실제로 잰 값만 그린다. 값이 없는 칸은 빈칸 -->
+    <section class="panel" role="tabpanel" id="tab-graph" aria-labelledby="tab-btn-graph" hidden>
+      <div class="panel-head"><h1>그래프</h1></div>
+      <div class="card">
+        <h2>사건마다 걸린 시간</h2>
+        <p class="hint">최근 사건 12개. 재지 않은 단계는 비워 둬요 (합계에도 넣지 않아요).</p>
+        <canvas id="graph-stages" class="graph" width="720" height="260"
+                role="img" aria-label="사건마다 단계별 걸린 시간 막대그래프"></canvas>
+        <ul id="graph-stages-legend" class="legend"></ul>
+        <ul id="graph-stages-text" class="text-list"></ul>
+      </div>
+      <div class="card">
+        <h2>모터 온도</h2>
+        <p class="hint">팔마다 가장 뜨거운 모터. 온도는 연결된 동안만 쌓여요. 선이 끊긴 곳은 못 읽은 때예요.</p>
+        <canvas id="graph-temps" class="graph" width="720" height="260"
+                role="img" aria-label="팔마다 모터 온도 시간 변화 선그래프"></canvas>
+        <ul id="graph-temps-legend" class="legend"></ul>
+        <ul id="graph-temps-text" class="text-list"></ul>
+      </div>
+    </section>
+
+    <!-- 설정: 모두 연결 · 팔 카드 · 원격조작 · 카메라 · 모델 · Pico · 글자 칸 (작업 2.3) -->
+    <section class="panel" role="tabpanel" id="tab-settings" aria-labelledby="tab-btn-settings" hidden>
+      <div class="panel-head">
+        <h1>설정</h1>
+        <div class="actions">
+          <button id="connect-all" class="btn btn-primary" type="button">모두 연결</button>
+          <button id="disconnect-all" class="btn" type="button">모두 끊기</button>
+        </div>
+      </div>
+      <p id="settings-msg" class="result-msg" role="status" hidden></p>
+      <ul id="calib-warn-settings" class="calib-warn" role="status" hidden></ul>
+
+      <div class="card">
+        <h2>장치별 연결 결과</h2>
+        <ul id="conn-rows" class="rows"></ul>
+        <p class="hint">"모두 끊기"는 연결만 끊어요. 팔 토크는 그대로라 팔이 떨어지지 않아요.</p>
+      </div>
+
+      <h2 class="group">로봇팔</h2>
+      <div id="arm-cards" class="grid"></div>
+
+      <h2 class="group">대기 자세</h2>
+      <p class="hint">[대기 자세로] 는 묻기만 해요. 말이나 글자 칸으로 "응" 하면 천천히 옮겨요. [지금 자세 기록] 은 값을 보여 주기만 해요.</p>
+      <p id="standby-msg" class="result-msg" role="status" hidden></p>
+      <div id="standby-cards" class="grid"></div>
+
+      <h2 class="group">원격조작</h2>
+      <div id="teleop-cards" class="grid"></div>
+
+      <h2 class="group">카메라 미리보기</h2>
+      <div id="cam-cards" class="grid grid-cams"></div>
+
+      <h2 class="group">카메라 보정</h2>
+      <div id="calib-cards" class="grid"></div>
+      <p class="hint">매트 네 모서리 마커(0~3번)로 검사해요. "다시 맞추기"는 마커 4개가 다 보일 때만 이 PC 값에
+        저장하고 바로 적용해요. 팀 값은 바꾸지 않아요. 팔 · 손 · 물건을 마커에서 치우고 눌러 주세요.</p>
+      <p id="calib-msg" class="result-msg" role="status" hidden></p>
+      <div class="card">
+        <h2>보정 기록</h2>
+        <p class="hint">최근 20줄, 새 것이 위예요. 어긋남은 검사 · 다시 맞추기 직전 값 기준이에요.</p>
+        <div class="table-scroll">
+          <table class="calib-table">
+            <thead>
+              <tr><th>시각</th><th>카메라</th><th>한 일</th><th>결과</th><th>마커별 어긋남 (mm)</th>
+                <th>쓴 값</th><th>매트 모서리 이동 (mm)</th></tr>
+            </thead>
+            <tbody id="calib-history"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <h2>AI 모델</h2>
+          <ul id="model-list" class="rows"></ul>
+        </div>
+        <div class="card">
+          <h2>Pico 비상 정지</h2>
+          <div id="pico-card"></div>
+          <p class="hint">상태를 보기만 해요. 정지 · 풀기 명령은 보내지 않아요.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+
+  <!-- 토크 끄기 확인 창 (작업 2.4, PRD F6): 어느 탭에서든 떠 있고, ■ 정지는 이 창 위에서도 눌린다.
+       10초 안에 답이 없으면 서버가 취소한다. 확인 없이 토크가 꺼지는 길은 ■ 정지뿐이다. -->
+  <div id="confirm-modal" class="modal" role="alertdialog" aria-labelledby="confirm-title"
+       aria-describedby="confirm-text" hidden>
+    <div class="modal-card">
+      <h2 id="confirm-title">토크를 끌까요?</h2>
+      <p id="confirm-text" class="modal-text"></p>
+      <div class="countdown" aria-hidden="true"><div id="confirm-bar" class="countdown-bar"></div></div>
+      <p id="confirm-left" class="hint" role="timer"></p>
+      <div class="modal-actions">
+        <button id="confirm-cancel" class="btn btn-big" type="button">취소</button>
+        <button id="confirm-yes" class="btn btn-big btn-warn" type="button">받치고 있어요, 끄기</button>
+      </div>
+      <p class="hint">말로 "응" 해도 돼요. 아무 대답이 없으면 저절로 취소돼요.</p>
+    </div>
+  </div>
+
+  <script src="/static/app.js" defer></script>
+  <script src="/static/settings.js" defer></script>
+  <script src="/static/standby.js" defer></script>
+  <script src="/static/ops.js" defer></script>
+  <script src="/static/confirm.js" defer></script>
+  <script src="/static/log.js" defer></script>
+  <script src="/static/calib.js" defer></script>
+  <script src="/static/hand.js" defer></script>
+</body>
+</html>

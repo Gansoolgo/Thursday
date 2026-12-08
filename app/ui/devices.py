@@ -476,26 +476,6 @@ def teleop_msg(pair: str) -> str:
     return "꺼짐" if w is None or not registry().teleop.get(pair) else w.msg
 
 
-def teleop_step(pair: str) -> str:
-    """(옛 방식, 테스트 · 호환용) 원격조작 한 번. 화면은 이제 teleop_set 을 쓴다."""
-    lead, fol = arm(f"leader_{pair}"), arm(f"follower_{pair}")
-    if lead is None or fol is None:
-        return "리더 · 팔로워가 둘 다 연결돼야 합니다"
-    if fol.stopped:
-        return "정지 상태"
-    j = lead.read_joints()
-    if j is None:
-        return "리더 읽기 실패"
-    try:
-        with fol.lock:
-            fol.dev.send_action(
-                {f"{n}.pos": v for n, v in zip(rb.JOINTS, rb.clamp(j), strict=True)}
-            )
-    except Exception as e:  # 연결 끊김 등
-        return f"팔로워 명령 실패: {e}"
-    return "원격조작 중"
-
-
 def busy() -> bool:
     m = registry().motion
     return bool(m and not m["done"])

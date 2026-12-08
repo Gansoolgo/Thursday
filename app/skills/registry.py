@@ -36,12 +36,16 @@ Make = Callable[[str, Mapping[str, object], "Observe | None"], "Skill | None"]
 
 
 def make_skill(
-    name: str, arms: Mapping[str, object], observe: Observe | None = None
+    name: str,
+    arms: Mapping[str, object],
+    observe: Observe | None = None,
+    setups: Mapping[str, object] | None = None,
 ) -> Skill | None:
     """이름으로 Skill 을 만든다. 표에 없거나 모듈 · 클래스가 아직 없으면 None.
 
     observe: 놓은 뒤 World State 를 다시 받는 함수 (#10 Skill 이 결과 확인에 씀). 없으면 Skill 은
     놓은 뒤 결과를 확인하지 못해 HOLD 를 돌려준다 (사람 확인).
+    setups: 팔별 값 (pick_place.ArmSetup). None 이면 Skill 기본값 (pick_place.DEFAULT_SETUPS).
     """
     entry = SKILL_CLASSES.get(name)
     if entry is None:
@@ -56,7 +60,8 @@ def make_skill(
     cls = getattr(mod, cls_name, None)
     if cls is None:
         return None
-    return cls(arms, observe=None if observe is None else (lambda: to_world(observe())))
+    kw = {} if setups is None else {"setups": setups}  # 팔별 값 (대기 자세 = 쉬는 자리)
+    return cls(arms, observe=None if observe is None else (lambda: to_world(observe())), **kw)
 
 
 def to_step(step: Mapping) -> PlanStep:

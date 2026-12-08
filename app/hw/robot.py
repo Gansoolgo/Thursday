@@ -391,17 +391,24 @@ class SO101Arm:
             self._teleop_goal = None
             return False
 
-    def stop(self) -> None:
+    def stop(self) -> bool:
         """그 자리 유지 (목표 = 지금 위치). 연결이 없거나 끊겨도 에러 없이 끝난다.
 
         STS3215 는 토크를 꺼도 목표 위치를 받으면 그 모터 토크가 저절로 다시 켜진다 (12/02 실측).
         그래서 **토크가 켜진 모터에만** 목표를 쓴다
         — 사람이 풀어 둔 팔로워가 ■ 정지로 다시 굳지 않게.
+
+        팔로워에 목표를 쓰지 못했으면(연결 없음 · 버스 오류) False 를 돌려주고
+        error 에 이유를 남긴다.
+        한방 v2 의 ■ 정지가 이 값으로 "멀티탭을 꺼 주세요" 경고를 띄운다. 리더는 늘 True.
         """
         self.stopped = True
         self._teleop_goal = None
-        if self.dev is None or self.role != "follower":
-            return
+        if self.role != "follower":
+            return True
+        if self.dev is None:
+            self.error = "정지 실패: 연결 안 됨"
+            return False
         try:
             with self.lock:
                 tq = self.bus.sync_read("Torque_Enable", normalize=False)
@@ -409,8 +416,10 @@ class SO101Arm:
                 hold = {n: v for n, v in pos.items() if tq.get(n)}
                 if hold:
                     self.bus.sync_write("Goal_Position", hold)
-        except Exception:
-            pass
+        except Exception as e:
+            self.error = f"정지 실패: {e}"
+            return False
+        return True
 
     def release_stop(self) -> None:
         self.stopped = False

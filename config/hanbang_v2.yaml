@@ -1,0 +1,49 @@
+# 한방 v2 설정 (docs/plan/hanbang-v2/design.md 5절)
+# 장치 포트 · 카메라 번호 · 모델은 config/devices.yaml 을 그대로 쓴다. 여기에는 v2 에만 있는 값을 둔다.
+# 화면 서버는 늘 127.0.0.1 에만 열린다 (바꿀 수 없음 — 같은 노트북 밖에서 조작하지 못하게).
+
+world: soma              # 작업대 종류 (config/worlds/). v1 의 planner_world 와 따로 둔다
+
+voice:
+  wake_words: [써스데이, Thursday]
+  answer_timeout_s: 8.0  # 물은 뒤 호출어 없이 대답을 받는 시간 (spikes/voice_turn.py 기본값)
+  threshold_dbfs: -38.0  # 이보다 큰 소리부터 말 조각으로 자름 (spikes/voice_listen.py 기본값)
+  mic_device: null       # null = 시스템 기본 마이크
+
+confirm_timeout_s: 10.0  # 토크 끄기 확인 창 — 답이 없으면 취소 (PRD F6)
+
+gate:
+  max_steps: 12          # 계획 단계 수 상한 (v1 3-2 설정 기본값과 같음)
+
+safety:
+  heartbeat_s: 3.0       # 실행 중 화면 소식이 이만큼 없으면 팔 정지 (v1 JOB_HEARTBEAT_S)
+  hand_fresh_s: 4.0      # 손 감지가 이만큼 안 돌았으면 팔을 움직이지 않음 (v1 HAND_FRESH_S)
+  eyes_period_s: 0.5     # 위 카메라 손 감지 주기 (v1 은 1.5초 — 노트북 부하는 확인 필요)
+  world_period_s: 1.0    # 위 카메라 → World State 주기. 계산(조각 하나 CPU 약 1초)이 더 느리면 그만큼 늦어짐
+  world_fresh_s: 10.0    # 이보다 오래된 화면으로 만든 World State 는 쓰지 않음 (칸 상태 모름 → 팔 안 움직임)
+
+gesture:
+  camera: none           # 노트북 손짓 카메라: none | usb:<번호>
+
+pico:
+  port: null             # null = USB 인터페이스 번호로 자동으로 찾음 (firmware/pico_estop/tools/pico_link.py)
+
+server:
+  port: 8502             # http://127.0.0.1:8502 (v1 Streamlit 기본 8501 과 겹치지 않게)
+
+record:
+  fps: 15                # 녹화 박자 (카메라마다)
+  max_minutes: 10        # 녹화 한 번 최대 길이 — 넘으면 저절로 끝남
+  min_free_gb: 2.0       # 남은 디스크가 이보다 적으면 녹화를 시작하지 않음
+
+# 팔 대기 자세 (작업 시작 · 할 일 없을 때). 손끝 매트 좌표 [x, y, z] mm (작업대 좌표 table).
+# null = 끔 (예전 동작: 범위 밖이면 OUT_OF_REACH 안내만). 값이 있으면
+#  - 팔 연결 뒤 손끝이 확인 범위 밖이면 "대기 자세로 옮길까요?" 를 묻고 "응" 이면 저속으로 옮긴다
+#  - 설정 탭 [대기 자세로] 버튼 (역시 묻고 "응" 이면)
+#  - 전달 칸에 놓은 뒤 쉬는 자리 (팔 1 계산값 (95, 330, 120) 대신)
+# 손끝은 확인 범위(app/skills/motion.CHECKED_AREA) 안, 높이 60~250mm 여야 켜진다.
+# 옮기기는 지금 손끝이 로봇 구역 · 그 팔 쪽일 때만 (사람 구역 · 건넴 띠 위면 사람이 옮긴다).
+# 값 정하기: 설정 탭 [지금 자세 기록] 이 지금 손끝을 이 모양으로 보여 준다 — 복사해서 붙여 넣기.
+standby:
+  follower_1: null       # 예: [175.0, 317.5, 120.0]
+  follower_2: null
