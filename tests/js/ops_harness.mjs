@@ -29,6 +29,7 @@ const ctx = {
   setTimeout: (f, ms) => { timers.push(f); return timers.length; }, clearTimeout() {},
   setInterval: () => 1, clearInterval() {}, requestAnimationFrame() {},
   performance: { now: () => 0 }, getComputedStyle: () => ({ getPropertyValue: () => "" }),
+  MutationObserver: class { observe() {} },
 };
 ctx.window = ctx;
 vm.createContext(ctx);

@@ -137,6 +137,28 @@ def test_scene_text_is_written_only_when_it_changes():
     assert 'setText($("#scene-text"), text)' in scene_js
 
 
+def test_orb_reacts_to_mic_levels_and_hides_big_view_when_screen_is_needed():
+    html = read_static("index.html")
+    for i in range(4):
+        assert html.count(f'id="orb-p{i}"') == 1
+    js = read_static("ops.js")
+    scene_js = js[js.index("function canShowBig") :].split("function render(")[0]
+    assert "v.levels" in scene_js  # 원은 마이크 소리 크기로 일렁인다
+    # 작업 · 원격조작 중, 대답 대기, 정지 · 경고 알림이면 크게 띄우지 않는다
+    guard = scene_js.split("function buildScene")[0]
+    for word in ("s.devices.busy", "s.devices.teleop", "!teleop", "!s.question", "ALERTS"):
+        assert word in guard, word
+    assert '".banners > .banner:not([hidden])"' in js  # 정지 요청 실패 안내(banner-note)까지
+    assert "other.inert = on" in scene_js  # 가려진 버튼은 키보드로도 못 누른다
+    assert "MutationObserver" in scene_js  # 상태 소식 없이 뜨는 알림에도 바로 작아진다
+    css = read_static("style.css")
+    big = css[css.index('.scene[data-big="1"] {') :].split("}", 1)[0]
+    assert "pointer-events" not in big  # 가려진 버튼이 눌리지 않게 누르기를 여기서 막는다
+    assert "z-index: 4" in big  # ■ 정지 줄 · 확인 창보다 아래
+    body = css[css.index('.scene[data-big="1"] .scene-body {') :].split("}", 1)[0]
+    assert "overflow-y: auto" in body  # 창이 낮아도 긴 글을 끝까지 읽을 수 있다
+
+
 # ---------------- 서버가 파일을 돌려준다 ----------------
 def test_server_serves_call_scene_and_keeps_csp(client):
     r = client.get("/")

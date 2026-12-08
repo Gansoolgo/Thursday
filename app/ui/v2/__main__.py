@@ -21,7 +21,7 @@ from app.vision import table_calib as tc
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m app.ui.v2", description="한방 v2 화면 서버")
+    ap = argparse.ArgumentParser(prog="python -m app.ui.v2", description="Thursday 화면 서버")
     ap.add_argument("--mock", action="store_true", help="가짜 팔 · 카메라로 실행 (맥 개발용)")
     ap.add_argument(
         "--mock-hand",
@@ -73,7 +73,7 @@ def main(argv: list[str] | None = None) -> int:
         history=calib_dir / calib.HISTORY_NAME,
     )
     kind = "가짜 장비" if args.mock else "실장비"
-    print(f"한방 v2 ({kind}) http://{cfg.host}:{cfg.port} — 끄려면 Ctrl+C", flush=True)
+    print(f"Thursday ({kind}) http://{cfg.host}:{cfg.port} — 끄려면 Ctrl+C", flush=True)
     try:
         server.serve(brain, cfg, pico=runtime.build_pico(cfg, mock=args.mock), calib=monitor)
     finally:
