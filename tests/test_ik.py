@@ -225,6 +225,7 @@ def test_hold_and_folded_bias_add_up(monkeypatch):
         assert np.linalg.norm(got - c.mount.to_base((160, 370, 40))) < 1.0
 
 
+@pytest.mark.slow
 def test_elbow_command_bias_only_from_folded():
     # 팔 1: 접힌 자세에서 내려오면 팔꿈치가 약 2.3° 더 굽어 덜 굽게 명령 (12/02 F: 30.5 → 28.2)
     plain = mat_to_joints("follower_1", 160, 370, 40, 0)

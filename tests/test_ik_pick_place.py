@@ -368,6 +368,7 @@ def test_probe_run_with_guard():
     assert r.status == "DONE"
 
 
+@pytest.mark.slow
 def test_mat_solver_down_bias_switch():
     on = pp.mat_solver("follower_1", down_bias=True)(150, 330, 12.5, 0, None, True)
     off = pp.mat_solver("follower_1", down_bias=False)(150, 330, 12.5, 0, None, True)

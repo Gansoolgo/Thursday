@@ -571,6 +571,7 @@ def test_r6_f2_frame_after_arm_moved_between_polls_is_not_used(cam_rig):
     assert step_until(r.loop, lambda: r.loop.latest() is not None)  # 멈춘 뒤 새 화면은 쓴다
 
 
+@pytest.mark.slow
 def test_r6_f3_dropped_frame_does_not_confirm_slot_change():
     """R6-F3: 버린 화면(느린 추론)은 칸 상태 필터에 남지 않고, 연속을 끊는다."""
     feed, seg = Feed(), Seg()
