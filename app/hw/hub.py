@@ -364,6 +364,9 @@ class Hub:
     # 손이 보였으면 부르는 쪽(두뇌)이 그 팔을 세운다 → 명령은 정지 상태라 나가지 않는다 (D-20)
     command_check: Callable[[str], None] | None = None
     estop: bool = False
+    closed: bool = (
+        False  # close() 를 시작함 — 이 뒤로는 장치를 새로 열지 않는다 (켤 때 다 연결 경합)
+    )
     motion_hold: str | None = None  # 팔을 새로 움직이지 못하게 잡은 이유 (hold_motion)
     teleop_epoch: int = 0  # 시스템이 원격조작을 끈 횟수 (화면 토글 맞추기)
     cam_sources: dict = field(default_factory=dict)
@@ -383,10 +386,17 @@ class Hub:
         return dict((self._devices().get("robots") or {}).get(slot) or {})
 
     # ---------- 팔 ----------
-    def connect_arm(self, slot: str, port: str, arm_id: str | None = None) -> Done:
+    def connect_arm(
+        self, slot: str, port: str, arm_id: str | None = None, stop_seq: int | None = None
+    ) -> Done:
+        """stop_seq: 이 정지 번호 뒤로 ■ 정지가 있었으면 열지 않는다 (모두 연결이 넘김)."""
         if slot not in ARM_SLOTS:
             return Done(False, f"모르는 팔 자리: {slot}")
         with self.lock:
+            if self.closed:
+                return Done(False, "프로그램을 끄는 중이라 연결하지 않습니다")
+            if stop_seq is not None and (self.estop or self.stop_seq != stop_seq):
+                return Done(False, "■ 정지가 눌려 연결하지 않았습니다")
             if self._busy():
                 return Done(False, "작업 중에는 다시 연결할 수 없습니다")
             self._drop_arm(slot)
@@ -397,6 +407,20 @@ class Hub:
             except Exception as e:  # 연결 함수가 던져도 다른 팔은 계속
                 arm.status, arm.error = "연결 실패", f"{type(e).__name__}: {e}"
             self.arms[slot] = arm
+            # ■ 정지(stop_all)는 이 잠금을 기다리지 않고 그때 있던 팔만 세운다. 연결하는 사이
+            # 정지가 눌렸으면 이 팔도 그 자리에 세운다 (정지 풀기 때 같이 풀림). stop_all 은
+            # estop 을 먼저 켜고 팔 목록을 읽으므로, 위에서 목록에 넣은 뒤 여기서 보면 빠짐없다
+            if arm.ok and self.estop:
+                try:
+                    held = arm.stop() is not False
+                except Exception as e:
+                    held, arm.error = False, f"정지 실패: {type(e).__name__}: {e}"
+                if not held:
+                    # 정지를 걸지 못한 팔은 쓰지 않는다 — 연결을 끊고(토크 유지) 정지 실패로 남겨
+                    # 화면 · 두뇌가 멀티탭 경고를 띄우게 한다 (Codex R4 재검토 NEW)
+                    self.stop_failed[slot] = arm.error or "정지 명령을 보내지 못함"
+                    self._drop_arm(slot)
+                    return Done(False, f"■ 정지를 걸지 못해 연결을 끊었습니다 ({arm.error})")
             if arm.ok:
                 w = ArmWorker(
                     arm,
@@ -868,6 +892,8 @@ class Hub:
         if slot not in CAM_SLOTS:
             return Done(False, f"모르는 카메라 자리: {slot}")
         with self.lock:
+            if self.closed:
+                return Done(False, "프로그램을 끄는 중이라 연결하지 않습니다")
             if self.motion_hold and slot != "gesture":
                 return Done(False, self.motion_hold)
             self._drop_cam(slot)
@@ -928,6 +954,7 @@ class Hub:
         """
         if self.busy():
             return [{"slot": "-", "name": "모두 연결", "ok": False, "msg": "작업 중입니다"}]
+        seq0 = self.stop_seq  # 연결하는 사이 ■ 정지가 눌렸으면 남은 팔은 열지 않는다
         out: list[dict] = []
         try:
             ports = list(self.find_ports())
@@ -940,13 +967,17 @@ class Hub:
             if self.arm(slot) is not None:
                 out.append({"slot": slot, "name": name, "ok": True, "msg": "이미 연결됨"})
                 continue
+            if self.closed or self.estop or self.stop_seq != seq0:
+                why = "프로그램을 끄는 중" if self.closed else "■ 정지가 눌림"
+                out.append({"slot": slot, "name": name, "ok": False, "msg": f"{why} — 연결 안 함"})
+                continue
             cfg = self.robot_default(slot)
             port = rb.pick_port(ports, cfg.get("port"), cfg.get("serial"))
             if port is None:
                 why = port_err or f"포트를 못 찾음 (시리얼 {cfg.get('serial') or '없음'})"
                 out.append({"slot": slot, "name": name, "ok": False, "msg": why})
                 continue
-            r = self.connect_arm(slot, port, cfg.get("id"))
+            r = self.connect_arm(slot, port, cfg.get("id"), stop_seq=seq0)
             out.append({"slot": slot, "name": name, "ok": r.ok, "msg": f"{port} · {r.msg}"})
         out.extend(self._connect_all_cams())
         return out
@@ -1088,8 +1119,17 @@ class Hub:
             "estop": self.estop,
         }
 
+    def begin_close(self) -> None:
+        """끄기 시작 (서버 begin_close): 이 뒤로는 장치를 새로 열지 않는다. 닫기는 close()."""
+        self.closed = True
+
     def close(self) -> None:
-        """프로그램을 끌 때: 일꾼을 세우고 장치를 닫는다 (토크는 유지)."""
+        """프로그램을 끌 때: 일꾼을 세우고 장치를 닫는다 (토크는 유지).
+
+        먼저 closed 를 켠다 — 켤 때 다 연결(다른 스레드)이 아직 돌아도 닫은 뒤 장치를 새로 열지
+        않는다 (잠금 안에서 열던 장치는 아래 잠금을 기다렸다가 같이 닫힌다).
+        """
+        self.closed = True
         for w in list(self.teleop_workers.values()):
             w.stop()
         self.teleop.clear()

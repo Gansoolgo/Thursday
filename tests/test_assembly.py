@@ -645,6 +645,218 @@ def test_restart_forgets_left_out_pieces(two):
     assert a.excluded == set() and a.fails == {}
 
 
+# ---------------- 접힌 팔은 펴기부터 (R3 · WBS R.3, 12/09) ----------------
+FOLDED_TIP = {"follower_1": {"tip_mm": [161.0, 470.0, 80.0]}}
+OUTSIDE = ("FAILED", "OUT_OF_REACH", {"stage": "plan", "start_outside": FOLDED_TIP})
+
+
+def folded_once(sk):
+    """첫 집기만 팔 자세 때문에 계획에서 멈춘다 (접힌 팔). 편 뒤에는 집는다."""
+    n = {"pick": 0}
+
+    def pick(arm, obj):
+        n["pick"] += 1
+        return OUTSIDE if n["pick"] == 1 else "SUCCESS"
+
+    sk.pick = pick
+
+
+def fresh(*pieces):
+    """지금 찍힌 화면 (편 뒤 화면만 쓰는 검사를 지나게). Windows time.time() 눈금(약 16ms)보다
+    늦게 찍히도록 조금 기다린다."""
+    time.sleep(0.03)
+    return dict(ws(*pieces), timestamp=time.time())
+
+
+def test_a_folded_arm_unfolds_then_picks_without_counting_a_failure(two):
+    sk = Skills(ok_arms=("follower_1",))
+    folded_once(sk)
+    a = flow(two, sk, lambda: fresh(("soma_p", "S1")))
+    seen = []
+
+    def unfold(r, arms, w, cancelled):
+        seen.append((r.failure_code, sorted(arms), w["valid"]))
+        return True
+
+    a.unfold = unfold
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)  # 폈다 → 이 tick 에서 새 작업대 · Gate 로 다시 골라 집기 시작
+    assert said == [] and a.fails == {} and len(sk.calls) == 2
+    said = settle(a, two)
+    assert "들고 기다릴게요" in said[0]
+    assert seen == [("OUT_OF_REACH", ["follower_1"], True)]
+    assert a.fails == {} and a.excluded == set() and a.unpickable == {}
+    assert a.holding["follower_1"][0] == "soma_p"
+
+
+def test_after_unfolding_the_pick_is_gated_again_with_a_new_table(two):
+    """편 뒤 바로 옛 좌표로 집지 않는다 — 다음 tick 의 작업대 · 조각별 Gate 로 다시 고른다."""
+    sk = Skills(ok_arms=("follower_1",))
+    folded_once(sk)
+    world = {"ws": ws(("soma_p", "S1"))}
+    gated = []
+
+    def gate(oid, w):
+        gated.append(oid)
+        return None
+
+    a = flow(two, sk, lambda: world["ws"], gate=gate)
+    a.unfold = lambda r, arms, w, cancelled: True
+    a.start()
+    a.tick(True, set())
+    settle(a, two)  # 폈다 — 편 뒤 화면을 기다림
+    world["ws"] = fresh(("soma_t", "S2"))  # 펴는 사이 사람이 P 를 가져가고 T 를 놓음
+    settle(a, two)
+    settle(a, two)
+    assert [c[2] for c in sk.calls] == ["soma_p", "soma_t"] and gated == ["soma_p_0", "soma_t_0"]
+
+
+def test_after_unfolding_a_frame_taken_before_the_unfold_ended_is_not_used(two):
+    """편 것이 끝나기 전에 찍힌 화면(캐시)으로는 고르지 않는다 — 그 뒤 화면이 와야 집는다
+    (Codex R3-F3 재검토)."""
+    sk = Skills(ok_arms=("follower_1",))
+    folded_once(sk)
+    old = fresh(("soma_p", "S1"))  # 펴기 전에 찍힌 화면
+    world = {"ws": old}
+    a = flow(two, sk, lambda: world["ws"])
+    a.unfold = lambda r, arms, w, cancelled: True
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    said += settle(a, two)
+    said += settle(a, two)
+    assert len(sk.calls) == 1 and said == [] and a.fails == {}  # 말없이 기다림
+    world["ws"] = fresh(("soma_p", "S1"))  # 편 뒤 새 화면
+    settle(a, two)
+    assert len(sk.calls) == 2 and a.unfolded_at == {}
+
+
+def test_an_arm_that_moved_but_was_not_confirmed_after_unfolding_stops_everything(two):
+    """펴기 명령은 다 갔는데 도착 · 관절 확인을 못 함 (run_status DONE) — 팔 자리를 모른다."""
+    sk = Skills(ok_arms=("follower_1",))
+    folded_once(sk)
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    t = time.time()
+    obs = {"unfold": True, "run_status": "DONE", "reason": "끝난 뒤 관절 읽기 실패"}
+    a.unfold = lambda r, arms, w, cancelled: SkillResult("HOLD", "STATE_INVALID", obs, t, t)
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    assert "펴다가 멈췄어요" in said[0] and not a.active and two.estop
+
+
+def test_an_arm_stop_right_after_unfolding_keeps_the_unfold_time(two):
+    """편 직후 그 팔에 손 정지가 걸려도 편 시각을 적는다 — 풀린 뒤에도 편 뒤 화면으로만 고른다
+    (Codex R3-F3 마지막 리뷰)."""
+    sk = Skills(ok_arms=("follower_1",))
+    folded_once(sk)
+    world = {"ws": fresh(("soma_p", "S1"))}  # 펴기 전에 찍힌 화면
+    a = flow(two, sk, lambda: world["ws"])
+
+    def unfold(r, arms, w, cancelled):
+        two.stop_arm("follower_1", "손")
+        return True
+
+    a.unfold = unfold
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    assert "follower_1" in a.unfolded_at
+    assert two.release_arm("follower_1").ok
+    settle(a, two)
+    settle(a, two)
+    assert len(sk.calls) == 1  # 옛 화면으로는 안 집음
+    world["ws"] = fresh(("soma_p", "S1"))
+    settle(a, two)
+    assert len(sk.calls) == 2
+
+
+def test_an_arm_stop_does_not_hide_an_unconfirmed_unfold(two):
+    """펴기 명령이 다 간 뒤 그 팔에 손 정지가 같이 걸려도, 도착 확인을 못 했으면 조립 전체를
+    세운다 (Codex R3-F5 재검토)."""
+    sk = Skills(ok_arms=("follower_1",))
+    folded_once(sk)
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    t = time.time()
+    obs = {"unfold": True, "run_status": "DONE", "reason": "끝난 뒤 관절 읽기 실패"}
+
+    def unfold(r, arms, w, cancelled):
+        two.stop_arm("follower_1", "손")  # 그 팔만 손 정지
+        return SkillResult("HOLD", "STATE_INVALID", obs, t, t)
+
+    a.unfold = unfold
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    assert said and "펴다가 멈췄어요" in said[0] and not a.active and two.estop
+
+
+def test_unknown_table_height_while_unfolding_retries_without_leaving_the_arm(two):
+    """작업대 높이를 잠깐 몰라 못 폈으면(팔 안 움직임) 그 팔을 빼지 않고 다음 tick 에 다시 한다."""
+    sk = Skills(ok_arms=("follower_1",))
+    sk.pick = lambda arm, obj: OUTSIDE
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    t = time.time()
+    no = SkillResult(
+        "HOLD", "STATE_INVALID", {"unfold": True, "reason": "작업대 높이를 몰라"}, t, t
+    )
+    a.unfold = lambda r, arms, w, cancelled: no
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    assert any("작업대를 다시 보면 팔 1을 펴서 집을게요" in w for w in said)
+    assert a.unfold_failed == {} and a.fails == {} and a.active
+    settle(a, two)
+    assert len(sk.calls) >= 2
+
+
+def test_without_unfolding_the_old_failure_count_stays(two):
+    """펼 것이 아니면(False — 대기 자세 없음 등) 예전처럼 못 집은 것으로 센다."""
+    sk = Skills(ok_arms=("follower_1",))
+    folded_once(sk)
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.unfold = lambda r, arms, w, cancelled: False
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    assert "한 번 더" in said[0] and a.fails == {"soma_p": 1}  # tick 이 곧 다시 집는다
+
+
+def test_an_arm_that_cannot_unfold_is_left_until_restart(two):
+    """펴는 길이 안 서면(팔 안 움직임) 조각 실패로 세지 않고, 다시 시작할 때까지 그 팔을 안 쓴다."""
+    sk = Skills(ok_arms=("follower_1",))
+    folded_once(sk)
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    t = time.time()
+    no = SkillResult("FAILED", "OUT_OF_REACH",
+                     {"unfold": True, "reason": "팔을 펴지 못했어요: 길이 막힘"}, t, t)  # fmt: skip
+    a.unfold = lambda r, arms, w, cancelled: no
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    assert "팔 1을 펴지 못해" in said[0] and "길이 막힘" in said[0]
+    assert a.fails == {} and a.excluded == set() and a.active
+    settle(a, two)
+    assert len(sk.calls) == 1  # 그 팔로 다시 집지 않는다
+    a.start()  # 사람이 팔을 옮기고 다시 시작
+    assert a.unfold_failed == {}
+
+
+def test_an_arm_that_stops_while_unfolding_stops_everything(two):
+    sk = Skills(ok_arms=("follower_1",))
+    folded_once(sk)
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    t = time.time()
+    obs = {"unfold": True, "run_status": "STOPPED", "reason": "도착 확인 실패"}
+    no = SkillResult("HOLD", "STATE_INVALID", obs, t, t)
+    a.unfold = lambda r, arms, w, cancelled: no
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    assert "펴다가 멈췄어요" in said[0] and not a.active and two.estop
+
+
 def test_says_done_after_the_seventh_piece(two):
     sk = Skills(ok_arms=("follower_1",))
     a = flow(two, sk, lambda: ws())

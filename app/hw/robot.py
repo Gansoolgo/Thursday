@@ -431,14 +431,16 @@ class SO101Arm:
 
         모두 켜짐 True · 모두 꺼짐 False · 일부/못 읽음 None.
 
-        torque_motors 에 모터 6개 값(1 · 0)을 남긴다. 관절 읽기 일꾼이 1초마다 부른다."""
+        torque_motors 에 모터 6개 값(1 · 0)을 남긴다. 관절 읽기 일꾼이 1초마다 부른다.
+        못 읽으면 기억한 값(torque_on, 화면용)은 그대로 두고 None 을 돌려준다 — 부르는 쪽이
+        옛 값을 지금 값으로 믿지 않게 (쉬는 자세 접기 토크 확인, Codex R4 재검토 F1)."""
         if self.dev is None:
             return None
         try:
             with self.lock:
                 tq = self.bus.sync_read("Torque_Enable", normalize=False)
         except Exception:
-            return self.torque_on
+            return None
         self.torque_motors = [int(tq[n]) for n in JOINTS]
         s = sum(self.torque_motors)
         self.torque_on = True if s == len(JOINTS) else False if s == 0 else None

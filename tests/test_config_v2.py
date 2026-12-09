@@ -24,7 +24,21 @@ def test_repo_config_loads_and_matches_defaults():
     assert c.wrist_roll and not d.wrist_roll
     # 사람이 시킨 일 바로 실행 (D-18): 기본값은 예전대로 묻기, 저장소 파일은 바로 (12/08)
     assert d.confirm_commands and not c.confirm_commands
-    assert dataclasses.replace(c, standby=(), fold=(), wrist_roll=(), confirm_commands=True) == d
+    # 준비 상태 (12/09 결정): 기본값은 끔, 저장소 파일은 켤 때 자동 연결 · 60초 뒤 쉬는 자세
+    assert c.connect_at_start and not d.connect_at_start
+    assert c.rest_fold_s == 60 and d.rest_fold_s is None
+    assert (
+        dataclasses.replace(
+            c,
+            standby=(),
+            fold=(),
+            wrist_roll=(),
+            confirm_commands=True,
+            connect_at_start=False,
+            rest_fold_s=None,
+        )
+        == d
+    )
     assert c.world == "soma"
     # "서스데이" = Whisper 가 적는 외래어 표기 (작업 3.4 측정: 호출어를 거의 늘 이렇게 적음)
     assert c.wake_words == ("써스데이", "서스데이", "Thursday")

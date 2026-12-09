@@ -219,9 +219,14 @@
     const [label, st] = s.estop ? ["정지", "stop"] : FSM_LABEL[s.fsm] || [s.fsm, "idle"];
     setChip($("#fsm-chip"), label, st);
     $("#doing").textContent = s.doing || "아직 아무것도 안 했어요.";
-    // 아직 없는 부분 (World State · 손 감지 …)
+    // 준비 상태 (R1): 준비됨 · 보는 중 · 준비 안 됨과 빠진 것 하나하나. 점검이 없으면 예전 목록
+    const ready = s.ready;
+    const READY_CHIP = { ready: ["준비됨", "on"], waiting: ["보는 중", "connecting"], missing: ["준비 안 됨", "off"] };
+    const [rLabel, rState] = ready ? READY_CHIP[ready.state] || [ready.state, "idle"] : ["확인 중", "idle"];
+    setChip($("#ready-chip"), rLabel, rState);
+    const lines = ready ? ready.lines || [] : s.missing || [];
     const list = $("#missing");
-    list.replaceChildren(...(s.missing || []).map((t) => Object.assign(document.createElement("li"), { textContent: t })));
+    list.replaceChildren(...lines.map((t) => Object.assign(document.createElement("li"), { textContent: t })));
     // 두뇌 시계가 멈췄으면 알린다 (손 감지 멈춤 정지 · 확인 시간이 멈춘다)
     if (server && server.tick_error) note(`두뇌 시계 오류: ${server.tick_error}`, 3000);
     // 말로 "설정 보여 줘" 하면 두뇌가 탭 번호(seq)를 올린다 — 올랐을 때만 따라 옮겨 간다

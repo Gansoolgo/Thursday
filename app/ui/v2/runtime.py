@@ -164,7 +164,11 @@ def build_brain(
             posture = vision_posture(holder.get("world"))
         return registry.make_skill(name, arms, obs, setups=setups, posture=posture)
 
-    parts = dataclasses.replace(br.default_parts(cfg, world_state=world_state), run_steps=run_steps)
+    parts = dataclasses.replace(
+        br.default_parts(cfg, world_state=world_state),
+        run_steps=run_steps,
+        observe=observe,  # 접힌 팔을 편 뒤 새 화면 기다리기 (R3)
+    )
     brain = br.Brain(
         hub,
         parts,

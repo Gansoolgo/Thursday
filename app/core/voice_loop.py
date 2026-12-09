@@ -151,6 +151,8 @@ class VoiceLoop:
         self._levels: deque[float] = deque([0.0] * LEVEL_POINTS, maxlen=LEVEL_POINTS)
         self._level_n = 0
         self._speaking = False
+        # 소리 내기에 실패한 횟수 — 두뇌가 로봇이 먼저 움직이기 전 경고가 정말 나왔는지 본다
+        self.say_failures = 0
         self._thinking = False
         self._seen_qid: int | None = None
         self._spoken_q: deque[int] = deque(maxlen=SPOKEN_KEEP)
@@ -233,6 +235,18 @@ class VoiceLoop:
             self._queue.append((text, qid))
         self._wake.set()
 
+    def mouth_busy(self) -> bool:
+        """넣은 말을 아직 다 소리 내지 않았는가 (말하는 중 · 줄 선 말이 있음).
+
+        입 스레드가 없으면(소리 없음 · 꺼짐) False — 말은 자막으로만 간다. 두뇌가 로봇이 먼저
+        하는 움직임(쉬는 자세로 접기) 전에 경고를 다 말했는지 볼 때 쓴다 (R5, Codex P1).
+        """
+        t = self._mouth_thread
+        if t is None or not t.is_alive():
+            return False
+        with self._lock:
+            return bool(self._queue) or self._speaking
+
     def _mouth(self, gen: int = 0, olds: list[threading.Thread] | None = None) -> None:
         for old in olds or ():
             while old.is_alive() and not self._stop.is_set():
@@ -249,6 +263,8 @@ class VoiceLoop:
         while not self._stop.is_set() and gen == self._gen:
             with self._lock:
                 item = self._queue.popleft() if self._queue else None
+                if item is not None:  # 꺼낸 순간부터 말하는 중 — mouth_busy 가 틈 없이 보게
+                    self._speaking = True
             if item is None:
                 self._wake.wait(0.2)
                 self._wake.clear()
@@ -262,9 +278,11 @@ class VoiceLoop:
         try:
             ok = self.speaker.say(text)
             if ok is False:
+                self.say_failures += 1
                 err = getattr(self.speaker, "last_error", "") or "말하기 실패"
                 self.speaker_state = {**self.speaker_state, "ok": False, "error": err}
         except Exception as e:  # 소리가 안 나도 자막 · 기록은 남는다
+            self.say_failures += 1
             self.speaker_state = {
                 **self.speaker_state,
                 "ok": False,

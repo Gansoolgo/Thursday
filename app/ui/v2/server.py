@@ -309,6 +309,8 @@ class ScreenServer:
         self.tick_count = 0
         self._tick_stop = threading.Event()
         self._tick_thread: threading.Thread | None = None
+        self._connect_thread: threading.Thread | None = None  # 켤 때 다 연결 (connect_at_start)
+        self.connect_error: str | None = None
 
     # ---------- 두뇌 시계 ----------
     def _tick_loop(self) -> None:
@@ -338,6 +340,16 @@ class ScreenServer:
             self.pico.start()  # 실패해도 예외 없이 status().error 에 이유가 남는다
         if self.calib is not None:
             self.calib.start()  # 카메라가 연결되고 첫 화면이 오면 한 번 검사
+        start_ready = getattr(self.brain, "start_ready_check", None)
+        if getattr(getattr(self.brain, "cfg", None), "connect_at_start", False):
+            # 켜면 장치를 다 연결한 뒤 준비 점검 (연결 중에 "연결해 주세요" 를 말하지 않게)
+            self._connect_thread = threading.Thread(
+                target=self._connect_at_start, args=(start_ready,), name="connect-at-start",
+                daemon=True,
+            )  # fmt: skip
+            self._connect_thread.start()
+        elif callable(start_ready):
+            start_ready()  # 준비 점검: 두뇌 시계가 켠 뒤 한 번 준비 상태를 말한다 (R2)
         if self.tick_s is not None and self._tick_thread is None:
             self._tick_stop.clear()
             self._tick_thread = threading.Thread(
@@ -345,14 +357,41 @@ class ScreenServer:
             )
             self._tick_thread.start()
 
+    def _connect_at_start(self, then: Callable[[], None] | None) -> None:
+        """앱을 켤 때 장치를 다 연결한다 (config connect_at_start). "다 연결해 줘" 와 같은 길 —
+        결과를 말하고 기록한다. 연결만 하고 팔은 움직이지 않는다. 끝나면 준비 점검을 시작한다.
+        끄기 시작한 뒤에는 연결 · 준비 점검을 하지 않는다 (hub.closed 가 남은 장치 열기를 막는다).
+        """
+        if self.closing.is_set():
+            return
+        try:
+            self.brain.run_app(ac.AppCommand("connect_all"))
+            self.connect_error = None
+        except Exception as e:  # 연결이 깨져도 서버 · 준비 점검은 돈다 (빠진 것을 말함)
+            self.connect_error = f"{type(e).__name__}: {e}"
+        finally:
+            if callable(then) and not self.closing.is_set():
+                then()
+
     def begin_close(self) -> None:
-        """서버를 끄기 시작한다 — 열린 미리보기 응답이 끝나 uvicorn 이 기다리지 않게."""
+        """서버를 끄기 시작한다 — 열린 미리보기 응답이 끝나 uvicorn 이 기다리지 않게.
+
+        두뇌에도 알린다 — 끄는 중에는 로봇이 먼저 하는 움직임(쉬는 자세로 접기)을 시작하지 않는다.
+        """
         self.closing.set()
+        # 허브 먼저 — 켤 때 다 연결이 아직 돌면 남은 팔 · 카메라를 열지 않는다 (Codex R4 재검토 F6)
+        for part in (getattr(self.brain, "hub", None), self.brain):
+            close = getattr(part, "begin_close", None)
+            if callable(close):
+                close()
 
     SHUTDOWN_JOIN_S = 3.0  # 끄기 전에 이미 돌던 조작을 기다리는 시간
 
     def shutdown(self) -> None:
         self.begin_close()  # 이 뒤로는 새 조작을 받지 않는다 (정지 · 풀기 · beat 만)
+        t, self._connect_thread = self._connect_thread, None
+        if t is not None:  # 켤 때 다 연결 — 열던 장치까지만 기다린다 (그 뒤 hub.close 가 닫는다)
+            t.join(timeout=self.SHUTDOWN_JOIN_S)
         # 줄 서 있던 조작은 버리고, 이미 도는 조작은 잠시 기다린다 — 그다음에 녹화기를 닫아야
         # 늦게 들어온 녹화 시작이 닫힌 뒤에 녹화를 다시 켜지 못한다
         self.op_pool.shutdown(wait=False, cancel_futures=True)

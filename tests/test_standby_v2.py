@@ -931,15 +931,19 @@ def test_folded_start_path_still_checks_the_floor():
         )  # fmt: skip
 
 
-def test_connect_with_folded_arm_asks_to_stand_up(tmp_path, clock):
+def test_connect_with_folded_arm_does_not_ask(tmp_path, clock):
+    """12/09 (R3): 접힌 자세는 준비 자세다. 연결해도 "대기 자세로 옮길까요?" 를 묻지 않고,
+    시키면 그 일의 첫 걸음으로 편다 (tests/test_ready_unfold.py). 설정 탭 [대기 자세로] 는 그대로.
+    """
     said: list = []
     hub = make_hub(tmp_path, joints=FOLDED_1)
     try:
         b = make_brain(hub, clock, said)
         assert connect(b).ok
-        q = b.question
-        assert q is not None and q["standby"] == ("follower_1",)
-        assert not hub.busy()  # "응" 전에는 안 움직임
+        assert b.question is None and not hub.busy()
+        assert not any("옮길까요" in s for s in said)
+        r = b.offer_standby("follower_1")  # 사람이 버튼으로 부르면 지금처럼 묻고 편다
+        assert r["ok"] and b.question["standby"] == ("follower_1",)
         assert answer(b, clock) == "answer"
         finish(b, hub)
         np.testing.assert_allclose(arm_tip(hub), GOAL_1, atol=1.5)
@@ -1920,12 +1924,15 @@ def test_at_fold_with_open_gripper_is_not_folded():
 
 
 def test_app_standby_closes_the_gripper(tmp_path, clock):
-    """앱 [대기 자세로] (연결 뒤 묻기 → "응") 도 빈 집게를 닫는다."""
+    """앱 [대기 자세로] (묻기 → "응") 도 빈 집게를 닫는다.
+
+    12/09 (R3): 접힌 팔은 연결해도 묻지 않으므로 설정 탭 버튼(offer_standby)으로 묻는다.
+    """
     said: list = []
     hub = make_hub(tmp_path, joints=FOLDED_1)
     try:
         b = make_brain(hub, clock, said)
-        assert connect(b).ok
+        assert connect(b).ok and b.offer_standby("follower_1")["ok"]
         hub.arms["follower_a"].grip_state = motion.GRIP_EMPTY  # 놓기를 확인한 빈 집게
         assert answer(b, clock) == "answer"
         finish(b, hub)
@@ -1937,12 +1944,15 @@ def test_app_standby_closes_the_gripper(tmp_path, clock):
 
 
 def test_app_standby_leaves_a_gripper_it_does_not_know_is_empty(tmp_path, clock):
-    """앱을 막 켜 집게가 빈지 모르면 (쥔 조각일 수 있음) 닫지 않는다 (Codex 재검토 F3)."""
+    """앱을 막 켜 집게가 빈지 모르면 (쥔 조각일 수 있음) 닫지 않는다 (Codex 재검토 F3).
+
+    12/09 (R3): 접힌 팔은 연결해도 묻지 않으므로 설정 탭 버튼(offer_standby)으로 묻는다.
+    """
     said: list = []
     hub = make_hub(tmp_path, joints=FOLDED_1)
     try:
         b = make_brain(hub, clock, said)
-        assert connect(b).ok
+        assert connect(b).ok and b.offer_standby("follower_1")["ok"]
         assert answer(b, clock) == "answer"
         finish(b, hub)
         q = hub.arms["follower_a"].read_joints()

@@ -316,6 +316,18 @@ def test_torque_state_is_read_from_motors_not_remembered():
     assert arm.read_torque() is None and arm.torque_motors == [1, 1, 1, 1, 1, 0]  # 일부만
 
 
+def test_unreadable_torque_is_unknown_not_the_remembered_value():
+    """버스를 못 읽으면 None — 옛 값(True)을 지금 값으로 돌려주지 않는다 (R4 재검토 F1)."""
+    arm = connected_arm()
+    assert arm.read_torque() is True
+
+    def broken(*a, **kw):
+        raise OSError("버스 응답 없음")
+
+    arm.bus.sync_read = broken
+    assert arm.read_torque() is None and arm.torque_on is True  # 화면용 기억은 그대로
+
+
 def test_torque_off_is_checked_by_reading_back():
     arm = connected_arm()
     assert arm.torque(False) is True and arm.bus.tq == {n: 0 for n in rb.JOINTS}

@@ -44,6 +44,10 @@ DEFAULTS: dict = {
     # 사람이 시킨 일도 "응" 을 받고 움직일지 (true = 예전 v2). false = D-18 확인 모드 표대로
     # 사람이 시킨 일은 Gate 통과 뒤 바로 실행, 로봇이 먼저 하는 일 · Gate 되묻기만 묻는다
     "confirm_commands": True,
+    # 앱(화면 서버)을 켤 때 장치를 다 연결할지 ("다 연결해 줘" 와 같음). 연결만 — 팔은 안 움직임
+    "connect_at_start": False,
+    # 할 일이 끝나고 이 초 동안 아무 일이 없으면 접힌 자세(fold)로 (R5). null = 끔
+    "rest_fold_s": None,
     "gate": {"max_steps": 12},
     "safety": {
         "heartbeat_s": 3.0,
@@ -110,6 +114,8 @@ class V2Config:
     # ((팔 id, (손끝 x, y, z) 또는 (관절 5개)), ...) — 값을 넣은 팔만. 비어 있으면 접기 꺼짐
     fold: tuple[tuple[str, tuple[float, ...]], ...] = ()
     confirm_commands: bool = True
+    connect_at_start: bool = False  # 앱을 켤 때 장치를 다 연결 (12/09 재석 결정, 준비 상태 R)
+    rest_fold_s: float | None = None  # 끝난 뒤 이 초 조용하면 접힌 자세로 (R5, 12/09 결정)
     # ((팔 id, 손목 돌림 도), ...) — 값을 넣은 팔만. 없는 팔은 대기 · 접기 때 손목 그대로
     wrist_roll: tuple[tuple[str, float], ...] = ()
     # 손목 맞추기를 켠 팔 id. 비어 있으면 어느 팔도 맞추지 않음
@@ -289,6 +295,9 @@ def from_dict(data: dict | None) -> V2Config:
     prompt = c["voice"]["asr_prompt"]
     if prompt is not None and (not isinstance(prompt, str) or not prompt.strip()):
         raise ValueError(f"voice.asr_prompt 는 글자 또는 null 이어야 합니다: {prompt!r}")
+    rest = c["rest_fold_s"]
+    if rest is not None:
+        rest = _num(rest, "rest_fold_s", 5, 3600)
     pico = c["pico"]["port"]
     if pico is not None and (not isinstance(pico, str) or not pico.strip()):
         raise ValueError(f"pico.port 는 포트 이름 또는 null 이어야 합니다: {pico!r}")
@@ -333,6 +342,8 @@ def from_dict(data: dict | None) -> V2Config:
             c["voice"]["asr_prompt_max_diff"], "voice.asr_prompt_max_diff", 0, 1
         ),
         confirm_commands=_yes_no(c["confirm_commands"], "confirm_commands"),
+        connect_at_start=_yes_no(c["connect_at_start"], "connect_at_start"),
+        rest_fold_s=rest,
     )
     if cfg.eyes_period_s * 2 > cfg.hand_fresh_s:
         # 손 감지 주기가 신선한 시간의 절반을 넘으면, 멀쩡히 돌아도 작업이 늘 멈춘다
