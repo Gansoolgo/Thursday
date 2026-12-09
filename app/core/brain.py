@@ -1721,7 +1721,7 @@ class Brain:
             self._event(text, "FAILED", dict(lat, motion=None))
             self._say(why, "HOLD")
             return
-        self._step("act", "EXECUTE", f'조립 시작: "{text}" (이 말이 확인 — 조각마다 Gate 검사)')
+        self._step("act", "EXECUTE", f'조립 시작: "{text}" (이 말이 확인 — 조각마다 가드레일 검사)')
         self._event(text, "OK", lat)
         self._talk(self.assembly.start())
 

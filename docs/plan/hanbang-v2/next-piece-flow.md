@@ -114,7 +114,7 @@
 | `app/core/brain.py` | `attach_assembly` 에 전달 칸 · `used` 연결, `_note_assembly` 가 `given` 을 봄 (5장), 손 정지 예외를 `band_arms()` 로, 질문 종류 `assembly` |
 | `app/ui/v2/runtime.py` | `BandHandover` 에 전달 칸 · 가르친 자세 넘기기 |
 
-- Safety Gate · Plan 스키마 · `config/safety.yaml` 은 바꾸지 않는다. 조립 흐름은 LLM 계획을 거치지 않고, 조각마다 집기 전에 공통 Gate 로 "그 조각 hand_over" 를 검사한다 (지금 그대로). 그래서 새 Skill 이름을 Registry 에 넣지 않는다.
+- 가드레일 · Plan 스키마 · `config/safety.yaml` 은 바꾸지 않는다. 조립 흐름은 LLM 계획을 거치지 않고, 조각마다 집기 전에 공통 가드레일 로 "그 조각 hand_over" 를 검사한다 (지금 그대로). 그래서 새 Skill 이름을 Registry 에 넣지 않는다.
 - `docs/interfaces.md` 는 고치지 않는다. 1장 98~99줄 옛 문구는 의도 문서에 적힌 대로 따로 고친다.
 
 ## 5. 두뇌의 쓴 조각 기록과 맞물리기 (v2-nudge-fix 7e27c42)
