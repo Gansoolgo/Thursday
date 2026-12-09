@@ -592,6 +592,62 @@ class _MoveSkill:
                 why["no_area_arms"] = idle_no_area
         return None, why
 
+    def recheck(
+        self,
+        choice: Choice,
+        world: WorldState,
+        obj: ObjectInfo,
+        xy_mm: Sequence[float],
+        yaw_deg: float,
+    ) -> str:
+        """옮길 조각 위치를 다시 잰 뒤 (손목 카메라 맞춤 등) 옆 물체 검사를 다시 한다 (#16).
+
+        문제면 이유, 아니면 "". choose() 는 위 카메라 값(obj)으로 잡는 자리를 골라, 그 값 기준으로
+        옆 물체와 CLEAR_XY_MM 떨어지게 한다. 손목 카메라가 손가락을 실제 조각 위치
+        (xy_mm · yaw_deg)로 옮기면 그 여유가 사라질 수 있다 (12/09 실제 사진 시험: 닿는 계획
+        2 → 12 / 3400). 그래서 맞춘 뒤 내려가기 전에 같은 잡는 칸 · 같은 놓는 점으로
+        place_problem 을 다시 본다. 옆 물체는 choose 때와 같은 world 의 값.
+        문제면 내려가지 말고 멈춘다 (HOLD) — 다른 잡는 자리로 바꾸는 것은 다시 choose 할 일.
+
+        xy_mm: 다시 잰 조각 중심 (x, y) 만. 높이는 받지 않는다 — 잡는 높이는 choose 때처럼 칸의
+        층(obj)으로 정하므로, 높이가 다르게 재졌다면 재검사가 아니라 choose 를 다시 해야 한다.
+        """
+        if len(xy_mm) != 2:
+            raise ValueError("recheck 는 (x, y) 만 받는다 — 높이가 달라졌으면 choose 를 다시")
+        others = self._obstacles(world, obj)
+        if not others:
+            return ""  # 옆 물체가 없으면 choose 도 검사하지 않는다
+        if self._taught(choice.dest.id, choice.arm_id) is not None:
+            return ""  # 가르친 놓는 자세: 옆 물체 검사 대상이 아님 (_plan 과 같음)
+        cells = self._cells(obj)
+        if cells is None:
+            return "자세 · 방향 모름"
+        g = choice.grasp
+        xy = (float(xy_mm[0]), float(xy_mm[1]))
+        now = replace(obj, pose_mm=(*xy, float(obj.pose_mm[2])), yaw_deg=float(yaw_deg))
+        widest = max(choice.setup.max_open_mm, g.width_mm)
+        same = [
+            h
+            for h in grasp.plan_grasps(cells, now.pose_mm[:2], now.yaw_deg, CUBE_MM, widest)
+            if h.cells == g.cells and h.axis == g.axis
+        ]
+        if not same:
+            return "다시 잰 자리에서 같은 잡는 자리를 찾지 못함"
+        gn = same[0]
+        # 놓는 점은 계획 그대로 (choose 때 obj 기준): 조각 중심이 칸 가운데에 오게
+        b = (
+            choice.dest.center_mm[0] + g.center_mm[0] - obj.pose_mm[0],
+            choice.dest.center_mm[1] + g.center_mm[1] - obj.pose_mm[1],
+        )
+        a = motion.Spot(gn.center_mm[0], gn.center_mm[1], gn.yaw_deg)
+        try:
+            gz, _ = _measured(choice.setup, world.slots, a, float(gn.center_mm[2]), "집는 곳")
+        except ValueError as e:
+            return str(e)
+        corners = grasp.piece_corners(cells, now.pose_mm[:2], now.yaw_deg, CUBE_MM)
+        move = (b[0] - a.x, b[1] - a.y)
+        return place_problem(now, cells, corners, gn, gz, move, others)
+
     def _has_area_arm(self) -> bool:
         return any(
             arm is not None and (s := self.setups.get(a)) is not None and s.area is not None
