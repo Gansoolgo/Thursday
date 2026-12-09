@@ -1,9 +1,9 @@
 # 시스템 아키텍처 (High Level Design)
 
-결론: 말을 로컬 LLM 계획으로 바꾸고, Safety Gate가 검사한 뒤에만 Skill로 SO-101을 움직이고, 카메라로 결과를 확인한다. 이 흐름을 실제로 돌리는 앱은 한방 v2이고, 10장에 정리했다.
+결론: 말을 로컬 LLM 계획으로 바꾸고, 가드레일이 검사한 뒤에만 Skill로 SO-101을 움직이고, 카메라로 결과를 확인한다. 이 흐름을 실제로 돌리는 앱은 한방 v2이고, 10장에 정리했다.
 
-- 흐름: 말 → LLM 계획(JSON) → Safety Gate → 사람 확인 → 로봇 실행 → 카메라로 확인.
-- AI가 판단하는 부분(Planner, 인식)과 결정론적으로 계산·검사하는 부분(좌표, 최적화, Gate, 실행)을 분리한다.
+- 흐름: 말 → LLM 계획(JSON) → 가드레일 → 사람 확인 → 로봇 실행 → 카메라로 확인.
+- AI가 판단하는 부분(Planner, 인식)과 결정론적으로 계산·검사하는 부분(좌표, 최적화, 가드레일, 실행)을 분리한다.
 - 모든 계산은 노트북 한 대에서 한다. LLM은 iGPU, 인식은 NPU, 제어는 CPU다 (M1에서 실측 후 확정).
 
 낯선 말은 [용어집](guide/glossary.md)에 있다.
@@ -53,7 +53,7 @@ flowchart TD
         O[배치 최적화<br/>칸 배정 알고리즘]
     end
 
-    G{검증 계층<br/>Safety Gate}
+    G{검증 계층<br/>가드레일}
 
     subgraph Act[실행]
         A[Action Manager]
@@ -124,7 +124,7 @@ flowchart LR
 | Vision | 물건 종류·위치 인식, 픽셀 → 작업대 좌표 변환, 칸 점유 판단 | 학습하지 않은 물건의 신뢰성 보장 |
 | GenAI Planner | 자연어 목표·작업 설명서 해석, Skill 조합 계획(JSON), 모호하면 질문 생성 | 모터 명령 생성, 안전 규칙 변경 |
 | Layout Optimizer | 사용 기록으로 물건별 칸 배정 (가까운 칸 = 자주·곧 쓸 물건) | 자연어 해석 |
-| Safety Gate | 스키마·대상 존재·좌표 범위·금지 동작·재시도 횟수 검사 | 계획 수정 (거절·질문만) |
+| 가드레일 | 스키마·대상 존재·좌표 범위·금지 동작·재시도 횟수 검사 | 계획 수정 (거절·질문만) |
 | Action Manager | Skill 순서 실행, 단계마다 상태 재확인, 시간 제한·실패 처리 | 계획 생성 |
 | Robot (IK) | 목표 좌표로 집기·놓기, 속도·작업 영역 제한 | 판단 |
 | Verifier | 행동 전후 영상 비교로 성공 판정, 사용 기록 저장 | |
@@ -242,7 +242,7 @@ sequenceDiagram
     participant App as Action Manager
     participant Vision
     participant Planner as GenAI Planner
-    participant Gate as Safety Gate
+    participant Gate as 가드레일
     participant Arm as SO-101
 
     User->>App: "블록 하나 줘"
@@ -286,7 +286,7 @@ sequenceDiagram
     participant Vision
     participant LO as Layout Optimizer
     participant Log as 사용 기록
-    participant Gate as Safety Gate
+    participant Gate as 가드레일
     participant Arm as SO-101
 
     User->>App: "정리해 줘"
@@ -341,7 +341,7 @@ stateDiagram-v2
 ```mermaid
 flowchart LR
     subgraph Fixed[고정: 엔진 코드]
-        E[Planner · Safety Gate · Action Manager<br/>Optimizer · Skill 구현]
+        E[Planner · 가드레일 · Action Manager<br/>Optimizer · Skill 구현]
     end
     subgraph Swap[교체: 데이터만]
         T1[tasks/block_a.yaml<br/>블록 작업]
@@ -383,7 +383,7 @@ notes: 사용자 쪽 칸(A1)부터 먼 쪽으로 순서대로 놓는다   # 전�
 Thursday/
 ├── app/
 │   ├── ui/          # v1 Streamlit 화면(pages_*.py 등), v2 화면 서버(ui/v2/: server · runtime · static)
-│   ├── core/        # 두뇌(brain), Planner, Safety Gate, 귀·눈·손짓 스레드, 녹화, 사건 기록
+│   ├── core/        # 두뇌(brain), Planner, 가드레일, 귀·눈·손짓 스레드, 녹화, 사건 기록
 │   ├── vision/      # 인식, 좌표 변환, 손 감지·손짓, 겹쳐 그리기
 │   ├── skills/      # Skill 구현 (grasp, ik, optimize_layout, registry)
 │   └── hw/          # SO-101·카메라·마이크·스피커·Pico 접근 (실제 + mock), 장치 모음(hub)
@@ -422,7 +422,7 @@ flowchart TD
 
     subgraph Core[두뇌 app/core]
         BR[brain.py<br/>말 나누기 · 6단계 · 확인 대기 · 안전 감시]
-        APP[app_control.py<br/>앱 조작 · Gate 없음]
+        APP[app_control.py<br/>앱 조작 · 가드레일 없음]
         EV[eventlog.py<br/>사건 기록]
         REC[recorder.py<br/>녹화 · 사진]
     end
@@ -436,7 +436,7 @@ flowchart TD
 
     subgraph Plan[계획과 검사]
         PL[계획기 LLM<br/>Plan JSON]
-        GT[Safety Gate]
+        GT[가드레일]
         SK[Skill 실행<br/>skills/registry]
     end
 
@@ -476,7 +476,7 @@ flowchart TD
 | 구성 요소 | 파일 | 하는 일 | 하지 않는 일 |
 |---|---|---|---|
 | 두뇌 | `app/core/brain.py` | 말 나누기, 6단계 진행, 확인 대기, 실행 결과 기록, 손 정지 | 모터를 직접 만지기 (hub를 거친다) |
-| 앱 조작 | `app/core/app_control.py` | 연결·끊기·토크·원격조작·녹화·화면 이동 | 계획기·Gate·Skill 부르기, 정지 풀기 |
+| 앱 조작 | `app/core/app_control.py` | 연결·끊기·토크·원격조작·녹화·화면 이동 | 계획기·가드레일·Skill 부르기, 정지 풀기 |
 | 장치 모음 | `app/hw/hub.py` | 팔 4·카메라 5의 연결, 일꾼 스레드, ■ 정지, 작업 스레드, 화면 소식 감시 | 판단 |
 | 귀·입 | `app/core/voice_loop.py` | 마이크 → 말 조각 → 음성 인식 → 호출어 판단 → 두뇌, 두뇌의 말을 소리로 | 로봇 움직이기, 음성 원본 저장 |
 | 눈 | `app/core/eyes_loop.py` | 위 카메라에서 손을 찾아 두뇌에 알림 | 팔 세우기 판단 (두뇌가 한다), 화면 저장 |
@@ -494,14 +494,14 @@ flowchart TD
 ```mermaid
 flowchart TD
     U[말 또는 글자 칸] --> H{hear}
-    H -->|멈춰 류| S[stop<br/>계획기 · Gate 안 거침]
+    H -->|멈춰 류| S[stop<br/>계획기 · 가드레일 안 거침]
     H -->|기다리던 질문의 대답| A[그 질문 처리]
-    H -->|앱 조작 목록| AC[app_control<br/>Gate 없음 · 팔 안 움직임]
-    H -->|그 밖| T[계획 스레드<br/>계획기 → Gate]
+    H -->|앱 조작 목록| AC[app_control<br/>가드레일 없음 · 팔 안 움직임]
+    H -->|그 밖| T[계획 스레드<br/>계획기 → 가드레일]
     T -->|REJECT| SAY[이유를 말하고 끝]
     T -->|ASK| ASK2[다시 말해 달라고 말하기]
     T -->|OK| Q[확인 질문<br/>괜찮으세요?]
-    Q -->|응| RE[다시 Gate<br/>지금 World State로]
+    Q -->|응| RE[다시 가드레일<br/>지금 World State로]
     Q -->|아니 · 새 말 · 정지| X[취소]
     RE -->|통과 + 손 감지 신선 + 손 없음| J[hub.start_job<br/>Skill 실행 스레드]
     RE -->|그 밖| HOLD[보류 + 이유 말하기]
@@ -516,7 +516,7 @@ sequenceDiagram
     participant Ear as 귀 스레드
     participant Brain as 두뇌
     participant Plan as 계획기 (별도 스레드)
-    participant Gate as Safety Gate
+    participant Gate as 가드레일
     participant Hub as 장치 모음
     participant Arm as SO-101
 
@@ -540,11 +540,11 @@ sequenceDiagram
 - 로봇 계획의 "응"은 말이나 글자 칸으로만 받는다. 화면 버튼으로 승인하는 조작은 만들지 않았다. 화면 확인 창은 앱 조작(토크 끄기)만 확인한다.
 - 질문 자리는 하나다. 새 말이 오면 기다리던 질문은 취소한다.
 - 질문이 나오기 전에 한 대답은 대답으로 받지 않는다.
-- 확인 질문은 계획기가 쓴 문장이 아니라 Gate가 검사한 단계(물건과 칸)로 만든 문장과 맞는지 본다. 실행 직전에 다시 검사한 동작이 확인한 동작과 다르면 실행하지 않는다.
+- 확인 질문은 계획기가 쓴 문장이 아니라 가드레일이 검사한 단계(물건과 칸)로 만든 문장과 맞는지 본다. 실행 직전에 다시 검사한 동작이 확인한 동작과 다르면 실행하지 않는다.
 - 정리 제안("정리해 줘" 또는 로봇이 먼저 거는 말)은 계산하고 안전 검사한 뒤 묻는다. "응" 직전에 다시 계산하고 검사한다. 로봇이 먼저 거는 제안은 전달 칸에 조각이 남아 있고 한동안 조용할 때만 건다.
 - World State는 작업대 보기 스레드가 위 카메라 화면으로 만든다. `--mock`에서는 손으로 쓴 샘플(T 조각이 S3)을 쓴다. 샘플로는 놓은 결과를 확인하지 못한다.
 - 믿을 수 있는 World State가 없으면 로봇 명령은 확인 질문 없이 보류되고 이유를 말로 알린다. 위 카메라 보정이나 분할 모델이 없을 때, 화면이 `world_fresh_s`보다 오래됐을 때, 팔이 움직인 뒤 새 화면을 아직 못 봤을 때가 그렇다.
-- Skill은 첫 단계 직전에 Gate가 본 World State가 낡지 않았는지 다시 본다. 놓은 뒤에는 팔이 멈춘 뒤 찍힌 새 화면으로 결과를 확인한다.
+- Skill은 첫 단계 직전에 가드레일이 본 World State가 낡지 않았는지 다시 본다. 놓은 뒤에는 팔이 멈춘 뒤 찍힌 새 화면으로 결과를 확인한다.
 - 실행이 끝났어도 정지나 화면 소식 끊김이 걸렸으면 성공으로 기록하지 않는다.
 
 ### 10-3. 스레드 구성
@@ -553,7 +553,7 @@ sequenceDiagram
 |---|---|---|---|
 | 화면 서버 | uvicorn | WebSocket 상태 보내기, 조작 받기, 카메라 영상 | 상태 초당 10번 (기본값) |
 | 두뇌 시계 | `brain-tick` | 실행 결과 기록, 손 감지 멈춤 정지, 확인 시간, 먼저 말 걸기 | 0.2초쯤마다 |
-| 계획 | `brain-think` | 계획기(LLM)와 Gate. 계획하는 동안 귀는 "멈춰"를 계속 듣는다 | 말 한 마디마다 |
+| 계획 | `brain-think` | 계획기(LLM)와 가드레일. 계획하는 동안 귀는 "멈춰"를 계속 듣는다 | 말 한 마디마다 |
 | 귀 | `voice-ear` | 마이크 → 말 조각 → 음성 인식 → 호출어 판단 → 두뇌 | 말 한 마디마다 |
 | 입 | `voice-mouth` | 두뇌가 할 말을 큐에 받아 한 문장씩 소리 내기 | 문장마다 |
 | 눈 | `eyes` | 위 카메라 마지막 화면에서 손 감지 → 두뇌 | 0.5초 (`safety.eyes_period_s`) |
@@ -590,13 +590,13 @@ sequenceDiagram
 
 | 안전 장치 | 하는 일 | 맡은 곳 |
 |---|---|---|
-| 실행 직전 다시 검사 | "응"을 받은 뒤 지금 World State로 Gate를 다시 통과해야 한다 | 두뇌 |
+| 실행 직전 다시 검사 | "응"을 받은 뒤 지금 World State로 가드레일을 다시 통과해야 한다 | 두뇌 |
 | 손 감지 신선도 | 손 감지가 `hand_fresh_s`보다 오래 안 돌았으면 시작하지 않는다 | 두뇌 `_hand_fresh` |
 | 시작 직전 마지막 확인 | `start_job`이 자리를 잡는 같은 잠금 안에서 정지 번호와 손을 한 번 더 본다 | 두뇌 → hub `guard` |
 | 손 정지 | 팔이 움직이는 중(원격조작 포함) 손이 보이면 모든 팔을 세운다 | 두뇌 `eyes` |
 | 손 감지 멈춤 정지 | 실행·원격조작 중 손 감지가 멈추면 팔을 세운다 | 두뇌 `tick` |
 | 화면 소식 감시 | 실행 중 `beat`가 `heartbeat_s` 넘게 끊기면 팔을 세운다 | hub `skill-job-watch` |
-| ■ 정지 | `stop_all` 한 번의 호출. 팔로워는 그 자리에서 멈추고 리더는 토크가 풀린다. 계획기·Gate를 거치지 않는다 | hub, 화면 서버 전용 스레드 |
+| ■ 정지 | `stop_all` 한 번의 호출. 팔로워는 그 자리에서 멈추고 리더는 토크가 풀린다. 계획기·가드레일을 거치지 않는다 | hub, 화면 서버 전용 스레드 |
 | 정지 뒤 옛 계획 버리기 | 정지가 있으면 기다리던 질문과 생각 중이던 계획을 버린다. 정지 전에 말하기 시작한 명령은 실행하지 않는다 | 두뇌 |
 | 정지 풀기는 사람만 | 화면에서만 푼다. 말로는 풀지 못한다. 풀기를 누른 뒤 정지가 다시 눌렸거나 작업이 안 끝났으면 풀지 않는다 | hub `release_all` |
 | 정지 실패 알림 | 정지 명령이 실패한 팔이 있으면 "멀티탭을 꺼 주세요"라고 알린다 | 두뇌 |

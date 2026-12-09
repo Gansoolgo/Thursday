@@ -252,7 +252,7 @@ def main(argv=None) -> int:
     if not a.text:
         return 0
     plan, gate = think(a.text, w)
-    print(f"[Gate] {gate['v']} ({gate.get('code')}) {gate.get('msg', '')}")
+    print(f"[가드레일] {gate['v']} ({gate.get('code')}) {gate.get('msg', '')}")
     if gate["v"] == "OK":
         start = {}
         for item in a.start:

@@ -1,6 +1,6 @@
 # 제안: S2 조립 순서대로 건네기 — 진행 관리 설계 (팀 확인 전)
 
-결론: 순서 고르기(`app/core/soma.py`)와 건네기(`HandOverSkill`)는 이미 있으니, 그 사이를 잇는 "조립 진행 엔진" 하나를 새 파일로 만들고 두뇌가 그 엔진이 낸 Plan 을 Gate → Skill 로 실행하게 하자.
+결론: 순서 고르기(`app/core/soma.py`)와 건네기(`HandOverSkill`)는 이미 있으니, 그 사이를 잇는 "조립 진행 엔진" 하나를 새 파일로 만들고 두뇌가 그 엔진이 낸 Plan 을 가드레일 → Skill 로 실행하게 하자.
 
 - 작성: Claude 초안, 2026-12-06
 - 관련: [usecases.md](../usecases.md) 3장 S2, [decisions.md](../decisions.md) D-14 상세, [interfaces.md](../../interfaces.md) 1장 · 3장 · 5장, [slots-soma.md](../slots-soma.md), [칸 ID 제안](2026-12-04_soma-slots-layout.md)
@@ -143,7 +143,7 @@ interfaces 5장의 `TaskProgress` 다섯 칸은 바꾸지 않고 아래처럼 �
 | `IDLE` | "조립 시작" | `CHECKING` | 수납칸을 본다 |
 | `CHECKING` | 7개 다 보임 | `CHOOSING` | 조각 → 팔 짝을 정한다 |
 | `CHECKING` | 빠진 조각 있음 | `CHECKING` | "갈색 조각이 안 보여요"라고 말하고 기다린다 |
-| `CHOOSING` | 다음 조각 정함 | `HANDING` | 확인 질문 뒤 건네기 Plan 을 Gate 에 넣는다 |
+| `CHOOSING` | 다음 조각 정함 | `HANDING` | 확인 질문 뒤 건네기 Plan 을 가드레일 에 넣는다 |
 | `CHOOSING` | 이어지는 해답 없음 | `HOLD` | "이 순서로는 완성할 수 없어요"라고 말한다 |
 | `HANDING` | Skill 성공 | `WAIT_TAKE` | 다른 팔 미리 준비 (8장 질문 2) |
 | `HANDING` | Skill 실패 (`GRASP_FAILED`) | `CHOOSING` | 한 번 더 → 다른 후보 → 없으면 `HOLD` (D-14 예외표) |
@@ -155,7 +155,7 @@ interfaces 5장의 `TaskProgress` 다섯 칸은 바꾸지 않고 아래처럼 �
 | `ASK_MISMATCH` | "이대로" + 이어지는 해답 있음 | `CHOOSING` | 놓인 조각을 `placed` 에 붙이고 다시 고른다 |
 | `ASK_MISMATCH` | "이대로" + 이어지는 해답 없음 | `ASK_MISMATCH` | "그 순서로는 완성할 수 없어요. 빼 주세요"라고 말한다 |
 | 어느 상태든 | "파랑 줘" (직접 요청) | `HANDING` | 순서를 무시하고 건넨다 (3-3) |
-| 어느 상태든 | 요청한 조각이 없음 | 그대로 | Gate 가 되묻거나 거절한다 (`OBJECT_NOT_FOUND`) |
+| 어느 상태든 | 요청한 조각이 없음 | 그대로 | 가드레일이 되묻거나 거절한다 (`OBJECT_NOT_FOUND`) |
 | 어느 상태든 | 팔 동작 중 손이 보임 | `HOLD` | 6장 선택에 따라 세운다 |
 | 어느 상태든 | ■ 정지 · "멈춰" | `STOPPED` | 모든 팔을 그 자리에 세운다 |
 | `STOPPED` | 정지 풀기 + "계속" + "응" | `CHECKING` | 작업대를 다시 보고 이어 한다 (estop.py 약속) |
@@ -178,14 +178,14 @@ interfaces 5장의 `TaskProgress` 다섯 칸은 바꾸지 않고 아래처럼 �
 
 | 역할 | 하는 일 | 하지 않는 일 |
 |---|---|---|
-| LLM (`planner`) | 사람 말 → Plan JSON. 예: "파랑 줘" → `hand_over` | 순서 고르기, 진행 상태 바꾸기, Gate 규칙 보기 |
+| LLM (`planner`) | 사람 말 → Plan JSON. 예: "파랑 줘" → `hand_over` | 순서 고르기, 진행 상태 바꾸기, 가드레일 규칙 보기 |
 | 규칙 (`planner.rule_plan`) | 짧고 확실한 말을 LLM 없이 Plan 으로 | 위와 같음 |
-| 조립 엔진 (`assembly.py`, 새 파일) | 진행 상태 · 다음 조각 고르기 · 사건 판단 · 건네기 Plan 만들기 | 팔 움직이기, Gate 건너뛰기 |
+| 조립 엔진 (`assembly.py`, 새 파일) | 진행 상태 · 다음 조각 고르기 · 사건 판단 · 건네기 Plan 만들기 | 팔 움직이기, 가드레일 건너뛰기 |
 | 두뇌 (`brain.py`) | 말 나누기, 확인 질문, 엔진을 시계에 붙이기, 손 · 정지 감시 | 순서 계산 |
-| Safety Gate (`safety_gate.validate`) | 엔진 Plan 과 LLM Plan 을 똑같이 검사 | Plan 고치기 |
+| 가드레일 (`safety_gate.validate`) | 엔진 Plan 과 LLM Plan 을 똑같이 검사 | Plan 고치기 |
 | Skill (`HandOverSkill` 등) | 팔 고르기 · 실제로 움직이기 · 결과 확인 | 다음 조각 정하기 |
 
-- 엔진이 만든 Plan 도 LLM Plan 과 같은 JSON 모양이다. 그래서 Gate 를 그대로 지난다. AGENTS 1번을 지킨다.
+- 엔진이 만든 Plan 도 LLM Plan 과 같은 JSON 모양이다. 그래서 가드레일을 그대로 지난다. AGENTS 1번을 지킨다.
 - "실수" · "이대로" 대답은 두뇌의 질문 처리(`_answer`)가 받는다. LLM 에 보내지 않는다. 지금 `YES` · `NO` 목록처럼 짧은 대답 목록을 하나 더 둔다.
 - "다음"도 두뇌가 바로 받는다. 지금 조립 중일 때만 뜻이 있다.
 

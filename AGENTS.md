@@ -4,7 +4,7 @@
 
 ## 프로젝트
 
-Thursday — 작업실 AI 조수 로봇팔. 사용자 말 → 로컬 LLM 계획(JSON) → Safety Gate 검증 → SO-101 로봇팔 실행 → 카메라로 결과 확인.
+Thursday — 작업실 AI 조수 로봇팔. 사용자 말 → 로컬 LLM 계획(JSON) → 가드레일 검증 → SO-101 로봇팔 실행 → 카메라로 결과 확인.
 먼저 읽을 것: [README.md](README.md), [docs/status.md](docs/status.md)(지금 상태), [docs/architecture.md](docs/architecture.md), [docs/interfaces.md](docs/interfaces.md), [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## 환경
@@ -16,7 +16,7 @@ Thursday — 작업실 AI 조수 로봇팔. 사용자 말 → 로컬 LLM 계획(
 
 ## 반드시 지킬 것
 
-1. **LLM은 모터를 직접 움직이지 않는다.** LLM 출력은 `docs/interfaces.md` 3장의 Plan JSON뿐이고, Safety Gate를 거친 뒤 등록된 Skill만 실행한다. LLM이 Gate 규칙을 바꿀 수 있는 경로를 만들지 않는다.
+1. **LLM은 모터를 직접 움직이지 않는다.** LLM 출력은 `docs/interfaces.md` 3장의 Plan JSON뿐이고, 가드레일을 거친 뒤 등록된 Skill만 실행한다. LLM이 가드레일 규칙을 바꿀 수 있는 경로를 만들지 않는다.
 2. **인터페이스를 지킨다.** 모듈 사이 데이터는 `docs/interfaces.md`의 형식(단위 mm, 좌표계 `table`, dataclass 이름·필드)을 따른다. 바꿔야 하면 코드와 문서를 같은 PR에서 고치고 PR 본문에 명시한다.
 3. **하드웨어는 감싸고 mock을 둔다.** 카메라·로봇 접근은 `app/hw/`에만 두고, 같은 모양의 mock 구현을 함께 만든다. 테스트는 mock으로 돌린다.
 4. **실제 로봇을 움직이는 코드는 사람이 실행한다.** AI가 로봇을 움직이는 명령을 직접 실행하지 않는다. 새 동작은 저속·작업 영역 제한을 기본값으로 둔다. 비상 정지(`stop()`)는 어떤 상태에서도 동작해야 한다.

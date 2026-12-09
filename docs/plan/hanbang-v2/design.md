@@ -16,7 +16,7 @@
 [화면 서버]  app/ui/v2/server.py  — 127.0.0.1 에만 열림, 두뇌를 부르기만 함
      │  함수 호출
 [두뇌]       app/core/brain.py     — 6단계 진행, 말 나누기, 확인 대기, 안전 감시
-             app/core/app_control.py — 앱 조작 (Gate 없음, 팔을 움직이는 함수는 모름)
+             app/core/app_control.py — 앱 조작 (가드레일 없음, 팔을 움직이는 함수는 모름)
              app/core/voice.py     — 계속 듣기 · 호출어 · 말하기 순서
              app/core/eventlog.py  — 사건 기록 · 그래프 자료
              app/core/recorder.py  — 녹화 · 사진 (위 · 손목 원본 + 인식 결과 JSON)
@@ -24,7 +24,7 @@
 [몸 연결]    app/hw/hub.py         — 팔 4 · 카메라 5 · 일꾼 스레드 · 원격조작 · ■ 정지
              app/hw/speaker.py · app/hw/pico.py · app/hw/microphone.py(있음)
 [눈]         app/vision/gesture.py · app/vision/overlay.py · app/vision/render.py · app/vision/backend.py(있음)
-[그대로 씀]  app/ui/ai.py(계획 · 음성 인식 · 손) · app/ui/logic.py(Gate) · app/ui/slots.py · app/skills/registry.py
+[그대로 씀]  app/ui/ai.py(계획 · 음성 인식 · 손) · app/ui/logic.py(가드레일) · app/ui/slots.py · app/skills/registry.py
 ```
 
 - 그대로 쓰는 `app/ui/ai.py` · `logic.py` · `slots.py` · `settings.py`는 Streamlit을 import하지 않음을 확인했다. 그래서 두뇌가 바로 부를 수 있다.
@@ -53,10 +53,10 @@
 ### 말 한 마디가 지나는 길
 
 ```text
-말 → 귀(VoiceTurn) → Utterance ─┬─ "멈춰"            → hub.stop_all()  (계획기 · Gate 안 거침)
+말 → 귀(VoiceTurn) → Utterance ─┬─ "멈춰"            → hub.stop_all()  (계획기 · 가드레일 안 거침)
                                 ├─ 질문에 대한 대답  → 기다리던 질문 처리
-                                ├─ 앱 조작 목록에 있음 → app_control (Gate 없음, 팔 안 움직임)
-                                └─ 그 밖             → 계획기 → Gate → 묻기 → "응" → 다시 Gate → Skill
+                                ├─ 앱 조작 목록에 있음 → app_control (가드레일 없음, 팔 안 움직임)
+                                └─ 그 밖             → 계획기 → 가드레일 → 묻기 → "응" → 다시 가드레일 → Skill
 ```
 
 - 운영 탭의 글자 칸도 같은 `Utterance`(source="text")로 들어온다.
@@ -114,7 +114,7 @@ intent에 적힌 대로 호출 장면 애니메이션 때문에 Streamlit은 쓰
 ### app/core/brain.py — 두뇌 (F1 · F3 · F8 · F13)
 
 - v1 `pages_auto.py`의 말 처리 · 확인 · 실행 · 정리 제안 · 먼저 말 걸기 · 손 정지 · 화면 소식 감시를 옮긴다.
-- 필요한 것을 생성자로 받는다: 장치 모음, 계획 함수, Gate 함수, Skill 실행 함수, World State 읽기, 말하기, 시계.
+- 필요한 것을 생성자로 받는다: 장치 모음, 계획 함수, 가드레일 함수, Skill 실행 함수, World State 읽기, 말하기, 시계.
   그래서 테스트에서는 모두 가짜로 바꿔 끼운다.
 - PRD F1의 안전 동작 8개는 이 모듈의 테스트로 하나씩 확인한다.
 - 작업대 종류는 `soma`로 고정한다. v1은 `config/devices.yaml`의 `planner_world`(지금 `color_blocks`)를 쓰므로, v2는 자기 설정 파일에서 읽는다.
@@ -198,7 +198,7 @@ intent에 적힌 대로 호출 장면 애니메이션 때문에 Streamlit은 쓰
 ## 6. 보안 · 안전 점검
 
 - 서버는 127.0.0.1에만 열려 같은 노트북 밖에서는 조작할 수 없다. WebSocket은 같은 출처(127.0.0.1 화면)에서 온 연결만 받는다.
-- LLM 출력은 Plan JSON → Gate → 등록된 Skill로만 간다. 앱 조작 모듈은 Skill을 import하지 않는다 (테스트로 확인).
+- LLM 출력은 Plan JSON → 가드레일 → 등록된 Skill로만 간다. 앱 조작 모듈은 Skill을 import하지 않는다 (테스트로 확인).
 - ■ 정지는 화면 서버 → `hub.stop_all()` 한 번의 함수 호출이다. 귀 · 손짓 스레드가 죽어도 동작한다.
 - 하드웨어 비상 정지는 Pico 버튼이 따로 맡는다. 화면은 상태만 보여 준다.
 - AI는 실제 팔로 시험하지 않는다. 실물 시험은 사람이 하고 기록 초안만 AI가 쓴다.

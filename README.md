@@ -43,7 +43,7 @@ flowchart LR
     Vision --> WS[(World State<br/>물건·칸·로봇 상태)]
     Manual[작업 설명서<br/>Skill 목록] --> Planner
     WS --> Planner[GenAI Planner<br/>OpenVINO GenAI 로컬 LLM]
-    Planner -->|JSON 계획| Gate[검증 계층<br/>Safety Gate]
+    Planner -->|JSON 계획| Gate[검증 계층<br/>가드레일]
     Opt[배치 최적화<br/>사용 기록 기반] --> Gate
     Gate --> Arm[SO-101 로봇팔<br/>IK pick/place]
     Arm --> Verify[결과 확인]
@@ -52,7 +52,7 @@ flowchart LR
 
 **지켜야 할 원칙 4가지**
 
-1. **LLM은 모터를 직접 움직이지 않는다** — JSON 계획만 내고, Safety Gate가 통과시킨 Skill만 실행
+1. **LLM은 모터를 직접 움직이지 않는다** — JSON 계획만 내고, 가드레일이 통과시킨 Skill만 실행
 2. **계산은 수학으로, 해석은 AI로** — 좌표·배치는 알고리즘, 말·설명서 해석은 GenAI
 3. **완전 오프라인** — 인식·LLM·제어 모두 노트북 한 대
 4. **숫자로 증명** — 성공률, 꺼내는 시간·이동 거리, 규칙 기반과 비교
@@ -130,7 +130,7 @@ flowchart LR
 |---|---|---|---|
 | Robotics Engineer | SO-101, IK pick/place, 손수건, 안전 정지 | 구경윤 ([@praykoo-cloud](https://github.com/praykoo-cloud)) · 신재석 ([@GodOfSeok](https://github.com/GodOfSeok)) | 🔧 하드웨어 |
 | Vision Engineer | 깊이 카메라, Geti 학습, 추론, 좌표 보정 | 박휘성 ([@hwihwi-edu](https://github.com/hwihwi-edu)) | 💻 소프트웨어 |
-| GenAI Engineer | 음성 인식, 로컬 LLM, JSON 계획, Safety Gate, 정리 최적화 | 김효신 ([@Hyoshin2](https://github.com/Hyoshin2)) | 💻 소프트웨어 |
+| GenAI Engineer | 음성 인식, 로컬 LLM, JSON 계획, 가드레일, 정리 최적화 | 김효신 ([@Hyoshin2](https://github.com/Hyoshin2)) | 💻 소프트웨어 |
 | System (나눠 맡음) | 준비물·장비, 공통 타입·Mock: 신재석 / 동시 실행 측정: 박휘성·김효신 / 인터페이스 합의·통합: 4명 | — | — |
 
 ## 현재 상태

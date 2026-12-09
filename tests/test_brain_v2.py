@@ -697,7 +697,7 @@ def test_estop_blocks_execution_until_release(b, hub, world, clock, said):
 def test_snapshot_is_json_and_shows_stage(b, clock):
     s = b.snapshot()
     json.dumps(s, ensure_ascii=False)
-    assert s["stages"] == ["듣기", "계획", "안전", "확인", "실행", "결과"]
+    assert s["stages"] == ["듣기", "계획", "가드레일", "확인", "실행", "결과"]
     voice(b, ROBOT, clock)
     s = b.snapshot()
     assert s["stage"] == 3 and s["question"]["prompt"].endswith("괜찮으세요?")
