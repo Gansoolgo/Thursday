@@ -197,6 +197,8 @@ def read_placement(
     clear_rule: bool = True,
     outside_mm: float = 12.0,
     base: TopView | None = None,
+    color_check=None,
+    color_check_weight: float = 6.0,
 ) -> Guess:
     """놓기 전 조립 상태 + 지금 본 지도 → 새로 놓인 조각과 자리.
 
@@ -207,6 +209,8 @@ def read_placement(
     '덜 끼움 · 걸침'으로 본다. 또 새 조각이 맨 위인 기둥들이 예상보다 평균 lift_mm 넘게
     높으면(부호 있는 평균 — 잡음은 상쇄되고 뜬 조각은 쌓인다) 덜 끼움으로 본다.
     흐림만으로는 9 mm 뜬 조각의 기둥이 6~8 mm 만 높아 보여 한 기둥 한도(10 mm)를 빠져나갔다.
+    color_check(조립) → 0~1 (두 카메라 픽셀 색이 다른 비율, cube_colors) 을 주면
+    × color_check_weight 를 점수에 더한다. 분할 모델이 조립된 큐브를 못 알아봐서 넣었다 (12/08).
     """
     left = left if left is not None else [p for p in soma.SHAPES if p not in before]
     filled = frozenset().union(*before.values()) if before else frozenset()
@@ -244,7 +248,8 @@ def read_placement(
         new = ok & np.array([[et[i][j] == p for j in range(3)] for i in range(3)])
         lift = float((hts - e)[new].mean()) if new.any() else 0.0
         top = float((hts - e)[new].max()) if new.any() else 0.0  # 새 조각 기둥 중 가장 뜬 곳
-        scored.append((err + bad * color_weight / 9, p, c, float(d.max()), lift, top))
+        pen = color_check({**before, p: c}) * color_check_weight if color_check else 0.0
+        scored.append((err + bad * color_weight / 9 + pen, p, c, float(d.max()), lift, top))
     if not scored:
         return Guess(None, None, math.inf, 0.0, 0, "놓을 수 있는 조각 · 자리가 없어요")
     scored.sort(key=lambda t: (t[0], t[1], sorted(t[2])))
@@ -408,3 +413,183 @@ def _first_piece(view: TopView, pose: CubePose, **kw) -> Guess:
             None, None, g.score, g.margin, g.n_cand, "큐브가 많이 움직였어요 — 반듯이 놓아 주세요"
         )
     return g
+
+
+# ---------------- 원점(받침) 없이 큐브 자리 찾기 (12/08 실물 녹화 뒤) ----------------
+# 큐브가 책상 어디에 있든 조각끼리의 관계만 읽는다. 원점 = 차지한 칸들을 감싸는 상자의 모서리.
+# 첫 조각은 그 조각 상자의 모서리가 원점, 다음 조각이 바깥쪽에 붙으면 칸 번호를 다시 매긴다.
+
+
+def _norm_yaw(yaw: float) -> float:
+    """정사각 격자는 90° 마다 같다 → [-45, 45) 로."""
+    return (yaw + 45.0) % 90.0 - 45.0
+
+
+def find_cube(
+    view: TopView,
+    prev: CubePose | None = None,
+    min_mm: float = CUBE_MM / 2,
+    min_area_mm2: float = 0.5 * CUBE_MM**2,
+    yaw_fn=None,
+) -> CubePose | None:
+    """솟은 덩어리(1층 높이의 반 넘게)에 25 mm 격자를 맞춘다. 없거나 3칸보다 크면 None.
+
+    각도: 높이 경사 방향의 평균 (90° 주기, 깊이 구멍은 이웃 높이로 채운 뒤).
+    격자: 그 각도에서 덩어리를 감싸는 상자 — 칸 수 = 너비 ÷ 25, 원점 = 상자의 최소 모서리.
+    prev 를 주면 같은 격자 중 prev 각도에 가까운 표시(90°×k)로 돌려준다 (칸 번호가 안 돌게).
+    yaw_fn(덩어리 점 (N, 3) 작업대 mm) → 각도 또는 None: 주면 그 각도를 먼저 쓴다
+    (cube_colors.image_yaw — 위 카메라 사진 모서리. 깊이 각도는 조각이 적으면 틀림).
+    """
+    h = _fill_holes(view.height, min_mm)
+    mask = (h > min_mm).astype(np.uint8)
+    n, lab, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    if n <= 1:
+        return None
+    k = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+    if stats[k, cv2.CC_STAT_AREA] * view.mm_per_px**2 < min_area_mm2:
+        return None
+    X, Y = view.grid()
+    blob = lab == k
+    # 각도: 높이 경사의 방향 (모서리는 흐려도 방향은 그대로). 90° 마다 같으므로 4배 각도로 평균.
+    # 한계 (12/09 비교): 조각이 한두 개뿐이면 흐림(약 7 mm) 때문에 깊이만으로는 각도가 틀린다
+    # (가짜 32경우 중 12경우 4° 넘게, 실물 P 하나는 33°). 큐브가 반 넘게 차면 맞는다.
+    gx = cv2.Sobel(cv2.GaussianBlur(h, (0, 0), 1.0), cv2.CV_64F, 1, 0, ksize=3)
+    gy = cv2.Sobel(cv2.GaussianBlur(h, (0, 0), 1.0), cv2.CV_64F, 0, 1, ksize=3)
+    ring = cv2.dilate(blob.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+    mag = np.hypot(gx, gy)[ring]
+    ang = np.arctan2(gy, gx)[ring]
+    best_yaw = math.degrees(np.angle(np.sum(mag**2 * np.exp(4j * ang)))) / 4.0
+    px, py = X[blob], Y[blob]
+    span = 3.0
+    if yaw_fn is not None:
+        img_yaw = yaw_fn(np.c_[px, py, h[blob]])
+        if img_yaw is not None:
+            best_yaw, span = float(img_yaw), 1.0  # 사진 각도는 믿고 조금만 다듬는다
+    best = None
+    for yaw in np.arange(best_yaw - span, best_yaw + span + 0.01, 0.5):
+        r = math.radians(yaw)
+        u = px * math.cos(r) + py * math.sin(r)
+        v = -px * math.sin(r) + py * math.cos(r)
+        lo_u, hi_u = np.percentile(u, [1, 99])
+        lo_v, hi_v = np.percentile(v, [1, 99])
+        area = (hi_u - lo_u) * (hi_v - lo_v)
+        if best is None or area < best[0]:
+            best = (area, float(yaw), lo_u, hi_u, lo_v, hi_v)
+    _, yaw, lo_u, hi_u, lo_v, hi_v = best
+    if hi_u - lo_u > 3 * CUBE_MM + 20 or hi_v - lo_v > 3 * CUBE_MM + 20:
+        return None
+    # 칸 수 = 너비 ÷ 25 (반올림), 원점 = 테두리 가운데에서 반 너비. 흐림 번짐은 양쪽이 비슷해
+    # 가운데는 안 움직인다 (칸 가운데 높이로 맞추면 실물에서 반 칸 밀렸다, 12/08 녹화).
+    nu = int(np.clip(round((hi_u - lo_u) / CUBE_MM), 1, 3))
+    nv = int(np.clip(round((hi_v - lo_v) / CUBE_MM), 1, 3))
+    ou = (lo_u + hi_u) / 2 - nu * CUBE_MM / 2
+    ov = (lo_v + hi_v) / 2 - nv * CUBE_MM / 2
+    a = math.radians(yaw)
+    full = np.array([(i, j) for i in range(nu) for j in range(nv)])
+    x0, y0 = ou * math.cos(a) - ov * math.sin(a), ou * math.sin(a) + ov * math.cos(a)
+    pose = CubePose(float(x0), float(y0), float(yaw))
+    if prev is not None:
+        pose = _same_grid_near(pose, prev, full, yaw)
+    return pose
+
+
+def _fill_holes(height: np.ndarray, min_mm: float, reach_px: int = 10) -> np.ndarray:
+    """깊이가 빈 곳(NaN) 중 솟은 곳에 둘러싸인 곳만 이웃 높이로 채우고, 나머지는 0.
+
+    어두운 조각(보라 P · 갈색 A) 윗면은 깊이 카메라 빛을 먹어 통째로 빈다 (12/08 녹화).
+    빈 곳을 바닥(0)으로 보면 덩어리 모양이 깨진다.
+    '둘러싸임' = 위 · 아래 · 왼 · 오른 네 방향 중 셋 이상에 reach_px 안 솟은 곳이 있음.
+    높은 조각 옆 깊이 그림자(한쪽만 조각)까지 채우면 덩어리가 한 칸 커졌다 (12/09).
+    """
+    nan = np.isnan(height)
+    h = np.where(nan, 0.0, height).astype(np.float32)
+    raised = h > min_mm
+    sides = np.zeros(h.shape, np.int8)
+    for axis, sign in ((0, 1), (0, -1), (1, 1), (1, -1)):
+        seen = np.zeros(h.shape, bool)
+        for s in range(1, reach_px + 1):
+            seen |= np.roll(raised, sign * s, axis=axis)
+        sides += seen
+    todo = nan & (sides >= 3)
+    k = np.ones((3, 3), np.uint8)
+    filled = h.copy()
+    for _ in range(2 * reach_px):  # 이웃 높이(가장 높은 값)를 한 칸씩 번지게
+        if not todo.any():
+            break
+        grown = cv2.dilate(filled, k)
+        filled[todo] = grown[todo]
+        todo = todo & (filled <= min_mm)
+    return filled.astype(float)
+
+
+def _same_grid_near(pose: CubePose, prev: CubePose, full: np.ndarray, yaw: float) -> CubePose:
+    """같은 격자를 prev 각도에 가까운 표시로 (90°×k 돌리고 원점은 감싸는 상자의 최소 모서리)."""
+    k = round((prev.yaw_deg - yaw) / 90.0)
+    if k == 0:
+        return pose
+    su = (np.ptp(full[:, 0]) + 1) * CUBE_MM
+    sv = (np.ptp(full[:, 1]) + 1) * CUBE_MM
+    q = CubePose(0.0, 0.0, yaw + 90.0 * k)
+    loc = []
+    for cu, cv in ((0, 0), (su, 0), (0, sv), (su, sv)):
+        tx, ty = pose.to_table(np.array(float(cu)), np.array(float(cv)))
+        loc.append(q.to_cube(tx, ty))
+    mu = min(float(c[0]) for c in loc)
+    mv = min(float(c[1]) for c in loc)
+    x0, y0 = q.to_table(np.array(mu), np.array(mv))
+    return CubePose(float(x0), float(y0), q.yaw_deg)
+
+
+def reindex(asm: dict[str, frozenset], old: CubePose, new: CubePose) -> dict | None:
+    """old 자리 칸 번호 → new 자리 칸 번호 (칸 가운데를 옮겨 반올림). 3×3 밖이면 None."""
+    out = {}
+    for p, cs in asm.items():
+        moved = []
+        for x, y, z in cs:
+            tx, ty = old.to_table(np.array((x + 0.5) * CUBE_MM), np.array((y + 0.5) * CUBE_MM))
+            u, v = new.to_cube(tx, ty)
+            i, j = int(np.floor(float(u) / CUBE_MM)), int(np.floor(float(v) / CUBE_MM))
+            if not (0 <= i < 3 and 0 <= j < 3):
+                return None
+            moved.append((i, j, z))
+        out[p] = frozenset(moved)
+    return out
+
+
+def read_auto(
+    before: dict[str, frozenset],
+    view: TopView,
+    prev: CubePose | None,
+    color_for_pose=None,
+    yaw_fn=None,
+    **kw,
+) -> tuple[Guess, CubePose | None, dict | None]:
+    """원점 없이 읽기: 지금 지도에서 큐브 자리를 찾고, 놓기 전 상태를 그 번호로 옮긴 뒤 읽는다.
+
+    돌려주는 것: (판독, 이번 자리, 이번 번호로 옮긴 놓기 전 상태).
+    자리를 못 찾으면 (모름, prev, None).
+    color_for_pose(자리) → color_check 를 주면 두 카메라 픽셀 색도 점수에 넣는다 (cube_colors).
+    """
+    found = find_cube(view, prev, yaw_fn=yaw_fn)
+    if found is None:
+        return (
+            Guess(None, None, math.inf, 0.0, 0, "큐브가 안 보여요 (또는 3칸보다 넓어요)"),
+            prev,
+            None,
+        )
+    if before:
+        if prev is None:
+            raise ValueError("놓기 전 상태가 있으면 그때 큐브 자리(prev)도 줘야 해요")
+        moved = reindex(before, prev, found)
+        if moved is None:
+            return (
+                Guess(None, None, math.inf, 0.0, 0, "큐브 자리가 맞지 않아요 — 큐브가 움직였나요?"),
+                prev,
+                None,
+            )
+    else:
+        moved = {}
+    if color_for_pose is not None:
+        kw = {**kw, "color_check": color_for_pose(found)}
+    g = read_placement(moved, view, found, clear_rule=True, **kw)
+    return g, found, moved
