@@ -283,9 +283,9 @@ def seg_model(devices_path: Path = DEVICES) -> tuple[Path, str]:
 
     추론 장치 키가 없으면 CPU (World State · spike 와 같음, D-17).
     """
-    import yaml
+    from app.core import local_config
 
-    cfg = yaml.safe_load(Path(devices_path).read_text(encoding="utf-8")) or {}
+    cfg = local_config.load_yaml(devices_path) or {}  # + config/local/devices.yaml
     folder = Path(cfg["models"]["soma_seg"])
     folder = folder if folder.is_absolute() else ROOT / folder
     xml = next(iter(sorted(folder.glob("*.xml"))), None) if folder.is_dir() else folder

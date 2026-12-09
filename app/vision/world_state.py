@@ -119,9 +119,9 @@ def default_segmenter(confidence: float = 0.5) -> Segmenter:
 
     추론 장치는 inference.soma_seg (없으면 CPU). 모델은 처음 부를 때 올린다.
     """
-    import yaml
+    from app.core import local_config
 
-    cfg = yaml.safe_load((ROOT / "config" / "devices.yaml").read_text(encoding="utf-8")) or {}
+    cfg = local_config.load_yaml(ROOT / "config" / "devices.yaml") or {}  # + config/local/
     folder = Path(cfg["models"]["soma_seg"])
     folder = folder if folder.is_absolute() else ROOT / folder
     xml = next(iter(sorted(folder.glob("*.xml"))), None) if folder.is_dir() else folder

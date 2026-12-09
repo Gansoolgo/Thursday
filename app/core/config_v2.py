@@ -271,10 +271,16 @@ def _strict_loader():
 
 
 def load(path: str | Path = CONFIG_PATH) -> V2Config:
-    """설정 파일을 읽는다. 파일이 없으면 기본값만으로."""
+    """설정 파일을 읽는다. 파일이 없으면 기본값만으로.
+
+    config/local/hanbang_v2.yaml 이 있으면 이 PC 값(대기 자세 등)으로 덮은 뒤 검사한다.
+    """
     import yaml
 
+    from app.core import local_config
+
     p = Path(path)
-    if not p.exists():
-        return from_dict(None)
-    return from_dict(yaml.load(p.read_text(encoding="utf-8"), Loader=_strict_loader()))
+    loader = _strict_loader()
+    data = yaml.load(p.read_text(encoding="utf-8"), Loader=loader) if p.exists() else None
+    data, _ = local_config.overlay(data, p, loader)
+    return from_dict(data)

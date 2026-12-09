@@ -1,0 +1,13 @@
+# 이 PC 전용 hanbang_v2.yaml 덮어쓰기 예시.
+# 쓰는 법: 이 파일을 config/local/hanbang_v2.yaml 로 복사하고 값을 이 PC 에 맞게 고친다.
+# 공통 파일과 같은 검사를 거친다 — 모르는 키 · 범위 밖 값이면 앱이 켜지지 않는다.
+
+# 팔 대기 자세 = 손끝 매트 좌표 [x, y, z] mm. 설정 탭 [지금 자세 기록] 값을 붙여 넣는다.
+# 예시 숫자를 그대로 쓰지 않는다 — 팔이 그 자리로 움직이므로 이 작업대에서 잰 값만 넣는다.
+# 모양: follower_1: [175.0, 317.5, 120.0]
+standby:
+  follower_1: null
+  follower_2: null
+
+# voice:
+#   mic_device: null              # 이 PC 마이크 번호가 기본과 다를 때

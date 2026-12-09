@@ -1,0 +1,15 @@
+# 이 PC 전용 devices.yaml 덮어쓰기 예시.
+# 쓰는 법: 이 파일을 config/local/devices.yaml 로 복사하고, 이 PC 에서 다른 값만 남긴다.
+# 적은 키만 config/devices.yaml 위에 덮인다 (묶음은 키마다, 값 · 목록은 통째로). 나머지는 공통 값 그대로.
+# 이 파일은 Git 에 올라가지 않는다 (예시 파일만 올라감). 비밀번호 · 키는 여기에도 쓰지 않는다.
+
+# 모든 줄이 주석이면 덮을 것이 없다 = 공통 값 그대로. 필요한 줄만 주석(#)을 푼다.
+
+# models:
+#   llm: D:/models/Phi-4-mini-instruct-int4-ov   # LLM 을 Hugging Face 캐시 말고 다른 폴더에 둔 PC
+
+# robots:
+#   follower_a: {port: COM7}      # 시리얼 자동 찾기가 안 되는 PC 만
+
+# inference:
+#   llm: CPU                      # 이 PC 에 GPU 드라이버가 없을 때

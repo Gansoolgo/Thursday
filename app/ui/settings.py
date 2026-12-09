@@ -14,13 +14,14 @@ DEVICES_YAML = ROOT / "config" / "devices.yaml"
 
 @cache
 def devices_config() -> dict:
-    import yaml
+    from app.core import local_config
 
     if not DEVICES_YAML.exists():
         raise FileNotFoundError(
             f"{DEVICES_YAML} 가 없습니다 (D-17: 장치 · 모델 설정은 config/ 에서 읽음)"
         )
-    return yaml.safe_load(DEVICES_YAML.read_text(encoding="utf-8")) or {}
+    # config/local/devices.yaml 이 있으면 이 PC 값으로 덮는다 (모델 경로 · 포트 등)
+    return local_config.load_yaml(DEVICES_YAML) or {}
 
 
 def model_id(key: str) -> str:

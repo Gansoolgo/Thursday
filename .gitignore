@@ -38,3 +38,8 @@ spikes/camera_placement/*.svg
 .idea/
 .DS_Store
 Thumbs.db
+
+# 이 PC 전용 설정 (config/local/ — 공통 config 위에 덮어씀). 안내 · 예시만 올린다
+config/local/*
+!config/local/README.md
+!config/local/*.example.yaml
