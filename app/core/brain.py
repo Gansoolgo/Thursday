@@ -51,7 +51,7 @@ from app.core.eventlog import EventLog
 from app.core.planner import is_handover_id
 from app.core.recorder import RecorderControl
 
-STAGES = ("듣기", "계획", "안전", "확인", "실행", "결과")
+STAGES = ("듣기", "계획", "가드레일", "확인", "실행", "결과")
 _STAGE_OF = {"hear": 0, "plan": 1, "gate": 2, "ask": 3, "act": 4, "say": 5}
 
 # 기다리던 질문에 대한 짧은 대답 (말 전체가 이것일 때만 — "응 그리고 A 줘" 는 새 명령). v1 과 같다.
@@ -785,7 +785,7 @@ class Brain:
         self._step(
             "gate",
             "VALIDATE",
-            f"안전 검사: {r['v']}{bad}",
+            f"가드레일 검사: {r['v']}{bad}",
             r["lat"]["gate"],
             bad=r["v"] == "REJECT",
         )
@@ -1166,7 +1166,7 @@ class Brain:
         self._step(
             "gate",
             "VALIDATE",
-            f"안전 검사(정리 제안): {g['v']}{bad}",
+            f"가드레일 검사(정리 제안): {g['v']}{bad}",
             gate_ms,
             bad=g["v"] == "REJECT",
         )
@@ -1185,7 +1185,7 @@ class Brain:
         g, gate_ms = self._gate_layout(text, plan)
         if g["v"] != "OK":
             if not quiet:
-                self._say(f"정리 제안이 안전 검사를 못 지났어요: {g.get('msg', '')}")
+                self._say(f"정리 제안이 가드레일 검사를 못 지났어요: {g.get('msg', '')}")
             return
         moves = ", ".join(
             f"{a['args']['object_id']} → {a['args']['slot_id']}" for a in plan["steps"]
@@ -1742,7 +1742,7 @@ class Brain:
             for sid, s in (ws.get("slots") or {}).items()
         }
         g = self._gate("조립 시작", plan, False, dict(ws, slots=slots))
-        self._step("gate", "VALIDATE", f"안전 검사 (조립 {object_id} 건네기): {g['v']}")
+        self._step("gate", "VALIDATE", f"가드레일 검사 (조립 {object_id} 건네기): {g['v']}")
         return None if g["v"] == "OK" else (g.get("msg") or g["v"])
 
     def _assembly_guard(self, arm: str) -> str | None:

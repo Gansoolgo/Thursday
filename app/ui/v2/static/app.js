@@ -188,7 +188,7 @@
     IDLE: ["대기", "idle"],
     OBSERVE: ["듣는 중", "busy"],
     PLAN: ["계획 중", "busy"],
-    VALIDATE: ["안전 검사", "busy"],
+    VALIDATE: ["가드레일 검사", "busy"],
     ASK: ["대답 기다림", "busy"],
     EXECUTE: ["실행 중", "busy"],
     HOLD: ["보류", "busy"],
