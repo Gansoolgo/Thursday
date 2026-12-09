@@ -98,13 +98,13 @@ def _finished_recording(d):
     (d / "frames.jsonl").write_text("", encoding="utf-8")
 
 
-def test_symlinked_recording_dir_or_file_is_refused(tmp_path):
+def test_symlinked_recording_dir_or_file_is_refused(tmp_path, symlink):
     outside = tmp_path / "outside"
     _finished_recording(outside / "rec")
     (outside / "secret.mp4").write_bytes(b"SECRET")
     rec_root = tmp_path / "rec"
     rec_root.mkdir()
-    (rec_root / NAME).symlink_to(outside / "rec", target_is_directory=True)
+    symlink(rec_root / NAME, outside / "rec", target_is_directory=True)
     d = dl.Downloads(rec_root, tmp_path / "ph", tmp_path / "exp", lambda: None)
     with pytest.raises(dl.DownloadError):
         d.original_zip(NAME)  # 폴더가 링크
@@ -112,21 +112,21 @@ def test_symlinked_recording_dir_or_file_is_refused(tmp_path):
 
     other = "20261206-160000"
     _finished_recording(rec_root / other)
-    (rec_root / other / "top.mp4").symlink_to(outside / "secret.mp4")
+    symlink(rec_root / other / "top.mp4", outside / "secret.mp4")
     with pytest.raises(dl.DownloadError):
         d.original_zip(other)  # 폴더 안 파일이 링크
     with pytest.raises(dl.DownloadError):
         d.overlay_video(other)
 
 
-def test_symlinked_photo_is_refused(tmp_path):
+def test_symlinked_photo_is_refused(tmp_path, symlink):
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / "a.png").write_bytes(b"SECRET")
     (outside / "a.json").write_text("{}", encoding="utf-8")
     ph = tmp_path / "ph"
     ph.mkdir()
-    (ph / f"{NAME}.png").symlink_to(outside / "a.png")
+    symlink(ph / f"{NAME}.png", outside / "a.png")
     (ph / f"{NAME}.json").write_text("{}", encoding="utf-8")
     d = dl.Downloads(tmp_path / "rec", ph, tmp_path / "exp", lambda: None)
     for fn in (d.photo_original, d.photo_json, d.overlay_photo):
@@ -136,7 +136,7 @@ def test_symlinked_photo_is_refused(tmp_path):
     # 폴더 자체가 링크인 경우도 (사진 폴더 루트는 설정이 정하므로 그대로 둔다 — 이름 단위만 본다)
     other = "20261206-160000"
     (ph / f"{other}.png").write_bytes(b"ok")
-    (ph / f"{other}.json").symlink_to(outside / "a.json")
+    symlink(ph / f"{other}.json", outside / "a.json")
     with pytest.raises(dl.DownloadError):
         d.photo_json(other)
 

@@ -72,6 +72,7 @@ def main(argv: list[str] | None = None) -> int:
         local=calib_dir / tc.LOCAL_PATH.name,
         history=calib_dir / calib.HISTORY_NAME,
     )
+    runtime.warm_llm()  # Phi 를 뒤에서 미리 읽는다 (첫 대답이 8~10초 걸리지 않게)
     kind = "가짜 장비" if args.mock else "실장비"
     print(f"Thursday ({kind}) http://{cfg.host}:{cfg.port} — 끄려면 Ctrl+C", flush=True)
     try:

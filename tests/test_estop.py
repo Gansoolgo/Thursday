@@ -40,7 +40,7 @@ def make_manager():
         "어어 멈춰",
         "멈 춰",
         "정지",
-        "정지 풀어",
+        "정지 풀어, 아니 멈춰",
         "스톱",
         "스탑",
         "STOP",
@@ -51,7 +51,9 @@ def test_stop_words(text):
     assert is_stop_command(text)
 
 
-@pytest.mark.parametrize("text", ["", "빨강 조각 줘", "멈추지 말고 계속해", "Thursday 조립 시작"])
+@pytest.mark.parametrize(
+    "text", ["", "빨강 조각 줘", "멈추지 말고 계속해", "Thursday 조립 시작", "정지 풀어"]
+)
 def test_not_stop_words(text):
     assert not is_stop_command(text)
 

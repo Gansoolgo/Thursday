@@ -46,10 +46,11 @@ from app.core import app_control as ac
 from app.core import assembly as asm
 from app.core import hand_zone as hz
 from app.core.config_v2 import V2Config, from_dict
-from app.core.estop import is_stop_command
+from app.core.estop import is_release_request, is_stop_command
 from app.core.eventlog import EventLog
 from app.core.planner import is_handover_id
 from app.core.recorder import RecorderControl
+from app.core.voice import fix_heard, strip_wake
 
 STAGES = ("듣기", "계획", "가드레일", "확인", "실행", "결과")
 _STAGE_OF = {"hear": 0, "plan": 1, "gate": 2, "ask": 3, "act": 4, "say": 5}
@@ -58,6 +59,19 @@ _STAGE_OF = {"hear": 0, "plan": 1, "gate": 2, "ask": 3, "act": 4, "say": 5}
 # '어' · '음' 같은 머뭇거림은 넣지 않는다. 물음표가 붙으면("좋아?") 대답이 아님.
 YES = {"응", "네", "예", "그래", "좋아", "옮겨", "옮겨줘", "해줘", "그렇게해줘", "응해줘"}
 NO = {"아니", "아니야", "아니요", "아뇨", "싫어", "하지마", "됐어", "취소", "취소해줘"}
+
+# 대상만 되물은 직후에만 허용한다. 부정·질문·복합 요청은 새 문장으로 해석한다.
+HANDOVER_TARGET = re.compile(
+    r"(?:(?:아니|아니요)[, ]+)?"
+    r"(?P<target>(?:빨간|빨강|빨간색|주황색?|노란색?|노랑|파란색?|파랑|갈색|초록색?|보라색?)"
+    r"(?:\s*(?:조각|블록|거|것))?|[VLTZABP]\s*조각)"
+    r"(?:으로|로|이요|요|이야)?[.!]*",
+    re.IGNORECASE,
+)
+STOP_STATUS = re.compile(
+    r"(?:지금\s*)?(?:(?:정지|멈춘)\s*상태(?:야|예요|인가요)|멈춰\s*있(?:어|어요|나요))[.?]*"
+)
+ASSEMBLY_PROGRESS = re.compile(r"(?:지금\s*)?(?:조립\s*)?몇\s*단계(?:야|예요|인가요)[.?]*")
 
 # 먼저 말 걸기 (v1 pages_auto 와 같은 값)
 NUDGE_IDLE_S = 20.0  # 마지막 말 · 동작 뒤 이만큼 조용해야 먼저 말을 건다
@@ -312,6 +326,7 @@ class Brain:
         self.spawn = spawn
         self._lock = threading.RLock()
         self.question: dict | None = None  # 질문 자리는 하나 (kind: plan | app)
+        self._piece_reference: tuple[str, int, float] | None = None
         self.qid = 0
         self.job: dict | None = None
         self.gen = 0  # 말 세대 — 새 말 · 정지가 오면 늘어 생각 중이던 계획을 버린다
@@ -406,7 +421,11 @@ class Brain:
         정지가 풀린 뒤 '응' 으로 옛 계획이 되살아나지 않게 한다 (자동 정지도 같다).
         """
         q = self.question
-        if q is None or q["kind"] != "plan" or q.get("stop_seq") in (None, self._stop_seq()):
+        if (
+            q is None
+            or q["kind"] not in {"plan", "target"}
+            or q.get("stop_seq") in (None, self._stop_seq())
+        ):
             return
         self.question = None
         self.gen += 1
@@ -420,10 +439,15 @@ class Brain:
     # ---------- 말 나누기 (1.8) ----------
     def hear(self, utt: Utterance) -> str:
         """말 한 마디를 네 갈래로 나눈다. "stop" · "answer" · "app" · "robot" · "ignored"."""
-        text = (utt.text or "").strip()
+        # 말 앞의 호출어("써스데이, T 조각 줘")를 뗀다. Whisper 가 자주 틀리는 글자는
+        # 마이크로 들은 말만 고친다 (글자 칸에 친 "T 조각초" 를 명령으로 바꾸지 않게)
+        text = strip_wake((utt.text or "").strip())
+        if utt.source == "voice":
+            text = fix_heard(text)
         if not text:
             return "ignored"
-        if self._is_stop(text):  # 기록보다 먼저 — 정지는 기다리지 않는다
+        stop_status = STOP_STATUS.fullmatch(text)
+        if not stop_status and self._is_stop(text):  # 기록보다 먼저 — 정지는 기다리지 않는다
             self.stop("voice" if utt.source == "voice" else "text", heard=text)
             return "stop"
         record = None
@@ -437,11 +461,58 @@ class Brain:
                     "정지 전에 들은 말이라 실행하지 않았어요. 다시 말해 주세요.", self.log.fsm
                 )
                 return "ignored"
+            if stop_status:
+                self._app_say(
+                    "비상 정지 상태예요."
+                    if self.hub.estop
+                    else "일부 팔이 정지 상태예요."
+                    if self.hub.arm_stops
+                    else "비상 정지가 걸려 있지 않아요."
+                )
+                return "app"
+            if ASSEMBLY_PROGRESS.fullmatch(text):
+                placed = len(self.assembly.status()["placed"]) if self.assembly else 0
+                self._app_say(
+                    f"배치를 확인한 조각은 7개 중 {placed}개예요."
+                    if self.assembly
+                    else "아직 조립 진행 상태를 확인할 수 없어요."
+                )
+                return "app"
             q = self.question
+            reference = self._piece_reference
+            self._piece_reference = None
+            if (
+                q is None
+                and reference
+                and reference[1] == self._stop_seq()
+                and 0 <= self.clock() - reference[2] <= 20
+            ):
+                followup = re.fullmatch(
+                    r"(?:그거|그\s*조각|그\s*블록)(?:를|은|는)?\s*"
+                    r"(줘(?:요)?|주세요|어디\s*있(?:어(?:요)?|니|나요))[.!?]*",
+                    text,
+                )
+                if followup:
+                    text = f"{reference[0]} {followup[1]}"
             if q is None and utt.source == "text" and utt.seen_q is not None and reply_kind(text):
                 self._say("이미 끝난 질문에 대한 대답이라 받지 않았어요.", self.log.fsm)
                 return "ignored"
             kind = reply_kind(text) if q else None
+            if q and q["kind"] == "target":
+                target = HANDOVER_TARGET.fullmatch(text)
+                if target or kind:
+                    if not self._after_question(q, utt):
+                        return "ignored"
+                    if target:
+                        text = f"{target['target']} 줘"
+                        self.question = q = None
+                    elif kind == "yes":
+                        self._ask(q["prompt"])
+                        return "answer"
+            if q and q["kind"] == "release" and kind == "yes":
+                if "".join(ch for ch in text if ch.isalnum()) not in {"응", "네", "예", "그래"}:
+                    self._ask(q["prompt"])
+                    return "ignored"
             if kind:
                 if not self._after_question(q, utt):
                     self._say(
@@ -455,6 +526,18 @@ class Brain:
                 # 새 말이 앞 제안을 대신한다 — 옛 계획이 '응' 으로 실행되지 않게 (안전 7)
                 self._drop_question()
             self.gen += 1
+            if is_release_request(text):
+                self.thinking = None
+                if self.hub.arm_stops:
+                    self._app_say("팔별 정지 원인을 화면에서 확인해 주세요.")
+                    return "app"
+                if not self.hub.estop:
+                    self._app_say("현재 정지 상태가 아니에요.")
+                    return "app"
+                prompt = "작업대를 확인해 주세요. 정지를 풀까요?"
+                self.question = self._new_q("release", prompt)
+                self._ask(prompt)
+                return "app"
             if self.assembly is not None and asm.is_start(text):
                 self.thinking = None
                 self._start_assembly(text)
@@ -482,6 +565,8 @@ class Brain:
 
         "녹화 그만" 처럼 앱 조작 목록에 있는 말은 정지가 아니다 (녹화만 끝낸다).
         """
+        if is_release_request(text):
+            return False
         if is_stop_command(text):
             return True
         if self.app.parse(text) is not None:
@@ -505,6 +590,15 @@ class Brain:
 
     def _answer(self, q: dict, kind: str) -> None:
         self.question = None
+        if q["kind"] == "release":
+            if kind == "yes":
+                if self.hub.arm_stops:
+                    self._app_say("팔별 정지 원인을 화면에서 확인해 주세요.")
+                else:
+                    self.release(q["stop_seq"])
+            else:
+                self._app_say("정지 상태를 유지할게요.")
+            return
         if q["kind"] == "assembly":  # 조립 흐름의 "안 쓰시나요? 정리할까요?" (팔은 안 움직임)
             self.t_active = self.clock()
             self._say(self.assembly.answer(q["piece"], kind == "yes"))
@@ -524,6 +618,8 @@ class Brain:
     def _drop_question(self) -> None:
         q, self.question = self.question, None
         if q is None:
+            return
+        if q["kind"] == "release":
             return
         if q["kind"] == "assembly":
             self.assembly.drop_ask()  # 그 조각은 다시 묻지 않는다
@@ -702,6 +798,8 @@ class Brain:
                 return
             if "answer" in r:  # 질문 · 인사 — 말로만 대답 (작업 3.5, 팔은 안 움직임)
                 said = r["answer"]["text"]
+                if reference := r["answer"].get("piece_reference"):
+                    self._piece_reference = (reference, self._stop_seq(), self.clock())
                 self._step("say", self.log.fsm, f'대답: "{said}"', r["answer"].get("ms"))
                 self._talk(said)
                 self._event(text, "ANSWER", r["lat"])
@@ -795,7 +893,11 @@ class Brain:
             self._event(text, "REJECT", lat)
             return
         if r["v"] == "ASK":
-            self._ask(f"{r['msg']} 다시 말해 주세요.")
+            if r["msg"] == "어떤 걸 드릴까요?" and plan and plan.get("decision") == "ask":
+                self.question = self._new_q("target", r["msg"], text=text, lat=lat)
+                self._ask(r["msg"])
+            else:
+                self._ask(f"{r['msg']} 다시 말해 주세요.")
             self._event(text, "ASK", lat, asked=1)
             return
         if plan.get("system") == "stop":  # 계획기를 거쳐 온 정지 말도 묻지 않고 바로
@@ -1774,7 +1876,7 @@ class Brain:
                 self.app.cancel()
             elif q is not None and q["kind"] == "assembly":
                 self.assembly.drop_ask()  # 계획 질문이 아니라 기록할 계획이 없다 (Codex P1-4)
-            elif q is not None:
+            elif q is not None and q["kind"] != "release":
                 self._event(q["text"], "CANCEL", q["lat"], 0)
             job = self.job
             if job is not None and not job["m"]["done"]:
@@ -1790,7 +1892,7 @@ class Brain:
         return failed
 
     def release(self, stop_seen: int | None = None):
-        """정지 풀기 — 사람이 화면에서만 (말로는 풀지 않는다, estop.py 약속).
+        """화면 요청이나 확인을 마친 음성 요청으로 정지를 푼다.
 
         stop_seen: 화면이 풀기를 받아들인 순간의 정지 횟수 (그 뒤 정지가 있었으면 풀지 않는다).
         """
@@ -1833,6 +1935,8 @@ class Brain:
             elif q["kind"] == "assembly":
                 self.assembly.drop_ask()
                 self._say("알겠어요, 그대로 둘게요.")
+            elif q["kind"] == "release":
+                self._app_say("정지 상태를 유지할게요.")
             else:
                 self._say("알겠어요, 안 할게요.")
                 self._event(q["text"], "CANCEL", q["lat"], 1)
@@ -1874,7 +1978,7 @@ class Brain:
                 "kind": q["kind"],
                 "qid": q["qid"],
                 "prompt": q["prompt"],
-                "voice_only": q["kind"] == "plan",  # 로봇 계획은 말로만 대답
+                "voice_only": q["kind"] in {"plan", "release", "target"},
                 "deadline": q.get("deadline"),
                 # 남은 시간(초): 화면 시계와 맞출 필요 없다 (확인 창 카운트다운)
                 "remaining_s": None
@@ -1978,7 +2082,12 @@ def default_parts(cfg: V2Config, world_state: Callable[[], dict | None] = lambda
             return backend.llm_generate_json(path, device, messages, None, max_new_tokens=96)
 
         r = an.reply(text, c.get("world_state"), catalog, generate, c.get("doing", ""))
-        return {**r, "ms": int((time.perf_counter() - t0) * 1000)}
+        reference = (
+            an.described_piece(text, c.get("world_state"), catalog)
+            if r["route"] == "rule"
+            else None
+        )
+        return {**r, "piece_reference": reference, "ms": int((time.perf_counter() - t0) * 1000)}
 
     return Parts(
         plan=plan,

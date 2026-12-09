@@ -66,7 +66,7 @@ def test_default_color_rules(ui, monkeypatch):
             ],
         ),
         ("T 조각을 A1에 놓아 줘", [("pick_place", "soma_t_0", "A1")]),
-        ("트레이를 트레이 자리로 옮겨 줘", [("pick_place", "soma_tray_0", "T")]),
+        ("트레이 줘", []),  # 12/09 트레이 · 드라이버는 작업대에서 뺐다 → 실행하지 않음
         (
             "P 조각 보관 칸 2번에 넣고 잘 들어갔는지 확인해 줘",
             [
@@ -79,7 +79,7 @@ def test_default_color_rules(ui, monkeypatch):
 )
 def test_soma_rules_through_ui(ui, monkeypatch, text, steps):
     monkeypatch.setattr(ui.settings, "devices_config", lambda: {"planner_world": "soma"})
-    objects = ["soma_p_0", "soma_v_0", "soma_t_0", "soma_tray_0", "handkerchief_0", "screwdriver_0"]
+    objects = ["soma_p_0", "soma_v_0", "soma_t_0", "handkerchief_0"]
     result = ui.plan(text, "soma_task", objects, SKILLS, SLOTS)
     assert result["route"] == "rule"
     assert _triples(result["plan_json"]) == steps

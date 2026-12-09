@@ -163,7 +163,7 @@ EXCLUDE = re.compile(r"말고|빼고|아니고|아니라|대신|제외")
 PROHIBIT = re.compile(
     r"면\s*안\s*(돼|되|됩)|지\s*(마|말)|하지\s*마|안\s*했으면|않았으면|지\s*않아도"
     r"|그대로\s*(두|둬|놔|놓아두|유지)|면\s*(곤란|싫|큰일|안\s*좋|위험)|필요\s*(는|가)?\s*없"
-    r"|(?<![가-힣])안\s+(놓|놔|옮|넣|둬|두|올려|줘|주|건네|건내|가져|갖다|넘겨|정리|치|해)"
+    r"|(?<![가-힣])안\s+(놓|놔|옮|넣|둬|두|올려|줘|주|건네|건내|가져|갖다|넘겨|전달해|전달하|정리|치|해)"
 )
 # 앞뒤 동작을 잇는 말: 이 낱말 뒤에서 절을 나눈다
 CONNECTORS = {
@@ -213,7 +213,10 @@ INDEFINITE = re.compile(
 )
 # 동사 분류 (어간 일부로 찾음)
 PLACE_STEM = re.compile(r"놓|놔|옮기|옮겨|넣|둬|두어|두고|올려")
-HAND_STEM = re.compile(r"건네|건넨|건넸|건내|가져다|가져와|가지고|갖다|넘겨|전해|꺼내")
+HAND_STEM = re.compile(
+    r"건네|건넨|건넸|건내|가져다|가져와|가지고|갖다|넘겨|전해|꺼내"
+    r"|^전달(?:해(?:요|줘|줘요|주세요|줄래)?|하(?:고|세요))$"
+)
 TIDY_STEM = re.compile(r"정리|치워|치우|치울")
 VERIFY_STEM = re.compile(r"(?:확인|체크)(?!했|됐다|되었)")  # "확인했어"는 요청이 아님
 GIVE_ENDINGS = (
@@ -872,7 +875,7 @@ def rule_plan(utt, world, skills, available_slots):
     if (
         not (p["objects"] or p["slots"] or unclear)
         and "hand" in p["verbs"]
-        and INDEFINITE.search(utt)
+        and (INDEFINITE.search(utt) or re.fullmatch(r"\s*(?:줘(?:요)?|주세요)[.!?]?\s*", utt))
     ):
         return _plan("ask", "대상 확인", question="어떤 걸 드릴까요?")
     if (
@@ -882,11 +885,18 @@ def rule_plan(utt, world, skills, available_slots):
     ):
         return _plan("reject", "물건 확인", reason="등록되지 않은 물건이에요.")
     # "치워 줘"의 "줘" 때문에 건네기로 가지 않게 정리를 먼저 본다 (물건·칸을 말하지 않았을 때만)
-    if (
-        p["verbs"] <= {"tidy", "hand"}
-        and "tidy" in p["verbs"]
-        and not (p["objects"] or p["slots"] or unclear)
-    ):
+    # "조각 정리해 줘" 의 "조각" 은 어느 조각인지 묻는 말이 아니라 작업대 전체 정리다
+    # "조각들 제자리에 넣어 줘" 도 어느 칸인지 말하지 않은 전체 정리다
+    back_home = re.search(r"제자리\s?(?:에|로)", utt) and p["verbs"] <= {"place", "hand"}
+    # "조각 하나 정리해 줘" 처럼 몇 개만 말하면 전체 정리가 아니다 (아래에서 되묻는다)
+    whole = not (p["objects"] or p["slots"] or p["groups"] or p["demo"] or INDEFINITE.search(utt))
+    if "tidy" in p["verbs"] and not p["objects"] and INDEFINITE.search(utt):
+        return _plan(
+            "ask",
+            "대상 확인",
+            question="어떤 조각을 정리할까요? 다 정리하려면 '정리해 줘' 라고 해 주세요.",
+        )
+    if (p["verbs"] <= {"tidy", "hand"} and "tidy" in p["verbs"] or back_home) and whole:
         return (
             _plan("execute", "정리", [("optimize_layout", None, None)])
             if "optimize_layout" in skills

@@ -382,7 +382,7 @@ def downloads(tmp_path):
     return dl.Downloads(tmp_path / "rec", tmp_path / "ph", tmp_path / "ex", lambda: None)
 
 
-def test_list_survives_a_malformed_meta_and_ignores_a_linked_one(tmp_path):
+def test_list_survives_a_malformed_meta_and_ignores_a_linked_one(tmp_path, symlink):
     """F11 · F14: 깨진 meta.json 하나가 목록 전체를 막지 않고, 링크인 meta 는 읽지 않는다."""
     (tmp_path / "rec").mkdir()
     make_rec(tmp_path / "rec", "20260101-000001", json.dumps([1, 2]))
@@ -392,7 +392,7 @@ def test_list_survives_a_malformed_meta_and_ignores_a_linked_one(tmp_path):
     secret = tmp_path / "outside.json"
     secret.write_text(json.dumps({"started": "SECRET", "cameras": {}}), encoding="utf-8")
     (d / "meta.json").unlink()
-    (d / "meta.json").symlink_to(secret)
+    symlink(d / "meta.json", secret)
     rows = downloads(tmp_path).list_recordings()
     by = {r["name"]: r for r in rows}
     assert set(by) == {
@@ -418,14 +418,14 @@ def test_plain_file_rejects_hard_links(tmp_path):
     assert not dl._plain_file(root / "b.png", root)
 
 
-def test_atomic_does_not_follow_a_planted_temp_name(tmp_path):
+def test_atomic_does_not_follow_a_planted_temp_name(tmp_path, symlink):
     """F13: 미리 심어 둔 임시 이름(링크)을 따라 원본 밖 파일을 덮어쓰지 않는다."""
     d = downloads(tmp_path)
     ex = tmp_path / "ex"
     ex.mkdir()
     victim = tmp_path / "victim.txt"
     victim.write_text("keep", encoding="utf-8")
-    (ex / f".tmp-{os.getpid()}-out.png").symlink_to(victim)
+    symlink(ex / f".tmp-{os.getpid()}-out.png", victim)
 
     def make(tmp):
         Path(tmp).write_bytes(b"new")

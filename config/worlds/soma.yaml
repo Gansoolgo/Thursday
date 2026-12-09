@@ -4,11 +4,6 @@
 # size_mm: 실측 전이라 null (확인 필요)
 # color: 실물 조각 색 (docs/plan/decisions.md · spikes/soma_seg/colors.py). "빨간 조각" 처럼 조각이 붙은 별명만 넣는다
 #   ("노랑" 만 넣으면 안전 검사가 함께 읽는 color_blocks 의 "노랑 블록" 과 겹친다).
-soma_tray:
-  display_name: 소마 트레이
-  aliases: [트레이]
-  size_mm: null
-  graspable: true
 soma_v:
   display_name: V 조각
   desc: ㄱ자 3칸
@@ -56,11 +51,6 @@ soma_p:
   desc: 가지 4칸
   color: 보라
   aliases: [P, P 조각, 피 조각, 가지 모양, 가지 조각, 가지처럼, 나뭇가지, 갈라진, 4칸, 네 칸, 보라 조각, 보라색 조각]
-  size_mm: null
-  graspable: true
-screwdriver:
-  display_name: 드라이버
-  aliases: [드라이버]
   size_mm: null
   graspable: true
 handkerchief:
