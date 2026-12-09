@@ -283,8 +283,9 @@ def test_look_saves_annotated_image_under_non_ascii_path(monkeypatch, tmp_path):
     monkeypatch.setattr(vp, "LOG_DIR", tmp_path / "한글 폴더")
     monkeypatch.setattr(vp, "load_image", lambda _p: np.zeros((IMG_H, IMG_W, 3), np.uint8))
     monkeypatch.setattr(vp, "segment", lambda *_a, **_k: [])
+    monkeypatch.setattr(vp, "app_top_h", lambda _rgb: H_TEST)
     monkeypatch.setattr(
-        vp, "mat_homography", lambda _rgb: {"H": H_TEST, "err_mean_mm": 0, "err_max_mm": 0}
+        vp, "mat_homography", lambda _rgb, _h: {"H": _h, "err_mean_mm": 0, "err_max_mm": 0}
     )
     _pieces, _info, out = vp.look(Path("x.jpg"), 0.5, True)
     assert out is not None and out.exists() and out.stat().st_size > 0
@@ -371,3 +372,16 @@ def test_top_camera_comes_from_config_or_option(monkeypatch):
     assert vp.top_camera_index() == 0
     with pytest.raises(ValueError, match="HP60C"):
         vp.top_camera_index("usb:0")
+
+
+def test_app_top_h_checks_image_size(monkeypatch):
+    """12/09: 앱과 같은 위 카메라 H 를 쓰고, 보정한 사진 크기와 다르면 쓰지 않는다."""
+    from app.vision import world_state as vw
+
+    monkeypatch.setattr(vw, "load_top_h", lambda: (np.eye(3), (640, 480), "시험"))
+    assert np.array_equal(vp.app_top_h(np.zeros((480, 640, 3), np.uint8)), np.eye(3))
+    with pytest.raises(ValueError, match="사진 크기"):
+        vp.app_top_h(np.zeros((1000, 1300, 3), np.uint8))
+    monkeypatch.setattr(vw, "load_top_h", lambda: (None, None, "보정 없음"))
+    with pytest.raises(ValueError, match="보정 없음"):
+        vp.app_top_h(np.zeros((480, 640, 3), np.uint8))

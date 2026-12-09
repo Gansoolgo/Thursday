@@ -149,9 +149,26 @@ def test_loose_pieces_go_to_the_side_of_the_arm_whose_area_they_are_in(both_arms
     ]
 
 
-def test_arm2_loose_piece_is_skipped_until_arm2_loose_pick_is_checked():
-    """[Codex F1] 팔 2 범위의 칸 밖 P 는 Gate 7번은 통과하지만, pick_place 가 팔 2 를 확인한 칸
-    (S4 · S5 · S6 집어 본 자리)에서만 집게 해서 반드시 실패한다 → 정리 대상에서 빼고 이유를 알림."""
+def test_arm2_loose_piece_goes_to_arm2_side_since_12_09():
+    """12/09 부터 팔 2 도 팔 1 처럼 확인 범위 안이면 칸 밖 조각을 집는다 (칸별 값 없음)."""
+    assert ol._loose_pickers() == {"follower_1", "follower_2"}
+    p = ol.propose(_world(dict(L_LOOSE, soma_p=(430.0, 330.0))))
+    assert sorted((s["object_id"], s["slot_id"]) for s in p["steps"]) == [
+        ("soma_l", "S2"),
+        ("soma_p", "S4"),
+    ]
+    assert not p.get("skip_reasons")
+
+
+def test_arm_bound_to_slot_grips_skips_loose_piece(monkeypatch):
+    """[Codex F1] 칸별 확인 값(slot_grips)에 묶인 팔은 칸 밖 조각을 반드시 못 집는다 → 정리 대상에서
+    빼고 이유를 알림 (12/08 까지의 팔 2 설정)."""
+    from dataclasses import replace
+
+    from app.skills import pick_place as pk
+
+    bound = replace(pk.DEFAULT_SETUPS["follower_2"], slot_grips=pk.FOLLOWER_2_GRIPS)
+    monkeypatch.setitem(pk.DEFAULT_SETUPS, "follower_2", bound)
     p = ol.propose(_world(dict(L_LOOSE, soma_p=(430.0, 330.0))))
     assert p["steps"] == [{"skill": "pick_place", "object_id": "soma_l", "slot_id": "S2"}]
     assert p["skip_reasons"] == {"soma_p": ARM2_ONLY_SLOTS}
@@ -215,23 +232,39 @@ def _on_mat(ws: dict, oid: str) -> None:
     next(o for o in ws["objects"] if o["id"] == oid)["pose_mm"][2] = 12.5
 
 
+def _real_heights(ws: dict) -> None:
+    """모든 조각을 기본 자세(grasp.SHAPES) 높이로 (pose_mm z = 층 수 × 12.5mm).
+
+    pick_place 는 옆 조각의 칸 모양을 자세로 안다 (#16 부딪힘 검사). 높이가 자세와 다르면
+    자세를 모르는 것으로 보고 넉넉한 네모로 막는다 — 실제 작업대처럼 높이를 맞춘다.
+    """
+    from app.skills.grasp import SHAPES
+
+    for o in ws["objects"]:
+        cells = SHAPES[o["cls"]]
+        o["pose_mm"][2] = 12.5 * (1 + max(c[2] for c in cells))
+
+
 @pytest.mark.slow
 def test_proposal_matches_real_pick_place_planner_for_both_arms():
     """[Codex F1] 제안과 실제 집기 계획이 맞는다 (실제 계획기 · IK · 가짜 팔, 로봇 안 움직임).
 
     - 팔 1 범위의 칸 밖 L → 제안에 들어가고, 실제 계획기도 그 단계를 계획한다.
-    - 팔 2 범위의 칸 밖 V → 제안에서 빠지고, 실제 계획기도 그 조각을 칸 밖이라 집지 않는다.
+    - 팔 2 범위의 칸 밖 V → 12/09 부터 제안에 들어간다. 다만 제안한 칸 S5 는 팔 2 확인 범위
+      (x 380~480 · y 280~375) 가 칸을 가로질러, V 를 놓으면 조각 가운데가 범위 밖이라 실제
+      계획기는 OUT_OF_REACH 로 거절한다 (알려진 차이 — 실행 전 계획 단계에서 막혀 팔은 안 움직임).
     """
     from app.core.types import PlanStep, WorldState
-    from app.skills import ik, motion
-    from app.skills import pick_place as pk
+    from app.skills import ik
 
     ws = _world(dict(NOW, soma_l=(175.0, 325.0), soma_v=(430.0, 330.0)))
     _on_mat(ws, "soma_l")
     _on_mat(ws, "soma_v")
+    _real_heights(ws)  # 옆 조각 칸 모양을 알게 (#16 부딪힘 검사)
     p = ol.propose(ws)
-    assert p["steps"] == [{"skill": "pick_place", "object_id": "soma_l", "slot_id": "S2"}]
-    assert p["skip_reasons"] == {"soma_v": ARM2_ONLY_SLOTS}
+    dest = {s["object_id"]: s["slot_id"] for s in p["steps"]}
+    assert dest["soma_l"] == "S2" and set(dest) == {"soma_l", "soma_v"}
+    assert not p.get("skip_reasons")
     w = WorldState.from_dict(ws)
     objs = {o.id: o for o in w.objects}
 
@@ -243,14 +276,11 @@ def test_proposal_matches_real_pick_place_planner_for_both_arms():
     q = ik.mat_to_joints("follower_2", 435.0, 320.0, 70.0, 0.0)
     assert q is not None
     arm2 = _planner("follower_2", [*q.q_deg, 90.0])
-    step = PlanStep("pick_place", "soma_v", "S5")
+    step = PlanStep("pick_place", "soma_v", dest["soma_v"])
     choice, why = arm2.choose(step, w, objs["soma_v"])
-    assert choice is None, choice
-    assert why["reasons"], why
-    # 까닭: 팔 2 는 칸별 확인 값으로만 집는다 — 칸 밖 자리 (430, 330) 는 계획 단계에서 막힘
-    s2 = pk.DEFAULT_SETUPS["follower_2"]
-    with pytest.raises(ValueError, match="칸 밖"):
-        pk._measured(s2, w.slots, motion.Spot(430.0, 330.0, 0.0), 12.5, "집는 곳")
+    assert dest["soma_v"] == "S5"
+    assert choice is None and why["code"] == "OUT_OF_REACH", (choice, why)
+    assert all("확인한 범위 밖" in r for r in why["reasons"]), why
 
 
 def test_pieces_outside_or_held_are_skipped_and_named():

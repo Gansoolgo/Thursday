@@ -1,6 +1,7 @@
 """#10 pick_place · hand_over Skill — 팔 고르기 · 놓는 자리 · 실패 코드 · 결과 확인 (가짜 팔)."""
 
 import math
+from dataclasses import replace
 from unittest import mock
 
 import numpy as np
@@ -459,10 +460,16 @@ def test_hand_over_full_or_missing_handover():
 def test_default_setups_use_only_checked_values():
     assert pk.DEFAULT_SETUPS["follower_1"].area == motion.CHECKED_AREA["follower_1"]
     assert pk.DEFAULT_SETUPS["follower_1"].slot_grips is None
-    s = pk.DEFAULT_SETUPS["follower_2"]  # 12/04 "제안 값" 표
+    assert pk.DEFAULT_SETUPS["follower_1"].grasp_lower_mm == 0.0
+    s = pk.DEFAULT_SETUPS["follower_2"]  # 12/09 전달 칸 시험 값 (S7 · S4 → H2)
     assert s.area == ((380.0, 480.0), (280.0, 375.0))
     assert (s.open_pct, s.close_pct, s.squeeze_pct) == (90.0, 5.0, 5.0)
-    assert s.mat_bias == (0.0, 0.0) and s.grasp_shift == (0.0, 0.0) and s.min_grasp_z is None
+    assert s.mat_bias == (-21.0, 14.0) and s.grasp_shift == (0.0, -2.0) and s.min_grasp_z is None
+    assert s.grasp_lower_mm == 3.0
+    assert s.slot_grips is None  # 12/09 부터 팔 1 처럼 확인 범위 안 아무 방향
+    # 시험 도구의 재기 · 칸 사이 옮기기 (아무 자리 · 높이) 는 그대로 막는다
+    assert motion.LOW_Z_UNCHECKED_MM == {"follower_2": 30.0}
+    # 12/04 칸별 값은 그대로 남겨 둔다 (칸별 제한이 다시 필요하면 slot_grips 로 준다)
     front, side = (
         pk.SlotGrip(90.0, -8.0, 9.0, (390.0, 370.0)),
         pk.SlotGrip(0.0, -2.0, 11.0, (390.0, 290.0)),
@@ -471,8 +478,34 @@ def test_default_setups_use_only_checked_values():
         pk.SlotGrip(90.0, -8.0, 9.0, (470.0, 370.0)),
         pk.SlotGrip(0.0, -2.0, 11.0, (470.0, 370.0)),
     )
-    assert s.slot_grips == {"S4": (front,), "S5": s5, "S6": (side,)}
+    assert pk.FOLLOWER_2_GRIPS == {"S4": (front,), "S5": s5, "S6": (side,)}
     assert pk.SLOT_GRIP_NEAR_MM == 10.0
+
+
+def test_grasp_lower_lowers_only_setups_without_slot_grips():
+    slots = _soma_slots()
+    a = motion.Spot(430.0, 330.0, 0.0)
+    lowered = replace(pk.DEFAULT_SETUPS["follower_1"], grasp_lower_mm=3.0)
+    assert pk._measured(lowered, slots, a, 12.5, "집는 곳")[0] == pytest.approx(9.5)
+    assert pk._measured(pk.DEFAULT_SETUPS["follower_1"], slots, a, 12.5, "집는 곳")[0] == 12.5
+    # 칸별 값이 있으면 그 칸 값 (grasp_lower 를 또 빼지 않음)
+    gz, _ = pk._measured(ARM2_SLOT_SETUP, slots, motion.Spot(390.0, 370.0, 90.0), 12.5, "집는 곳")
+    assert gz == 9.0
+
+
+def test_grasp_lower_is_checked_against_min_grasp_z_after_lowering():
+    """[Codex F4] 하한은 낮춘 뒤 높이로 본다: 하한 12 · 낮춤 3 이면 바닥층 12.5 → 9.5 라 거절."""
+    s = pk.ArmSetup(90.0, 5.0, None, min_grasp_z=12.0, grasp_lower_mm=3.0)
+    with pytest.raises(ValueError, match="9.5mm"):
+        pk._measured(s, {}, motion.Spot(430.0, 330.0, 0.0), 12.5, "집는 곳")
+    assert pk._measured(s, {}, motion.Spot(430.0, 330.0, 0.0), 25.0, "집는 곳")[0] == 22.0
+
+
+@pytest.mark.parametrize("bad", [-0.5, 3.6, float("nan"), float("inf")])
+def test_grasp_lower_must_stay_within_measured_height(bad):
+    with pytest.raises(ValueError, match="grasp_lower_mm"):
+        replace(pk.DEFAULT_SETUPS["follower_2"], grasp_lower_mm=bad)
+    assert pk.GRASP_LOWER_MAX_MM == 3.5  # 실물로 잡아 본 가장 낮은 높이 9mm = 12.5 - 3.5
 
 
 @pytest.mark.parametrize(
@@ -507,11 +540,19 @@ def _soma_slots():
 
 
 CUBE_ONLY = lambda o: [(0, 0, 0)]  # noqa: E731 — 한 칸: 두 방향 모두 잡을 수 있다
+# 칸별 확인 값으로만 잡는 팔 2 (12/04 값, 12/08 까지의 기본 설정). slot_grips 동작 시험용.
+ARM2_SLOT_SETUP = replace(
+    pk.DEFAULT_SETUPS["follower_2"],
+    grasp_shift=(0.0, 0.0),
+    mat_bias=(0.0, 0.0),
+    grasp_lower_mm=0.0,
+    slot_grips=pk.FOLLOWER_2_GRIPS,
+)
 BAR = lambda o: [(0, 0, 0), (1, 0, 0)]  # noqa: E731 — 두 칸 막대: yaw 0 이면 앞뒤로만 잡힌다
 
 
 def _arm2(obj_xy, dst=None, yaw=0.0, posture=CUBE_ONLY, z=12.5, kinematics=fake_kin):
-    """팔 2 기본 설정으로 계획만 → (choice, why)."""
+    """팔 2 칸별 확인 값 설정(ARM2_SLOT_SETUP)으로 계획만 → (choice, why)."""
     slots = _soma_slots()
     obj = ObjectInfo("P", "soma_v", 0.9, (*obj_xy, z), yaw, None)
     if kinematics is fake_kin:  # 출발 자세도 확인 범위 위 (가짜 IK: 관절 = 매트 좌표)
@@ -522,7 +563,7 @@ def _arm2(obj_xy, dst=None, yaw=0.0, posture=CUBE_ONLY, z=12.5, kinematics=fake_
         a = MockJointArm([*q.q_deg, 90.0])
     sk = pk.PickPlaceSkill(
         {"follower_2": a},
-        {"follower_2": pk.DEFAULT_SETUPS["follower_2"]},
+        {"follower_2": ARM2_SLOT_SETUP},
         posture=posture,
         kinematics=kinematics,
     )
@@ -620,7 +661,7 @@ def test_arm2_hand_over_from_measured_slot_only():
         q = ik.mat_to_joints("follower_2", 435.0, 320.0, 70.0, 0.0)
         sk = pk.HandOverSkill(
             {"follower_2": MockJointArm([*q.q_deg, 90.0])},
-            {"follower_2": pk.DEFAULT_SETUPS["follower_2"]},
+            {"follower_2": ARM2_SLOT_SETUP},
             posture=posture,
         )  # 실제 IK · 저장소의 가르친 자세
         return sk.choose(GIVE_P, world(objs=[obj], slots=slots), obj)
@@ -631,6 +672,35 @@ def test_arm2_hand_over_from_measured_slot_only():
     choice, why = choose("S6", BAR)
     assert choice is None
     assert any("집는 곳 S6: 닫는 방향" in r for r in why["reasons"]), why["reasons"]
+
+
+@pytest.mark.parametrize("slot_id", ["S4", "S7"])
+def test_arm2_default_setup_plans_hand_over_with_lowered_grasp(slot_id):
+    """[Codex F5] 12/09 팔 2 기본값 그대로 (실제 IK · 가르친 자세 · 가짜 팔): 실물로 옮긴 S4 · S7
+    에서 H2 로 가는 계획이 서고, 내려가는 걸음 손끝이 낮춤 0 일 때보다 3mm 낮다 (실제 관절)."""
+    slots = _soma_slots()
+    obj = ObjectInfo("P", "soma_v", 0.9, (*_center(slot_id), 12.5), 0.0, slot_id)
+    q = ik.mat_to_joints("follower_2", 435.0, 320.0, 70.0, 0.0)
+    tip = pk.real_kinematics("follower_2").tip
+
+    def down_z(setup):
+        sk = pk.HandOverSkill(
+            {"follower_2": MockJointArm([*q.q_deg, 90.0])},
+            {"follower_2": setup},
+            posture=CUBE_ONLY,
+        )
+        choice, why = sk.choose(GIVE_P, world(objs=[obj], slots=slots), obj)
+        assert choice is not None, why
+        assert (choice.arm_id, choice.dest.id) == ("follower_2", "H2")
+        down = [st for st in choice.plan.steps if st.name.startswith("A 로 내려감")]
+        assert len(down) == 1, [st.name for st in choice.plan.steps]
+        return float(tip(down[0].joints[:5])[2])
+
+    base = pk.DEFAULT_SETUPS["follower_2"]
+    assert base.grasp_lower_mm == 3.0
+    lowered = down_z(base)
+    plain = down_z(replace(base, grasp_lower_mm=0.0))
+    assert plain - lowered == pytest.approx(3.0, abs=0.3), (plain, lowered)
 
 
 def _real_choose(cls, yaw, src, dst):
@@ -1819,13 +1889,79 @@ def test_ik_pick_place_to_slot_rejects_options_it_would_ignore(monkeypatch):
 
 
 def test_ik_pick_place_to_slot_unchecked_arm_needs_opt_in(monkeypatch):
-    """아무 자리에서나 확인하지는 않은 팔 2 는 --allow-outside 없이 연결하지 않는다 (R9)."""
+    """칸별 값(slot_grips)에 묶인 팔은 이 도구가 그 제한 없이 계획하므로 --allow-outside 없이
+    연결하지 않는다 (R9). 12/09 부터 팔 2 기본값은 칸별 값이 없어 연결까지 간다."""
     from spikes import ik_pick_place as ipp
 
-    monkeypatch.setattr(ipp, "connect", lambda *_a: pytest.fail("연결 전에 거부해야 함"))
+    class Reached(Exception):
+        pass
+
+    def reached(*_a):
+        raise Reached
+
     args = ["--arm", "follower_2", "--from", "430", "330", "0", "--open", "90", "--close", "5"]
-    with pytest.raises(SystemExit, match="--allow-outside"):
-        ipp.main([*args, "--to-slot", "H2", "--piece", "soma_t"])
+    args += ["--to-slot", "H2", "--piece", "soma_t"]
+    bound = replace(pk.DEFAULT_SETUPS["follower_2"], slot_grips=pk.FOLLOWER_2_GRIPS)
+    with monkeypatch.context() as m:
+        m.setitem(pk.DEFAULT_SETUPS, "follower_2", bound)
+        m.setattr(ipp, "connect", lambda *_a: pytest.fail("연결 전에 거부해야 함"))
+        with pytest.raises(SystemExit, match="--allow-outside"):
+            ipp.main(args)
+    monkeypatch.setattr(ipp, "connect", reached)
+    monkeypatch.setattr(ipp, "confirm", lambda _t: True)
+    with pytest.raises(Reached):
+        ipp.main(args)
+
+
+def test_ik_pick_place_to_slot_uses_arm_defaults(monkeypatch):
+    """보정 · 잡는 높이를 안 주면 그 팔의 Skill 기본값 (앱과 같은 값). 주면 그 값."""
+    from spikes import ik_pick_place as ipp
+
+    seen = {}
+
+    def fake_run(args):
+        seen.update(shift=args.grasp_shift, bias=args.mat_bias, lower=args.grasp_lower)
+
+    monkeypatch.setattr(ipp, "run_to_slot", fake_run)
+    base = [
+        *("--to-slot", "H2", "--piece", "soma_t", "--from", "430", "330", "0"),
+        *("--open", "90", "--close", "5", "--plan-only"),
+    ]
+    ipp.main(["--arm", "follower_2", *base])
+    assert seen == {"shift": [0.0, -2.0], "bias": [-21.0, 14.0], "lower": 3.0}
+    ipp.main(["--arm", "follower_1", *base])
+    assert seen == {
+        "shift": list(motion.GRASP_SHIFT_MM),
+        "bias": list(motion.MAT_BIAS_MM),
+        "lower": 0.0,
+    }
+    ipp.main(["--arm", "follower_2", *base, "--mat-bias", "-20", "12", "--grasp-lower", "1"])
+    assert seen["bias"] == [-20.0, 12.0] and seen["lower"] == 1.0
+    for bad in ("4", "-1", "nan"):
+        with pytest.raises(SystemExit, match="--grasp-lower"):
+            ipp.main(["--arm", "follower_2", *base, "--grasp-lower", bad])
+    # 칸 사이 옮기기 (--to-slot 없음) 는 팔 2 라도 예전 도구 기본값 (Codex 12/09 재검토 NEW)
+    got = {}
+
+    class Stop(Exception):
+        pass
+
+    def fake_aim(_solve, _axes, _spot, _above, _seed, shift, bias):
+        got.update(shift=list(shift), bias=list(bias))
+        raise Stop
+
+    monkeypatch.setattr(ipp, "aim_grasp", fake_aim)
+    with pytest.raises(Stop):
+        ipp.main(
+            "--arm follower_2 --from 430 320 0 --to 470 320 0 --open 90 --close 5 "
+            "--grasp-z 30 --above 70 --plan-only".split()
+        )
+    assert got == {"shift": list(motion.GRASP_SHIFT_MM), "bias": list(motion.MAT_BIAS_MM)}
+    with pytest.raises(SystemExit, match="--grasp-lower"):  # 칸 사이 옮기기에는 안 씀
+        ipp.main(
+            "--arm follower_1 --from 150 330 0 --to 200 330 0 --open 40 --close 5 "
+            "--grasp-lower 1".split()
+        )
 
 
 def _live_to_slot(monkeypatch, answers, choose_wrap=None):

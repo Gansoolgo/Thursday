@@ -887,3 +887,68 @@ def test_cli_probe_ignores_place_height(monkeypatch):
             "--arm follower_2 --from 500 360 90 --open 90 --close 5 --probe --no-down-bias "
             "--grasp-z 40 --above 60".split()
         )
+
+
+def test_corner_display_and_error(monkeypatch):
+    """--corner: 모서리로 보이고, 사람이 넣은 차이를 그대로 오차로 쓴다 (팔 동작과 무관)."""
+    a = pp.Spot(366.25, 352.5, 90)
+    assert pp.corner_of(a, (-12.5, -12.5)) == (353.75, 340.0)
+    assert pp.fmt_mm(353.75) == "353.75" and pp.fmt_mm(340.0) == "340"
+    answers = iter(["+6.3", "0"])
+    monkeypatch.setattr("builtins.input", lambda _t: next(answers))
+    assert pp.ask_corner_error((433.75, 340.0)) == (6.3, 0.0)
+    answers = iter(["", "-2"])  # 모르는 축은 None
+    assert pp.ask_corner_error((433.75, 340.0)) == (None, -2.0)
+
+
+def test_leave_fold_moves_only_from_fold(monkeypatch):
+    """12/09: 접힌 자세면 확인을 받고 앱 대기 자세로 옮긴다. 아니면 움직이지 않고 계속."""
+    from app.core.types import SkillResult
+    from app.skills import standby as sb
+
+    class Arm:
+        error = ""
+
+        def __init__(self):
+            self.released = 0
+
+        def read_joints(self):
+            return [0.0] * 6
+
+        def release_stop(self):
+            self.released += 1
+
+    went = []
+    monkeypatch.setattr(pp, "app_standby", lambda _a: ((107.2, 313.8, 83.8), None))
+    monkeypatch.setattr(sb, "dry_run", lambda *a, **k: None)
+    monkeypatch.setattr(
+        sb,
+        "go_standby",
+        lambda arm, a, goal, **k: went.append(goal) or SkillResult("SUCCESS", None, {}, 0, 0),
+    )
+    answers = iter([""])
+    monkeypatch.setattr("builtins.input", lambda _t: next(answers))
+
+    monkeypatch.setattr(sb, "folded", lambda *a, **k: False)
+    assert pp.leave_fold(Arm(), "follower_1") and went == []  # 접히지 않음 → 그대로
+
+    monkeypatch.setattr(sb, "folded", lambda *a, **k: True)
+    arm = Arm()
+    assert pp.leave_fold(arm, "follower_1") and went == [(107.2, 313.8, 83.8)]
+    assert arm.released == 1
+
+    monkeypatch.setattr(sb, "dry_run", lambda *a, **k: "길이 낮음")  # 못 가면 묻지도 않고 멈춤
+    assert not pp.leave_fold(Arm(), "follower_1") and len(went) == 1
+
+    monkeypatch.setattr(sb, "dry_run", lambda *a, **k: None)
+    answers = iter(["q"])  # 사람이 q → 움직이지 않음
+    assert not pp.leave_fold(Arm(), "follower_1") and len(went) == 1
+
+
+def test_standby_start_is_app_standby():
+    """--plan-only 출발 = 접힌 자세에서 옮긴 앱 대기 자세 (설정 값 · 실제 기구학)."""
+    q = pp.standby_start("follower_1")
+    assert q is not None
+    goal, _ = pp.app_standby("follower_1")
+    got = pp.tip_mat("follower_1", q)[:3]
+    assert np.linalg.norm(np.asarray(got) - np.asarray(goal)) < 15.0
