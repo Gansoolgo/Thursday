@@ -74,8 +74,10 @@ def plan_moves(
     1. 막힌 것은 나중에 — 가려는 칸이 빈 것부터 옮긴다. 남은 것이 모두 서로의 칸을
        기다리면(꽉 찬 고리) 하나를 임시 칸에 잠깐 놓았다가 마지막에 제자리로 옮긴다.
        임시 칸은 그 물건 칸의 팔 쪽(buffer_by_arm), 없으면 buffer_slot. 없으면 ValueError.
-    2. 가까운 것 먼저 — 옮길 수 있는 것 중 그 팔이 지금 있는 곳(처음은 start, 그 뒤는
-       마지막에 놓은 칸)에서 집을 곳이 가장 가까운 것. pos(칸 · 물건 → (x, y) mm)가 있을 때만.
+    2. 짧은 길 먼저 — 위치(pos: 칸 · 물건 → (x, y) mm)와 팔마다 손 위치(start)를 다 알고
+       고리가 없으면, 팔이 움직이는 거리 합(빈손 + 쥐고)이 가장 짧은 순서를 전부 따져 고른다
+       (_shortest_order, #16). 아니면 옮길 수 있는 것 중 그 팔이 지금 있는 곳(처음은 start,
+       그 뒤는 마지막에 놓은 칸)에서 집을 곳이 가장 가까운 것.
     3. 미룰 것은 맨 뒤 — defer 로 준 물건은 다른 것을 다 옮긴 뒤 (막힌 관계가 먼저).
 
     arm_of(칸 → 팔)를 주면 pick_place 한 번은 한 팔로만 한다고 보고, 출발 칸과 도착 칸의
@@ -109,6 +111,11 @@ def plan_moves(
             at[a] = pos[to]
 
     steps: list[tuple[str, str | None, str]] = []
+    best = _shortest_order(pending, where, target, taken, arm, pos, at) if not defer else None
+    if best is not None:  # 빈손 이동까지 넣은 가장 짧은 순서 (막힌 것 없이 다 옮길 수 있을 때)
+        for o in best:
+            move(o, target[o])
+        return steps
     while pending:
         ready = [o for o in pending if target[o] not in taken]
         if not ready:
@@ -125,6 +132,71 @@ def plan_moves(
         move(o, target[o])
         pending.remove(o)
     return steps
+
+
+ORDER_SEARCH_MAX = 8  # 옮길 것이 이보다 많으면 순서를 전부 따지지 않고 가까운 것 먼저
+
+
+def _shortest_order(pending, where, target, taken, arm, pos, at) -> list[str] | None:
+    """옮기는 순서 중 팔이 움직이는 거리 합 (빈손으로 집으러 가기 + 쥐고 옮기기) 이 가장 짧은 것.
+
+    팔마다 손 위치는 처음 at (그 팔 전달 칸), 그 뒤 마지막에 놓은 칸. 가려는 칸이 빈 것만
+    옮길 수 있다 (막힌 것 나중). 쥐고 옮기는 거리는 순서와 상관없이 같아서 결국 빈손 거리를 줄인다.
+    다음이면 None (plan_moves 가 예전 방식 '가까운 것 먼저' 로): 위치 · 팔 · 손 위치를 모르는 것이
+    있거나, 옮길 것이 ORDER_SEARCH_MAX 보다 많거나, 서로의 칸을 기다리는 고리라 임시 칸이 필요할 때.
+    거리가 같으면 먼저 따져 본 순서 (pending 순서).
+    """
+    if not pending or len(pending) > ORDER_SEARCH_MAX:
+        return None
+    for o in pending:
+        a = arm(o)
+        if a is None or a not in at or (pos.get(where.get(o)) or pos.get(o)) is None:
+            return None
+        if target[o] not in pos:
+            return None
+    best: dict = {"cost": math.inf, "order": None}
+
+    def walk(left, occ, hands, order, cost):
+        if cost >= best["cost"] - 1e-9:
+            return
+        if not left:
+            best["cost"], best["order"] = cost, list(order)
+            return
+        for o in left:
+            if target[o] in occ:
+                continue
+            a = arm(o)
+            here = pos.get(where.get(o)) or pos[o]
+            step = _dist(hands[a], here) + _dist(here, pos[target[o]])
+            walk(
+                [x for x in left if x != o],
+                (occ - {where.get(o)}) | {target[o]},
+                {**hands, a: pos[target[o]]},
+                [*order, o],
+                cost + step,
+            )
+
+    walk(list(pending), set(taken), dict(at), [], 0.0)
+    return best["order"]
+
+
+def order_travel_mm(
+    steps: list[tuple[str, str | None, str]],
+    pos: dict[str, tuple[float, float]],
+    arm_of: dict[str, str],
+    start: dict[str, tuple[float, float]],
+) -> float:
+    """plan_moves 결과의 팔 이동 거리 합 (빈손 + 쥐고, 직선). 모르는 위치가 있으면 inf."""
+    hands = dict(start)
+    total = 0.0
+    for o, src, dst in steps:
+        a = arm_of.get(src) or arm_of.get(dst)
+        here = pos.get(src) or pos.get(o)
+        if a is None or a not in hands or here is None or dst not in pos:
+            return math.inf
+        total += _dist(hands[a], here) + _dist(here, pos[dst])
+        hands[a] = pos[dst]
+    return total
 
 
 def _where_mm(o: ObjectInfo, slots: dict[str, Slot], ctx: SomaLayoutContext):

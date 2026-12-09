@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -78,6 +78,17 @@ GRASP_SHIFT_MM = (8.5, -4.0)  # 집게 x · y 축 (mm)
 MAT_BIAS_MM = (-0.75, 2.25)  # 매트 x · y (mm)
 GRIPPER = 5  # 관절 순서에서 집게 자리
 
+# ---------------- 다른 조각과 부딪히지 않기 (#16 · 정리 경로) ----------------
+# 집게 손가락 크기 (위에서 본). 실물을 재지 않은 가정 값 (확인 필요) — 크게 잡아 두면 덜 위험하다.
+FINGER_THICK_MM = 8.0  # 손가락 한 개 두께 (닫히는 방향)
+FINGER_WIDTH_MM = 20.0  # 손가락 폭 (닫히는 방향과 직각)
+OPEN_GAP_MM = 45.0  # 집게를 연 손가락 사이 (ArmSetup.open_pct 기준, 가정)
+# 옆 조각과 이만큼은 떨어져 지나간다 (위에서 본 거리 · 높이 둘 다)
+CLEAR_XY_MM = 3.0
+# 위 높이를 정할 때 해 보는 간격과, 처음 높이(ABOVE_MM)보다 더 올려 볼 수 있는 만큼
+ABOVE_STEP_MM = 5.0
+ABOVE_RAISE_MAX_MM = 40.0
+
 
 # ---------------- 계산 (장치 없이, 테스트) ----------------
 @dataclass(frozen=True)
@@ -110,12 +121,203 @@ class Step:
     # 내려가지만 않으면 된다. 출발점이 기준 이상이면 기준 그대로 (Codex R9).
     # 칸 위 ↔ 놓기 · 집게 열기처럼 비어 있는 칸에서만 쓴다.
     guard_floor_rel: bool = False
+    # 옆 조각 위를 지나는 걸음: (장애물들, 손끝에서 쥔 것 · 손가락이 닿는 수평 반지름 mm,
+    # 쥔 조각 가장 낮은 점 함수 또는 None, 지금 자세에서 떠나는 빈 집게 걸음인가,
+    # 쥔 조각 칸 함수 (held_shapes) 또는 None — 있으면 원 대신 이것으로 본다).
+    # step_guard 가 지금 자세에서 다시 본다 (clear_problem).
+    guard_clear: tuple | None = None
 
 
 @dataclass
 class Plan:
     steps: list[Step]
     notes: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Obstacle:
+    """매트 위 다른 물체 한 칸 (위에서 본 볼록 다각형 + 꼭대기 높이 mm)."""
+
+    poly: tuple[tuple[float, float], ...]
+    top_mm: float
+    name: str = ""
+
+
+def cell_polys(corners: Sequence[Sequence[float]]) -> list[tuple[tuple[float, float], ...]]:
+    """grasp.piece_corners 결과 (칸마다 8점) → 칸마다 위에서 본 네모 (4점, 둘레 순서)."""
+    out = []
+    pts = [tuple(float(v) for v in p) for p in corners]
+    for i in range(0, len(pts), 8):
+        c = pts[i : i + 8]
+        # piece_corners 순서: (du, dv) = (-,-) (-,+) (+,-) (+,+), 각각 z 두 개
+        a, b, d, e = c[0], c[2], c[6], c[4]  # (-,-) → (-,+) → (+,+) → (+,-)
+        out.append(tuple((p[0], p[1]) for p in (a, b, d, e)))
+    return out
+
+
+def piece_obstacles(corners: Sequence[Sequence[float]], name: str = "") -> list[Obstacle]:
+    """조각 칸 모서리 (grasp.piece_corners) → 칸마다 장애물 (꼭대기 = 그 칸 윗면)."""
+    pts = [tuple(float(v) for v in p) for p in corners]
+    polys = cell_polys(pts)
+    return [
+        Obstacle(poly, max(p[2] for p in pts[8 * i : 8 * i + 8]), name)
+        for i, poly in enumerate(polys)
+    ]
+
+
+def finger_polys(
+    x: float, y: float, yaw_deg: float, gap_mm: float
+) -> list[tuple[tuple[float, float], ...]]:
+    """손가락 두 개가 위에서 차지하는 네모. yaw_deg = 닫히는 방향, gap_mm = 손가락 사이."""
+    r = math.radians(yaw_deg)
+    ux, uy = math.cos(r), math.sin(r)  # 닫히는 방향
+    vx, vy = -uy, ux  # 직각
+    out = []
+    for side in (-1.0, 1.0):
+        lo, hi = gap_mm / 2, gap_mm / 2 + FINGER_THICK_MM
+        w = FINGER_WIDTH_MM / 2
+        quad = []
+        for s, t in ((lo, -w), (hi, -w), (hi, w), (lo, w)):
+            quad.append((x + side * s * ux + t * vx, y + side * s * uy + t * vy))
+        out.append(tuple(quad))
+    return out
+
+
+def _proj(poly, ax: float, ay: float) -> tuple[float, float]:
+    v = [p[0] * ax + p[1] * ay for p in poly]
+    return min(v), max(v)
+
+
+def polys_overlap(p, q, gap: float = 0.0) -> bool:
+    """볼록 다각형 둘이 겹치거나 gap 보다 가까우면 True (분리축 검사, gap 만큼 넓혀 봄)."""
+    for poly in (p, q):
+        n = len(poly)
+        for i in range(n):
+            (x0, y0), (x1, y1) = poly[i], poly[(i + 1) % n]
+            ax, ay = y0 - y1, x1 - x0
+            ln = math.hypot(ax, ay)
+            if ln == 0:
+                continue
+            ax, ay = ax / ln, ay / ln
+            a0, a1 = _proj(p, ax, ay)
+            b0, b1 = _proj(q, ax, ay)
+            if a1 + gap <= b0 or b1 + gap <= a0:
+                return False
+    return True
+
+
+def point_poly_dist(x: float, y: float, poly) -> float:
+    """점과 볼록 다각형 사이 거리 (안이면 0)."""
+    n = len(poly)
+    inside_all = True
+    best = math.inf
+    sign = None
+    for i in range(n):
+        (x0, y0), (x1, y1) = poly[i], poly[(i + 1) % n]
+        cross = (x1 - x0) * (y - y0) - (y1 - y0) * (x - x0)
+        s = cross >= 0
+        if sign is None:
+            sign = s
+        elif s != sign and abs(cross) > 1e-9:
+            inside_all = False
+        dx, dy = x1 - x0, y1 - y0
+        ln2 = dx * dx + dy * dy
+        t = 0.0 if ln2 == 0 else max(0.0, min(1.0, ((x - x0) * dx + (y - y0) * dy) / ln2))
+        best = min(best, math.hypot(x - (x0 + t * dx), y - (y0 + t * dy)))
+    return 0.0 if inside_all else best
+
+
+def clear_problem(
+    pts, obstacles: Sequence[Obstacle], reach_mm: float, from_start: bool = False
+) -> str:
+    """지나는 점들 (x, y, 가장 낮은 z) 이 옆 물체에 닿을 수 있으면 이유, 아니면 "".
+
+    점에서 reach_mm (쥔 조각 · 손가락이 수평으로 뻗는 만큼) + CLEAR_XY_MM 안에 물체가 있으면
+    그 점의 가장 낮은 높이가 물체 꼭대기 + CARRY_MARGIN_MM 이상이어야 한다.
+    from_start=True (지금 자세에서 떠나는 빈 집게 걸음): 출발점이 이미 그 물체 곁(reach_mm +
+    CLEAR_XY_MM 안)에 기준보다 낮게 있으면, 그 물체에 대해서만 출발 높이보다 더 내려가지 않으면
+    된다 (이미 있는 자리 때문에 막지 않음, guard_floor_rel 과 같음). 출발점에서 떨어진 물체는
+    기준 그대로 — 낮게 멈춘 팔이 그 높이로 다른 조각 위를 지나지 않게.
+    """
+    z0 = float(pts[0][2]) if pts else 0.0
+    near0 = (
+        {
+            id(ob)
+            for ob in obstacles
+            if point_poly_dist(float(pts[0][0]), float(pts[0][1]), ob.poly)
+            <= reach_mm + CLEAR_XY_MM
+        }
+        if from_start and pts
+        else set()
+    )
+    for p in pts:
+        x, y, z = float(p[0]), float(p[1]), float(p[2])
+        for ob in obstacles:
+            need = ob.top_mm + CARRY_MARGIN_MM
+            if id(ob) in near0:
+                need = min(need, z0)
+            if z >= need:
+                continue
+            if point_poly_dist(x, y, ob.poly) <= reach_mm + CLEAR_XY_MM:
+                who = f" {ob.name}" if ob.name else ""
+                return (
+                    f"지나는 길에서 옆 물체{who}(꼭대기 {ob.top_mm:.0f}mm) 위를 "
+                    f"{z:.1f}mm 로 지납니다 (기준 {need:.1f}mm 이상)"
+                )
+    return ""
+
+
+def path_qs(q_from, q_to, n: int = 12) -> list[np.ndarray]:
+    """관절 공간에서 똑바로 갈 때 지나는 관절값 (path_tips 와 같은 점들)."""
+    a, b = np.asarray(q_from[:5], float), np.asarray(q_to[:5], float)
+    return [a + (b - a) * i / n for i in range(n + 1)]
+
+
+def held_shapes(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    frame: Callable[[Sequence[float]], np.ndarray],
+    q_grasp: Sequence[float],
+    corners: Sequence[Sequence[float]],
+) -> Callable[[Sequence[float]], list[tuple[tuple, float]]]:
+    """쥔 조각의 칸들이 자세 q 에서 어디 있나 → [(위에서 본 네모, 그 칸의 가장 낮은 z)].
+
+    corners 는 grasp.piece_corners (칸마다 8점). held_low 와 같은 기준으로 옮긴다.
+    """
+    pts_at = held_points(tip, frame, q_grasp, corners)
+
+    def f(q: Sequence[float]) -> list[tuple[tuple, float]]:
+        pts = pts_at(q)
+        polys = cell_polys(pts)
+        return [
+            (poly, min(float(p[2]) for p in pts[8 * i : 8 * i + 8])) for i, poly in enumerate(polys)
+        ]
+
+    return f
+
+
+def shapes_problem(qs, shape_at: Callable, obstacles: Sequence[Obstacle]) -> str:
+    """지나는 자세마다 쥔 조각 칸 (shape_at) 이 옆 물체와 위에서 겹치면서 꼭대기 + 여유보다
+    낮으면 이유, 아니면 "". 조각의 실제 칸 모양을 쓴다 (원으로 넓히지 않음)."""
+    for q in qs:
+        for poly, low in shape_at(q):
+            for ob in obstacles:
+                need = ob.top_mm + CARRY_MARGIN_MM
+                if low >= need:
+                    continue
+                if polys_overlap(poly, ob.poly, CLEAR_XY_MM):
+                    who = f" {ob.name}" if ob.name else ""
+                    return (
+                        f"쥔 조각이 옆 물체{who}(꼭대기 {ob.top_mm:.0f}mm) 위를 "
+                        f"{low:.1f}mm 로 지납니다 (기준 {need:.1f}mm 이상)"
+                    )
+    return ""
+
+
+def reach_of(center_xy: Sequence[float], corners: Sequence[Sequence[float]]) -> float:
+    """잡는 점에서 쥔 조각 모서리까지 가장 먼 수평 거리 (옮길 때 조각이 뻗는 반지름)."""
+    cx, cy = float(center_xy[0]), float(center_xy[1])
+    far = max(math.hypot(float(p[0]) - cx, float(p[1]) - cy) for p in corners)
+    return max(far, OPEN_GAP_MM / 2 + FINGER_THICK_MM)
 
 
 Solver = Callable[
@@ -350,6 +552,11 @@ def plan_pick_place(
     area=None,
     place_z: float | None = None,
     seeds: tuple[Sequence[float] | None, Sequence[float] | None] | None = None,
+    obstacles: Sequence[Obstacle] | None = None,
+    held_at: Callable[[Sequence[float]], Callable] | None = None,
+    held_reach_mm: float | None = None,
+    fit_above: bool = False,
+    held_shape_at: Callable[[Sequence[float]], Callable] | None = None,
 ) -> Plan:
     """A 에서 집어 B 에 놓는 자세 목록. 못 풀면 ValueError (그 이유를 담아). 팔은 움직이지 않는다.
 
@@ -360,7 +567,91 @@ def plan_pick_place(
     seeds: (A 위, B 위) IK 시작값. 주면 start · 앞 자세 대신 이것으로 풀어, 출발 자세와
         상관없이 쥐는 점을 계산할 때와 같은 손목 해를 고른다 (12/04 팔 2: 0° 자세에서
         출발하니 90° 집기가 손목 180° 뒤집힌 해를 골라 고정 손가락이 반대쪽 → 넓게 잡음).
+
+    옆 물체와 부딪히지 않기 (#16, obstacles 를 줄 때만 — 안 주면 예전과 똑같다):
+    - obstacles: 옮기는 조각을 뺀 매트 위 물체 (칸마다 Obstacle).
+    - 빈 집게로 가는 길 (출발 → A 위): 손가락이 닿는 반지름 안의 물체 꼭대기 + 여유 위로.
+    - 쥐고 가는 길 (A 위 → B 위): 쥔 조각의 가장 낮은 점 (held_at(A 집는 자세), 없으면
+      손끝 − grasp_z) 이 held_reach_mm (쥔 조각이 수평으로 뻗는 만큼) 안 물체 꼭대기 + 여유 위로.
+      held_shape_at(A 집는 자세) 을 주면 원 대신 쥔 조각의 실제 칸 (held_shapes) 으로 본다.
+    - 위 높이: above 에서 시작해 ABOVE_STEP_MM 씩 ABOVE_RAISE_MAX_MM 까지 올려 처음 되는 높이.
+      fit_above=True 면 더 낮은 높이 (잡는 · 놓는 높이 + 20mm 부터) 도 해 본다 — 옆이 비면
+      덜 올라가 길이 짧아진다. 실제 팔로 확인 전이라 기본은 False.
+    - 실제로 움직일 때도 같은 기준으로 걸음마다 다시 본다 (Step.guard_clear).
     """
+    if obstacles is None:
+        return _plan_ab(
+            solve, tip, start, a, b, open_pct, close_pct, grasp_z, above, area, place_z, seeds
+        )
+    pz = grasp_z if place_z is None else place_z
+    lo = max(grasp_z, pz) + 20.0 if fit_above else above
+    hi = above + ABOVE_RAISE_MAX_MM
+    heights = []
+    h = math.ceil(lo / ABOVE_STEP_MM) * ABOVE_STEP_MM if fit_above else above
+    while h <= hi + 1e-9:
+        heights.append(h)
+        h += ABOVE_STEP_MM
+    obs = tuple(obstacles)
+    empty_reach = OPEN_GAP_MM / 2 + FINGER_THICK_MM
+    reach = empty_reach if held_reach_mm is None else max(held_reach_mm, empty_reach)
+    why: list[str] = []
+    for h in heights:
+        try:
+            plan = _plan_ab(
+                solve, tip, start, a, b, open_pct, close_pct, grasp_z, h, area, place_z, seeds
+            )
+        except ValueError as e:
+            why.append(f"위 {h:.0f}mm: {e}")
+            continue
+        q_down = plan.steps[1].joints
+        if held_at is not None:
+            held = held_at(q_down[:5])
+        else:
+
+            def held(q: Sequence[float]) -> np.ndarray:
+                t = np.asarray(tip(q), float)
+                return np.array([t[0], t[1], t[2] - grasp_z])
+
+        a_up, b_up = plan.steps[0].joints, plan.steps[4].joints
+        shape = None if held_shape_at is None else held_shape_at(q_down[:5])
+        bad = ""
+        if start is not None:
+            bad = clear_problem(path_tips(tip, start, a_up), obs, empty_reach, True)
+            bad = bad and f"출발→A 위 (빈 집게): {bad}"
+        if not bad and shape is not None:
+            bad = shapes_problem(path_qs(a_up, b_up), shape, obs)
+            bad = bad and f"A 위→B 위 (쥐고): {bad}"
+        elif not bad:
+            bad = clear_problem(path_tips(held, a_up, b_up), obs, reach)
+            bad = bad and f"A 위→B 위 (쥐고): {bad}"
+        if bad:
+            why.append(f"위 {h:.0f}mm: {bad}")
+            continue
+        steps = list(plan.steps)
+        steps[0] = replace(steps[0], guard_clear=(obs, empty_reach, None, True, None))
+        steps[4] = replace(steps[4], guard_clear=(obs, reach, held, False, shape))
+        notes = [*plan.notes, f"위 높이 {h:.0f}mm (옆 물체 {len(obs)}칸 검사)"]
+        return Plan(steps, notes)
+    # 길 검사에서 막힌 이유를 먼저 보여 준다 (그보다 높은 곳은 IK 로 못 풀린 경우가 많다)
+    shown = [w for w in why if "옆 물체" in w][:2] or why[-2:]
+    raise ValueError("옆 물체와 부딪히지 않는 길이 없습니다 — " + " · ".join(shown))
+
+
+def _plan_ab(
+    solve: Solver,
+    tip: Callable[[Sequence[float]], np.ndarray],
+    start: Sequence[float] | None,
+    a: Spot,
+    b: Spot,
+    open_pct: float,
+    close_pct: float,
+    grasp_z: float,
+    above: float,
+    area,
+    place_z: float | None,
+    seeds: tuple[Sequence[float] | None, Sequence[float] | None] | None,
+) -> Plan:
+    """plan_pick_place 의 한 높이 계산 (옆 물체는 보지 않음)."""
     place_z = grasp_z if place_z is None else place_z
     bad = gripper_problem(open_pct, close_pct)
     if bad:
@@ -925,7 +1216,21 @@ def step_guard(tip: Callable[[Sequence[float]], np.ndarray], area) -> Callable:
         floor_mm: float | None = None,
         tip_override: Callable | None = None,
         floor_rel: bool = False,
+        clear: tuple | None = None,
     ) -> str:
+        bad = base(cur, target, spot_xy, area_override, floor_mm, tip_override, floor_rel)
+        if bad or clear is None:
+            return bad
+        # 옆 물체 위를 지나는 걸음
+        # (Step.guard_clear = (장애물, 반지름, 쥔 조각 가장 낮은 점 함수, 지금 자세에서 떠나는가))
+        obstacles, reach, low, *rest = clear
+        rel = bool(rest and rest[0])
+        shape = rest[1] if len(rest) > 1 else None
+        if shape is not None:  # 쥔 조각의 실제 칸으로
+            return shapes_problem(path_qs(cur, target), shape, obstacles)
+        return clear_problem(path_tips(low or tip, cur, target), obstacles, reach, rel)
+
+    def base(cur, target, spot_xy, area_override, floor_mm, tip_override, floor_rel) -> str:
         pts = path_tips(tip if tip_override is None else tip_override, cur, target)
         bad = area_problem(pts, area if area_override is None else area_override)
         if bad:
@@ -1030,9 +1335,13 @@ def execute(
             return halt("FAILED", st.name, "관절 읽기 실패")
         if guard is not None:
             if st.guard_area is None and st.guard_floor_mm is None:
-                bad = guard(cur, target, st.spot_xy)
+                # 옆 물체 검사가 있는 걸음만 clear 를 넘긴다 (예전 모양의 guard 도 그대로 받게)
+                extra = {} if st.guard_clear is None else {"clear": st.guard_clear}
+                bad = guard(cur, target, st.spot_xy, **extra)
             else:
                 extra = {"floor_rel": True} if st.guard_floor_rel else {}
+                if st.guard_clear is not None:
+                    extra["clear"] = st.guard_clear
                 bad = guard(
                     cur, target, st.spot_xy, st.guard_area, st.guard_floor_mm, st.guard_tip, **extra
                 )

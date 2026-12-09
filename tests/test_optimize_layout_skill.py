@@ -215,6 +215,19 @@ def _on_mat(ws: dict, oid: str) -> None:
     next(o for o in ws["objects"] if o["id"] == oid)["pose_mm"][2] = 12.5
 
 
+def _real_heights(ws: dict) -> None:
+    """모든 조각을 기본 자세(grasp.SHAPES) 높이로 (pose_mm z = 층 수 × 12.5mm).
+
+    pick_place 는 옆 조각의 칸 모양을 자세로 안다 (#16 부딪힘 검사). 높이가 자세와 다르면
+    자세를 모르는 것으로 보고 넉넉한 네모로 막는다 — 실제 작업대처럼 높이를 맞춘다.
+    """
+    from app.skills.grasp import SHAPES
+
+    for o in ws["objects"]:
+        cells = SHAPES[o["cls"]]
+        o["pose_mm"][2] = 12.5 * (1 + max(c[2] for c in cells))
+
+
 @pytest.mark.slow
 def test_proposal_matches_real_pick_place_planner_for_both_arms():
     """[Codex F1] 제안과 실제 집기 계획이 맞는다 (실제 계획기 · IK · 가짜 팔, 로봇 안 움직임).
@@ -229,6 +242,7 @@ def test_proposal_matches_real_pick_place_planner_for_both_arms():
     ws = _world(dict(NOW, soma_l=(175.0, 325.0), soma_v=(430.0, 330.0)))
     _on_mat(ws, "soma_l")
     _on_mat(ws, "soma_v")
+    _real_heights(ws)  # 옆 조각 칸 모양을 알게 (#16 부딪힘 검사)
     p = ol.propose(ws)
     assert p["steps"] == [{"skill": "pick_place", "object_id": "soma_l", "slot_id": "S2"}]
     assert p["skip_reasons"] == {"soma_v": ARM2_ONLY_SLOTS}

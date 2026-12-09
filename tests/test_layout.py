@@ -192,14 +192,20 @@ def test_nearest_first_from_where_the_hand_is():
     assert [s[0] for s in lo.plan_moves(cur, {"far": "S1", "near": "S3"})] == ["far", "near"]
 
 
-def test_next_pick_is_nearest_to_where_the_last_piece_was_put():
-    """하나 놓은 뒤에는 그 놓은 칸에서 가장 가까운 것을 집는다 (왔다 갔다 줄이기)."""
+def test_order_is_shortest_including_empty_moves():
+    """팔이 움직이는 거리 합(빈손 + 쥐고)이 가장 짧은 순서 (#16, 왔다 갔다 줄이기).
+
+    가까운 것 먼저였다면 a → c → b (902 mm). 전부 따지면 a → b → c (746 mm) 가 더 짧다.
+    """
     cur = {"a": None, "b": None, "c": None}
     pos = {**POS, "a": (130.0, 140.0), "b": (330.0, 250.0), "c": (140.0, 300.0)}
     tgt = {"a": "S2", "b": "S3", "c": "S1"}
     steps = lo.plan_moves(cur, tgt, arm_of=ARM_H, pos=pos, start=HANDOVER)
-    # a(H1 바로 옆) → S2 에 놓음 → S2(215,365) 에서 c(140,300) 99 mm, b(330,250) 163 mm
-    assert [s[0] for s in steps] == ["a", "c", "b"]
+    assert [s[0] for s in steps] == ["a", "b", "c"]
+    greedy = [(o, None, tgt[o]) for o in ("a", "c", "b")]
+    assert lo.order_travel_mm(steps, pos, ARM_H, HANDOVER) < lo.order_travel_mm(
+        greedy, pos, ARM_H, HANDOVER
+    )
 
 
 def test_blocked_waits_until_its_slot_is_cleared():
