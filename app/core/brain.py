@@ -113,7 +113,7 @@ class Parts:
     gate: Callable[..., dict]  # app.ui.logic.gate_plan 과 같은 모양
     run_steps: Callable[..., list]  # app.skills.registry.run_steps 와 같은 모양
     context: Callable[[], dict]  # {"world_name", "objects", "skills", "slots", "reachable"}
-    world_state: Callable[[], dict | None]  # 지금 World State (#195 병합 전에는 None)
+    world_state: Callable[[], dict | None]  # 지금 World State (믿을 수 있는 결과가 없으면 None)
     layout: object | None = None  # propose(ws) · execute(step, ws) — app.skills.optimize_layout
     system_command: Callable[[str], str | None] = lambda text: None  # "다 했어" → step_done
     # 질문 · 인사 → {"text", "ms", "route"} 이면 말로만 대답, None 이면 계획기로 (작업 3.5)
@@ -1913,7 +1913,8 @@ class Brain:
 def default_parts(cfg: V2Config, world_state: Callable[[], dict | None] = lambda: None) -> Parts:
     """실제 부품: 소마 작업대 문맥 · 계획기(규칙 + 소형 LLM) · Gate · Skill 실행 · 정리 계산.
 
-    모델은 계획을 처음 만들 때 읽는다 (여기서는 읽지 않음). World State 는 #195 병합 뒤 연결한다.
+    모델은 계획을 처음 만들 때 읽는다 (여기서는 읽지 않음). World State 는 world_state 가 준다.
+    한방 v2 는 runtime.build_brain 이 작업대 보기(WorldLoop) 결과를 넘긴다. 안 넘기면 늘 None.
     """
     from app.core import planner
     from app.skills import optimize_layout, registry
