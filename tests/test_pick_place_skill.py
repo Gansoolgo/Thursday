@@ -55,6 +55,8 @@ class EstopAt(MockJointArm):
 
 
 def arm(**kw):
+    # 놓으면 조각이 빠진다 — 칸에 놓고 빠진 뒤 빈 집게 닫기 (shut, 12/09) 가 다 닫힌다
+    kw.setdefault("release_on_open", True)
     return MockJointArm(START, **kw)
 
 
@@ -110,7 +112,10 @@ def test_pick_place_success_moves_piece_center_to_slot():
     assert r.observations["arm"] == "follower_1"  # 물건 (150, 330) 에 더 가까운 팔
     assert r.observations["placed_on"] == "2" and r.observations["verified"] is False
     a = sk.arms["follower_1"]
-    assert len(a.sent) == 8 and sk.arms["follower_2"].sent == []
+    assert len(a.sent) == 9 and sk.arms["follower_2"].sent == []
+    # 놓고 B 위로 빠진 뒤 그 자리에서 빈 집게를 닫는다 (12/09)
+    assert a.sent[-1][:5] == a.sent[-2][:5] and (a.sent[-2][5], a.sent[-1][5]) == (OPEN, CLOSE)
+    assert motion.grip_state(a) == motion.GRIP_EMPTY  # 놓기를 확인한 빈 집게
     # 잡는 점과 무게중심의 차이를 그대로 옮겨 놓는다 → 무게중심이 칸 가운데
     g = choice.grasp
     down_b = a.sent[5]
@@ -318,7 +323,7 @@ def test_without_observation_result_is_hold_not_success():
     sk = skill(allow_unverified=False)
     r = sk.execute(PICK, world())
     assert (r.status, r.failure_code) == ("HOLD", "STATE_INVALID")
-    assert r.observations["verified"] is False and len(sk.arms["follower_1"].sent) == 8
+    assert r.observations["verified"] is False and len(sk.arms["follower_1"].sent) == 9
 
 
 def test_invalid_observation_is_not_trusted():
@@ -343,7 +348,7 @@ def test_shared_mock_runs_whole_skill():
     for a in arms.values():
         a.joints = list(START)
     r = skill(arms=arms).execute(PICK, world())
-    assert r.status == "SUCCESS" and len(arms["follower_1"].sent) == 8
+    assert r.status == "SUCCESS" and len(arms["follower_1"].sent) == 9
 
 
 def test_disconnected_arm_during_planning_is_a_reason_not_a_crash():
@@ -564,7 +569,7 @@ def test_arm2_real_ik_plans_between_measured_slots(src, dst, close_yaw, fixed):
     """실제 IK · 저장소 칸 좌표로 계획이 서고, 고정 손가락 쪽이 12/04 명령 (90° · 0°) 과 같다."""
     choice, why = _arm2(_center(src), dst, kinematics=None)
     assert choice is not None, why
-    assert choice.arm_id == "follower_2" and len(choice.plan.steps) == 8
+    assert choice.arm_id == "follower_2" and len(choice.plan.steps) == 9  # 끝: 빈 집게 닫기 (12/09)
     solve = motion.mat_solver("follower_2")
     axes = lambda q: motion.grip_axes("follower_2", q)  # noqa: E731
     for yaw in (choice.grasp.yaw_deg, close_yaw):
@@ -648,7 +653,7 @@ def _real_choose(cls, yaw, src, dst):
 def test_real_ik_slot_3_to_slot_2():
     choice, why = _real_choose("soma_v", 90.0, (135.0, 295.0), (215.0, 365.0))
     assert choice is not None, why
-    assert choice.arm_id == "follower_1" and len(choice.plan.steps) == 8
+    assert choice.arm_id == "follower_1" and len(choice.plan.steps) == 9  # 끝: 빈 집게 닫기 (12/09)
 
 
 @pytest.mark.slow
@@ -687,7 +692,8 @@ TAUGHT_H1 = motion.TaughtPlace((45.0, 160.0, 70.0, 0.0, 0.0), (45.0, 150.0, 30.0
 
 
 def taught_skill(place=TAUGHT_H1, **kw):
-    a1 = MockJointArm([175.0, 320.0, 80.0, 0.0, 0.0, OPEN])
+    # 놓으면 조각이 빠진다 — 쉬는 자리에서 빈 집게가 다 닫힌다 (12/09)
+    a1 = MockJointArm([175.0, 320.0, 80.0, 0.0, 0.0, OPEN], release_on_open=True)
     return skill(
         pk.HandOverSkill,
         arms={"follower_1": a1},
@@ -705,16 +711,18 @@ def test_hand_over_places_with_taught_pose_outside_checked_area():
     assert r.status == "SUCCESS", r.observations
     assert r.observations["placed_on"] == "H1" and r.observations["taught_place"] is True
     sent = sk.arms["follower_1"].sent
-    assert [tuple(q[:5]) for q in sent[-5:-1]] == [
+    # 맨 끝은 돌아온 자리에서 빈 집게 닫기 (12/09) — 그 앞 4걸음이 가르친 자세
+    assert [tuple(q[:5]) for q in sent[-6:-2]] == [
         TAUGHT_H1.above,
         TAUGHT_H1.release,
         TAUGHT_H1.release,
         TAUGHT_H1.above,
     ]
-    assert sent[-3][5] == OPEN and sent[-4][5] < OPEN  # 놓는 자세에서 처음 집게를 연다
+    assert sent[-4][5] == OPEN and sent[-5][5] < OPEN  # 놓는 자세에서 처음 집게를 연다
     assert all(q[2] >= 12.5 for q in sent)  # 가짜 IK: 손끝 높이
-    # 끝나면 확인 범위 안 (A 위) 으로 돌아와 있다
+    # 끝나면 확인 범위 안 (A 위) 으로 돌아와 있고, 그 자리에서 빈 집게를 닫았다
     assert motion.inside(CHECKED, sent[-1][0], sent[-1][1]) and sent[-1][2] == 50.0
+    assert sent[-1][:5] == sent[-2][:5] and (sent[-2][5], sent[-1][5]) == (OPEN, CLOSE)
 
 
 def test_two_handovers_in_a_row_start_inside_checked_area():
@@ -1364,7 +1372,9 @@ def test_taught_plan_parks_off_the_pick_slot_and_next_start_passes():
     last = plan.steps[-1]
     assert last.name.startswith("쉬는 자리로")
     assert tuple(kin.tip(last.joints)) == pytest.approx((100.0, 330.0, 120.0), abs=1.0)
-    assert last.joints[-1] == OPEN
+    # 쉬는 자리에 연 채로 간 뒤 그 자리에서 빈 집게를 닫는다 (12/09)
+    assert (last.kind, last.joints[-1]) == ("shut", CLOSE)
+    assert plan.steps[-2].joints[-1] == OPEN and plan.steps[-2].joints[:5] == last.joints[:5]
     assert last.guard_floor_mm == 25.0 + motion.CARRY_MARGIN_MM  # 옆 조각 꼭대기 위
     assert not any("쉬는 자리 못 감" in n for n in plan.notes)
     # 다음 명령은 그 자리에서 출발해도 출발 검사를 통과한다
@@ -1383,7 +1393,7 @@ def test_taught_plan_falls_back_to_above_a_when_park_is_unusable(park, why):
     kin = fake_kin("follower_1")
     plan = _taught_plan(kin, park)
     last = plan.steps[-1]
-    assert last.name == "확인 범위로 돌아오기 (A 위)"
+    assert last.name.startswith("확인 범위로 돌아오기 (A 위)")
     assert tuple(kin.tip(last.joints))[:2] == pytest.approx((175.0, 320.0), abs=1.0)
     assert any("쉬는 자리 못 감" in n and why in n for n in plan.notes), plan.notes
 
@@ -1394,14 +1404,98 @@ def test_taught_plan_park_stays_above_tallest_piece_on_the_mat():
     ok = _taught_plan(kin, (100.0, 330.0, 120.0), top=50.0).steps[-1]
     assert ok.name.startswith("쉬는 자리로") and ok.guard_floor_mm == 50.0 + motion.CARRY_MARGIN_MM
     plan = _taught_plan(kin, (100.0, 330.0, 40.0), top=50.0)
-    assert plan.steps[-1].name == "확인 범위로 돌아오기 (A 위)"
+    assert plan.steps[-1].name.startswith("확인 범위로 돌아오기 (A 위)")
     assert any("쉬는 자리 못 감" in n and "내려갑니다" in n for n in plan.notes), plan.notes
 
 
 def test_taught_plan_without_park_returns_above_a_as_before():
     kin = fake_kin("follower_1")
     last = _taught_plan(kin, None).steps[-1]
-    assert last.name == "확인 범위로 돌아오기 (A 위)"
+    assert last.name.startswith("확인 범위로 돌아오기 (A 위)")
+    assert (last.kind, last.joints[-1]) == ("shut", CLOSE)  # A 위로 돌아와도 빈 집게는 닫는다
+
+
+def test_execute_closes_empty_gripper_after_release_not_to_the_held_value():
+    """놓은 뒤 쉬는 걸음은 닫기값으로 — 쥘 때 정한 hold 값이 아니라 (12/09).
+
+    execute 는 쥔 뒤 닫기값 걸음을 hold (쥔 값 − squeeze) 로 바꾼다. 집게 열기 뒤에는 그 값이
+    끝나야 빈 집게가 다 닫힌다.
+    """
+    q = (0.0, 0.0, 0.0, 70.0, 0.0)
+    plan = motion.Plan(
+        [
+            motion.Step("집게 닫기", (*q, CLOSE), "close"),
+            motion.Step("옮기기", (*q, CLOSE)),
+            motion.Step("집게 열기", (*q, OPEN), "open"),
+            motion.Step("쉬는 자리로", (*q, CLOSE)),
+        ]
+    )
+
+    class Releasing(MockJointArm):
+        def move_joints(self, target, speed_pct=20, should_stop=None):
+            if target[motion.GRIPPER] >= OPEN:
+                self.piece_grip = None  # 열면 조각이 빠진다
+            return super().move_joints(target, speed_pct, should_stop)
+
+    arm = Releasing([*q, OPEN], piece_grip=15.0)
+    r = motion.execute(arm, plan, 10.0, CLOSE, OPEN, settle_s=0.0)
+    assert r.status == "DONE", r
+    grips = [s[motion.GRIPPER] for s in arm.sent]
+    assert grips[1] > CLOSE  # 쥔 채 옮길 때는 hold 값 (닫기값까지 밀지 않음)
+    assert grips[-1] == CLOSE  # 놓은 뒤에는 닫기값까지
+
+
+def test_execute_shut_step_stops_when_something_is_caught():
+    """빈 집게 닫기 (shut) 가 다 안 닫히면 그 자리에 세우고 GRIP_BLOCKED (12/09, Codex F1)."""
+    q = (0.0, 0.0, 0.0, 70.0, 0.0)
+    plan = motion.Plan([motion.shut_step("쉬는 자리 — 빈 집게 닫기", q, CLOSE)])
+    caught = MockJointArm([*q, OPEN], piece_grip=15.0)
+    r = motion.execute(caught, plan, 10.0, CLOSE, OPEN, settle_s=0.0)
+    assert r.status == "GRIP_BLOCKED" and caught.stopped
+    lost = MockJointArm([*q, OPEN], piece_grip=None, connected=True)
+    lost.read_joints = lambda: None if lost.sent else [*q, OPEN]
+    r = motion.execute(lost, plan, 10.0, CLOSE, OPEN, settle_s=0.0)
+    assert r.status == "GRIP_BLOCKED" and lost.stopped  # 못 읽어도 세운다 (Codex F4)
+    ok = MockJointArm([*q, OPEN], piece_grip=None)
+    assert motion.execute(ok, plan, 10.0, CLOSE, OPEN, settle_s=0.0).status == "DONE"
+    with pytest.raises(ValueError, match="닫기값"):
+        motion.shut_step("x", q, float("nan"))
+
+
+def test_execute_notes_what_the_gripper_holds():
+    """집게 걸음을 확인할 때마다 팔에 적는다: 쥠 → held, 다 닫힘 → empty, 열기만 → 모름."""
+    q = (0.0, 0.0, 0.0, 70.0, 0.0)
+    close = motion.Plan([motion.Step("집게 닫기", (*q, CLOSE), "close")])
+    release = motion.Plan([motion.Step("집게 열기", (*q, OPEN), "open")])
+    a = MockJointArm([*q, OPEN], piece_grip=15.0, release_on_open=True)
+    assert motion.grip_state(a) is None  # 모름
+    assert motion.execute(a, close, 10.0, CLOSE, OPEN, settle_s=0.0).status == "DONE"
+    assert motion.grip_state(a) == motion.GRIP_HELD
+    assert motion.execute(a, release, 10.0, CLOSE, OPEN, settle_s=0.0).status == "DONE"
+    assert motion.grip_state(a) is None  # 연 것만으로는 빈 집게라 하지 않음 (끼여 남을 수 있음)
+    shut = motion.Plan([motion.shut_step("빈 집게 닫기", q, CLOSE)])
+    assert motion.execute(a, shut, 10.0, CLOSE, OPEN, settle_s=0.0).status == "DONE"
+    assert motion.grip_state(a) == motion.GRIP_EMPTY  # 다 닫힘을 확인한 뒤에야 빈 집게
+    missed = MockJointArm([*q, OPEN], piece_grip=None)
+    assert motion.execute(missed, close, 10.0, CLOSE, OPEN, settle_s=0.0).status == "MISSED"
+    assert motion.grip_state(missed) == motion.GRIP_EMPTY  # 다 닫힘 = 빈 집게
+
+
+def test_shut_step_waits_for_the_tip_not_only_the_joints(monkeypatch):
+    """관절 몇 도 차이로도 손끝이 띠 위에 남을 수 있다 — 손끝이 안 오면 안 닫음 (재검토 NEW-1)."""
+    monkeypatch.setattr(motion, "SHUT_ARRIVE_S", 0.0)
+    q = (0.0, 0.0, 0.0, 70.0, 0.0)
+
+    def tip(j):  # 관절 1 이 1° 차이면 손끝 20mm 차이
+        return np.array([20.0 * float(j[0]), 0.0, 100.0])
+
+    plan = motion.Plan([motion.shut_step("대기 자리 — 빈 집게 닫기", q, CLOSE, tip=tip)])
+    off = MockJointArm([1.0, *q[1:], OPEN], piece_grip=None)  # 관절은 1° 만 차이
+    r = motion.execute(off, plan, 10.0, CLOSE, OPEN, settle_s=0.0)
+    assert r.status == "FAILED" and "손끝 20mm" in r.message and off.stopped
+    assert off.sent == []  # 닫기 명령은 안 나감
+    on = MockJointArm([0.5, *q[1:], OPEN], piece_grip=None)  # 10mm — 기준 안
+    assert motion.execute(on, plan, 10.0, CLOSE, OPEN, settle_s=0.0).status == "DONE"
 
 
 @pytest.mark.slow

@@ -286,6 +286,16 @@ class TeleopWorker(threading.Thread):
         self._run = False
 
 
+def _stop_failed_in(out) -> bool:
+    """작업 결과(SkillResult 하나 또는 목록) 중 observations["stop_failed"] 가 있는가."""
+    rs = out if isinstance(out, list) else [out]
+    for r in rs:
+        obs = getattr(r, "observations", None)
+        if isinstance(obs, dict) and obs.get("stop_failed"):
+            return True
+    return False
+
+
 class JobArm:
     """작업 스레드에 넘기는 팔. 움직이라는 명령을 보내기 직전에 그 팔을 "명령 중인 팔"로 적는다.
 
@@ -811,6 +821,14 @@ class Hub:
                 out = m["out"]
                 last = out[-1] if isinstance(out, list) and out else None
                 m["res"] = "FAILED" if m["error"] else getattr(last, "status", "SUCCESS")
+                if _stop_failed_in(out):
+                    # Skill 이 세우며 보낸 정지가 실패 — 목표가 서보에 남았을 수 있다 → ■ 정지로
+                    # 올려 모든 팔을 다시 세우고, 그 결과를 작업에 붙인다 (두뇌가 멀티탭 경고)
+                    try:
+                        m["stop_failed"] = dict(self.stop_all())
+                    except Exception as e:  # 정지가 깨져도 작업은 끝내고 실패로 남긴다
+                        m["stop_failed"] = {"?": f"{type(e).__name__}: {e}"}
+                    m["res"] = "ESTOP"
                 m["ms"] = int((time.time() - m["t0"]) * 1000)
                 deadline = time.time() + LOST_STOP_WAIT_S
                 while True:  # 감시 스레드가 정지를 보내는 중이면 끝날 때까지 기다린다

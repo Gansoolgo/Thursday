@@ -32,12 +32,14 @@ def fake_tip(q):
 def test_plan_order_and_gripper():
     plan = pp.plan_pick_place(fake_solver(), fake_tip, [150, 330, 80, 0, 0, 40], A, B, 40, 5)
     names = [s.name for s in plan.steps]
-    assert names[0].startswith("A 위") and names[-1] == "B 위로 빠지기"
+    assert names[0].startswith("A 위") and names[-2] == "B 위로 빠지기"
+    assert names[-1] == "B 위 — 빈 집게 닫기"  # 놓고 빠진 뒤 빈 집게를 닫는다 (12/09)
     kinds = [s.kind for s in plan.steps]
-    assert kinds.count("close") == 1 and kinds.count("open") == 1
+    assert kinds.count("close") == 1 and kinds.count("open") == 1 and kinds[-1] == "shut"
     assert kinds.index("close") < kinds.index("open")
     grip = [s.joints[pp.GRIPPER] for s in plan.steps]
-    assert grip == [40, 40, 5, 5, 5, 5, 40, 40]
+    assert grip == [40, 40, 5, 5, 5, 5, 40, 40, 5]
+    assert plan.steps[-1].joints[:5] == plan.steps[-2].joints[:5]
     # 집기 · 놓기 자세는 잡는 높이, 위 자세는 ABOVE 높이
     assert plan.steps[1].joints[:3] == (150, 330, pp.GRASP_Z_MM)
     assert plan.steps[3].joints[:3] == (150, 330, pp.ABOVE_MM)
@@ -131,6 +133,7 @@ class FakeArm:
     ):
         self.jam_open = jam_open  # 한 번 닫은 뒤로 집게가 안 열림
         self.closed_once = False
+        self.piece = True  # 쥘 조각이 있음. 쥔 뒤 열면 빠진다 (빈 집게 닫기가 다 닫히게)
         self.joints = list(START)
         self.stuck = stuck_gripper  # 집게가 이 값에 걸려 안 움직임
         self.lag = lag  # (몇 번째 명령 뒤, 관절 번호, 어긋남) — 목표에 다 못 감 흉내
@@ -151,6 +154,8 @@ class FakeArm:
         self.joints = list(target)
         if target[pp.GRIPPER] < self.g_close:
             self.closed_once = True
+        elif self.closed_once and not self.jam_open:
+            self.piece = False  # 놓음
         if self.lag and len(self.sent) == self.lag[0]:
             self.joints[self.lag[1]] += self.lag[2]  # move_joints 는 그래도 SUCCESS
         return "SUCCESS"
@@ -161,7 +166,7 @@ class FakeArm:
             j[pp.GRIPPER] = self.stuck
         elif self.jam_open and self.closed_once:
             j[pp.GRIPPER] = self.g_close
-        elif j[pp.GRIPPER] < self.g_close:  # 조각이 있으면 이 이상 안 닫힘
+        elif self.piece and j[pp.GRIPPER] < self.g_close:  # 조각이 있으면 이 이상 안 닫힘
             j[pp.GRIPPER] = self.g_close
         return j
 
@@ -180,7 +185,7 @@ def test_execute_done():
     arm = FakeArm()
     r = pp.execute(arm, _plan(), 10, 5, 40, danger=lambda: "", settle_s=0)
     assert r.status == "DONE"
-    assert len(arm.sent) == 8 and arm.stops == 0
+    assert len(arm.sent) == 9 and arm.stops == 0
 
 
 def test_execute_missed_stops_after_close():
@@ -310,7 +315,7 @@ def test_guard_allows_normal_run():
     arm = FakeArm()
     arm.joints = [150, 330, 80, 0, 0, 40]
     r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0, guard=_guard())
-    assert r.status == "DONE" and len(arm.sent) == 8
+    assert r.status == "DONE" and len(arm.sent) == 9
 
 
 def test_a_b_too_close_rejected():
@@ -376,7 +381,7 @@ def test_execute_squeezes_lightly_after_grasp():
     r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0)
     assert r.status == "DONE" and "15.0 → 옮기는 동안 10.0" in r.message
     grips = [j[pp.GRIPPER] for j in arm.sent]
-    assert grips == [40, 40, 5, 10.0, 10.0, 10.0, 40, 40]
+    assert grips == [40, 40, 5, 10.0, 10.0, 10.0, 40, 40, 5]  # 끝: 빈 집게 닫기
 
 
 def test_squeeze_never_below_close():

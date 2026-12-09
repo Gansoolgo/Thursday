@@ -24,6 +24,12 @@
   (with_roll). 놓을 때 돌린 손목(pick_place.RELEASE_ROLLS)이 대기 · 접힌 자세에 남지 않게.
   돌리는 걸음도 같은 길 검사를 거치고, 도착 때 관절 5 도 FOLD_JOINT_TOL_DEG 안인지 본다.
   None 이면 예전처럼 손목은 출발 자세 그대로.
+- 집게 (12/09): close_pct 를 주면 도착한 뒤 빈 집게를 그 값(빈 집게 닫은 값)으로 닫는 걸음
+  (motion.shut_step, kind "shut") 을 붙인다 — 쉬는 자리 · 접힌 자세에 열린 집게로 서지 않게.
+  가는 동안은 집게 그대로 (무언가 쥐고 있어도 옮기는 내내 조이지 않게, Codex 12/09 F3).
+  닫은 뒤 다 안 닫혔거나 (끼임) 못 읽었거나 그사이 정지면 execute 가 그 자리에 세운다
+  (robot.stop = 목표를 지금 위치로 → 더 조이지 않음) → HOLD. 이미 닫혀 있으면 닫는 걸음 없음.
+  None 이면 예전처럼 집게 그대로. 쥔 조각이 있는 팔은 부르는 쪽(두뇌)이 미리 뺀다.
 """
 
 from __future__ import annotations
@@ -79,6 +85,81 @@ def roll_off(q: Sequence[float] | None, roll: float | None) -> bool:
     if q is None:
         return True
     return not abs(float(q[4]) - float(roll)) <= FOLD_JOINT_TOL_DEG
+
+
+def empty_close_pct(arm_id: str) -> float | None:
+    """빈 집게 닫은 값 (pick_place.DEFAULT_SETUPS 의 close_pct, 실제 팔로 확인한 값).
+
+    모르는 팔은 None (집게 그대로).
+    """
+    s = pk.DEFAULT_SETUPS.get(arm_id)
+    return None if s is None else float(s.close_pct)
+
+
+def empty_open_pct(arm_id: str | None) -> float | None:
+    """빈 집게 연 값 (pick_place.DEFAULT_SETUPS 의 open_pct). 모르는 팔은 None."""
+    s = pk.DEFAULT_SETUPS.get(arm_id) if arm_id is not None else None
+    return None if s is None else float(s.open_pct)
+
+
+def half_closed(start: Sequence[float], open_pct: float | None) -> bool:
+    """집게가 열기값보다 눈에 띄게 닫혀 있나 — 무언가 쥐고 있을 수 있다 (Codex 12/09 F3).
+
+    놓은 뒤 빈 집게는 열기값에 있다 (집게 열기 걸음이 확인). 그보다 2 × HOLD_MARGIN_PCT 넘게
+    닫혀 있으면 (원격조작 · 멈춘 집기 등) 빈손이라고 볼 수 없어 닫지 않는다.
+    open_pct None 이면 거짓.
+    """
+    if open_pct is None:
+        return False
+    return float(start[motion.GRIPPER]) < float(open_pct) - 2 * motion.HOLD_MARGIN_PCT
+
+
+def shut_steps(
+    start: Sequence[float],
+    last: motion.Step,
+    close_pct: float | None,
+    open_pct: float | None = None,
+    tip: Callable | None = None,
+    tol_mm: float = motion.SHUT_ARRIVE_MM,
+) -> list:
+    """도착한 뒤 빈 집게를 닫는 걸음 [shut] 또는 [].
+
+    last: 도착하는 걸음 (같은 관절에서 닫는다, 길 검사 기준도 그 걸음 것).
+    닫지 않음: close_pct 없음 · 이미 닫혀 있음 (지금 집게 ≤ close_pct + HOLD_MARGIN_PCT, 여는 쪽으로
+    안 감) · 반쯤 닫힘 (half_closed — 쥔 것이 있을 수 있음).
+    close_pct 가 숫자가 아니거나 0~100 밖이면 ValueError.
+    """
+    if close_pct is None:
+        return []
+    guard = {
+        "guard_area": last.guard_area,
+        "guard_floor_mm": last.guard_floor_mm,
+        "guard_tip": last.guard_tip,
+    }
+    name = f"{last.name} — 빈 집게 닫기"
+    step = motion.shut_step(name, last.joints, close_pct, guard, tip=tip, tol_mm=tol_mm)
+    if not grip_open(start, close_pct) or half_closed(start, open_pct):
+        return []
+    return [step]
+
+
+def grip_open(q: Sequence[float] | None, close_pct: float | None) -> bool:
+    """close_pct 를 주었고 지금 집게가 그 값 + HOLD_MARGIN_PCT 보다 열려 있는가 (모르면 참)."""
+    if close_pct is None:
+        return False
+    if q is None:
+        return True
+    return not float(q[motion.GRIPPER]) <= float(close_pct) + motion.HOLD_MARGIN_PCT
+
+
+def _grip_note(start: Sequence[float], shut: list, close_pct, open_pct) -> str:
+    g0 = float(start[motion.GRIPPER])
+    if shut:
+        g1 = float(shut[0].joints[motion.GRIPPER])
+        return f" · 도착 뒤 집게 {g0:.0f}% → {g1:.0f}% (빈 집게 닫기)"
+    if grip_open(start, close_pct) and half_closed(start, open_pct):
+        return f" · 집게 {g0:.0f}% 반쯤 닫힘 — 쥔 것이 있을 수 있어 닫지 않음"
+    return ""
 
 
 def envelope(arm_id: str, zones: hz.Zones | None = None):
@@ -206,6 +287,7 @@ def plan_standby(
     obstacle_top_mm: float = STANDING_TOP_MM,
     arm_id: str | None = None,
     roll: float | None = None,
+    close_pct: float | None = None,
 ) -> motion.Plan:
     """지금 관절 6개(집게 포함) → 대기 자세 한 걸음. 못 쓰면 ValueError (이유를 담아).
 
@@ -213,7 +295,8 @@ def plan_standby(
     arm_id 를 주고 지금 팔이 접힌 자세(folded)면 출발 · 길 범위를 fold_envelope 로 넓힌다.
     obstacle_top_mm: 매트 위 가장 높은 물체 꼭대기 — 길의 바닥 기준 (path_floor).
     roll: 대기 자세의 손목 돌림 (관절 5, 도). None 이면 지금 손목 그대로.
-    집게 값은 지금 그대로 둔다 (열거나 닫지 않음).
+    close_pct: 빈 집게 닫은 값. 주면 도착 뒤 빈 집게 닫기 걸음 (shut_steps). 가는 동안 집게는
+    지금 그대로 (열거나 닫지 않음).
     """
     x, y, z = (float(v) for v in goal_mm[:3])
     if not all(math.isfinite(v) for v in (x, y, z)):
@@ -232,7 +315,7 @@ def plan_standby(
             "건넴 띠 · 다른 팔 쪽) — 원격조작이나 손으로 팔을 매트 로봇 쪽 위로 옮겨 주세요"
         )
     need = path_floor(obstacle_top_mm)
-    grip = float(start[motion.GRIPPER])
+    grip = float(start[motion.GRIPPER])  # 가는 동안 집게 그대로 (닫기는 도착 뒤 shut_steps)
     # 접힌 자세에서 낮게 출발하면 먼저 그 자리에서 들어 올린 뒤 옮긴다 (plan_fold 의 반대)
     up = fold_up(tip, start, need, limits) if fold else None
     # 손목 돌림: 들어 올리는 걸음은 손목 그대로 (그 자리 들기), 옮기는 걸음에서 roll 로 돌린다.
@@ -269,12 +352,16 @@ def plan_standby(
                 guard_floor_rel=rel,
             )
         )
+    open_g = empty_open_pct(arm_id)
+    shut = shut_steps(start, steps[-1], close_pct, open_g, tip, ARRIVE_TOL_MM)
+    steps += shut
     notes = [
         f"지금 손끝 ({p0[0]:.0f}, {p0[1]:.0f}, {p0[2]:.0f}) → 대기 자세 ({x:.0f}, {y:.0f}, {z:.0f})"
         f" · 가장 낮은 곳 {min(lows):.0f}mm (기준 {need:.1f}mm)"
         + (" · 접힌 자세에서 출발" if fold else "")
         + (f" · 먼저 {need + FOLD_LIFT_MM:.0f}mm 까지 들어 올림" if up is not None else "")
         + _roll_note(start, roll)
+        + _grip_note(start, shut, close_pct, open_g)
     ]
     return motion.Plan(steps, notes)
 
@@ -298,6 +385,7 @@ def go_standby(
     obstacle_top_mm: float = STANDING_TOP_MM,
     zones: hz.Zones | None = None,
     roll: float | None = None,
+    close_pct: float | None = None,
 ) -> SkillResult:
     """팔 하나를 대기 자세로 옮긴다. 결과는 Skill 과 같은 SkillResult.
 
@@ -307,11 +395,14 @@ def go_standby(
     끝까지 못 갔는데 정지 명령이 실패했으면 observations["stop_failed"] (부르는 쪽이 모두 정지).
     obstacle_top_mm: 매트 위 가장 높은 물체 꼭대기. 모르면 세운 조각 높이 (기본).
     roll: 손목 돌림 (관절 5, 도, config wrist_roll). 주면 도착 때 관절 5 도 본다.
+    close_pct: 빈 집게 닫은 값 (empty_close_pct). 주면 가며 집게를 닫고 도착 때 닫혔는지 본다.
     """
     t0 = clock()
     obs: dict = {"arm": arm_id, "goal_mm": [float(v) for v in goal_mm[:3]]}
     if roll is not None:
         obs["roll_deg"] = float(roll)
+    if close_pct is not None:
+        obs["close_pct"] = float(close_pct)
 
     def result(status: str, code: str | None, **kw) -> SkillResult:
         return SkillResult(status, code, {**obs, **kw}, t0, clock())
@@ -335,11 +426,23 @@ def go_standby(
             obstacle_top_mm=obstacle_top_mm,
             arm_id=arm_id,
             roll=roll,
+            close_pct=close_pct,
         )
     except ValueError as e:
         return result("FAILED", "OUT_OF_REACH", reason=f"대기 자세로 못 감: {e}")
     return _run(
-        arm, k, area, plan, obs, result, cancelled, danger, speed_pct, "대기 자세", roll=roll
+        arm,
+        k,
+        area,
+        plan,
+        obs,
+        result,
+        cancelled,
+        danger,
+        speed_pct,
+        "대기 자세",
+        roll=roll,
+        close_pct=close_pct,
     )
 
 
@@ -365,24 +468,33 @@ def _run(
     joints_goal=None,
     tol: float = ARRIVE_TOL_MM,
     roll: float | None = None,
+    close_pct: float | None = None,
 ) -> SkillResult:
     """계획 한 벌 실행 → 다시 읽은 손끝이 obs["goal_mm"] 에서 ARRIVE_TOL_MM 안이면 SUCCESS.
 
     joints_goal 을 주면 관절 5개도 at_joints 로 본다 (손끝만 맞고 손목이 돈 자세를 거름).
     tol: 손끝 도착 기준 (mm).
     roll: 주면 관절 5 (손목 돌림) 도 그 값에서 FOLD_JOINT_TOL_DEG 안이어야 도착이다.
+    close_pct: 빈 집게 닫기값 (닫기 걸음은 계획에 이미 있다 — shut_steps). 닫기 걸음에서 다 안
+      닫히면 (끼임) execute 가 GRIP_BLOCKED 로 세운다 → HOLD.
+    취소 (cancelled) 는 걸음 사이 · 집게를 기다리는 동안에도 danger 와 함께 본다 (Codex 12/09 F5).
     """
     if cancelled():
         return result("HOLD", "ESTOP", reason="시작 전에 정지됨")
+    d = danger(arm)
+
+    def check() -> str:
+        return d() or ("정지됨 (취소)" if cancelled() else "")
+
     try:
-        # 집게는 그대로라 열기 · 닫기 값은 쓰지 않는다 (close · open 걸음 없음)
+        # 열기 · 닫기 (close · open) 걸음은 없다. 빈 집게 닫기 (shut) 는 걸음에 적힌 값을 쓴다
         r = motion.execute(
             arm,
             plan,
             speed_pct,
             0.0,
             100.0,
-            danger(arm),
+            check,
             guard=motion.step_guard(k.tip, area),
         )
     except Exception as e:  # 통신 오류 등 — 팔을 세우고 사람 확인
@@ -393,7 +505,18 @@ def _run(
         _stop(arm, obs)  # 정지 결과를 남긴다 (F2)
         if r.status == "ESTOP":
             return result("HOLD", "ESTOP", reason=r.message or "정지")
+        if r.status == "GRIP_BLOCKED":
+            return result(
+                "HOLD",
+                "STATE_INVALID",
+                reason=(
+                    f"{where}에서 집게가 다 닫히지 않았어요 — 조각 등이 끼었을 수 있어요. "
+                    f"집게를 확인해 주세요 ({r.message})"
+                ),
+            )
         return result("HOLD", "STATE_INVALID", reason=r.message or r.status)
+    if cancelled():
+        return result("HOLD", "ESTOP", reason="정지됨 (취소)")
     now = arm.read_joints()  # 명령이 끝났다 ≠ 도착했다 (F4)
     if now is None:
         return result("HOLD", "STATE_INVALID", reason="끝난 뒤 관절 읽기 실패 — 도착 확인 못 함")
@@ -561,6 +684,12 @@ def fold_target(
     관절 5개면 그대로 (손목 돌림도 이미 들어 있으므로 roll 은 안 씀). 손끝 [x, y, z]
     (mm, 설정 탭 [지금 자세 기록] 이 보여 주는 값) 면 지금 자세에서 출발하는 역기구학
     (reach_pose)으로 그 손끝에 가는 관절을 구한다. roll 이 있으면 관절 5 를 그 값으로 두고 푼다.
+
+    reach_pose 는 출발점 근처만 찾는 지역 탐색이라 먼 자세 (받침에 누운 자세 등) 에서 출발하면
+    못 풀 수 있다 (12/09 실물). 그러면 반듯한 자세 (관절 1~4 = 0, 0, 0, 90 · 관절 5 는 지금 값
+    또는 roll — roll 이 없을 때 손목을 0 으로 돌리지 않게) 에서
+    한 번 더 푼다. 그 해도 plan_fold 의 관절 범위 · 받침 거리 · 바닥 · 길 검사를 그대로 거친다.
+    둘 다 못 풀면 첫 실패 (지금 자세 출발) 의 ValueError.
     """
     vals = [float(v) for v in fold]
     if len(vals) not in (3, 5) or not all(math.isfinite(v) for v in vals):
@@ -568,16 +697,36 @@ def fold_target(
     if len(vals) == 5:
         return vals
     seed = with_roll(start, roll, limits)
-    return [float(v) for v in motion.reach_pose(tip, seed, tuple(vals), limits)[:5]]
+    try:
+        q = motion.reach_pose(tip, seed, tuple(vals), limits)
+    except ValueError as first:
+        plain = [0.0, 0.0, 0.0, 90.0, seed[4]]  # seed[4] 는 이미 roll 이 들어간 관절 5
+        try:
+            q = motion.reach_pose(tip, plain, tuple(vals), limits)
+        except ValueError:
+            raise first from None
+        # 관절 5 가 범위 밖이라 reach_pose 가 잘랐으면 손목을 돌리는 해 — 다시 푼 해로는 쓰지 않는다
+        if float(q[4]) != float(plain[4]):
+            raise first from None
+    return [float(v) for v in q[:5]]
 
 
-def at_fold(tip: Callable, q: Sequence[float] | None, fold, roll: float | None = None) -> bool:
+def at_fold(
+    tip: Callable,
+    q: Sequence[float] | None,
+    fold,
+    roll: float | None = None,
+    close_pct: float | None = None,
+) -> bool:
     """지금 접힌 자세에 있나: 관절 5개 설정이면 at_joints, 손끝 설정이면 FOLD_ARRIVE_TOL_MM 안.
 
     손끝 설정에 roll 이 있으면 관절 5 도 roll 에서 FOLD_JOINT_TOL_DEG 안이어야 한다
     (손목이 돌아간 채 접혀 있으면 다시 접을 대상).
+    close_pct 를 주면 집게도 닫혀 있어야 한다 (grip_open 이 아님 — 열린 채 접혀 있으면 다시 접기).
     """
     if q is None:
+        return False
+    if grip_open(q, close_pct):
         return False
     if len(fold) == 5:
         return at_joints(q, fold)
@@ -595,15 +744,17 @@ def plan_fold(
     arm_id: str,
     obstacle_top_mm: float = STANDING_TOP_MM,
     roll: float | None = None,
+    close_pct: float | None = None,
 ) -> motion.Plan:
     """지금 관절 6개 → 접힌 자세 (관절 5개 또는 손끝 [x, y, z], fold_target). 못 쓰면 ValueError.
 
     roll: 손끝 설정일 때 접힌 자세의 손목 돌림 (관절 5, 도). 관절 5개 설정이면 안 쓴다.
+    close_pct: 빈 집게 닫은 값. 주면 도착 뒤 빈 집게 닫기 걸음 (plan_standby 와 같음).
 
     - 접힌 자세는 받침 축에서 FOLD_RADIUS_MM 안이어야 한다 (folded).
     - 지금 손끝은 복귀 범위 안이거나 이미 접힌 자리 (can_start).
     - 길: fold_envelope 안 · 매트 쪽은 path_floor(obstacle_top_mm) 위 · 받침 둘레는 접힌 자세
-      손끝 높이 − FOLD_LOW_MARGIN_MM 위 (zoned_tip). 집게는 그대로.
+      손끝 높이 − FOLD_LOW_MARGIN_MM 위 (zoned_tip). 집게는 close_pct 없으면 그대로.
     """
     if env is None:
         raise ValueError("이 팔은 복귀 범위가 없습니다")
@@ -632,7 +783,7 @@ def plan_fold(
         )
     low = min(need, goal[2] - FOLD_LOW_MARGIN_MM)
     gt = zoned_tip(tip, base_zone(arm_id, env), need, low)
-    grip = float(start[motion.GRIPPER])
+    grip = float(start[motion.GRIPPER])  # 가는 동안 집게 그대로 (닫기는 도착 뒤 shut_steps)
     # 지금 손끝이 낮으면 (매트 위에서 처짐 등) 그 자리에서 먼저 들어 올린다 — 낮은 채로
     # 매트 위를 가로지르지 않게 (F4). 들어 올리는 걸음만 출발 높이 − LIFT_SAG_MM 기준.
     # 접힌 자세가 낮으면: 그 자리 위 (need + FOLD_LIFT_MM) 까지 높이를 지키며 가고,
@@ -669,6 +820,9 @@ def plan_fold(
                 guard_tip=step_tip,
             )
         )
+    open_g = empty_open_pct(arm_id)
+    shut = shut_steps(start, steps[-1], close_pct, open_g, tip, FOLD_ARRIVE_TOL_MM)
+    steps += shut
     notes = [
         f"지금 손끝 ({p0[0]:.0f}, {p0[1]:.0f}, {p0[2]:.0f}) → 접힌 자세 "
         f"({goal[0]:.0f}, {goal[1]:.0f}, {goal[2]:.0f})"
@@ -676,6 +830,7 @@ def plan_fold(
         + (f" · 받침 위 {need + FOLD_LIFT_MM:.0f}mm 에서 내려감" if up is not None else "")
         + f" · 매트 위 기준 {need:.1f}mm · 받침 구역 기준 {low:.1f}mm"
         + (_roll_note(start, roll) if len(fold_q) == 3 else "")
+        + _grip_note(start, shut, close_pct, open_g)
     ]
     return motion.Plan(steps, notes)
 
@@ -693,16 +848,20 @@ def go_fold(
     obstacle_top_mm: float = STANDING_TOP_MM,
     zones: hz.Zones | None = None,
     roll: float | None = None,
+    close_pct: float | None = None,
 ) -> SkillResult:
     """팔 하나를 접힌 자세로 옮긴다. 결과 모양 · 정지 · 도착 확인은 go_standby 와 같다.
 
     roll: 손끝으로 정한 접힌 자세의 손목 돌림 (관절 5개 설정이면 안 씀).
+    close_pct: 빈 집게 닫은 값 (go_standby 와 같음).
     """
     t0 = clock()
     obs: dict = {"arm": arm_id, "fold": [float(v) for v in fold_q]}
     roll = roll if len(fold_q) == 3 else None  # 관절 5개 설정은 손목 값이 이미 들어 있음
     if roll is not None:
         obs["roll_deg"] = float(roll)
+    if close_pct is not None:
+        obs["close_pct"] = float(close_pct)
 
     def result(status: str, code: str | None, **kw) -> SkillResult:
         return SkillResult(status, code, {**obs, **kw}, t0, clock())
@@ -724,6 +883,7 @@ def go_fold(
             arm_id=arm_id,
             obstacle_top_mm=obstacle_top_mm,
             roll=roll,
+            close_pct=close_pct,
         )
     except ValueError as e:
         return result("FAILED", "OUT_OF_REACH", reason=f"접힌 자세로 못 감: {e}")
@@ -745,6 +905,7 @@ def go_fold(
         joints_goal,
         tol=FOLD_ARRIVE_TOL_MM,
         roll=roll,
+        close_pct=close_pct,
     )
 
 
@@ -769,11 +930,12 @@ def dry_run(
     obstacle_top_mm: float = STANDING_TOP_MM,
     zones: hz.Zones | None = None,
     roll: float | None = None,
+    close_pct: float | None = None,
 ) -> str | None:
     """움직이지 않고 지금 자세에서 계획만 세워 본다. 못 가면 이유, 갈 수 있으면 None.
 
     kind: "standby" (target = 손끝 x, y, z) · "fold" (target = config fold 값).
-    roll: config wrist_roll (go_standby · go_fold 와 같은 값).
+    roll: config wrist_roll (go_standby · go_fold 와 같은 값). close_pct 도 같은 값.
     여러 팔을 같이 움직이기 전에 모든 팔이 갈 수 있는지 먼저 본다 (하나라도 못 가면 아무도 안 감).
     """
     start = arm.read_joints()
@@ -793,6 +955,7 @@ def dry_run(
                 obstacle_top_mm=obstacle_top_mm,
                 arm_id=arm_id,
                 roll=roll,
+                close_pct=close_pct,
             )
         else:
             plan_fold(
@@ -804,6 +967,7 @@ def dry_run(
                 arm_id=arm_id,
                 obstacle_top_mm=obstacle_top_mm,
                 roll=roll if len(target) == 3 else None,
+                close_pct=close_pct,
             )
     except ValueError as e:
         where = "대기 자세" if kind == "standby" else "접힌 자세"

@@ -142,8 +142,9 @@ def test_pick_hold_reports_a_missed_grasp():
 
 
 # ---------------- 손 위에 놓기 ----------------
-def holding(x=150.0, y=235.0, z=150.0, grip=15.0):
-    return MockJointArm([x, y, z, 0.0, 0.0, grip])
+def holding(x=150.0, y=235.0, z=150.0, grip=15.0, release=True):
+    """조각을 쥔 팔. release: 집게를 열면 조각이 손으로 빠진다 (False = 끼어 남음)."""
+    return MockJointArm([x, y, z, 0.0, 0.0, grip], release_on_open=release)
 
 
 def test_hand_over_goes_above_the_hand_opens_and_backs_off():
@@ -155,6 +156,62 @@ def test_hand_over_goes_above_the_hand_opens_and_backs_off():
     assert a.sent[0][motion.GRIPPER] == 15.0  # 쥔 집게 그대로 (닫기값까지 밀지 않음)
     assert a.sent[1][motion.GRIPPER] == OPEN  # 도착하면 바로 열기
     assert a.sent[2][:3] == pytest.approx([150.0, 235.0, 150.0], abs=1.0)  # 대기 자리로
+    assert a.sent[2][motion.GRIPPER] == OPEN  # 물러나는 동안은 연 채 (받는 손가락)
+    # 대기 자리에 온 뒤 그 자리에서 빈 집게를 닫는다 (12/09)
+    assert a.sent[3][:5] == a.sent[2][:5] and a.sent[3][motion.GRIPPER] == CLOSE
+    assert a.stops == 0
+
+
+def test_hand_over_stops_when_the_gripper_does_not_close_after_backing_off():
+    """물러난 뒤 닫을 때 무언가 끼어 다 안 닫히면 그 자리에 세우고 HOLD (더 조이지 않음)."""
+    a = holding(release=False)
+    sk = skill(arms={"follower_1": a, "follower_2": MockJointArm(START)})
+    r = sk.hand_over("follower_1", (120.0, 187.0))
+    assert (r.status, r.failure_code) == ("HOLD", "STATE_INVALID"), r.observations
+    assert r.observations["run_status"] == "GRIP_BLOCKED" and a.stopped
+
+
+def test_hand_over_does_not_close_before_the_arm_really_backed_off(monkeypatch):
+    """move_joints 는 보내기만 하고 끝난다 — 대기 자리에 실제로 안 왔으면 (손 곁) 닫지 않음."""
+    monkeypatch.setattr(motion, "SHUT_ARRIVE_S", 0.0)
+
+    class Slow(MockJointArm):
+        def move_joints(self, target, speed_pct=20, should_stop=None):
+            st = super().move_joints(target, speed_pct, should_stop)
+            if target[motion.GRIPPER] == OPEN and target[2] > 140.0:
+                self.joints = [120.0, 187.0, 130.0, *self.joints[3:]]  # 손 위에 남음
+            return st
+
+    a = Slow([150.0, 235.0, 150.0, 0.0, 0.0, 15.0], release_on_open=True)
+    sk = skill(arms={"follower_1": a, "follower_2": MockJointArm(START)})
+    r = sk.hand_over("follower_1", (120.0, 187.0))
+    assert r.status == "HOLD" and r.observations["run_status"] == "FAILED", r.observations
+    assert "집게 안 닫음" in r.observations["run_message"] and a.stopped
+    assert all(q[motion.GRIPPER] != CLOSE for q in a.sent)  # 닫기 명령은 안 나감
+
+
+def test_hand_over_reports_a_failed_stop_as_estop():
+    """세우며 보낸 정지가 실패하면 ESTOP 으로 올리고 stop_failed 를 남긴다 (Codex 재검토)."""
+
+    class NoStop(MockJointArm):
+        def stop(self):
+            super().stop()
+            return False
+
+    a = NoStop([150.0, 235.0, 150.0, 0.0, 0.0, 15.0])  # 놓아도 조각이 끼어 남음
+    sk = skill(arms={"follower_1": a, "follower_2": MockJointArm(START)})
+    r = sk.hand_over("follower_1", (120.0, 187.0))
+    assert (r.status, r.failure_code) == ("HOLD", "ESTOP"), r.observations
+    assert r.observations["stop_failed"] == "정지 명령 실패"
+
+
+def test_hand_over_refuses_a_closed_empty_gripper():
+    """대기 자리의 빈 집게는 닫혀 있다 — 다 닫힌 집게로는 손에 가지 않는다 (Codex F6)."""
+    a = MockJointArm([150.0, 235.0, 150.0, 0.0, 0.0, CLOSE + 1.0], piece_grip=None)
+    sk = skill(arms={"follower_1": a, "follower_2": MockJointArm(START)})
+    r = sk.hand_over("follower_1", (120.0, 187.0))
+    assert r.failure_code == "OUT_OF_REACH" and "쥔 조각 없음" in r.observations["reason"]
+    assert a.sent == []
 
 
 @pytest.mark.parametrize("hand", [(350.0, 187.0), (120.0, 100.0)])
@@ -361,3 +418,83 @@ def test_pick_hold_arm2_refuses_s4_center_away_from_the_measured_spot():
     r = sk.pick_hold("follower_2", piece(x=385.0, y=365.0, yaw=90.0))
     assert r.status == "FAILED" and sk.arms["follower_2"].sent == []
     assert any("집어 본 자리" in m for m in r.observations["reasons"])
+
+
+def test_wrapped_arm_writes_grip_state_to_the_real_arm():
+    """손목 보정 집기 래퍼 (_Sent · _HandChecked) 를 거쳐도 집게 기록은 실제 팔에 (Codex 4차)."""
+    arm = MockJointArm(START)
+    arm.grip_state = motion.GRIP_EMPTY  # 지난 작업에서 놓기를 확인
+    w = bh._HandChecked(bh._Sent(arm, []), lambda: "")
+    motion.note_grip(w, None)  # 집게를 닫기 시작 → 모름
+    assert motion.grip_state(arm) is None  # 오래된 empty 가 남지 않음
+    motion.note_grip(w, motion.GRIP_HELD)
+    assert motion.grip_state(arm) == motion.GRIP_HELD
+
+
+def test_shut_waits_until_the_tip_is_out_of_the_band(monkeypatch):
+    """대기 자리가 띠 끝 (y 230) 에 붙어 있으면 도착 기준 안이어도 띠 안에선 안 닫음 (Codex 4차)."""
+    monkeypatch.setattr(motion, "SHUT_ARRIVE_S", 0.0)
+    q = (150.0, 235.0, 150.0, 0.0, 0.0)  # 가짜 계산: 관절 = 손끝, 대기 자리 y 235
+    away = bh.band_away((160.0, 230.0))
+    step = motion.shut_step("대기 자리 — 빈 집게 닫기", q, CLOSE, tip=fake_kin("").tip, away=away)
+    inside = MockJointArm([150.0, 229.0, 150.0, 0.0, 0.0, OPEN], piece_grip=None)  # 6mm · 띠 안
+    r = motion.execute(inside, motion.Plan([step]), 10.0, CLOSE, OPEN, settle_s=0.0)
+    assert r.status == "FAILED" and "건넴 띠" in r.message and inside.stopped
+    assert inside.sent == []  # 닫기 명령은 안 나감
+    out = MockJointArm([150.0, 232.0, 150.0, 0.0, 0.0, OPEN], piece_grip=None)  # 띠 밖
+    assert (
+        motion.execute(out, motion.Plan([step]), 10.0, CLOSE, OPEN, settle_s=0.0).status == "DONE"
+    )
+
+
+def test_hand_over_with_the_wait_spot_in_the_band_leaves_the_gripper_open():
+    """대기 자리부터 띠 안이면 닫는 걸음을 만들지 않고 메모만 남긴다 (손 곁에서 닫지 않게)."""
+    a = holding()
+    sk = skill(arms={"follower_1": a, "follower_2": MockJointArm(START)})
+    sk.band_y = (160.0, 240.0)  # 대기 자리 y 235 가 띠 안
+    r = sk.hand_over("follower_1", (120.0, 187.0))
+    assert r.status == "SUCCESS", r.observations
+    assert a.sent[-1][motion.GRIPPER] == OPEN  # 연 채 대기 자리
+    assert any("빈 집게 안 닫음" in n for n in r.observations["notes"])
+    sk.band_y = (160.0, 230.0)  # 대기 자리 y 235 는 띠 밖 → 닫는다
+    b = holding()
+    sk.arms["follower_1"] = b
+    assert sk.hand_over("follower_1", (120.0, 187.0)).status == "SUCCESS"
+    assert b.sent[-1][motion.GRIPPER] == CLOSE
+
+
+class DriftArm(MockJointArm):
+    """첫 읽기는 띠 밖 (y 232), 그 뒤로는 다시 띠 안 (y 229) 으로 처진 팔."""
+
+    def __init__(self):
+        super().__init__([150.0, 232.0, 150.0, 0.0, 0.0, OPEN], piece_grip=None)
+        self.reads = 0
+
+    def read_joints(self):
+        self.reads += 1
+        if self.reads > 1:
+            self.joints[1] = 229.0
+        return super().read_joints()
+
+
+def test_shut_rechecks_the_band_right_before_closing(monkeypatch):
+    """도착 확인 (y 232) 뒤 닫기 직전에 다시 띠 안 (y 229) 이면 안 닫는다 (Codex 5차)."""
+    monkeypatch.setattr(motion, "SHUT_ARRIVE_S", 0.0)
+    q = (150.0, 235.0, 150.0, 0.0, 0.0)
+    away = bh.band_away((160.0, 230.0))
+    step = motion.shut_step("대기 자리 — 빈 집게 닫기", q, CLOSE, tip=fake_kin("").tip, away=away)
+    arm = DriftArm()
+    r = motion.execute(arm, motion.Plan([step]), 10.0, CLOSE, OPEN, settle_s=0.0)
+    assert r.status == "FAILED" and "자리에서 벗어남" in r.message and "건넴 띠" in r.message
+    assert arm.sent == [] and arm.stopped  # 닫기 명령은 안 나감
+
+
+def test_shut_stopping_exactly_at_the_held_boundary_is_blocked():
+    """닫기 5 + 여유 3 = 8 에서 멈추면 held() 는 쥠으로 본다 — 빈 집게로 적지 않고 세운다."""
+    q = (150.0, 235.0, 150.0, 0.0, 0.0)
+    arm = MockJointArm([*q, OPEN], piece_grip=CLOSE + motion.HOLD_MARGIN_PCT)
+    assert motion.held(OPEN, CLOSE + motion.HOLD_MARGIN_PCT, CLOSE)
+    step = motion.shut_step("대기 자리 — 빈 집게 닫기", q, CLOSE)
+    r = motion.execute(arm, motion.Plan([step]), 10.0, CLOSE, OPEN, settle_s=0.0)
+    assert r.status == "GRIP_BLOCKED" and arm.stopped
+    assert motion.grip_state(arm) is None  # 빈 집게로 적지 않음

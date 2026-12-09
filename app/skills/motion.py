@@ -100,7 +100,8 @@ class Spot:
 class Step:
     name: str
     joints: tuple[float, ...]  # 관절 6개 (도, 집게 %) — 팔에 그대로 보내는 값
-    kind: str = "move"  # "move" | "close" | "open"
+    # "move" | "close" | "open" | "shut" (빈 집게 닫기 — 쉬는 자리에서, 안 닫히면 GRIP_BLOCKED)
+    kind: str = "move"
     # 집기 · 놓기 자리 위에서 수직으로만 움직이는 걸음 (내려가기 · 들기 · 집게) 이면
     # 그 자리 매트 x · y
     spot_xy: tuple[float, float] | None = None
@@ -116,6 +117,13 @@ class Step:
     # 처짐 보정 (execute 에 sag 를 줄 때만): "measure" = 도착 뒤 읽고 다시 명령,
     # "apply" = 앞에서 구한 값을 더해 보냄, "" = 안 씀 (app/skills/sag.py)
     sag: str = ""
+    # 빈 집게 닫기 (shut) 만: 닫기 전 손끝이 그 걸음 자세의 손끝에서 arrive_tol_mm 안에 와야 한다.
+    # arrive_tip = 관절 5개 → 손끝 (x, y, z) mm. 없으면 관절만 본다 (SHUT_ARRIVE_DEG)
+    arrive_tip: object = None
+    arrive_tol_mm: float | None = None
+    # 빈 집게 닫기 (shut) 만: 손끝 (x, y, z) → 아직 닫으면 안 되는 이유 (예: "건넴 띠 안") 또는 "".
+    # 도착 기준 안이어도 이유가 있으면 기다리고, 시간 안에 안 풀리면 닫지 않고 세운다
+    arrive_away: object = None
 
 
 @dataclass
@@ -413,6 +421,8 @@ def plan_pick_place(
         Step("B 로 내려감", j("b_down", close_pct), spot_xy=(b.x, b.y)),
         Step("집게 열기", j("b_down", open_pct), "open", spot_xy=(b.x, b.y)),
         Step("B 위로 빠지기", j("b_above", open_pct), spot_xy=(b.x, b.y)),
+        # 놓고 빠진 뒤 B 위에서 빈 집게를 닫는다 — 다음 집기는 A 위에서 다시 연다 (12/09)
+        shut_step("B 위 — 빈 집게 닫기", poses["b_above"], close_pct, tip=tip),
     ]
 
     # 경로 검사: 내려가기는 수직선 가까이, 옮기기 · 출발은 너무 낮게 지나지 않게,
@@ -701,6 +711,75 @@ def reach_pose(
     return tuple(float(v) for v in x)
 
 
+# ---------------- 팔마다 집게 상태 (빈손 기록, 12/09) ----------------
+# execute 가 집게 걸음을 확인할 때마다 팔 객체에 적는다 (JobArm 은 진짜 팔에 적는다):
+# "empty" = 다 닫힘을 확인함 (빈 집게 닫기 shut · 놓친 집기), "held" = 쥔 것을 확인함,
+# None = 모름 (집게 열기만 확인한 것 포함 — 열린 집게에 조각이 끼여 남을 수 있다).
+# 대기 · 접기에서 빈 집게를 닫는 것은 "empty" 인 팔만 (Codex 재검토 F3 — 집게 값만으로는
+# 쥔 조각과 빈 집게를 가를 수 없다). 원격조작 · 토크 끄기는 robot 쪽에서 None 으로 지운다.
+GRIP_EMPTY = "empty"
+GRIP_HELD = "held"
+
+
+def note_grip(arm, state: str | None) -> None:
+    """팔에 집게 상태를 적는다. 적을 수 없는 팔 (가짜 등) 이면 그냥 지나간다."""
+    try:
+        arm.grip_state = state
+    except Exception:
+        pass
+
+
+def grip_state(arm) -> str | None:
+    """팔에 적힌 집게 상태. 적힌 적이 없거나 읽을 수 없으면 None (모름)."""
+    try:
+        v = getattr(arm, "grip_state", None)
+    except Exception:
+        return None
+    return v if v in (GRIP_EMPTY, GRIP_HELD) else None
+
+
+SHUT_ARRIVE_DEG = 8.0  # 빈 집게 닫기 전 그 자리에 왔다: 관절 5개 모두 이만큼 안 (처짐 포함)
+SHUT_ARRIVE_S = 3.0  # 그만큼 기다려도 안 오면 닫지 않고 세운다
+SHUT_ARRIVE_MM = 15.0  # 손끝 기준 (tip 을 줄 때): 그 걸음 자세의 손끝에서 이만큼 안
+
+
+def shut_step(
+    name: str,
+    q: Sequence[float],
+    close_pct: float,
+    guard: dict | None = None,
+    tip: Callable | None = None,
+    tol_mm: float = SHUT_ARRIVE_MM,
+    away: Callable | None = None,
+) -> Step:
+    """쉬는 자리 q (관절 5개) 에서 빈 집게를 닫는 걸음 (kind "shut", 12/09).
+
+    팔은 움직이지 않는다 (앞 걸음 목표와 같은 관절). guard 는 앞 걸음의 범위 · 바닥을 그대로 쓰되
+    "지금보다 더 내려가지 않음" (guard_floor_rel) 으로 — 도착해 처진 팔에서 닫기가 막히지 않게.
+    tip 을 주면 닫기 전 실제 손끝이 q 의 손끝에서 tol_mm 안이어야 한다 (execute arrived —
+    관절 몇 도 차이로도 손끝이 띠 위에 남을 수 있다, Codex 재검토 NEW-1).
+    away(손끝) 를 주면 (tip 필요) 그 이유가 "" 일 때만 닫는다 — 대기 자리가 띠 끝에 붙어 있어
+    도착 기준 안인데 손끝이 아직 띠 안인 경우 (Codex 4차 NEW-1).
+    close_pct · tol_mm 이 숫자가 아니거나 범위 밖이면 ValueError.
+    """
+    c = float(close_pct)
+    if not math.isfinite(c) or not 0.0 <= c <= 100.0:
+        raise ValueError(f"집게 닫기값 {close_pct} 이 0~100 밖입니다")
+    t = float(tol_mm)
+    if not math.isfinite(t) or t <= 0:
+        raise ValueError(f"도착 기준 {tol_mm} mm 가 0 보다 커야 합니다")
+    g = dict(guard or {})
+    if g.get("guard_area") is not None or g.get("guard_floor_mm") is not None:
+        g["guard_floor_rel"] = True
+    if away is not None and tip is None:
+        raise ValueError("away 는 tip (손끝 계산) 과 같이 줘야 합니다")
+    if tip is not None:
+        g["arrive_tip"], g["arrive_tol_mm"] = tip, t
+    if away is not None:
+        g["arrive_away"] = away
+    return Step(name, (*(float(v) for v in q[:5]), c), "shut", **g)
+
+
 def park_pose(
     tip: Callable[[Sequence[float]], np.ndarray],
     seed: Sequence[float],
@@ -954,6 +1033,9 @@ def plan_pick_taught(
             Step("집게 열기", j(t_rel, open_pct), "open", **near),
             Step("전달 칸 위로 빠지기", j(t_up, open_pct), **leave),
             Step(rest_name, j(rest, open_pct), **rest_guard),
+            # 쉬는 자리에 온 뒤 빈 집게를 닫는다 (다 안 닫히면 GRIP_BLOCKED 로 세움, 12/09).
+            # 다음 집기는 첫 걸음(A 위)에서 다시 연다
+            shut_step(f"{rest_name} — 빈 집게 닫기", rest, close_pct, rest_guard, tip=tip),
         ]
         return Plan(steps, notes)
 
@@ -1122,10 +1204,12 @@ def held(
 
 @dataclass
 class RunResult:
-    status: str  # "DONE" | "ESTOP" | "MISSED" | "NOT_RELEASED" | "FAILED"
+    status: str  # "DONE" | "ESTOP" | "MISSED" | "NOT_RELEASED" | "GRIP_BLOCKED" | "FAILED"
     at: str
     seconds: float
     message: str = ""
+    # 세우며 보낸 정지 명령이 실패했으면 그 이유 (False · 예외). 부르는 쪽이 모두 정지로 올린다
+    stop_failed: str = ""
 
 
 def execute(
@@ -1175,8 +1259,58 @@ def execute(
     notes: list[str] = []
 
     def halt(status: str, at: str, msg: str) -> RunResult:
-        arm.stop()  # 남은 목표가 있어도 그 자리에 멈추게
-        return RunResult(status, at, time.time() - t0, " · ".join([msg, *notes]))
+        try:  # 남은 목표가 있어도 그 자리에 멈추게
+            failed = "" if arm.stop() is not False else "정지 명령 실패"
+        except Exception as e:
+            failed = f"정지 명령 실패: {type(e).__name__}: {e}"
+        text = " · ".join([msg, *notes, *([failed] if failed else [])])
+        return RunResult(status, at, time.time() - t0, text, failed)
+
+    def off_spot(st: Step, now: Sequence[float], target: list[float]) -> str:
+        """빈 집게 닫기 (shut) 자리에서 벗어난 이유 (관절 · 손끝 · 띠 안), 제자리면 ""."""
+        off = max(abs(float(now[i]) - float(target[i])) for i in range(GRIPPER))
+        if not off <= SHUT_ARRIVE_DEG:
+            return f"관절 {off:.0f}° 차이 (기준 {SHUT_ARRIVE_DEG:.0f}°)"
+        if st.arrive_tip is None:
+            return ""
+        try:
+            got = np.asarray(st.arrive_tip(list(now[:GRIPPER])), float)[:3]
+            goal = np.asarray(st.arrive_tip(list(target[:GRIPPER])), float)[:3]
+            mm = float(np.linalg.norm(got - goal))
+        except Exception as e:  # 계산이 깨지면 도착을 모르는 것 — 닫지 않는다
+            return f"{type(e).__name__}: {e}"
+        tol = float(st.arrive_tol_mm or SHUT_ARRIVE_MM)
+        if not mm <= tol:  # nan 도 여기서 걸린다
+            return f"손끝 {mm:.0f}mm 차이 (기준 {tol:.0f}mm)"
+        if st.arrive_away is not None:
+            try:
+                return str(st.arrive_away(got) or "")
+            except Exception as e:  # 판단이 깨지면 닫지 않는다
+                return f"{type(e).__name__}: {e}"
+        return ""
+
+    def arrived(st: Step, target: list[float]) -> RunResult | None:
+        """빈 집게 닫기 (shut) 전에 팔이 그 자리에 왔나 (move_joints 는 보내기만 하고 끝남).
+
+        SHUT_ARRIVE_S 동안 0.2초마다 위험을 보며 off_spot 이 "" 이 되기를 기다린다 (관절 5개
+        SHUT_ARRIVE_DEG 안 · 손끝 arrive_tol_mm 안 · away 이유 없음). 못 읽음 · 시간 넘김이면
+        세우고 FAILED — 물러나는 길 (손 가까이) 에서 닫지 않게. 닫기 명령 직전에 send 가 같은
+        검사를 한 번 더 한다 (그사이 다시 띠 안으로 처지는 경우, Codex 5차).
+        """
+        end = time.time() + SHUT_ARRIVE_S
+        while True:
+            msg = check()
+            if msg:
+                return halt("ESTOP", st.name, msg)
+            now = arm.read_joints()
+            if now is None:
+                return halt("FAILED", st.name, "관절 읽기 실패 — 도착 확인 못 해 집게 안 닫음")
+            why = off_spot(st, now, target)
+            if not why:
+                return None
+            if time.time() >= end:
+                return halt("FAILED", st.name, f"자리에 안 옴 — {why} — 집게 안 닫음")
+            time.sleep(0.2)
 
     n = {"i": 0}
     why = {"msg": ""}
@@ -1206,6 +1340,11 @@ def execute(
                 )
             if bad:
                 return cur, halt("ESTOP", st.name, bad)
+        if st.kind == "shut":
+            # 닫기 명령 직전에 읽은 자세로 다시 본다 — arrived 뒤에 다시 띠 안 · 자리 밖이면 안 닫음
+            off = off_spot(st, cur, target)
+            if off:
+                return cur, halt("FAILED", st.name, f"자리에서 벗어남 — {off} — 집게 안 닫음")
         res = arm.move_joints(target, speed, should_stop)
         if res != "SUCCESS":
             msg = why["msg"] or getattr(arm, "error", "")
@@ -1247,6 +1386,12 @@ def execute(
             target = sag.command(target)
         if hold is not None and st.kind == "move" and target[GRIPPER] == close_pct:
             target[GRIPPER] = hold
+        if st.kind == "shut":  # 앞 걸음 자리에 실제로 온 뒤에만 닫는다 (Codex 재검토)
+            done = arrived(st, target)
+            if done is not None:
+                return done
+        if st.kind != "move":
+            note_grip(arm, None)  # 집게를 움직인다 — 확인할 때까지 쥔 것을 모름
         cur, done = send(st, target)
         if done is not None:
             return done
@@ -1271,10 +1416,12 @@ def execute(
                     and g < close_pct + HOLD_MARGIN_PCT
                     and cur[GRIPPER] - g >= HOLD_MARGIN_PCT
                 )
+                note_grip(arm, GRIP_EMPTY if empty else None)  # 다 닫힘 = 빈 집게
                 if not stop_on_missed and empty:
                     return RunResult("MISSED", st.name, time.time() - t0, msg)
                 return halt("MISSED", st.name, msg)
             if st.kind == "close":
+                note_grip(arm, GRIP_HELD)
                 hold = max(close_pct, g - max(0.0, squeeze_pct))  # 음수면 집게가 열린다
                 notes.append(f"쥔 집게 {g:.1f} → 옮기는 동안 {hold:.1f}")
             if st.kind == "open" and (
@@ -1284,6 +1431,30 @@ def execute(
             ):
                 # 안 열린 채 빠지면 조각을 들고 나간다 (열기 전보다 실제로 열렸고, 열기값 가까이)
                 return halt("NOT_RELEASED", st.name, f"집게 {g} (열기 {open_pct})")
+            if st.kind == "open":
+                # 놓았다 — 쥔 집게 값(hold)은 끝. 연 것만으로는 빈 집게라고 적지 않는다: 열린 집게에
+                # 조각이 끼여 남을 수 있다 (Codex 4차 F3). 빈 집게는 뒤의 shut 이 다 닫혀야 적는다
+                hold = None
+                note_grip(arm, None)
+        if st.kind == "shut":
+            # 빈 집게 닫기 (12/09): 쉬는 자리에 온 뒤 닫고, 다 닫혔는지 본다. 끼였거나 (조각 ·
+            # 손가락) 못 읽었거나 그사이 정지됐으면 세운다 — robot.stop 은 목표를 지금 위치로
+            # 써서 집게가 더 조이지 않는다 (12/03 과열과 같은 이유)
+            msg = settle()
+            if msg:
+                return halt("ESTOP", st.name, msg)
+            if getattr(arm, "stopped", False):
+                return halt("ESTOP", st.name, "정지")
+            now = arm.read_joints()
+            g = None if now is None else now[GRIPPER]
+            # held() 는 닫기 + margin 이상을 쥠으로 본다 — 같은 경계값은 빈 집게 아님 (Codex 5차)
+            if g is None or not g < target[GRIPPER] + HOLD_MARGIN_PCT:
+                return halt(
+                    "GRIP_BLOCKED",
+                    st.name,
+                    f"빈 집게가 다 닫히지 않음 {g} (닫기 {target[GRIPPER]}) — 끼인 것 확인",
+                )
+            note_grip(arm, GRIP_EMPTY)  # 다 닫혔다 — 여전히 빈 집게
     return RunResult("DONE", plan.steps[-1].name, time.time() - t0, " · ".join(notes))
 
 

@@ -470,12 +470,18 @@ class _MoveSkill:
             self._stop(arm)
             return self._result("HOLD", "STATE_INVALID", {**obs, "error": str(e)}, t0)
         obs.update(run_status=r.status, run_at=r.at, run_message=r.message, duration_s=r.seconds)
+        if r.stop_failed:  # 세우며 보낸 정지가 실패 — 정지로 올려 사람에게 알린다 (Codex 재검토)
+            obs["stop_failed"] = r.stop_failed
         code = {
             "ESTOP": "ESTOP",
             "MISSED": "GRASP_FAILED",
             "NOT_RELEASED": "PLACE_MISMATCH",
+            # 놓은 뒤 쉬는 자리에서 빈 집게가 다 안 닫힘 (끼임) — 팔은 세웠다. 사람이 볼 일 (12/09)
+            "GRIP_BLOCKED": "STATE_INVALID",
             "FAILED": "STATE_INVALID",
         }.get(r.status)
+        if r.stop_failed:
+            code = "ESTOP"
         if code:
             return self._result(self._status(code), code, obs, t0)
         if s.park_roll is not None and choice.plan.steps[-1].name.startswith("쉬는 자리로"):

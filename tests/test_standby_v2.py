@@ -626,6 +626,36 @@ def test_f2_brain_escalates_failed_stop_to_all_stop(tmp_path, clock):
         hub.close()
 
 
+def test_failed_stop_on_the_first_of_two_arms_still_warns(tmp_path, clock, monkeypatch):
+    """두 팔 접기: 앞 팔 (follower_1) 의 정지가 실패하고 뒤 팔은 끝나도 멀티탭 경고 (Codex 4차)."""
+    said: list = []
+    hub = two_arm_hub(tmp_path, "standby")
+    real = sb.go_fold
+
+    def fake(arm, arm_id, *a, **kw):
+        if arm_id != "follower_1":
+            return real(arm, arm_id, *a, **kw)
+        time.sleep(0.3)  # 뒤 팔이 먼저 끝나게
+        arm.stop = lambda: False
+        arm.error = "버스 오류"
+        t = time.time()
+        obs = {"arm": arm_id, "reason": "위험", "stop_failed": "버스 오류"}
+        return SkillResult("HOLD", "ESTOP", obs, t, t)
+
+    monkeypatch.setattr(sb, "go_fold", fake)
+    try:
+        b = two_arm_brain(hub, clock, said)
+        b.run_app(ac.AppCommand("connect_all"))
+        clock.t += 0.5
+        assert b.hear(br.Utterance("다 끝났어", "voice", started_at=clock.t)) == "fold"
+        assert answer(b, clock) == "answer"
+        finish(b, hub)
+        assert hub.estop and hub.stop_failed
+        assert "멀티탭" in said[-1], said
+    finally:
+        hub.close()
+
+
 def test_f3_standing_piece_raises_path_floor():
     low_goal = (175.0, 317.5, 45.0)  # 바닥 조각(27.5) 위지만 세운 조각(52.5) 아래
     arm = MockJointArm(START_OUT, piece_grip=None)
@@ -1159,7 +1189,8 @@ def test_fold_config_accepts_tip_xyz():
         cv.from_dict({"fold": {"follower_1": [1, 2, 3, 4]}})
 
 
-def test_fold_words_with_tip_config_fold_the_arm(tmp_path, clock):
+def test_fold_words_with_tip_config_refuse_to_fold(tmp_path, clock):
+    """손끝 값 접힌 자세로는 앱이 안 접는다 — 가르친 모양과 달라 카메라 거치대에 부딪힘 (12/09)."""
     said: list = []
     hub = make_hub(tmp_path, joints=standby_q1())
     try:
@@ -1179,10 +1210,23 @@ def test_fold_words_with_tip_config_fold_the_arm(tmp_path, clock):
         b.eyes([], t=clock.t)
         assert connect(b).ok
         clock.t += 0.5
+        before = arm_tip(hub)
         assert b.hear(br.Utterance("다 끝났어", "voice", started_at=clock.t)) == "fold"
-        assert answer(b, clock) == "answer"
-        finish(b, hub)
-        np.testing.assert_allclose(arm_tip(hub), (236.6, 472.6, 89.8), atol=1.5)
+        assert b.question is None  # 묻지도 않는다
+        assert any("손끝 값이라" in t and "관절값 5개" in t for t in said), said
+        np.testing.assert_allclose(arm_tip(hub), before, atol=0.1)  # 안 움직임
+        # 관절 5개로 정한 접힌 자세면 묻고 접는다 (손목까지 그 값)
+        r = br.Brain(
+            hub,
+            World().parts(),
+            config=cv.from_dict(
+                {"standby": {"follower_1": list(GOAL_1)}, "fold": {"follower_1": FOLD_LOW_1}}
+            ),
+            speak=said.append,
+            clock=clock,
+            spawn=lambda fn: fn(),
+        )
+        assert r.offer_fold()["ok"] and r.question is not None
     finally:
         hub.close()
 
@@ -1267,10 +1311,16 @@ def two_arm_hub(tmp_path, where, step_s=0.0, arm_cls=MockSO101Arm):
     )
 
 
+def fold_joints_for(arm_id):
+    """FOLD_TIPS 손끝으로 가는 관절 5개 — 앱은 관절 5개로 정한 접힌 자세로만 접는다 (12/09)."""
+    k = pk.real_kinematics(arm_id)
+    return [round(float(v), 3) for v in motion.reach_pose(k.tip, [0.0] * 6, FOLD_TIPS[arm_id])[:5]]
+
+
 def two_arm_brain(hub, clock, said):
     cfg = {
         "standby": {a: list(v) for a, v in GOALS.items()},
-        "fold": {a: list(v) for a, v in FOLD_TIPS.items()},
+        "fold": {a: fold_joints_for(a) for a in FOLD_TIPS},
     }
     b = br.Brain(
         hub,
@@ -1591,7 +1641,17 @@ def test_brain_fold_arms_refolds_a_turned_wrist(tmp_path, clock):
     try:
         b = roll_brain(hub, clock, said, FOLD_LOW_1[4], fold=tip_fold_1())
         assert connect(b).ok
-        assert b._fold_arms() == []  # 손목까지 맞음 → 이미 접힘
+        # 집게가 빈지 모르면 (앱을 막 켬) 집게는 보지 않는다 — 손목 · 손끝이 맞으면 접힘
+        assert b._fold_arms() == []
+        hub.arms["follower_a"].grip_state = motion.GRIP_EMPTY  # 놓기를 확인한 빈 집게
+        assert b._fold_arms() == ["follower_1"]  # 손목은 맞지만 빈 집게가 열려 있음 (12/09)
+    finally:
+        hub.close()
+    hub = make_hub(tmp_path, joints=[*FOLD_LOW_1, 5.0])
+    try:
+        b = roll_brain(hub, clock, said, FOLD_LOW_1[4], fold=tip_fold_1())
+        assert connect(b).ok
+        assert b._fold_arms() == []  # 손목 · 집게까지 맞음 → 이미 접힘
     finally:
         hub.close()
 
@@ -1728,3 +1788,165 @@ def test_runtime_passes_wrist_roll_to_park(monkeypatch, tmp_path):
             assert made["skill"].setups["follower_1"].park_roll == roll
         finally:
             hub.close()
+
+
+# ---------------- 빈 집게 닫기 (close_pct, 12/09) ----------------
+# 12/09 실물: 대기 · 접힌 자세에 집게가 열린 채 (89%, 14%) 섰다. 빈손일 때는 닫고 쉰다.
+CLOSE_1 = pk.DEFAULT_SETUPS["follower_1"].close_pct
+
+
+def test_empty_close_pct_is_the_skill_close_value():
+    assert sb.empty_close_pct("follower_1") == CLOSE_1 == 5.0
+    assert sb.empty_close_pct("follower_9") is None
+
+
+def test_shut_steps_only_when_the_gripper_is_open():
+    last = motion.Step("대기 자세로", (1.0, 2.0, 3.0, 4.0, 5.0, 40.0), guard_floor_mm=50.0)
+    assert sb.shut_steps([0, 0, 0, 0, 0, 40.0], last, None) == []  # 주지 않으면 그대로
+    (st,) = sb.shut_steps([0, 0, 0, 0, 0, 40.0], last, 5.0)
+    assert (st.kind, st.joints) == ("shut", (1.0, 2.0, 3.0, 4.0, 5.0, 5.0))
+    assert st.guard_floor_mm == 50.0 and st.guard_floor_rel  # 도착한 자리보다 안 내려감
+    assert sb.shut_steps([0, 0, 0, 0, 0, 6.0], last, 5.0) == []  # 이미 닫혀 있음 — 안 엶
+    for bad in (float("nan"), -1.0, 101.0):
+        with pytest.raises(ValueError, match="닫기값"):
+            sb.shut_steps([0, 0, 0, 0, 0, 40.0], last, bad)
+
+
+def test_half_closed_gripper_is_left_as_is():
+    """열기값보다 눈에 띄게 닫힌 집게는 무언가 쥐었을 수 있어 닫지 않는다 (Codex 12/09 F3)."""
+    arm = MockJointArm([*START_OUT[:5], 20.0], piece_grip=None)
+    r = sb.go_standby(
+        arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "", obstacle_top_mm=0,
+        close_pct=CLOSE_1,
+    )  # fmt: skip
+    assert r.status == "SUCCESS", r.observations
+    assert [s[motion.GRIPPER] for s in arm.sent] == [20.0]  # 닫기 걸음 없음
+    assert "반쯤 닫힘" in r.observations["notes"][0]
+
+
+def test_go_standby_closes_the_empty_gripper_after_arriving():
+    """가는 동안은 집게 그대로 (쥔 게 있어도 옮기며 조이지 않게, F3) — 도착한 뒤 닫는다."""
+    arm = MockJointArm(START_OUT, piece_grip=None)
+    r = sb.go_standby(
+        arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "", obstacle_top_mm=0,
+        close_pct=CLOSE_1,
+    )  # fmt: skip
+    assert r.status == "SUCCESS", r.observations
+    assert [s[motion.GRIPPER] for s in arm.sent] == [START_OUT[motion.GRIPPER], CLOSE_1]
+    assert arm.sent[-1][:5] == arm.sent[-2][:5]  # 닫을 때 팔은 그 자리
+    assert "(빈 집게 닫기)" in r.observations["notes"][0]
+    np.testing.assert_allclose(tip1(arm.joints), GOAL_1, atol=1.5)
+
+
+def test_go_fold_closes_the_gripper_after_folding():
+    arm = MockJointArm(standby_q1(), piece_grip=None)
+    r = sb.go_fold(arm, "follower_1", FOLD_LOW_1, danger=lambda _a: lambda: "", close_pct=CLOSE_1)
+    assert r.status == "SUCCESS", r.observations
+    grips = [s[motion.GRIPPER] for s in arm.sent]
+    assert grips[-1] == CLOSE_1 and all(g == standby_q1()[motion.GRIPPER] for g in grips[:-1])
+
+
+def test_something_in_the_gripper_stops_there_and_holds():
+    """조각 등이 끼어 집게가 다 안 닫히면 그 자리 유지 (더 조이지 않음) 하고 HOLD."""
+    arm = MockJointArm(START_OUT, piece_grip=20.0)
+    r = sb.go_standby(
+        arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "", obstacle_top_mm=0,
+        close_pct=CLOSE_1,
+    )  # fmt: skip
+    assert (r.status, r.failure_code) == ("HOLD", "STATE_INVALID")
+    assert r.observations["run_status"] == "GRIP_BLOCKED"
+    assert "집게가 다 닫히지 않았어요" in r.observations["reason"]
+    assert arm.stops >= 1  # robot.stop = 목표를 지금 위치로 (집게도 그 자리)
+
+
+def test_read_failure_after_closing_stops_the_arm():
+    """닫은 뒤 관절을 못 읽어도 닫기 목표를 남기지 않게 세운다 (Codex F4)."""
+
+    class Lost(MockJointArm):
+        def read_joints(self):
+            if self.sent and self.sent[-1][motion.GRIPPER] == CLOSE_1:
+                return None
+            return super().read_joints()
+
+    arm = Lost(START_OUT, piece_grip=None)
+    r = sb.go_standby(
+        arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "", obstacle_top_mm=0,
+        close_pct=CLOSE_1,
+    )  # fmt: skip
+    assert (r.status, r.observations["run_status"]) == ("HOLD", "GRIP_BLOCKED")
+    assert arm.stops >= 1
+
+
+def test_cancel_while_closing_stops():
+    """집게를 기다리는 동안 취소되면 세우고 ESTOP (Codex F5)."""
+    arm = MockJointArm(START_OUT, piece_grip=None)
+    cancel = {"on": False}
+
+    def danger(_a):
+        def check():
+            if arm.sent and arm.sent[-1][motion.GRIPPER] == CLOSE_1:
+                cancel["on"] = True  # 닫기 명령을 보낸 뒤 취소
+            return ""
+
+        return check
+
+    r = sb.go_standby(
+        arm, "follower_1", GOAL_1, danger=danger, obstacle_top_mm=0, close_pct=CLOSE_1,
+        cancelled=lambda: cancel["on"],
+    )  # fmt: skip
+    assert (r.status, r.failure_code) == ("HOLD", "ESTOP") and arm.stops >= 1
+
+
+def test_danger_while_waiting_for_the_gripper_stops():
+    arm = MockJointArm(START_OUT, piece_grip=None)
+
+    def danger(_arm):
+        def check():
+            closing = arm.sent and arm.sent[-1][motion.GRIPPER] == 5.0
+            return "6 gripper 온도 70°C" if closing else ""
+
+        return check
+
+    r = sb.go_standby(arm, "follower_1", GOAL_1, danger=danger, obstacle_top_mm=0, close_pct=5.0)
+    assert (r.status, r.failure_code) == ("HOLD", "ESTOP") and arm.stops >= 1
+
+
+def test_at_fold_with_open_gripper_is_not_folded():
+    q = [*FOLD_LOW_1, 40.0]
+    fold = [float(v) for v in tip1(FOLD_LOW_1)[:3]]
+    assert sb.at_fold(tip1, q, fold)  # 예전: 손끝만 봄
+    assert not sb.at_fold(tip1, q, fold, close_pct=CLOSE_1)  # 열린 집게 → 다시 접을 대상
+    assert sb.at_fold(tip1, [*FOLD_LOW_1, CLOSE_1 + 1.0], fold, close_pct=CLOSE_1)
+
+
+def test_app_standby_closes_the_gripper(tmp_path, clock):
+    """앱 [대기 자세로] (연결 뒤 묻기 → "응") 도 빈 집게를 닫는다."""
+    said: list = []
+    hub = make_hub(tmp_path, joints=FOLDED_1)
+    try:
+        b = make_brain(hub, clock, said)
+        assert connect(b).ok
+        hub.arms["follower_a"].grip_state = motion.GRIP_EMPTY  # 놓기를 확인한 빈 집게
+        assert answer(b, clock) == "answer"
+        finish(b, hub)
+        q = hub.arms["follower_a"].read_joints()
+        np.testing.assert_allclose(tip1(q), GOAL_1, atol=1.5)
+        assert q[motion.GRIPPER] == pytest.approx(CLOSE_1, abs=0.5)
+    finally:
+        hub.close()
+
+
+def test_app_standby_leaves_a_gripper_it_does_not_know_is_empty(tmp_path, clock):
+    """앱을 막 켜 집게가 빈지 모르면 (쥔 조각일 수 있음) 닫지 않는다 (Codex 재검토 F3)."""
+    said: list = []
+    hub = make_hub(tmp_path, joints=FOLDED_1)
+    try:
+        b = make_brain(hub, clock, said)
+        assert connect(b).ok
+        assert answer(b, clock) == "answer"
+        finish(b, hub)
+        q = hub.arms["follower_a"].read_joints()
+        np.testing.assert_allclose(tip1(q), GOAL_1, atol=1.5)
+        assert q[motion.GRIPPER] == pytest.approx(FOLDED_1[motion.GRIPPER], abs=0.5)
+    finally:
+        hub.close()

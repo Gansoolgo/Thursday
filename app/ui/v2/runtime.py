@@ -60,6 +60,7 @@ def build_mock_hub(cfg: V2Config) -> hb.Hub:
             arm_id,
             joints=MOCK_START_JOINTS.get(arm_id) if role == "follower" else None,
             grip_hold_pct=MOCK_GRIP_HOLD_PCT if role == "follower" else None,
+            release_on_open=role == "follower",  # 놓으면 조각이 빠진다 (빈 집게 닫기)
         ),
         cam_factory=lambda src: MockCamera(index=int(src.partition(":")[2] or 0)),
         find_ports=lambda: [rb.PortInfo(f"MOCK-{slot}", "가짜 포트") for slot in hb.ARM_SLOTS],
@@ -345,7 +346,8 @@ def attach_assembly(brain: br.Brain, aligner: Callable | None = None) -> None:
         from app.skills import pick_place as pk
 
         settings = bh.load_settings()
-        band_x = hz.load().band_x_mm
+        zones = hz.load()
+        band_x, band_y = zones.band_x_mm, zones.band_y_mm
         storage, storage_arm, cfg = load_soma_slots()
         slots = {sl.id: sl for sl in storage}
         # 전달 칸 (손이 없을 때 쥔 조각을 놓는 곳, next-piece-flow.md 2장) · 가르친 놓는 자세
@@ -369,6 +371,7 @@ def attach_assembly(brain: br.Brain, aligner: Callable | None = None) -> None:
             handover_slots=hand_slots,
             handover_poses=poses,
             aligner=aligner,
+            band_y=band_y,
         ),
         settings,
         storage_arm,

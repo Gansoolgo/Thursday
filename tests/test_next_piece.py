@@ -556,6 +556,30 @@ def test_plan_place_held_goes_over_the_slot_releases_and_returns():
     assert plan.steps[0].joints[5] == 20.0 and plan.steps[2].kind == "open"
     assert plan.steps[0].guard_tip is low and plan.steps[1].guard_floor_rel
     assert np.allclose(tip(plan.steps[-1].joints), (150, 235, 150), atol=1.0)
+    assert plan.steps[-1].joints[5] == 50.0  # close_pct 없으면 예전처럼 연 채로 돌아온다
+
+
+def test_plan_place_held_closes_the_empty_gripper_after_returning():
+    """놓은 뒤 대기 자리까지 연 채로 돌아온 다음 그 자리에서 빈 집게를 닫는다 (12/09)."""
+    start = (150.0, 235.0, 150.0, 0.0, 0.0, 20.0)
+    plan = bh.plan_place_held(
+        tip, start, PLACE, SLOT, 50.0, low, (150, 235, 150), BOX, limits=None, close_pct=5.0
+    )
+    assert [s.joints[5] for s in plan.steps[2:]] == [50.0, 50.0, 50.0, 5.0]
+    shut = plan.steps[-1]
+    assert shut.kind == "shut" and shut.joints[:5] == plan.steps[-2].joints[:5]
+    assert shut.guard_area == plan.steps[-2].guard_area and shut.guard_floor_rel
+    with pytest.raises(ValueError, match="닫기값"):
+        bh.plan_place_held(
+            tip, start, PLACE, SLOT, 50.0, low, (150, 235, 150), BOX, limits=None,
+            close_pct=float("nan"),
+        )  # fmt: skip
+    # 다 닫힌 빈 집게도 쥔 조각 없음 (Codex F6)
+    with pytest.raises(ValueError, match="쥔 조각 없음"):
+        bh.plan_place_held(
+            tip, (150.0, 235.0, 150.0, 0.0, 0.0, 6.0), PLACE, SLOT, 50.0, low, (150, 235, 150),
+            BOX, limits=None, close_pct=5.0,
+        )  # fmt: skip
 
 
 @pytest.mark.parametrize(

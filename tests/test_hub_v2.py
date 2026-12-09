@@ -185,6 +185,20 @@ def test_job_runs_and_blocks_second(hub):
     hub.stop_all()
 
 
+def test_job_whose_skill_failed_to_stop_is_raised_to_estop(hub):
+    """Skill 이 세우며 보낸 정지가 실패했으면 (obs stop_failed) ■ 정지로 올린다 (12/09 Codex)."""
+    from app.core.types import SkillResult
+
+    def work(cancelled, picked):
+        t = time.time()
+        return [SkillResult("HOLD", "ESTOP", {"stop_failed": "정지 명령 실패"}, t, t)]
+
+    started, m = hub.start_job("정지 실패", work)
+    assert started == "STARTED"
+    assert wait_until(lambda: m["done"])
+    assert hub.estop and m["res"] == "ESTOP" and m["stop_failed"] == {}
+
+
 def test_job_not_started_in_estop(hub):
     hub.stop_all()
     assert hub.start_job("시험", lambda c, p: None) == ("ESTOP", None)

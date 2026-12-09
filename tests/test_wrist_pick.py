@@ -186,6 +186,34 @@ def test_an_error_inside_alignment_stops_the_arm():
     assert arm.stopped and "카메라 끊김" in r.observations["error"]
 
 
+class NoStopArm(MockJointArm):
+    """움직이라는 명령이 실패하고, 세우는 정지 명령도 버스 오류로 안 가는 팔."""
+
+    def move_joints(self, target, *a, **kw):
+        return "FAILED"
+
+    def stop(self):
+        super().stop()
+        self.error = "버스 오류"
+        return False
+
+
+class ApproachFails(Fake):
+    """다가가기가 실패하면 그 이유로 HOLD (진짜 맞추기처럼 결과로 돌려준다)."""
+
+    def run(self, obj, grasp, approach):
+        why = approach()
+        return wg.AlignResult("HOLD", "STATE_INVALID", None, [], reason=str(why))
+
+
+@pytest.mark.parametrize("made", [ApproachFails(), Fake()], ids=["result", "raised"])
+def test_failed_stop_inside_alignment_is_reported_as_estop(made):
+    """손목 보정 경로에서 정지가 실패하면 obs stop_failed · ESTOP (hub 가 ■ 정지로, Codex 4차)."""
+    r, arm = run_with(made, NoStopArm(START))
+    assert (r.status, r.failure_code) == ("HOLD", "ESTOP"), r.observations
+    assert "정지 명령 실패" in r.observations["stop_failed"]
+
+
 def test_unpickable_piece_never_asks_for_alignment():
     arm = MockJointArm(START)
     sk = skill(arm, lambda *a, **kw: pytest.fail("부르면 안 됨"))

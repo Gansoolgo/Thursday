@@ -225,6 +225,38 @@ def plan_pick_hold(
     return motion.Plan(steps, notes)
 
 
+def band_away(band_y: Sequence[float] | None) -> Callable[[Sequence[float]], str] | None:
+    """빈 집게 닫기 전 확인 (motion.shut_step away): 손끝이 건넴 띠 · 사람 쪽 (y ≤ 띠 끝) 이면 이유.
+
+    band_y: 건넴 띠 y (작은 값, 큰 값), config/zones.yaml. None 이면 확인하지 않음 (None 반환).
+    대기 자리가 띠 끝에 붙어 있으면 도착 기준 (15mm) 안이어도 손끝이 아직 띠 안일 수 있다
+    (12/08 시험 띠 160~230 · 대기 y 235, Codex 4차 NEW-1).
+    """
+    if band_y is None:
+        return None
+    y_max = float(band_y[1])
+
+    def away(p: Sequence[float]) -> str:
+        y = float(p[1])
+        if not y > y_max:  # nan 도 여기서 걸린다
+            return f"손끝이 아직 건넴 띠 · 사람 쪽 (y {y:.0f} ≤ 띠 끝 {y_max:.0f})"
+        return ""
+
+    return away
+
+
+def _shut_back(name, q_back, close_pct, guard, tip, away, notes) -> list[motion.Step]:
+    """대기 자리 빈 집게 닫기 걸음. 대기 자리 손끝부터 띠 안이면 닫지 않는다 (걸음 없이 메모만)."""
+    if close_pct is None:
+        return []
+    if away is not None:
+        why = away(np.asarray(tip(q_back), float)[:3])
+        if why:
+            notes.append(f"대기 자리가 띠에 걸쳐 빈 집게 안 닫음 ({why})")
+            return []
+    return [motion.shut_step(name, q_back, close_pct, guard, tip=tip, away=away)]
+
+
 def plan_hand_over(
     tip: Callable[[Sequence[float]], np.ndarray],
     start: Sequence[float],
@@ -234,6 +266,8 @@ def plan_hand_over(
     box: Box,
     open_pct: float,
     limits=motion.JOINT_LIMITS,
+    close_pct: float | None = None,
+    away: Callable[[Sequence[float]], str] | None = None,
 ) -> motion.Plan:
     """쥔 채 손 위 (hand_xy, 높이 hand_z) 로 가서 집게를 열고 대기 자리로 물러나는 자세 목록.
 
@@ -241,6 +275,9 @@ def plan_hand_over(
     box: 지나도 되는 네모 (그 팔 쪽 띠 x · path_y_mm). 손 위 · 대기 자리 모두 이 안이어야 한다.
     높이: 손 쪽으로 가는 길은 hand_z − 5mm 아래로, 물러나는 길은 손 위 손끝 − 5mm 아래로
     가지 않는다.
+    close_pct: 빈 집게 닫은 값. 주면 대기 자리까지 물러난 뒤 빈 집게를 닫는 걸음 (kind "shut")
+    을 붙인다 (12/09). 손 위 · 물러나는 동안은 연 채 — 받는 손가락이 집게 사이에 있을 수 있다.
+    away: band_away — 닫기 전 손끝이 띠 밖 (로봇 쪽) 인지 본다.
     """
     hx, hy = float(hand_xy[0]), float(hand_xy[1])
     if not motion.inside(box, hx, hy):
@@ -255,6 +292,13 @@ def plan_hand_over(
         raise ValueError(
             f"집게가 이미 열려 있습니다 ({grip:.1f}, 열기 {open_pct:.1f}) — 쥔 조각 없음"
         )
+    if close_pct is not None:
+        motion.shut_step("", q0, close_pct)  # 닫기값 검사만 — 계획 전에 거절
+        if grip < float(close_pct) + motion.HOLD_MARGIN_PCT:  # motion.held 와 같은 경계
+            # 빈 집게는 대기 자리에서 닫아 둔다 (12/09) — 다 닫힌 집게도 쥔 조각 없음 (Codex F6)
+            raise ValueError(
+                f"집게가 다 닫혀 있습니다 ({grip:.1f}, 닫기 {float(close_pct):.1f}) — 쥔 조각 없음"
+            )
     q_hand = motion.reach_pose(tip, q0, (hx, hy, hand_z), limits)
     q_back = motion.reach_pose(tip, q_hand, wait_mm, limits)
     go = {"guard_area": box, "guard_floor_mm": float(hand_z) - 5.0, "guard_floor_rel": True}
@@ -281,6 +325,9 @@ def plan_hand_over(
         motion.Step("집게 열기", j(q_hand, open_pct), "open", **go),
         motion.Step("대기 자리로 물러나기", j(q_back, open_pct), **back),
     ]
+    # 물러난 뒤 (로봇 구역 대기 자리) 에서만 닫는다. 손끝이 대기 자리에 실제로 오고 띠 밖일 때만
+    # (띠 위 · 손 곁에서 닫지 않게, Codex 재검토 NEW-1 · 4차)
+    steps += _shut_back("대기 자리 — 빈 집게 닫기", q_back, close_pct, back, tip, away, notes)
     return motion.Plan(steps, notes)
 
 
@@ -297,6 +344,8 @@ def plan_place_held(
     limits=motion.JOINT_LIMITS,
     rolls: Sequence[float] = (0.0,),
     obstacle_top_mm: float = 25.0,
+    close_pct: float | None = None,
+    away: Callable[[Sequence[float]], str] | None = None,
 ) -> motion.Plan:
     """쥔 채 (대기 자리) 가르친 자세로 전달 칸(slot_area)에 놓고 대기 자리로 돌아오는 자세 목록.
 
@@ -308,6 +357,8 @@ def plan_place_held(
     - 놓은 뒤 칸 위로 빠지고 (놓는 손끝 − 5mm 까지) 대기 자리로 돌아온다 (carry_z 위로).
     held(q): 관절 → 쥔 조각 가장 낮은 점 (motion.held_low). start: 지금 관절 6개 (집게 값은 쥔
     값 그대로 쓴다 — 닫기값까지 다시 밀지 않게). 못 풀면 ValueError.
+    close_pct: 빈 집게 닫은 값. 주면 대기 자리에 돌아온 뒤 빈 집게를 닫는 걸음 (kind "shut")
+    을 붙인다 — 다 안 닫히면 execute 가 GRIP_BLOCKED 로 세운다 (12/09). None 이면 연 채로 끝.
     """
     bad = motion.taught_problem(place, limits)
     if bad:
@@ -322,6 +373,13 @@ def plan_place_held(
         )
     carry_z = max(float(obstacle_top_mm), 25.0) + motion.CARRY_MARGIN_MM
     wide = motion.cover_area(box, slot_area)
+    if close_pct is not None:
+        motion.shut_step("", q0, close_pct)  # 닫기값 검사만 (숫자 · 0~100) — 계획 전에 거절
+        if grip < float(close_pct) + motion.HOLD_MARGIN_PCT:  # motion.held 와 같은 경계
+            # 빈 집게는 대기 자리에서 닫아 둔다 (12/09) — 다 닫힌 집게도 쥔 조각 없음 (Codex F6)
+            raise ValueError(
+                f"집게가 다 닫혀 있습니다 ({grip:.1f}, 닫기 {float(close_pct):.1f}) — 쥔 조각 없음"
+            )
 
     def build(
         t_up: tuple[float, ...],
@@ -394,6 +452,8 @@ def plan_place_held(
             motion.Step("전달 칸 위로 빠지기", j(t_up, open_pct), **leave),
             motion.Step("대기 자리로 돌아가기", j(q_back, open_pct), **back),
         ]
+        # 대기 자리에 온 뒤 빈 집게 닫기 (12/09) — 손끝이 띠 밖일 때만
+        steps += _shut_back("대기 자리 — 빈 집게 닫기", q_back, close_pct, back, tip, away, notes)
         return motion.Plan(steps, notes)
 
     return motion.try_taught(place, rolls, limits, build, held, tip, carry_z)
@@ -521,6 +581,9 @@ class _Sent:
     def __getattr__(self, name):
         return getattr(self._arm, name)
 
+    def __setattr__(self, name, value):  # 쓰기도 실제 팔에 (motion.note_grip 의 grip_state)
+        setattr(self._arm, name, value)
+
     def move_joints(self, *args, **kw):
         res = self._arm.move_joints(*args, **kw)
         self._log.append(list(args[0] if args else kw["target"]))
@@ -540,6 +603,9 @@ class _HandChecked:
 
     def __getattr__(self, name):
         return getattr(self._arm, name)
+
+    def __setattr__(self, name, value):  # 쓰기도 실제 팔에 (motion.note_grip 의 grip_state)
+        setattr(self._arm, name, value)
 
     def move_joints(self, *args, **kw):
         if self._hand():
@@ -572,8 +638,11 @@ class BandHandover:
         handover_slots: Mapping[str, Slot] | None = None,
         handover_poses: Mapping[str, Mapping[str, motion.TaughtPlace]] | None = None,
         aligner: Callable | None = None,
+        band_y: tuple[float, float] | None = None,
     ):
         self.arms = dict(arms)
+        # 건넴 띠 y (config/zones.yaml). 주면 대기 자리 빈 집게 닫기 전 손끝이 띠 밖인지 본다
+        self.band_y = None if band_y is None else (float(band_y[0]), float(band_y[1]))
         # 손목 맞추기 (app/skills/wrist_pick.py). None (기본) 이면 pick_hold 는 지금 방식 그대로
         self.aligner = aligner
         self.cancelled: Callable[[], bool] | None = None  # 작업 취소를 보는 함수 (맞추기만 씀)
@@ -648,12 +717,17 @@ class BandHandover:
             pk._MoveSkill._stop(arm)
             return self._result("HOLD", "STATE_INVALID", {**obs, "error": str(e)}, t0)
         obs.update(run_status=r.status, run_at=r.at, run_message=r.message, duration_s=r.seconds)
+        if r.stop_failed:  # 세우며 보낸 정지가 실패 — 정지로 올려 사람에게 알린다 (Codex 재검토)
+            obs["stop_failed"] = r.stop_failed
         code = {
             "ESTOP": "ESTOP",
             "MISSED": "GRASP_FAILED",
             "NOT_RELEASED": "PLACE_MISMATCH",
+            "GRIP_BLOCKED": "STATE_INVALID",  # 대기 자리에서 빈 집게가 다 안 닫힘 (12/09)
             "FAILED": "STATE_INVALID",
         }.get(r.status)
+        if r.stop_failed:
+            code = "ESTOP"
         if code:
             return self._result(pk._MoveSkill._status(code), code, obs, t0)
         return self._result("SUCCESS", None, obs, t0)
@@ -832,7 +906,7 @@ class BandHandover:
         done: dict = {}
 
         def run_steps(steps, who, **kw) -> motion.RunResult:
-            return motion.execute(
+            r = motion.execute(
                 who,
                 motion.Plan(steps),
                 s.speed_pct,
@@ -843,6 +917,9 @@ class BandHandover:
                 squeeze_pct=s.squeeze_pct,
                 **kw,
             )
+            if r.stop_failed:  # 튜플 · GraspRun 으로 바뀌며 사라지지 않게 따로 둔다 (Codex 4차)
+                done["stop_failed"] = r.stop_failed
+            return r
 
         def approach() -> tuple[str, str] | None:
             r = run_steps(_split(first.plan, "A 위 (집게 열기)")[0], arm)
@@ -875,8 +952,15 @@ class BandHandover:
         except Exception as e:  # 카메라 · 모델 · 통신 오류 — 팔을 세우고 실패로
             pk._MoveSkill._stop(arm)
             obs.update(stage="run", error=str(e), run_status="FAILED")
+            if done.get("stop_failed"):
+                obs.update(stop_failed=done["stop_failed"], run_status="ESTOP")
+                return self._result("HOLD", "ESTOP", obs, t0)
             return self._result("HOLD", "STATE_INVALID", obs, t0)
         obs.update(res.observations())
+        if done.get("stop_failed"):
+            # 세우며 보낸 정지가 실패 — ESTOP 으로 돌려 hub 가 ■ 정지로 올리게 (멀티탭 경고)
+            obs.update(stage="run", stop_failed=done["stop_failed"], run_status="ESTOP")
+            return self._result("HOLD", "ESTOP", obs, t0)
         if res.status == "SKIPPED":
             return self._run_hold(arm_id, first, obs, t0)
         obs.update(stage="run", wrist_steps=res.steps)
@@ -933,12 +1017,14 @@ class BandHandover:
                 box,
                 s.open_pct,
                 kin.limits,
+                close_pct=s.close_pct,
+                away=band_away(self.band_y),
             )
         except Exception as e:
             return self._result("FAILED", "OUT_OF_REACH", {**obs, "reason": str(e)}, t0)
         obs["notes"] = plan.notes
         give = motion.Plan(plan.steps[:2], plan.notes)  # 손 위로 · 집게 열기
-        back = motion.Plan(plan.steps[2:], [])  # 대기 자리로 물러나기
+        back = motion.Plan(plan.steps[2:], [])  # 대기 자리로 물러나기 · 빈 집게 닫기
         r = self._run(arm_id, give, obs, t0, box, hand_ok)
         if r.status != "SUCCESS":
             if obs.get("run_at") == give.steps[1].name and self._opened(arm_id, start):
@@ -1017,6 +1103,8 @@ class BandHandover:
                 center=lambda q: mids(q)[0],
                 limits=kin.limits,
                 rolls=pk.RELEASE_ROLLS,
+                close_pct=self.setups[arm_id].close_pct,
+                away=band_away(self.band_y),
             )
         except Exception as e:
             # 쥔 조각 모양 · 잡은 자리로 계산한 거절 — 다른 조각이면 될 수 있다 (P2-6)

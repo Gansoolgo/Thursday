@@ -16,12 +16,15 @@ def test_repo_config_loads_and_matches_defaults():
     c = cv.load()
     d = cv.from_dict(None)
     # 저장소 설정 파일 값 = 코드 기본값 (주석과 코드가 어긋나지 않게).
-    # 대기 자세 · 접힌 자세만 다르다: 기본값은 끔(null), 저장소 파일에는 12/08 실측 값이 있다.
+    # 대기 자세 · 접힌 자세 · 손목 돌림만 다르다: 기본값은 끔(null), 저장소 파일에는 실측 값이 있다
+    # (대기 12/08, 접힌 자세 관절 5개 · 손목 돌림 12/09).
     assert c.standby and not d.standby
     assert c.fold and not d.fold
+    assert all(len(v) == 5 for _, v in c.fold)  # 앱은 관절 5개 접힌 자세로만 접는다 (12/09)
+    assert c.wrist_roll and not d.wrist_roll
     # 사람이 시킨 일 바로 실행 (D-18): 기본값은 예전대로 묻기, 저장소 파일은 바로 (12/08)
     assert d.confirm_commands and not c.confirm_commands
-    assert dataclasses.replace(c, standby=(), fold=(), confirm_commands=True) == d
+    assert dataclasses.replace(c, standby=(), fold=(), wrist_roll=(), confirm_commands=True) == d
     assert c.world == "soma"
     # "서스데이" = Whisper 가 적는 외래어 표기 (작업 3.4 측정: 호출어를 거의 늘 이렇게 적음)
     assert c.wake_words == ("써스데이", "서스데이", "Thursday")
@@ -209,7 +212,7 @@ def test_wrist_roll_defaults_to_off_and_loads():
     assert d.wrist_roll == () and d.roll_deg("follower_1") is None
     c = cv.from_dict({"wrist_roll": {"follower_1": 0, "follower_2": -90.5}})
     assert c.roll_deg("follower_1") == 0.0 and c.roll_deg("follower_2") == -90.5
-    assert cv.load().roll_deg("follower_1") is None  # 저장소 값은 사람이 재서 넣는다 (null)
+    assert cv.load().roll_deg("follower_1") == 1.5  # 저장소 값은 사람이 잰 값 (12/09 반듯한 손목)
 
 
 @pytest.mark.parametrize(

@@ -370,6 +370,8 @@ class SO101Arm:
           (값이 튀거나 켤 때 자세 차이가 커도 안전)
         - 팔로워 · 연결됨 · 정지 아닐 때만, 관절 범위 자르기
         """
+        # 사람이 집게를 움직일 수 있다 — 빈 집게 기록을 지운다 (motion.grip_state, 12/09)
+        self.grip_state = None
         if self.role != "follower" or not self.ok or self.stopped:
             return False
         try:
@@ -451,6 +453,8 @@ class SO101Arm:
         """
         if self.dev is None:
             return False
+        if not on:  # 토크를 끄면 손으로 집게를 움직일 수 있다 — 빈 집게 기록을 지운다
+            self.grip_state = None
         word = "켜기" if on else "끄기"
         try:
             with self.lock:

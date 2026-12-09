@@ -460,6 +460,24 @@ def test_mock_gripper_stops_as_if_holding_a_piece():
     assert plain.move_joints(q[:5] + [5.0], 100) == "SUCCESS" and plain.read_joints()[5] == 5.0
 
 
+def test_mock_gripper_releases_and_picks_the_next_piece():
+    """release_on_open (--mock): 쥔 뒤 열면 빠지고, 빈 집게를 닫았다 열면 다음 조각 (12/09)."""
+    from app.hw.mock_arm import MockSO101Arm
+
+    a = MockSO101Arm("P", "follower", "follower_1", grip_hold_pct=15.0, release_on_open=True)
+    a.connect()
+    q = a.read_joints()[:5]
+    grips = []
+    for g in (40.0, 5.0, 40.0, 5.0, 40.0, 5.0):  # 열기 · 집기 · 놓기 · 빈 집게 닫기 · 열기 · 집기
+        assert a.move_joints([*q, g], 100) == "SUCCESS"
+        grips.append(a.read_joints()[5])
+    assert grips == [40.0, 15.0, 40.0, 5.0, 40.0, 15.0]
+    a.grip_state = "empty"
+    assert a.send_joints([*q, 40.0]) and a.grip_state is None  # 원격조작 — 빈 집게 기록 지움
+    a.grip_state = "empty"
+    assert a.torque(False) and a.grip_state is None  # 토크 끔 — 손으로 움직일 수 있음
+
+
 def test_mock_hand_over_t_runs_to_the_end():
     """--mock 팔로워 1 · 샘플 World State 로 "T 조각 줘" 건네기가 끝까지 돈다 (가짜 팔).
 

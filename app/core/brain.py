@@ -266,6 +266,23 @@ RESUME_SAME_MM = 15.0  # 이어 갈 때 집을 조각이 처음 확인한 자리
 _BEFORE_GRIP = frozenset({"A 위 (집게 열기)", "A 로 내려감", "A 위"})
 
 
+def _fold_tip_only(folds) -> str:
+    """접힌 자세가 관절 5개가 아닌 (손끝 값) 팔이 있으면 그 이유 글, 없으면 "".
+
+    손끝 값이면 관절 1~4 를 새로 계산하고 손목은 그대로라, 가르친 접힌 모양과 달라져 정면 카메라
+    거치대에 부딪힌다 (12/09 실물). 그래서 앱은 관절 5개로 정한 접힌 자세로만 접는다.
+    """
+    bad = [a for a, v in folds if v is not None and len(v) != 5]
+    if not bad:
+        return ""
+    names = ", ".join(_arm_name(a) for a in bad)
+    return (
+        f"{names}의 접힌 자세가 손끝 값이라 가르친 모양으로 접을 수 없어요 (카메라 거치대에 "
+        "부딪힐 수 있어요). 팔을 손으로 접어 두고 설정 탭 [지금 자세 기록] 의 접힌 자세 관절값 "
+        "5개를 config/hanbang_v2.yaml 의 fold 에 넣어 주세요."
+    )
+
+
 def _maybe_holding(r) -> bool:
     """멈춘 단계 결과(r)로 보아 팔이 조각을 쥐고 있을 수 있나. 모르면 True (안전한 쪽)."""
     if r is None:
@@ -1115,6 +1132,10 @@ class Brain:
         lat = dict(p["lat"], motion=m["ms"] if statuses and statuses[0] == "SUCCESS" else None)
         res = "OK" if ok else statuses[-1] if statuses else "FAILED"
         if aborted and res == "SUCCESS":  # 정지 뒤에 끝난 단계가 성공을 돌려줘도 결과는 정지다
+            res = "ESTOP"
+        if not ok and (m.get("res") == "ESTOP" or "ESTOP" in statuses) and self.hub.estop:
+            # 앞 팔의 정지가 실패해 ■ 정지로 올라갔는데 뒤 팔은 끝났어도 결과는 정지다 — 멀티탭
+            # 경고를 빠뜨리지 않게 (hub.start_job · 두 팔 대기 · 접기, Codex 4차 NEW-2)
             res = "ESTOP"
         self._step("say", "DONE" if ok else "HOLD", f"결과: {res}")
         self._event(
@@ -1992,6 +2013,9 @@ class Brain:
         kin, hub = self._standby_kin, self.hub
         go = sb.go_standby if kind == "standby" else sb.go_fold
         rolls = {a: self.cfg.roll_deg(a) for a in arm_ids}  # 손목 돌림 (config wrist_roll)
+        # 빈 집게 닫기값 — 쥔 조각이 있는 팔은 위 free 에서 이미 뺐다 (12/09). 실제로 닫는 것은
+        # 마지막 집게 걸음이 빈 집게를 확인한 팔만 (motion.grip_state, Codex 재검토 F3 — 아래 work)
+        grips = {a: sb.empty_close_pct(a) for a in arm_ids}
 
         def work(cancelled, arms):
             t = time.time()
@@ -2015,6 +2039,12 @@ class Brain:
                     top = None
             if cancelled():  # 기다리는 사이 ■ · 손 정지 — 보인 직후라도 움직이지 않는다
                 return [SkillResult("HOLD", "ESTOP", {"reason": "정지"}, t, time.time())]
+            # 놓기 · 다 닫힘으로 빈 집게를 확인한 팔만 닫는다. 모르면 (앱을 막 켬 · 원격조작 뒤 ·
+            # 쥔 채 멈춤) 집게 그대로 — 쥔 조각을 조이지 않게
+            shut = {
+                a: grips[a] if motion.grip_state(got[a]) == motion.GRIP_EMPTY else None
+                for a in arm_ids
+            }
             for a in arm_ids:  # 먼저 모든 팔의 길을 본다 — 하나라도 못 가면 아무도 안 움직임
                 why = sb.dry_run(
                     kind,
@@ -2024,6 +2054,7 @@ class Brain:
                     kinematics=kin,
                     obstacle_top_mm=top,
                     roll=rolls[a],
+                    close_pct=shut[a],
                 )
                 if why:
                     obs = {"arm": a, "reason": why, "others": "다른 팔도 움직이지 않았어요"}
@@ -2047,6 +2078,7 @@ class Brain:
                         danger=danger,
                         obstacle_top_mm=top,
                         roll=rolls[a],
+                        close_pct=shut[a],
                     )
                 except Exception as e:  # 한 팔 스레드가 깨져도 다른 팔은 멈추게
                     got[a].stop()
@@ -2093,6 +2125,7 @@ class Brain:
 
     def _fold_arms(self) -> list[str]:
         """접을 팔: 접힌 자세가 있고 · 쓸 수 있고 (연결 · 정지 아님) · 아직 안 접힌 팔."""
+        from app.skills import motion
         from app.skills import standby as sb
 
         arms = self.hub.skill_arms()
@@ -2103,8 +2136,13 @@ class Brain:
                 continue
             try:
                 tip = self._standby_kin(arm_id).tip
-                if sb.at_fold(tip, arm.read_joints(), fold_q, self.cfg.roll_deg(arm_id)):
-                    continue  # 이미 접혀 있음 (관절로 판정 — 손끝만 보면 손목이 돈 자세도 맞음)
+                q = arm.read_joints()
+                roll = self.cfg.roll_deg(arm_id)
+                # 빈 집게로 확인된 팔만 "집게도 닫혀야 접힌 것" 으로 본다 (모르면 집게는 안 봄)
+                empty = motion.grip_state(arm) == motion.GRIP_EMPTY
+                grip = sb.empty_close_pct(arm_id) if empty else None
+                if sb.at_fold(tip, q, fold_q, roll, grip):
+                    continue  # 이미 접혀 있음 (손목 · 집게까지 — 돈 손목 · 열린 집게면 다시 접기)
             except Exception:  # 계산이 깨지면 묻기는 한다 — 움직이기 전에 Skill 이 다시 본다
                 pass
             out.append(arm_id)
@@ -2121,6 +2159,10 @@ class Brain:
             if not self.cfg.fold:
                 msg = "접힌 자세가 설정에 없어요 (config/hanbang_v2.yaml 의 fold)."
                 self._note(msg)
+                return {"ok": False, "msg": msg}
+            msg = _fold_tip_only(self.cfg.fold)
+            if msg:
+                self._say(msg)
                 return {"ok": False, "msg": msg}
             arms = self._fold_arms()
             if not arms:
@@ -2159,6 +2201,10 @@ class Brain:
         folds = {a: self.cfg.fold_joints(a) for a in p["fold"]}
         if any(v is None for v in folds.values()):
             self._hold(p, asked, "접힌 자세가 설정에 없어요.")
+            return
+        msg = _fold_tip_only(folds.items())
+        if msg:
+            self._hold(p, asked, msg)
             return
         self._start_pose(p, asked, known, "fold", folds)
 

@@ -114,6 +114,9 @@ class MockJointArm:
     sag: 관절마다 명령과 실제의 차이 (처짐). 예: 어깨 −2° = (0, -2, 0, 0, 0, 0).
         주면 실제 관절 = 명령 + sag 이고, read_joints 는 실제 관절을 준다.
         `sent` 에는 명령이 그대로 남는다.
+    release_on_open: True 면 조각 위로 닫은 (쥔) 뒤 다시 열면 조각이 빠진다 (빈 집게). 빈 집게를
+        닫았다가 다시 열면 다음 조각 (같은 piece_grip) 을 집으러 간 것으로 본다. 놓은 뒤 빈 집게를
+        닫는 걸음 (motion "shut", 12/09) 을 시험할 때. 기본 False — 늘 쥔다 (예전 그대로).
     """
 
     def __init__(
@@ -122,9 +125,16 @@ class MockJointArm:
         piece_grip: float | None = 15.0,
         connected: bool = True,
         sag=None,
+        release_on_open: bool = False,
     ):
         self.joints = list(joints or [0.0, 0.0, 0.0, 70.0, 0.0, 40.0])
         self.piece_grip = piece_grip
+        self.release_on_open = release_on_open
+        # release_on_open 상태: "free" (열림, 닫으면 조각을 쥠) · "held" (쥠) ·
+        # "dropped" (놓음, 빈 집게) · "shut" (놓은 뒤 빈 집게를 닫음 — 다시 열면 다음 조각)
+        self._piece = piece_grip
+        held = piece_grip is not None and self.joints[GRIPPER] <= piece_grip
+        self._grip_state = "held" if held else "free"
         self.connected = connected
         self.sag = None if sag is None else [float(v) for v in sag]
         self.stopped = False
@@ -153,11 +163,25 @@ class MockJointArm:
             self.stop()
             return "ESTOP"
         self.sent.append(list(target))
+        if self.release_on_open and self._piece is not None:
+            self._grip_event(float(target[GRIPPER]))
         if self.sag is None:
             self.joints = list(target)
         else:
             self.joints = [float(t) + s for t, s in zip(target, self.sag, strict=True)]
         return "SUCCESS"
+
+    def _grip_event(self, g: float) -> None:
+        """release_on_open: 집게 명령 g 로 조각을 쥠 · 놓음 · 다음 조각 (위 docstring)."""
+        p, st = float(self._piece), self._grip_state
+        if st == "free" and g < p:
+            self._grip_state = "held"  # 조각 위로 닫았다
+        elif st == "held" and g > p + 3.0:
+            self.piece_grip, self._grip_state = None, "dropped"  # 쥔 뒤 열었다 — 빠졌다
+        elif st == "dropped" and g < p:
+            self._grip_state = "shut"  # 놓은 뒤 빈 집게를 닫았다
+        elif st == "shut" and g > p + 3.0:
+            self.piece_grip, self._grip_state = self._piece, "free"  # 다음 조각을 집으러
 
     def stop(self) -> None:
         self.stops += 1
@@ -169,4 +193,4 @@ class MockJointArm:
 
 def make_mock_joint_arms() -> dict[str, MockJointArm]:
     """팔 ID → 관절 단위 가짜 팔 (팔로워 2대)."""
-    return {arm_id: MockJointArm() for arm_id in ARM_IDS}
+    return {arm_id: MockJointArm(release_on_open=True) for arm_id in ARM_IDS}

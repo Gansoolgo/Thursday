@@ -167,7 +167,10 @@ def test_p1_2_recheck_place_held_checks_that_the_arm_came_back():
     arm = LagArm([150.0, 235.0, 150.0, 0.0, 0.0, 15.0], stuck)
     r = drop_skill(arm).place_held("follower_1", "H1", HELD)
     assert r.status == "HOLD" and r.observations.get("released") is True  # 놓기는 했다
-    assert "떨어져 멈췄어요" in r.observations["reason"]
+    # 대기 자리에 안 왔으니 빈 집게를 닫지 않고 그 자리에 세운다 (12/09 빈 집게 닫기 전 도착 확인)
+    assert r.observations["run_status"] == "FAILED"
+    assert "집게 안 닫음" in r.observations["run_message"] and arm.stopped
+    assert arm.sent[-1][5] > 5.0  # 닫기 명령은 나가지 않았다
 
 
 def test_p1_2_recheck_assembly_keeps_the_away_mark_when_the_arm_did_not_arrive(two):
@@ -433,7 +436,7 @@ def test_f4_go_wait_reuses_the_above_pose_the_place_plan_actually_used():
         return sk
 
     # 놓기: 가르친 칸 위(쥔 조각 최저 22.5mm < 27.5)를 올려 맞춰 놓는다
-    place_arm = MockJointArm([150.0, 235.0, 150.0, 0.0, 0.0, 15.0])
+    place_arm = MockJointArm([150.0, 235.0, 150.0, 0.0, 0.0, 15.0], release_on_open=True)
     r = skill(place_arm).place_held("follower_1", "H1", HELD)
     assert r.status == "SUCCESS", r.observations
     used = place_arm.sent[0][:5]  # 첫 걸음 = 놓기 계획이 쓴 칸 위 자세
