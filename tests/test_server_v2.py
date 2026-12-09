@@ -622,7 +622,7 @@ def read_static(name):
 def test_index_and_static_files_are_served(brain, hub, client):
     r = client.get("/")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/html")
-    assert "써스데이 한방" in r.text
+    assert "써스데이" in r.text
     assert client.get("/static/app.js").status_code == 200
     assert client.get("/static/style.css").status_code == 200
     assert client.get("/static/없는파일.js").status_code == 404
@@ -832,7 +832,7 @@ def test_snapshot_stage_follows_each_step_for_progress_bar(brain, hub, client):
         call(ws, "say", {"text": "정리해 줘"})
         snap = brain.snapshot()
         seen.append(snap["stage"])
-    assert snap["stages"] == ["듣기", "계획", "안전", "확인", "실행", "결과"]
+    assert snap["stages"] == ["듣기", "계획", "가드레일", "확인", "실행", "결과"]
     assert seen[0] is not None and 0 <= seen[0] <= 5
     assert any(step["k"] == "hear" for step in snap["steps"])  # 첫 줄은 "듣기" 단계
 

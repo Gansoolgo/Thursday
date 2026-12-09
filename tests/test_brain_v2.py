@@ -697,7 +697,7 @@ def test_estop_blocks_execution_until_release(b, hub, world, clock, said):
 def test_snapshot_is_json_and_shows_stage(b, clock):
     s = b.snapshot()
     json.dumps(s, ensure_ascii=False)
-    assert s["stages"] == ["듣기", "계획", "안전", "확인", "실행", "결과"]
+    assert s["stages"] == ["듣기", "계획", "가드레일", "확인", "실행", "결과"]
     voice(b, ROBOT, clock)
     s = b.snapshot()
     assert s["stage"] == 3 and s["question"]["prompt"].endswith("괜찮으세요?")
@@ -1156,3 +1156,54 @@ def test_teleop_is_not_turned_on_with_a_hand_at_a_handover_slot(b, hub, clock):
     b.eyes([HAND], t=clock.t)
     r = b.run_app(ac.AppCommand("teleop", target="a", on=True))
     assert not r.ok and "전달 칸" in r.say and not hub.teleop.get("a")
+
+
+# ---------------- 작업 3.5: 질문에는 말로만 대답 ----------------
+def _answering(world, said_text="V 조각은 S1 칸에 있어요."):
+    calls = []
+
+    def answer(text, ctx):
+        calls.append((text, ctx))
+        if text.endswith("?"):
+            return {"text": said_text, "ms": 12, "route": "llm"}
+        return None
+
+    parts = world.parts()
+    parts.answer = answer
+    return parts, calls
+
+
+def test_question_is_answered_without_planner_gate_or_motion(hub, world, clock, said):
+    parts, calls = _answering(world)
+    b = br.Brain(hub, parts, config=from_dict(None), speak=said.append, clock=clock,
+                 spawn=lambda fn: fn())  # fmt: skip
+    b.eyes([], t=clock.t)
+    voice(b, "V 조각 어디 있어?", clock)
+    assert said[-1] == "V 조각은 S1 칸에 있어요."
+    assert world.plan_calls == [] and world.gate_calls == [] and world.run_calls == []
+    assert hub.motion is None and b.question is None
+    assert results(b)[-1] == "ANSWER"
+    assert calls[0][1]["world_state"] == world.ws  # 대답 부품도 지금 작업대 상태를 받는다
+
+
+def test_command_still_goes_to_planner_when_answer_part_says_none(hub, world, clock, said):
+    parts, calls = _answering(world)
+    b = br.Brain(hub, parts, config=from_dict(None), speak=said.append, clock=clock,
+                 spawn=lambda fn: fn())  # fmt: skip
+    b.eyes([], t=clock.t)
+    voice(b, ROBOT, clock)
+    assert world.plan_calls == [ROBOT] and "괜찮으세요" in said[-1]
+
+
+def test_answer_tells_what_robot_is_doing(hub, world, clock, said):
+    parts, calls = _answering(world)
+    b = br.Brain(hub, parts, config=from_dict(None), speak=said.append, clock=clock,
+                 spawn=lambda fn: fn())  # fmt: skip
+    b.eyes([], t=clock.t)
+    voice(b, "뭐 하고 있어?", clock)
+    assert "doing" in calls[0][1]  # 지금 하는 일 (없으면 빈 글자)
+
+
+def test_default_parts_have_no_answer_so_old_brains_are_unchanged(b, world, clock, said):
+    voice(b, "V 조각 어디 있어?", clock)
+    assert world.plan_calls == ["V 조각 어디 있어?"]

@@ -968,9 +968,7 @@ def unchecked_s2(monkeypatch):
     monkeypatch.setattr(lo, "load_soma_slots", unchecked)
 
 
-def test_robot_does_not_offer_or_talk_when_gate_rejects_the_offer(
-    auto, monkeypatch, unchecked_s2
-):
+def test_robot_does_not_offer_or_talk_when_gate_rejects_the_offer(auto, monkeypatch, unchecked_s2):
     """먼저 묻기: 정리 제안(L → S2)이 Gate 에서 막히면 묻지도, 말하지도 않는다 (기록만)."""
     from app.ui import slots as sl
 

@@ -24,7 +24,7 @@ from app.vision import table_calib as tc
 from app.vision import world_state as vw
 
 SLOTS = ("top", "side")
-NAMES = {"top": "위 카메라", "side": "측면 카메라"}
+NAMES = {"top": "정면 카메라", "side": "측면 카메라"}
 HISTORY_NAME = "calibration_history.jsonl"
 HISTORY_ROWS = 20
 SETTLE_S = 1.0  # 첫 화면이 온 뒤 이만큼 지나 검사 (켜자마자는 밝기가 흔들린다)

@@ -130,7 +130,7 @@ def test_camera_gone_does_not_report_no_hands_so_starts_are_blocked(b, hub, worl
     clock.t += 4.5
     feed.now = clock.t
     assert lp.step() is True and len(n) == 1 and seen.calls == 1  # 알리지 않았다
-    assert "위 카메라 화면이 없어요" in lp.status()["reason"]
+    assert "정면 카메라 화면이 없어요" in lp.status()["reason"]
     voice(b, ROBOT, clock)
     voice(b, "응", clock)
     assert hub.motion is None and "손 감지가 안 돌아요" in said[-1]
@@ -290,7 +290,7 @@ def test_runtime_wires_the_top_camera_and_the_real_detect_uses_only_the_backend(
     assert isinstance(lp, el.EyesLoop) and lp.period_s == CFG.eyes_period_s
     assert lp.max_age_s == CFG.hand_fresh_s / 2
     lp.step()
-    assert "위 카메라 화면이 없어요" in lp.status()["reason"]  # 위 카메라가 아직 없다
+    assert "정면 카메라 화면이 없어요" in lp.status()["reason"]  # 위 카메라가 아직 없다
     assert hub.connect_cam("top", "usb:0").ok
     assert wait_until(lambda: lp.step() and lp.status()["count"] >= 1)  # mock 은 손 없음
     assert brain.snapshot()["hand_fresh"] is True and brain.hands == []

@@ -51,7 +51,7 @@ from app.core.eventlog import EventLog
 from app.core.planner import is_handover_id
 from app.core.recorder import RecorderControl
 
-STAGES = ("듣기", "계획", "안전", "확인", "실행", "결과")
+STAGES = ("듣기", "계획", "가드레일", "확인", "실행", "결과")
 _STAGE_OF = {"hear": 0, "plan": 1, "gate": 2, "ask": 3, "act": 4, "say": 5}
 
 # 기다리던 질문에 대한 짧은 대답 (말 전체가 이것일 때만 — "응 그리고 A 줘" 는 새 명령). v1 과 같다.
@@ -113,9 +113,11 @@ class Parts:
     gate: Callable[..., dict]  # app.ui.logic.gate_plan 과 같은 모양
     run_steps: Callable[..., list]  # app.skills.registry.run_steps 와 같은 모양
     context: Callable[[], dict]  # {"world_name", "objects", "skills", "slots", "reachable"}
-    world_state: Callable[[], dict | None]  # 지금 World State (#195 병합 전에는 None)
+    world_state: Callable[[], dict | None]  # 지금 World State (믿을 수 있는 결과가 없으면 None)
     layout: object | None = None  # propose(ws) · execute(step, ws) — app.skills.optimize_layout
     system_command: Callable[[str], str | None] = lambda text: None  # "다 했어" → step_done
+    # 질문 · 인사 → {"text", "ms", "route"} 이면 말로만 대답, None 이면 계획기로 (작업 3.5)
+    answer: Callable[[str, dict], dict | None] = lambda text, c: None
 
 
 def layout_offer_plan(proposal: dict) -> dict:
@@ -565,7 +567,7 @@ class Brain:
         - 원격조작 켜기(teleop): 로봇 구역 손이 있으면 막는다 (어느 팔을 움직일지 사람이 정함).
         """
         if not self._hand_fresh():
-            return "손 감지가 안 돌아요. 위 카메라와 손 모델을 확인해 주세요."
+            return "손 감지가 안 돌아요. 정면 카메라와 손 모델을 확인해 주세요."
         hands, views = self.hand_seen
         if not hands:
             return None
@@ -698,7 +700,23 @@ class Brain:
                 self._say("계획을 만들지 못했어요. 설정 화면에서 계획 모델을 확인해 주세요.")
                 self._event(text, "FAILED", {"asr": utt.asr_ms, "plan": None, "gate": None})
                 return
+            if "answer" in r:  # 질문 · 인사 — 말로만 대답 (작업 3.5, 팔은 안 움직임)
+                said = r["answer"]["text"]
+                self._step("say", self.log.fsm, f'대답: "{said}"', r["answer"].get("ms"))
+                self._talk(said)
+                self._event(text, "ANSWER", r["lat"])
+                return
             self._after_plan(text, r, seq0)
+
+    def _doing(self) -> str:
+        """대답할 때 쓰는 '지금 하는 일' 한 줄 (없으면 빈 글자)."""
+        with self._lock:
+            job, q = self.job, self.question
+        if job is not None and not job["m"]["done"]:
+            return str(job["m"]["label"])
+        if q is not None:
+            return f'대답을 기다리는 중: "{q["prompt"]}"'
+        return ""
 
     def _gate(self, text: str, plan, check: bool, ws, ctx: dict | None = None) -> dict:
         ctx = ctx or self.parts.context()
@@ -727,6 +745,11 @@ class Brain:
         ctx = self.parts.context()
         ws = self.parts.world_state()
         sc = self.parts.system_command(text)
+        if not sc:
+            # 질문 · 인사는 계획기 · Gate 로 가지 않고 말로만 대답 (작업 3.5)
+            a = self.parts.answer(text, dict(ctx, world_state=ws, doing=self._doing()))
+            if a:
+                return {"answer": a, "lat": {"asr": asr_ms, "plan": a.get("ms"), "gate": None}}
         raw, plan_ms = "", 0
         if sc:
             plan = {"decision": "act", "steps": [], "system": sc, "reply": "단계 진행"}
@@ -762,7 +785,7 @@ class Brain:
         self._step(
             "gate",
             "VALIDATE",
-            f"안전 검사: {r['v']}{bad}",
+            f"가드레일 검사: {r['v']}{bad}",
             r["lat"]["gate"],
             bad=r["v"] == "REJECT",
         )
@@ -1143,7 +1166,7 @@ class Brain:
         self._step(
             "gate",
             "VALIDATE",
-            f"안전 검사(정리 제안): {g['v']}{bad}",
+            f"가드레일 검사(정리 제안): {g['v']}{bad}",
             gate_ms,
             bad=g["v"] == "REJECT",
         )
@@ -1162,7 +1185,7 @@ class Brain:
         g, gate_ms = self._gate_layout(text, plan)
         if g["v"] != "OK":
             if not quiet:
-                self._say(f"정리 제안이 안전 검사를 못 지났어요: {g.get('msg', '')}")
+                self._say(f"정리 제안이 가드레일 검사를 못 지났어요: {g.get('msg', '')}")
             return
         moves = ", ".join(
             f"{a['args']['object_id']} → {a['args']['slot_id']}" for a in plan["steps"]
@@ -1688,7 +1711,8 @@ class Brain:
             why = "정지 상태라 조립을 시작하지 않았어요. 화면에서 정지를 풀어 주세요."
         elif not self._hand_fresh():
             why = (
-                "손 감지가 안 돌아서 조립을 시작하지 않았어요. 위 카메라와 손 모델을 확인해 주세요."
+                "손 감지가 안 돌아서 조립을 시작하지 않았어요. "
+                "정면 카메라와 손 모델을 확인해 주세요."
             )
         elif self.parts.world_state() is None:
             why = "작업대 칸 상태를 아직 몰라서 조립을 시작하지 않았어요."
@@ -1697,7 +1721,7 @@ class Brain:
             self._event(text, "FAILED", dict(lat, motion=None))
             self._say(why, "HOLD")
             return
-        self._step("act", "EXECUTE", f'조립 시작: "{text}" (이 말이 확인 — 조각마다 Gate 검사)')
+        self._step("act", "EXECUTE", f'조립 시작: "{text}" (이 말이 확인 — 조각마다 가드레일 검사)')
         self._event(text, "OK", lat)
         self._talk(self.assembly.start())
 
@@ -1718,7 +1742,7 @@ class Brain:
             for sid, s in (ws.get("slots") or {}).items()
         }
         g = self._gate("조립 시작", plan, False, dict(ws, slots=slots))
-        self._step("gate", "VALIDATE", f"안전 검사 (조립 {object_id} 건네기): {g['v']}")
+        self._step("gate", "VALIDATE", f"가드레일 검사 (조립 {object_id} 건네기): {g['v']}")
         return None if g["v"] == "OK" else (g.get("msg") or g["v"])
 
     def _assembly_guard(self, arm: str) -> str | None:
@@ -1889,7 +1913,8 @@ class Brain:
 def default_parts(cfg: V2Config, world_state: Callable[[], dict | None] = lambda: None) -> Parts:
     """실제 부품: 소마 작업대 문맥 · 계획기(규칙 + 소형 LLM) · Gate · Skill 실행 · 정리 계산.
 
-    모델은 계획을 처음 만들 때 읽는다 (여기서는 읽지 않음). World State 는 #195 병합 뒤 연결한다.
+    모델은 계획을 처음 만들 때 읽는다 (여기서는 읽지 않음). World State 는 world_state 가 준다.
+    한방 v2 는 runtime.build_brain 이 작업대 보기(WorldLoop) 결과를 넘긴다. 안 넘기면 늘 None.
     """
     from app.core import planner
     from app.skills import optimize_layout, registry
@@ -1897,7 +1922,7 @@ def default_parts(cfg: V2Config, world_state: Callable[[], dict | None] = lambda
     from app.ui import slots as sl
 
     if cfg.world != "soma":
-        raise ValueError(f"한방 v2 는 소마 작업대(soma)만 씁니다: {cfg.world}")
+        raise ValueError(f"이 앱은 소마 작업대(soma)만 씁니다: {cfg.world}")
     objects = list(planner.load_world(cfg.world))
     slots = [s.id for s in sl.soma_slots()]
     reach = sl.soma_reach()
@@ -1933,8 +1958,31 @@ def default_parts(cfg: V2Config, world_state: Callable[[], dict | None] = lambda
             "route": route,
         }
 
+    def answer(text: str, c: dict) -> dict | None:
+        """질문 · 인사면 Phi 가 작업대 사실을 보고 말로 대답 (작업 3.5). 아니면 None → 계획기."""
+        from app.core import answer as an
+
+        catalog = planner.load_world(cfg.world)  # 색 · 이름이 있는 전체 목록
+        if not an.is_question(text, catalog):
+            return None
+        t0 = time.perf_counter()
+
+        def generate(messages):
+            from app.ui import ai
+            from app.vision import backend
+
+            path = ai.model_path("llm")
+            if path is None:
+                raise FileNotFoundError("AI 계획 모델이 없습니다")
+            device = ai.default_device("llm")
+            return backend.llm_generate_json(path, device, messages, None, max_new_tokens=96)
+
+        r = an.reply(text, c.get("world_state"), catalog, generate, c.get("doing", ""))
+        return {**r, "ms": int((time.perf_counter() - t0) * 1000)}
+
     return Parts(
         plan=plan,
+        answer=answer,
         gate=logic.gate_plan,
         # 둘째 단계부터는 새 World State 로 (observe 가 없으면 둘째 단계가 HOLD 가 된다)
         run_steps=lambda steps, ws, arms, cancelled: registry.run_steps(

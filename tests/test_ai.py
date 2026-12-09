@@ -107,3 +107,43 @@ def test_plan_schema_and_prompt_follow_interfaces_ch3():
     assert s["required"] == ["decision", "goal", "task_id", "steps", "question", "reason"]
     assert s["properties"]["steps"]["items"]["required"] == ["skill", "object_id", "slot_id"]
     assert '"decision": "execute"' in ai.SYSTEM and '"args"' not in ai.SYSTEM
+
+
+def test_transcribe_with_prompt_runs_twice_and_keeps_close_result(monkeypatch, tmp_path):
+    calls = []
+
+    def fake(path, device, x, lang, initial_prompt=None):
+        calls.append(initial_prompt)
+        return "T 조각 줘." if initial_prompt else "티 조각초"
+
+    monkeypatch.setattr(ai, "model_path", lambda kind: tmp_path)
+    monkeypatch.setattr(ai.backend, "whisper_transcribe", fake)
+    tone = 0.3 * np.sin(2 * np.pi * 440 * np.arange(48000) / 48000)
+    r = ai.transcribe(_wav(tone), device="CPU", prompt="써스데이, T 조각 줘.")
+    assert calls == [None, "써스데이, T 조각 줘."]
+    assert r["text"] == "T 조각 줘." and r["plain"] == "티 조각초" and r["prompted"] is True
+
+
+def test_transcribe_with_prompt_drops_made_up_command(monkeypatch, tmp_path):
+    def fake(path, device, x, lang, initial_prompt=None):
+        return "사진 찍어 줘." if initial_prompt else "감사합니다."
+
+    monkeypatch.setattr(ai, "model_path", lambda kind: tmp_path)
+    monkeypatch.setattr(ai.backend, "whisper_transcribe", fake)
+    tone = 0.3 * np.sin(2 * np.pi * 440 * np.arange(48000) / 48000)
+    r = ai.transcribe(_wav(tone), device="CPU", prompt="사진 찍어 줘.")
+    assert r["text"] == "감사합니다." and r["prompted"] is False
+
+
+def test_transcribe_without_prompt_runs_once(monkeypatch, tmp_path):
+    calls = []
+
+    def fake(path, device, x, lang, initial_prompt=None):
+        calls.append(initial_prompt)
+        return "녹화 시작해줘"
+
+    monkeypatch.setattr(ai, "model_path", lambda kind: tmp_path)
+    monkeypatch.setattr(ai.backend, "whisper_transcribe", fake)
+    tone = 0.3 * np.sin(2 * np.pi * 440 * np.arange(48000) / 48000)
+    r = ai.transcribe(_wav(tone), device="CPU")
+    assert calls == [None] and r["text"] == "녹화 시작해줘"

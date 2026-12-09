@@ -126,7 +126,7 @@ def sidebar():
     else:
         st.sidebar.info("모델을 불러오면 규칙으로 안 풀리는 말도 처리합니다.")
     st.sidebar.divider()
-    st.sidebar.caption("로봇은 움직이지 않습니다. 언어 모델은 계획 JSON만 만들고, 실행 전에는 Safety Gate(#11)를 거칩니다.")
+    st.sidebar.caption("로봇은 움직이지 않습니다. 언어 모델은 계획 JSON만 만들고, 실행 전에는 가드레일(#11)을 거칩니다.")
     ready = eng if (mode != "rule" and ss.get("engine_key") == (model, device, int(max_tok))) else None
     return {"model": model, "device": device, "mode": mode, "engine": ready, "max_tok": int(max_tok)}
 
