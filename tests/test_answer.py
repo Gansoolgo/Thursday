@@ -398,3 +398,117 @@ def test_tidy_one_piece_asks_instead_of_tidying_all():
     world = pl.load_world("soma")
     p = pl.rule_plan("조각 하나 정리해 줘", world, ["optimize_layout", "pick_place"], None)
     assert p and p["decision"] == "ask"
+
+
+@pytest.mark.parametrize(
+    ("text", "part"),
+    [
+        ("시험 끝나서 홀가분해", None),  # "분해" 로 위험 거절하지 않는다
+        ("사람이랑 로봇 중에 누가 더 똑똑해?", "사람이 훨씬"),
+        ("너 거짓말할 수 있어?", "아는 것만"),
+        ("오늘 날씨 좋다", "좋은 날씨"),
+        ("방금 커피 마셨어", "잘 드셨어요"),
+        ("오늘 기분 최고야", "좋네요"),
+        ("오늘 생일이야", "생일 축하"),
+        ("헐", "그렇죠"),
+        ("왜?", "헷갈리셨나요"),
+        ("이 퍼즐 누가 만든 거야?", "피트 하인"),
+    ],
+)
+def test_free_talk_rules(text, part):
+    """자유 대화 100문장(12/09): 규칙 낱말이 다른 말 속에서 잡히지 않고, 흔한 잡담엔 맞는 대답."""
+    said = an.talk_rule(text)
+    assert (said is None) if part is None else (part in said)
+
+
+@pytest.mark.parametrize("text", ["유튜브 틀어 줘", "택시 불러 줘", "영화 추천해 줘"])
+def test_cant_do_requests_go_to_answer_not_planner(text):
+    assert an.is_question(text, WORLD)
+    assert "할 수 없어요" in an.talk_rule(text)
+
+
+def test_cant_word_with_piece_stays_a_command():
+    assert not an.is_question("빨간 조각 주고 노래 불러 줘", WORLD)
+
+
+def test_empty_or_broken_model_talk_is_dropped():
+    assert an.bad_talk("또 필요하시면 말씀해 주세요.") == "군말만"
+    assert an.bad_talk("잠깐 쉬고 나서 도와드릴게요.") == "군말만"
+    assert an.bad_talk("저는 모양이 다름son 조각이에요.") == "깨진 글자"
+    assert an.bad_talk("감기 걸렸군요. 빨리 회복하세요.") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "part"),
+    [
+        ("아침을 못 먹었어", "배고프시겠어요"),  # "먹었어" 로 "잘 드셨어요?" 하지 않는다
+        ("오늘 비 와서 늦었어", "고생하셨어요"),  # 날씨 질문으로 거절하지 않는다
+        ("목이 좀 아파", "쉬세요"),  # 사람이 아픈 것
+        ("너 몇 개 언어 할 줄 알아?", "한국어"),
+        ("게임 하자", "게임은 못 해요"),
+        ("공룡은 왜 멸종했어?", "잘 몰라요"),
+        ("에이 설마", "불러 주세요"),
+        ("너 눈은 어디 있어?", "카메라"),
+    ],
+)
+def test_free_talk_rules_second_round(text, part):
+    """자유 대화 새 100문장(free100b, 12/09) 에서 엉뚱하던 대답."""
+    assert part in an.talk_rule(text)
+
+
+@pytest.mark.parametrize("text", ["그림 그려 줘", "퀴즈 내 줘", "편의점 가서 과자 사다 줘"])
+def test_more_cant_do_requests_go_to_answer(text):
+    """계획기로 가면 "짧은 이유: …" 같은 계획기 속말이 그대로 나왔다."""
+    assert an.is_question(text, WORLD)
+
+
+@pytest.mark.parametrize(
+    ("text", "part"),
+    [
+        ("오늘 발표 잘했어", "잘하셨네요"),  # 나를 칭찬한 말이 아니다
+        ("기분이 별로야", "속상"),  # "기분" 으로 "저는 좋아요" 하지 않는다
+        ("오늘 진짜 기분 좋다", "좋네요"),
+        ("너 생일은 언제야?", "생일이 따로"),  # "생일 축하" 가 아니다
+        ("너 스스로 결정할 수 있어?", "안전 검사"),
+        ("너 팔은 몇 개야?", "팔 두 개"),
+    ],
+)
+def test_free_talk_rules_third_round(text, part):
+    """자유 대화 세 번째 100문장(free100c, 12/09) 에서 엉뚱하던 대답."""
+    assert part in an.talk_rule(text)
+
+
+def test_short_backchannel_fallback_is_short():
+    assert an._fallback("그치") == an._FALLBACK_SHORT
+    assert an._fallback("옆에서 보니까 쉬워 보였는데") == an._FALLBACK_SAY
+    assert an._fallback("달은 왜 둥글어?") == an._FALLBACK_TALK
+
+
+@pytest.mark.parametrize(
+    ("text", "part"),
+    [
+        ("너 졸려?", "피곤하지 않아요"),  # 사람에게 하는 "수고 많으셨어요" 가 아니다
+        ("기분이 꿀꿀해", "속상"),
+        ("주말 잘 보내", "좋은 주말"),
+        ("너 마음이 있어?", "마음은 없는"),
+    ],
+)
+def test_free_talk_rules_fourth_round(text, part):
+    """자유 대화 네 번째 100문장(free100d, 12/09) 에서 엉뚱하던 대답."""
+    assert part in an.talk_rule(text)
+
+
+def test_who_am_i_and_looks_like_are_not_bench_questions():
+    """ "너 나 보여?" · "몇 살처럼 보여?" 에 조각 목록을 읽지 않는다."""
+    assert "조각은" not in (an.rule_answer("너 나 보여?", WS, WORLD) or "")
+    assert "조각은" not in (an.rule_answer("너 몇 살처럼 보여?", WS, WORLD) or "")
+    assert "조각" in an.rule_answer("작업대에 뭐 보여?", WS, WORLD)
+
+
+def test_model_self_claims_are_dropped():
+    assert an.bad_talk("저는 하루에 8시간 동안 일했습니다.") == "나에 대해 틀린 말"
+    assert an.bad_talk("저는 마음이 있어요.") == "나에 대해 틀린 말"
+
+
+def test_fallback_for_orders_does_not_sound_like_yes():
+    assert "할 수 없어요" in an._fallback("박수 쳐 봐")
