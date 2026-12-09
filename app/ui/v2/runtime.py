@@ -171,6 +171,30 @@ def build_brain(
     return brain
 
 
+def warm_llm() -> threading.Thread | None:
+    """언어 모델(Phi)을 뒤에서 미리 읽는다. 첫 대답 · 계획이 모델 읽기(8~10초)로 늦지 않게.
+
+    모델이 없으면 None. 읽다 실패해도 조용히 넘어간다 (처음 쓸 때 다시 읽고, 그때 이유가 남는다).
+    """
+    from app.ui import ai
+
+    path = ai.model_path("llm")
+    if path is None:
+        return None
+
+    def work() -> None:
+        try:
+            from app.vision import backend
+
+            backend.llm_warm(path, ai.default_device("llm"))
+        except Exception:  # 미리 읽기는 덤 — 실패해도 앱은 그대로 켠다
+            pass
+
+    t = threading.Thread(target=work, name="llm-warm", daemon=True)
+    t.start()
+    return t
+
+
 def build_voice(cfg: V2Config, *, mock: bool) -> Callable:
     """귀 · 입 스레드를 만드는 함수 (두뇌를 받아 VoiceLoop 을 돌려준다).
 

@@ -630,6 +630,18 @@ def test_stop_word_works_in_every_state(hub, world, clock, said, state):
         finish(b, hub)
 
 
+@pytest.mark.parametrize("text", ["정지 풀어", "비상 정지 해제해 주세요", "정지 해지해줘"])
+def test_voice_release_request_waits_for_confirmation(b, hub, world, clock, said, text):
+    assert voice(b, "멈춰", clock) == "stop"
+    stop_seq = hub.stop_seq
+    assert voice(b, text, clock) == "app"
+    assert hub.estop and hub.stop_seq == stop_seq
+    assert not world.plan_calls
+    assert "정지를 풀까요" in said[-1]
+    assert voice(b, "응", clock) == "answer"
+    assert not hub.estop and not world.plan_calls
+
+
 def test_app_commands_skip_planner_and_gate(b, world, clock):
     for text in ("다 연결해 줘", "그래프 보여 줘", "원격조작 1 켜 줘", "녹화 끝"):
         assert voice(b, text, clock) == "app"
@@ -1207,3 +1219,23 @@ def test_answer_tells_what_robot_is_doing(hub, world, clock, said):
 def test_default_parts_have_no_answer_so_old_brains_are_unchanged(b, world, clock, said):
     voice(b, "V 조각 어디 있어?", clock)
     assert world.plan_calls == ["V 조각 어디 있어?"]
+
+
+def test_handover_clarification_replans_and_requires_confirmation(b, world, clock):
+    b._after_plan("줘", {
+        "plan": {"decision": "ask"},
+        "v": "ASK",
+        "at": 2,
+        "code": "AMBIGUOUS",
+        "msg": "어떤 걸 드릴까요?",
+        "lat": {"asr": None, "plan": 0, "gate": 0},
+    })
+    assert b.question["kind"] == "target"
+    qid = b.question["qid"]
+    assert b.hear(br.Utterance("노란색", "text", seen_q=qid - 1)) == "ignored"
+    assert voice(b, "응", clock) == "answer"
+    assert b.question["kind"] == "target"
+    assert voice(b, "아니, 노란색으로", clock) == "robot"
+    assert world.gate_calls[-1]["text"] == "노란색 줘"
+    assert b.question["kind"] == "plan"
+    assert not world.run_calls

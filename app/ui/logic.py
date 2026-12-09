@@ -54,7 +54,12 @@ def parse_cmd(text: str, task: str = "block_a") -> dict | None:
         return {"cmd": "fold_half(cloth)", "skill": "fold_half", "obj": "cloth"}
     if "시작" in s:
         return {"cmd": f"start_task({task})", "skill": "start_task"}
-    if "다 했" in s or "다했" in s or "다음" in s:
+    # 단계 변경은 문장 전체가 진행 요청이나 완료 보고일 때만 허용한다.
+    if re.fullmatch(
+        r"(?:다\s*했(?:어|어요|습니다)|다음(?:\s*단계)?"
+        r"(?:로?\s*(?:넘어가|넘겨|진행해)(?:\s*(?:줘|주세요))?)?)[.!]*",
+        s,
+    ):
         return {"cmd": "step_done()", "skill": "step_done"}
     if "다시" in s:
         return {"cmd": "retry()", "skill": "retry"}

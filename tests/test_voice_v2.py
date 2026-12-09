@@ -558,3 +558,91 @@ def test_asr_diff_reads_latin_letters_as_korean_names():
 
 def test_pick_prompted_threshold_can_be_changed():
     assert voice.pick_prompted("티 조각초", "T 조각 줘.", max_diff=0.0) == "티 조각초"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "감사합니다.",
+        "시청해 주셔서 감사합니다.",
+        "구독과 좋아요 부탁드립니다",
+        "Thank you.",
+        "음...",
+    ],
+)
+def test_noise_words_in_follow_up_window_are_ignored(text):
+    """잡음을 Whisper 가 방송 자막 말투로 적은 것 — 창은 열어 둔 채 버린다."""
+    turn = VoiceTurn()
+    turn.open_follow_up(1, 10)
+    assert turn.accept(text, 2, 3) is None
+    assert turn.state is Listening.COMMAND
+    assert turn.accept("T 조각 줘", 4, 5) == VoiceInput("T 조각 줘")
+
+
+def test_noise_words_with_wake_word_are_kept():
+    turn = VoiceTurn()
+    assert turn.accept("써스데이, 감사합니다", 1, 2) == VoiceInput("감사합니다")
+
+
+@pytest.mark.parametrize("text", ["응", "네", "어", "아니", "T 조각 줘", "감사 인사 전해 줘"])
+def test_real_words_are_not_noise(text):
+    assert not voice.is_noise_text(text)
+
+
+@pytest.mark.parametrize(
+    ("heard", "fixed"),
+    [
+        ("빨간 쪼각 줘", "빨간 조각 줘"),
+        ("노란 조각 조", "노란 조각 줘"),
+        ("티 조각초", "티 조각 줘"),
+        ("파란 조각 쭤", "파란 조각 줘"),
+        ("에스 삼 칸에 뭐 있써?", "S3 칸에 뭐 있어?"),
+        ("에이치 원에 놔줘", "H1에 놔줘"),
+        ("에스사 칸에 놔 줘", "S4 칸에 놔 줘"),
+        ("보라 조가 줘", "보라 조각 줘"),
+        ("티 조각 에스칠에 놔 줘", "티 조각 S7에 놔 줘"),
+    ],
+)
+def test_fix_heard_repairs_common_whisper_mistakes(heard, fixed):
+    assert voice.fix_heard(heard) == fixed
+
+
+@pytest.mark.parametrize(
+    "text", ["강조가 필요해", "이 조각 줘", "S3에 놔 줘", "감사합니다", "조각 줘", "그이 조각 줘"]
+)
+def test_fix_heard_leaves_normal_words(text):
+    assert voice.fix_heard(text) == text
+
+
+def test_broadcast_noise_after_wake_word_counts_as_wake_only():
+    turn = VoiceTurn()
+    assert turn.accept("써스데이, 시청해 주셔서 감사합니다", 1, 2) is None
+    assert turn.state is Listening.COMMAND  # 호출어만 부른 셈 — 다음 말을 기다린다
+    assert turn.accept("T 조각 줘", 3, 4) == VoiceInput("T 조각 줘")
+
+
+def test_strip_wake_removes_leading_wake_word_only():
+    assert voice.strip_wake("써스데이, T 조각 줘") == "T 조각 줘"
+    assert voice.strip_wake("Thursday T 조각 줘") == "T 조각 줘"
+    assert voice.strip_wake("고맙습니다 써스데이") == "고맙습니다 써스데이"
+
+
+def test_strip_wake_keeps_wake_word_used_as_a_noun():
+    assert voice.strip_wake("Thursday가 무슨 뜻이야?") == "Thursday가 무슨 뜻이야?"
+    assert voice.strip_wake("써스데이") == ""
+
+
+def test_fix_heard_does_not_invent_a_destination():
+    """Codex 검증: "S1에 나 줘" 를 "놔 줘" 로 바꾸면 놓을 칸이 생긴다 → 바꾸지 않는다."""
+    assert voice.fix_heard("S1에 나 줘") == "S1에 나 줘"
+
+
+def test_stop_mixed_with_broadcast_noise_is_not_dropped():
+    """Codex 검증: 잡음 말에 "멈춰" 가 섞여도 버리지 않는다 (호출어 뒤 · 이어 듣기 창)."""
+    turn = VoiceTurn()
+    got = turn.accept("써스데이, 구독 멈춰", 1, 2)
+    assert got is not None and "멈춰" in got.text
+    turn = VoiceTurn()
+    assert turn.accept("써스데이", 1, 2) is None
+    got = turn.accept("시청해 주셔서 감사합니다 멈춰", 3, 4)
+    assert got is not None and "멈춰" in got.text
