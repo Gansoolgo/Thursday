@@ -320,6 +320,15 @@ def test_6_handover_slot_full_rejects():
     assert check(GIVE_BLUE, w).reason_code == "SLOT_OCCUPIED"
 
 
+def test_a6_handover_full_tells_what_to_do():
+    """시나리오 A6: 전달 칸이 다 차면 "다른 칸을 말씀해" 가 아니라 가져가 달라고 한다."""
+    w = world()
+    w.slots["H"].occupied_by = "block_yellow_0"
+    d = check(GIVE_BLUE, w)
+    assert (d.verdict, d.reason_code) == ("REJECT", "SLOT_OCCUPIED")
+    assert "가져가" in d.message and "다른 칸" not in d.message
+
+
 def test_6_no_handover_slot_rejects():
     w = world()
     del w.slots["H"]

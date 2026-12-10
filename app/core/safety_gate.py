@@ -51,6 +51,8 @@ MESSAGES = {
     "ALREADY_GIVEN": "{obj_eun} 앞 단계에서 이미 건넸어요. 나눠서 말씀해 주세요.",
     "AMBIGUOUS": "{obj_gwa} 같은 물건이 여러 개 있어요. 어느 칸에 있는 것인지 알려 주세요.",
     "SLOT_OCCUPIED": "{slot} 칸이 없거나 이미 차 있어요. 다른 칸을 말씀해 주세요.",
+    # 건네기는 사람이 칸을 고르지 않는다 — 할 일은 전달 칸의 조각을 가져가는 것 (시나리오 A6)
+    "HANDOVER_FULL": "전달 칸이 모두 차 있어요. 전달 칸에 있는 조각을 먼저 가져가 주세요.",
     "OUT_OF_REACH": "{slot}에 닿는 로봇팔이 없어요. 다른 칸을 말씀해 주세요.",
     # 7번: 칸 밖에 놓인 물건이 checked_area_mm 밖 (D-01 · D-02)
     "OUT_OF_AREA": "{obj_i} 로봇팔이 닿지 않는 곳에 있어요. "
@@ -477,6 +479,8 @@ def validate(
                     else None,
                 )
             if slot is None or slot not in occ or occ[slot] not in (None, obj):
+                if skill == "hand_over" and slot is not None:  # 전달 칸이 있는데 모두 참 (A6)
+                    return _fail("REJECT", "SLOT_OCCUPIED", _msg("HANDOVER_FULL"))
                 return _fail("REJECT", "SLOT_OCCUPIED", _msg("SLOT_OCCUPIED", slot=slot or "전달"))
             src = where[obj]
             if src in occ and occ[src] == obj:

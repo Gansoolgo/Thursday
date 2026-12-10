@@ -581,6 +581,10 @@ class _MoveSkill:
             self._stop(arm)
             return self._result("HOLD", "STATE_INVALID", {**obs, "error": str(e)}, t0)
         obs.update(run_status=r.status, run_at=r.at, run_message=r.message, duration_s=r.seconds)
+        if r.status == "MISSED":
+            # 놓침이 빈 집게가 다 닫힌 것으로 확인됐나 (집게를 못 읽음 · 덜 닫힘이면 False).
+            # 두뇌는 확인된 놓침만 저절로 풀고 다시 집는다 (시나리오 A8, Codex R-errand F2)
+            obs["grip_empty"] = motion.grip_state(arm) == motion.GRIP_EMPTY
         if r.stop_failed:  # 세우며 보낸 정지가 실패 — 정지로 올려 사람에게 알린다 (Codex 재검토)
             obs["stop_failed"] = r.stop_failed
         code = {
@@ -1013,6 +1017,8 @@ class HandOverSkill(_MoveSkill):
     def _step_problem(self, step: PlanStep, world: WorldState) -> str | None:
         if not any(s.zone == "handover" for s in world.slots.values()):
             return "STATE_INVALID"
+        if not self._free_slots(step, world):
+            return "SLOT_OCCUPIED"  # 전달 칸이 모두 참 — 팔 범위 문제(OUT_OF_REACH)가 아니다 (A6)
         return None
 
     def _dests(

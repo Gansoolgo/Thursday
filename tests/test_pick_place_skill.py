@@ -451,8 +451,12 @@ def test_hand_over_full_or_missing_handover():
     w = world()
     for k in ("H1", "H2"):
         w.slots[k].occupied_by = "x"
-    r = skill(pk.HandOverSkill).execute(GIVE, w)
-    assert r.failure_code == "OUT_OF_REACH"  # 빈 전달 칸이 없어 갈 곳이 없음
+    sk = skill(pk.HandOverSkill)
+    r = sk.execute(GIVE, w)
+    # 시나리오 A6: 전달 칸이 다 찬 것은 팔 범위 문제가 아니다 — 움직이지 않고 SLOT_OCCUPIED
+    assert (r.status, r.failure_code) == ("FAILED", "SLOT_OCCUPIED")
+    assert r.observations.get("stage") == "precondition"
+    assert all(a.sent == [] for a in sk.arms.values())
     no_h = world(slots={"2": Slot("2", "storage", (215.0, 365.0, 0.0), (50.0, 50.0), None)})
     assert skill(pk.HandOverSkill).check_precondition(GIVE, no_h) == "STATE_INVALID"
 
