@@ -10,19 +10,15 @@ from __future__ import annotations
 import json
 
 import numpy as np
-import pytest
 from test_cube_card_v2 import needs_node
 from test_cube_loop_v2 import Clock, FakeLive, first_piece, frames_at
 from test_server_v2 import CFG, brain, hub, make_client, parts  # noqa: F401
 from test_ui_js_v2 import STATIC, run_js
 
-from app.core import soma
 from app.ui.v2 import cube
-from app.vision import cube_live as cl
 from app.vision import cube_reader as cr
 
 SIZE = (1000, 800)  # 위 카메라 화면 (너비, 높이)
-SOL = soma.solutions()[0]
 
 
 def flat(xyz):
@@ -44,7 +40,8 @@ def test_one_top_square_per_cell():
         assert s["piece"] == "P" and len(s["points"]) == 4
         assert all(0.0 <= v <= 1.0 for pt in s["points"] for v in pt)
     first = got[0]["points"]  # 칸 (0, 0, 0): 작업대 100~125 · 200~225 mm
-    assert first == pytest.approx([[0.1, 0.25], [0.125, 0.25], [0.125, 0.28125], [0.1, 0.28125]])
+    want = [[0.1, 0.25], [0.125, 0.25], [0.125, 0.28125], [0.1, 0.28125]]
+    assert np.allclose(first, want, atol=1e-4)
     labeled = [s for s in got if s.get("label")]
     assert len(labeled) == 1 and labeled[0]["label"] == "P"
     assert labeled[0]["cell"] == [0, 0, 1]  # 가장 높은 칸에 이름 (가려지지 않게)
@@ -59,7 +56,7 @@ def test_squares_follow_cube_pose():
     for u, v in ((25, 0), (50, 0), (50, 25), (25, 25)):
         x, y = pose.to_table(np.array(float(u)), np.array(float(v)))
         want.append([float(x) / SIZE[0], float(y) / SIZE[1]])
-    assert cell["points"] == pytest.approx(want, abs=1e-4)
+    assert np.allclose(cell["points"], want, atol=1e-4)
 
 
 def test_top_face_height():
@@ -240,11 +237,11 @@ out({{ log, color: win.HBCube.color("P") }});
 """
     got = run_js(body)
     log, color = got["log"], got["color"]
-    strokes = [v for k, v in log if k == "set:strokeStyle"]
-    fills = [v for k, v in log if k == "set:fillStyle"]
+    strokes = [e[1] for e in log if e[0] == "set:strokeStyle"]
+    fills = [e[1] for e in log if e[0] == "set:fillStyle"]
     assert color in strokes
     assert any(f != color and f.startswith("#") for f in fills)  # 옅은 조각 색 (불투명)
-    assert not any(k == "set:globalAlpha" and v < 1 for k, v in log)
+    assert not any(e[0] == "set:globalAlpha" and e[1] < 1 for e in log)
     assert any(e[0] == "fillText" and e[1] == "P" for e in log)
     assert any(e[0] == "moveTo" and e[1:] == [100, 80] for e in log)  # 첫 꼭짓점 (0.1, 0.1)
 

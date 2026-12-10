@@ -4,6 +4,7 @@ CubeLoop   1초마다 위 카메라(색 + 깊이) · 옆 카메라(색) 마지�
            팔이 움직이는 중이거나 화면이 낡았으면 읽지 않고 이유만 남긴다.
 SampleCube 가짜 장비(--mock): 해답 하나를 정해진 간격으로 한 조각씩 놓는 가짜 보고.
 next_moves 지금 상태에서 다음에 놓을 수 있는 조각 · 자리 (이어지는 해답 수 많은 순).
+next_shapes 다음 후보 1등의 칸 윗면을 위 카메라 화면 도형으로 (server.overlay_shapes 뒤에 붙음).
 
 화면이 받는 것 (server.state_message → snapshot["cube"]):
     {"on", "reason", "age_s", "report": CubeReport.to_dict() | None, "next": [...], "log": [...]}
@@ -19,6 +20,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
+import numpy as np
 import yaml
 
 from app.core import soma
@@ -98,6 +100,50 @@ def next_moves(state: dict[str, frozenset], keep: int = NEXT_KEEP) -> list[dict]
     return [dict(m) for m in _NEXT[key][:keep]]
 
 
+# ---------- 위 카메라 화면에 겹쳐 그리기 (PR-C) ----------
+def next_shapes(
+    nxt: list[dict],
+    pose,
+    project: Callable,
+    size: tuple[int, int],
+) -> list[dict]:
+    """다음 후보 1등의 칸마다 윗면 네모 → 겹쳐 그리기 도형 (app/vision/overlay.py 와 같은 모양).
+
+    {"kind": "cube", "shape": "polygon", "points": [[x, y] × 4], "state": "next",
+     "piece": "P", "cell": [i, j, k], "label": "P"(가장 높은 칸 하나에만)}
+    pose    큐브 (0,0,0) 칸 모서리 자리 (cr.CubePose). None 이면 그리지 않는다.
+    project 작업대 점 (N, 3) mm → 위 카메라 픽셀 (N, 2) (판독기 보정 top_cam.project)
+    size    위 카메라 화면 (너비, 높이) — 좌표를 0~1 비율로 바꾼다
+    """
+    if not nxt or pose is None:
+        return []
+    best = nxt[0]
+    w, h = size
+    s = cr.CUBE_MM
+    out = []
+    for i, j, k in best["cells"]:
+        corners = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+        uv = np.array([[a * s, b * s] for a, b in corners], float)
+        x, y = pose.to_table(uv[:, 0], uv[:, 1])
+        px = np.asarray(project(np.c_[x, y, np.full(4, (k + 1) * s)]), float)
+        if px.shape != (4, 2) or not np.all(np.isfinite(px)):
+            continue  # 옮길 수 없는 칸은 그리지 않는다
+        pts = [[round(float(u) / w, 4), round(float(v) / h, 4)] for u, v in px]
+        out.append(
+            {
+                "kind": "cube",
+                "shape": "polygon",
+                "points": pts,
+                "state": "next",
+                "piece": best["piece"],
+                "cell": [int(i), int(j), int(k)],
+            }
+        )
+    if out:  # 이름은 가장 높은 칸 하나에만 (다른 칸 뒤에 가려지지 않게)
+        max(out, key=lambda d: (d["cell"][2], -out.index(d)))["label"] = best["piece"]
+    return out
+
+
 # ---------- 실장비: 판독 스레드 ----------
 class CubeLoop:
     """판독 스레드. `start()` · `stop()` · `step_once()` · `status()`.
@@ -125,6 +171,7 @@ class CubeLoop:
         self.reason: str | None = "아직 읽지 않았어요"
         self.report: cl.CubeReport | None = None
         self.read_at: float | None = None  # 마지막으로 읽은 화면 시각
+        self.size: tuple[int, int] | None = None  # 마지막으로 읽은 위 카메라 화면 (너비, 높이)
         self.running = False
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -174,8 +221,9 @@ class CubeLoop:
             if t == self.read_at:
                 return  # 같은 화면은 다시 읽지 않는다
             rep = self.live.step(top, depth, side, t)
+            size = (int(top.shape[1]), int(top.shape[0]))
             with self._lock:
-                self.report, self.read_at, self.reason = rep, t, None
+                self.report, self.read_at, self.reason, self.size = rep, t, None, size
         except Exception as e:  # 한 번 실패해도 다음 화면에서 다시
             self.reason = f"읽다 멈춤: {type(e).__name__}: {e}"
 
@@ -191,6 +239,15 @@ class CubeLoop:
             "next": [] if rep is None else next_moves(rep.pieces),
             "log": [text for _, text in log],
         }
+
+    def overlay(self) -> list[dict]:
+        """위 카메라 화면에 다음 조각 자리 (도형 목록). 읽은 보고 · 큐브 자리 · 보정이 없으면 []."""
+        with self._lock:
+            rep, size = self.report, self.size
+        cam = getattr(getattr(self.live, "cams", None), "top_cam", None)
+        if rep is None or rep.pose is None or size is None or cam is None:
+            return []
+        return next_shapes(next_moves(rep.pieces, keep=1), rep.pose, cam.project, size)
 
 
 # ---------- 가짜 장비 ----------
@@ -229,6 +286,9 @@ class SampleCube:
 
     def step_once(self) -> None:
         pass
+
+    def overlay(self) -> list[dict]:
+        return []  # 가짜 장비는 위 카메라 보정이 없어 겹쳐 그리지 않는다
 
     def status(self) -> dict:
         k = int((self.wall() - self.t0) // self.period_s) % (len(self.order) + 1)

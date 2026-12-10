@@ -232,6 +232,9 @@
           ctx.globalAlpha = 1;
         }
         ctx.stroke();
+      } else if (s.kind === "cube") {
+        // 소마 큐브 다음 조각 자리 (#235 PR-C). cube.js 가 없으면 그리지 않는다
+        if (window.HBCube && window.HBCube.overlay) window.HBCube.overlay(ctx, s, px);
       } else if (s.kind === "note") {
         const [x, y] = px(s.pos);
         const w = ctx.measureText(s.text).width + 12;
