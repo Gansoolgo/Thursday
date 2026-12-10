@@ -321,6 +321,17 @@ CUBE_GONE_MM = 12.0  # 잰 기둥이 모두 이보다 낮으면 큐브를 다 �
 CLEAR_MIN_COLS = 6  # 9기둥 중 이만큼은 깊이를 재야 '다 치움' 으로 본다 (못 잰 것 ≠ 빈 것)
 RETRY = 5  # 큐브를 못 찾으면 1초 뒤 다시 (이만큼)
 
+# ---------------- 애매함 (사람에게 물을 것) — 숫자는 실물 판독기 12/10 녹화 ----------------
+SEAT_LIFT_MM = 15.0  # 새 조각 기둥이 예상보다 평균 이만큼 높으면 '덜 끼움' (정상도 ±10 mm 흔들림)
+CHECK_LIFT_MM = 25.0  # 이보다 크게 다르면 덜 끼움보다 '잘못 읽음' 이 많았음 → 확인 질문
+OFFSET_MM = 12.0  # 큐브 바로 바깥 띠에서 이만큼 솟은 점 = 삐져나옴
+OFFSET_BAND = (8.0, 30.0)  # 큐브 밖 거리 mm
+OFFSET_PX = 40  # 그런 점이 새 조각 옆에 이만큼(지도 칸 수) 넘으면 '비켜 놓음'
+UNREAD_CELLS = 2.5  # 아무것도 안 받았는데 이만큼(칸) 높아졌으면 '못 읽음'
+AMBIG_MARGIN = 1.0  # 받은 자리와 점수 차가 이보다 작은 다른 자리가 있으면 '자리 애매'
+COLOR_MISS = 0.85  # 위 · 옆 카메라 둘 다 새 조각 자리의 이 비율 넘게 다른 색이면 '맞게 읽었나'
+COLOR_MIN_PX = 40  # 그 판단에 필요한 예측 픽셀 수
+
 
 @dataclass
 class Obs:
@@ -332,7 +343,7 @@ class Obs:
     slots: dict[str, str] | None = None  # 칸 이름 → 들어 있는 조각 (None = 칸 정보 없음)
     seen: frozenset[str] = frozenset()  # 보관대 어딘가에 보이는 조각 (칸 밖이어도)
     raised_px: int | None = None  # 작업대 전체 솟은 점 수 (None = 지도에서 셈) — 뺌 · 옮김 판단
-    fill: Callable | None = None  # 읽을 때만 → (칸 출석, 보관대, 색 비교, 사진 각도) 무거움
+    fill: Callable | None = None  # 읽을 때만 → (칸 출석, 보관대, 색 비교, 사진 각도, 모양 비교)
 
 
 @dataclass
@@ -345,7 +356,9 @@ class CubeReport:
     new: str | None  # 방금 놓은 조각
     ways_left: int  # 이어지는 해답 수
     status: str  # hand (손 · 기다림) · reading · done · dead_end
-    ambiguous: list[dict] = field(default_factory=list)  # 사람에게 물을 것 (PR3)
+    # 사람에게 물을 것 — 방금 읽은 일에 대해서만: {"kind", "say", "options", "t"}
+    #   kind: multi · unread · seat · check · offset · place · color
+    ambiguous: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return {
@@ -379,6 +392,28 @@ def _none(reason: str) -> cr.Guess:
     return cr.Guess(None, None, float("inf"), 0.0, 0, reason)
 
 
+def score_all(before, view, pose, left, chk, blur_mm) -> list[tuple[float, str, frozenset]]:
+    """read_view 와 같은 점수로 모든 후보 (점수, 조각, 칸) — 1 · 2등을 꺼내 보려고."""
+    filled = frozenset().union(*before.values()) if before else frozenset()
+    hts, cols = cr.columns(view, pose)
+    ok = ~np.isnan(hts)
+    out = []
+    for q in left:
+        for c in soma.placements(q):
+            if not c.isdisjoint(filled) or not soma.supported(c, filled):
+                continue
+            asm = {**before, q: c}
+            eh, et = cr._levels(asm)
+            err = float(np.abs(hts - cr._expect(eh, blur_mm))[ok].mean()) if ok.any() else 0.0
+            bad = sum(
+                1 for i in range(3) for j in range(3) if cols[i][j] and cols[i][j] != et[i][j]
+            )
+            pen = chk(asm) * COLOR_W if chk else 0.0
+            out.append((err + bad * 10.0 / 9 + pen, q, c))
+    out.sort(key=lambda t: t[0])
+    return out
+
+
 class CubeLive:
     """화면 없는 판독기. 매 프레임 step_view(관찰) → CubeReport."""
 
@@ -388,6 +423,10 @@ class CubeLive:
         self.slots: dict[str, str] = {}  # 지난 칸 출석
         self._color = None  # 이번 읽기의 색 비교 (자리 → 조립 → 0~1)
         self._yaw = None  # 이번 읽기의 사진 각도 (작은 조각 각도는 깊이로 못 정함)
+        self.ambiguous: list[dict] = []
+        self._view = None  # 이번 읽기의 높이 지도 · 보관대 · 모양 비교 (애매함 검사용)
+        self._seen: frozenset = frozenset()
+        self._shape = None
         self.log: list[
             tuple[float, str]
         ] = []  # (시각, 무엇을 판단했나) — 로그 · 화면 · 채점 비교용
@@ -459,6 +498,83 @@ class CubeLive:
         self.last_px = cur_px
         self.order.append(_name(r.guess.piece) + ("" if sure else "?"))
         self.note(f"읽음 {self.order[-1]} (점수 {r.guess.score:.2f}) {r.note}".rstrip())
+        self._check(r)
+
+    # ---- 애매함 ----
+    def _ask(self, kind: str, say: str, options: list) -> None:
+        self.ambiguous.append({"kind": kind, "say": say, "options": options, "t": float(self.t)})
+        self.note(f"애매({kind}): {say}")
+
+    def _check(self, r: Reading) -> None:
+        """방금 받은 조각: 덜 끼웠나 · 비켜 놓았나 · 다른 자리일 수도 · 색이 다른가."""
+        view, pose, piece, cells = self._view, r.pose, r.guess.piece, r.guess.cells
+        if view is None or pose is None:
+            return
+        P, before = _name(piece), r.before
+        asm = {**before, piece: cells}
+        hts = self._hts(view, pose)
+        ok = ~np.isnan(hts)
+        eh, et = cr._levels(asm)
+        e = cr._expect(eh, self.blur_mm)
+        mine = np.array([[et[i][j] == piece for j in range(3)] for i in range(3)])
+        checked = False
+        if (ok & mine).any():
+            lift = float((hts - e)[ok & mine].mean())
+            if lift > CHECK_LIFT_MM:
+                checked = True
+                say = (
+                    f"{P} 를 읽었는데 높이가 {lift:.0f} mm 나 달라요. 제가 맞게 읽었는지 봐 주세요."
+                )
+                self._ask("check", say, [P])
+            elif lift > SEAT_LIFT_MM:
+                say = f"{P} 가 {lift:.0f} mm 떠 있는 것 같아요. 꾹 눌러 끼워 주세요."
+                self._ask("seat", say, [P])
+        # 비켜 놓음: 큐브 바로 바깥 띠의 솟은 점 중 새 조각 기둥 옆인 것
+        X, Y = view.grid()
+        u, v = pose.to_cube(X, Y)
+        side = 3 * cr.CUBE_MM
+        dist = np.hypot(
+            np.maximum(np.maximum(-u, u - side), 0), np.maximum(np.maximum(-v, v - side), 0)
+        )
+        with np.errstate(invalid="ignore"):
+            up = (dist >= OFFSET_BAND[0]) & (dist <= OFFSET_BAND[1]) & (view.height > OFFSET_MM)
+        if up.sum() > OFFSET_PX:
+            i = np.clip(np.floor(np.clip(u[up], 0, side - 1e-3) / cr.CUBE_MM).astype(int), 0, 2)
+            j = np.clip(np.floor(np.clip(v[up], 0, side - 1e-3) / cr.CUBE_MM).astype(int), 0, 2)
+            nn = mine[i, j]
+            if nn.sum() > OFFSET_PX and nn.mean() > 0.5:
+                say = f"{P} 가 큐브 밖으로 비켜 있어요. 큐브 쪽으로 붙여 주세요."
+                self._ask("offset", say, [P])
+        # 자리 애매: 받은 자리와 점수가 가까운 다른 후보 (이름 애매는 녹화에서 맞은 데만 떠서 안 씀)
+        left = [piece] + [k for k in SHAPES if k not in asm and k not in self._seen]
+        chk = self._color(pose) if self._color else None
+        sc = score_all(before, view, pose, left, chk, self.blur_mm)
+        mine_s = next((t[0] for t in sc if t[1] == piece and t[2] == cells), None)
+        if mine_s is not None:
+            rivals = [
+                t
+                for t in sc
+                if not (t[1] == piece and t[2] == cells) and t[0] < mine_s + AMBIG_MARGIN
+            ]
+            if rivals:
+                say = f"{P} 자리가 두 가지로 보여요. 맞는 쪽을 골라 주세요."
+                opts = [sorted(map(list, cells)), sorted(map(list, rivals[0][2]))]
+                self._ask("place", say, opts)
+        # 색: 예측 그림 ↔ 실제 색 (깊이보다 가장자리가 또렷함)
+        if self._shape is not None and not checked:
+            try:
+                sd, td = self._shape(piece, asm, pose)
+            except Exception as ex:  # 카메라 쪽 계산 실패 → 색 질문만 건너뜀
+                self.note(f"모양 비교 실패: {ex}")
+                sd = td = None
+            if (
+                sd is not None
+                and td is not None
+                and min(sd["n"], td["n"]) >= COLOR_MIN_PX
+                and min(sd["miss"], td["miss"]) >= COLOR_MISS
+            ):
+                say = f"{P} 를 놓았다고 읽었는데 그 자리 색이 달라요. 제가 맞게 읽었는지 봐 주세요."
+                self._ask("color", say, [P])
 
     def _drop(self, q: str, why: str = "") -> None:
         self._push()
@@ -517,8 +633,11 @@ class CubeLive:
         ):  # 지도는 큐브 둘레뿐 → 멀리 옮긴 조각은 못 셈 (카메라 쪽이 작업대 전체로 줌)
             cur_px = int((np.nan_to_num(view.height) > RAISED_MM).sum())
         n_hist = len(self.history)
-        filled = obs.fill() if obs.fill else (obs.slots, obs.seen, None, None)
-        slots, seen, self._color, self._yaw = filled
+        if not self.multi:  # 새 읽기 → 지난 질문은 지움 (한꺼번에 놓아 이어 읽을 때는 둠)
+            self.ambiguous = []
+        filled = obs.fill() if obs.fill else (obs.slots, obs.seen, None, None, None)
+        slots, seen, self._color, self._yaw, self._shape = filled
+        self._view, self._seen = view, frozenset(seen)
         if slots is not None:
             self.slots = dict(slots)
         in_slots = set(slots.values()) if slots else set()
@@ -580,14 +699,29 @@ class CubeLive:
         if (
             len(self.history) > n_hist
             and self.pose is not None
-            and out
+            and any(p not in in_slots | seen | set(self.state) for p in SHAPES)  # 지금도 칸 밖 조각
             and self.multi < 3
             and self.added_cells(self.state, self.pose, view) >= MULTI_MORE
         ):
             self.multi += 1
             self.busy, self.quiet_t = True, obs.t - QUIET_S
+            # 더 놓은 조각 때문에 높았던 것 → 덜 끼움 · 확인 질문은 지움
+            self.ambiguous = [a for a in self.ambiguous if a["kind"] not in ("seat", "check")]
+            if self.multi == 1:
+                say = "두 개 이상을 같이 놓으셨네요. 하나씩 놓아 주시면 더 정확해요."
+                self._ask("multi", say, [])
         else:
             self.multi = 0
+            if (
+                len(self.history) == n_hist
+                and self.pose is not None
+                and self.state
+                and self.added_cells(self.state, self.pose, view) >= UNREAD_CELLS
+            ):
+                left = [_name(k) for k in SHAPES if k not in self.state]
+                self._ask(
+                    "unread", "새로 놓은 것 같은데 못 읽었어요. 어떤 조각인지 알려 주세요.", left
+                )
 
     def _unsure(self, view, t, cur_px, cand, no_out, returned, shr_px) -> None:
         """새 조각으로 확실히 못 읽음 → 뺌 · 옮김 · 바꿔 끼움 · 건드림 · '?' 받기."""
@@ -612,9 +746,7 @@ class CubeLive:
             self._drop(gone, f"(높이로, 솟은 양 {cur_px}/{last})")
             return
         r2 = self._read(view, left=cand, loose=True)
-        if no_out:
-            return
-        g2 = r2.guess
+        g2 = _none("칸에서 꺼낸 조각 없음") if no_out else r2.guess  # 그래도 '옮김' 은 본다
         added = self.added_cells(r2.before, r2.pose, view) if g2.piece else 0.0
         need = (MIN_ADDED_SLOT if cand else MIN_ADDED) * (len(g2.cells) if g2.piece else 0)
         new_ok = bool(g2.piece) and added >= need
@@ -625,7 +757,7 @@ class CubeLive:
         best = None
         for q in recent:
             rest = {k: v for k, v in self.state.items() if k != q}
-            left = [q] + (cand or [k for k in SHAPES if k not in self.state])
+            left = [q] + (cand or ([] if no_out else [k for k in SHAPES if k not in self.state]))
             r3 = self._read(view, state=rest, left=left, loose=True)
             g3 = r3.guess
             if g3.piece and not (g3.piece == q and g3.cells == self.state.get(q)):
@@ -659,4 +791,12 @@ class CubeLive:
             status = "dead_end"
         else:
             status = "reading"
-        return CubeReport(dict(self.state), list(self.order), self.pose, self.new, ways, status)
+        return CubeReport(
+            dict(self.state),
+            list(self.order),
+            self.pose,
+            self.new,
+            ways,
+            status,
+            [dict(a) for a in self.ambiguous],
+        )
