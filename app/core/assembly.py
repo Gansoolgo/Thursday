@@ -45,6 +45,8 @@ TRIES = 2  # 한 조각을 집어 보는 횟수 (실패 1번은 다시 해 본�
 WS_UNKNOWN = "작업대 칸 상태를 몰라 다음 조각을 집지 못해요."
 # 작업대를 모른다는 말을 다시 하기까지 (팔이 움직이면 화면이 잠깐 없다 — 그때마다 말하지 않게, I7)
 WS_UNKNOWN_AGAIN_S = 20.0
+# 작업대를 모르는 채 이만큼 지나야 말한다 — 팔이 막 움직인 뒤 1초쯤 화면이 없는 것은 보통이다 (I8)
+WS_UNKNOWN_GRACE_S = 2.0
 # 계획에서 거절된 조각을 다시 집어 볼 만큼 옮겼나 (비전 흔들림보다 크게)
 MOVED_MM, MOVED_DEG = 5.0, 5.0
 # 되돌리기 직전 칸을 다시 볼 때, 작업을 시작한 뒤 찍힌 화면을 이만큼까지 기다린다 (Codex F4-1).
@@ -174,6 +176,10 @@ class Assembly:
         self.held_t: dict[str, float] = {}  # 팔 → 조각을 쥔 시각 (두뇌 시계)
         self.held_geom: dict[str, dict] = {}  # 팔 → 쥔 조각 모양 (pick_hold observations["held"])
         self.astray: set[str] = set()  # 대기 자리 밖에 선 팔 (전달 칸 쪽) — 돌아온 뒤 다른 일
+        # 전달 칸이 차 있어(· 모름) 놓지 못하고 기다리는 팔 → 빈 칸을 아직 못 봄(True) /
+        # 빈 칸을 본 뒤 3초 손 확인 중(False). 놓을 때까지 매 화면 칸을 보고, 다시 차면
+        # 빈 것을 다시 본 때부터 3초를 다시 센다 (#234 E4, Codex)
+        self.drop_blocked: dict[str, bool] = {}
         # 전달 칸에 놓기가 계획에서 거절된 팔 → (그 조각, 이유). 조각이 None 이면 팔 전체
         # (가르친 자세 없음 등). 조각 모양 때문이면 그 조각을 놓아 보낸 뒤 풀린다 (P2-6)
         self.no_drop: dict[str, tuple[str | None, str]] = {}
@@ -217,8 +223,11 @@ class Assembly:
         self.wait_clear: set[str] = (
             set()
         )  # 건네기가 안 된 팔: 띠 그쪽 손이 한 번 빠질 때까지 기다림
+        # 팔 → 놓을 손을 고를 때 잰 손 중심 → 손바닥 부분 중심 (mm, 손바닥 모델이 돌 때, #38)
+        self.palm_shift: dict[str, tuple[float, float]] = {}
         self.waiting: str | None = None  # 마지막으로 말한 기다리는 이유 (같은 말 되풀이 안 함)
         self.ws_unknown_t = float("-inf")  # 작업대를 모른다고 마지막으로 말한 시각
+        self.ws_unknown_from: float | None = None  # 쉬는 팔이 작업대를 모르기 시작한 시각
         self.stop_seq = self._seq()  # 시작할 때의 ■ 정지 횟수 — 그 뒤 정지가 있었으면 멈춘다
 
     # ---------- 두뇌가 보는 것 ----------
@@ -300,6 +309,8 @@ class Assembly:
         self.keep = {}
         self.active = True
         self.waiting = None
+        self.ws_unknown_from = None  # 멈춘 사이의 시간을 새 빈 화면의 유예에 넣지 않는다 (Codex)
+        self.drop_blocked.clear()
         self.wait_clear.clear()
         self.stop_seq = self._seq()
         ws = self.world_state()
@@ -631,10 +642,23 @@ class Assembly:
             self.keep[arm] = "palm"
             return f"알겠어요. 건넴 띠에 손을 펴고 잠깐 멈추면 {name}을 놓아 드릴게요."
         self.keep.pop(arm, None)
-        # 손이 없으면 바로 전달 칸을 본다 (기다린 시간을 다시 세지 않음)
-        self.held_t[arm] = self.clock() - self.drop_wait_s
         slot = self.handover_slot.get(arm)
         where = wb.slot_word(slot) if slot else "전달 칸"
+        full = "칸 상태를 모름" if slot is None else self._slot_full(slot, self.world_state())
+        if full:
+            # 전달 칸이 차 있음 · 모름 (#234 E6 "아니오") — 손바닥 쪽에 선 자리에서 기다리지 않고
+            # 전달 대기 자세로 돌아가 기다린다. 칸이 비면 3초 손 확인부터 다시 한 뒤 놓는다 (E4)
+            self.held_t[arm] = self.clock()
+            self.drop_blocked[arm] = True
+            self.astray.add(arm)
+            if full == "칸 상태를 모름":
+                why, then = "상태를 몰라서", "비어 있는 것을 보면 놓을게요."
+            else:
+                why, then = "차 있어서", "가져가시면 놓을게요."
+                self.waiting = self._full_words(where, name)  # _maybe_drop 이 되풀이하지 않게
+            return f"알겠어요. {where}이 {why} 대기 자리로 돌아가 {name}을 들고 있을게요. {then}"
+        # 칸이 비었으면 손이 없을 때 바로 놓는다 (기다린 시간을 다시 세지 않음)
+        self.held_t[arm] = self.clock() - self.drop_wait_s
         return f"알겠어요. {where}이 비어 있으면 {name}을 거기에 놓을게요."
 
     def _cut_answer(self, arm: str, yes: bool) -> str:
@@ -775,25 +799,42 @@ class Assembly:
         if slot is None or (refused is not None and refused[0] in (None, piece)):
             return False, []
         t = self.held_t.get(arm)
-        if t is None or self.clock() - t < self.drop_wait_s:
+        blocked = self.drop_blocked.get(arm)  # None: 막힌 적 없음 (3초 동안 칸을 보지 않음)
+        if t is None or (blocked is None and self.clock() - t < self.drop_wait_s):
             return False, []
         name, where = piece_name(piece), wb.slot_word(slot)
         full = self._slot_full(slot, ws)
         if full:
             if full == "칸 상태를 모름":
-                return False, []
+                return False, []  # 팔이 움직이는 동안 화면이 잠깐 없는 것은 보통 — 다시 세지 않음
+            # 칸이 차 있다: 매 화면 칸을 보다가, 빈 것을 본 때부터 3초 손 확인 (#234 E4)
+            self.drop_blocked[arm] = True
+            self.held_t[arm] = self.clock()
             if full == "놓은 조각을 카메라가 아직 못 봄":
                 return False, self._wait(
                     f"{where}에 놓은 조각을 카메라가 아직 못 봤어요. {name}을 들고 있을게요. "
                     "이미 가져가셨으면 조립 시작이라고 다시 말해 주세요."
                 )
-            return False, self._wait(
-                f"{where}에 앞 조각이 아직 있어서 {name}을 들고 있을게요. "
-                "가져가시면 놓을게요. 건넴 띠에 손을 멈추면 바로 드려요."
-            )
+            return False, self._wait(self._full_words(where, name))
+        if blocked:
+            self.drop_blocked[arm] = False
+            self.held_t[arm] = self.clock()  # 칸이 비었다 — 여기서부터 3초 손 확인
+            return False, []
+        if blocked is False:
+            if self.clock() - t < self.drop_wait_s:
+                return False, []  # 3초 손 확인 중 — 그동안에도 칸을 본다 (다시 차면 위에서 다시)
+            del self.drop_blocked[arm]
         if self.slot_ok(arm):
             return False, self._wait(f"{where} 가까이 손이 있어서 {name}을 들고 있을게요.")
         return self._start_drop(arm, piece, slot), []
+
+    @staticmethod
+    def _full_words(where: str, name: str) -> str:
+        """전달 칸이 차 있어 쥔 채 기다리는 말 (한 번만 한다, next-piece-flow 2절)."""
+        return (
+            f"{where}에 앞 조각이 아직 있어서 {name}을 들고 있을게요. "
+            "가져가시면 놓을게요. 건넴 띠에 손을 멈추면 바로 드려요."
+        )
 
     # ---------- 손 ----------
     def _side(self, x) -> str | None:
@@ -801,15 +842,42 @@ class Assembly:
         return hz.side_arm(x, s.split_x_mm, s.left_arm, s.right_arm)
 
     def _band_hand(self, views, arm: str, still: bool, near=None) -> tuple[float, float] | None:
-        """건넴 띠 위 그 팔 쪽 손 (still=True 면 멈춘 손만, near 를 주면 그 점에서
-        release_near_mm 안의 손만). 없으면 None."""
+        """건넴 띠 위 그 팔 쪽 손이 받을 자리 (still=True 면 멈춘 손만, near 를 주면 그 점에서
+        release_near_mm 안의 손만). 없으면 None.
+
+        손바닥 모델이 돌면 (view 에 palm_mm 키, #38) 받을 자리는 손바닥 부분 중심이다.
+        - still=True (놓을 손을 고를 때): 손바닥이 위인 손(palm_mm 있음)만 고른다. 고른 손의
+          손 중심 → 손바닥 거리를 palm_shift 에 적어 둔다.
+        - 그 뒤 손바닥이 안 보이면 (팔 · 조각에 가림) 손 중심 + palm_shift 로
+          어림한다 — 손이 아직 띠에 있는지 · 놓을 곳 가까이 있는지는 손 중심으로 본다.
+        palm_mm 키가 없으면 (손바닥 모델 없음) 예전처럼 손 중심.
+        """
         for v in views or []:
             if v.get("zone") != hz.BAND or (still and not v.get("still")):
                 continue
             if self._side(v.get("x_mm")) != arm:
                 continue
             x, y = float(v["x_mm"]), float(v["y_mm"])
-            if near is not None and math.dist((x, y), near) > self.settings.release_near_mm:
+            palm = v.get("palm_mm")
+            if still:
+                if "palm_mm" not in v:
+                    self.palm_shift.pop(arm, None)
+                elif palm is None:
+                    continue  # 손바닥이 위가 아닌 손에는 놓지 않는다
+                else:
+                    self.palm_shift[arm] = (float(palm[0]) - x, float(palm[1]) - y)
+            if palm is not None:
+                x, y = float(palm[0]), float(palm[1])
+            elif arm in self.palm_shift:
+                dx, dy = self.palm_shift[arm]
+                x, y = x + dx, y + dy
+            if near is not None and (
+                v.get("palm_down")
+                or v.get("palm_unknown")
+                or math.dist((x, y), near) > self.settings.release_near_mm
+            ):
+                # 손을 뒤집었거나 (손바닥 모델이 손등으로 봄) 손바닥 결과가 없거나 낡았으면 놓지
+                # 않는다. 가려서 못 본 손만 어림한다 (Codex F2)
                 continue
             return x, y
         return None
@@ -1117,6 +1185,7 @@ class Assembly:
                 self.table_unknown = True
                 return self._wait(WS_UNKNOWN)
             self.unfolded_at = {}
+        self.ws_unknown_from = None  # 작업대를 다시 안다
         for arm in resume:
             # 펴다가 손으로 섰다가 사람이 "응" 한 팔 (B5) — 집기 후보가 없어도 대기 자세까지 마저
             # 편다. 집기 계획을 먼저 하지 않는다 (Codex B5-NEW1 · NEW3)
@@ -1262,9 +1331,17 @@ class Assembly:
         if why == WS_UNKNOWN:
             # 팔이 움직이는 동안 · 막 움직인 뒤에는 작업대 화면이 잠깐 없는 것이 보통이다. 움직이는
             # 중에는 말하지 않고, 말한 뒤 WS_UNKNOWN_AGAIN_S 안에는 다시 말하지 않는다 (1.7 I7)
-            # 말하지 않은 때는 waiting 을 적지 않는다 — 움직임이 끝난 뒤에도 모르면 그때 말하게
+            # 말하지 않은 때는 waiting 을 적지 않는다 — 움직임이 끝난 뒤에도 모르면 그때 말하게.
+            # 쉬는 동안에도 WS_UNKNOWN_GRACE_S 넘게 모를 때만 말한다 (막 움직인 뒤의 빈 화면)
             now = self.clock()
-            if self.jobs or now - self.ws_unknown_t < WS_UNKNOWN_AGAIN_S:
+            if self.jobs:
+                self.ws_unknown_from = None
+                return []
+            if self.ws_unknown_from is None:
+                self.ws_unknown_from = now
+            if now - self.ws_unknown_from < WS_UNKNOWN_GRACE_S:
+                return []
+            if now - self.ws_unknown_t < WS_UNKNOWN_AGAIN_S:
                 return []
             self.ws_unknown_t = now
         self.waiting = why
@@ -1296,6 +1373,7 @@ class Assembly:
             if ok and j.kind == "pick":
                 self.holding[arm] = (j.piece, j.oid)
                 self.held_t[arm] = self.clock()
+                self.drop_blocked.pop(arm, None)
                 if j.piece in self.pick_slot:
                     self.held_from[arm] = self.pick_slot[j.piece]
                 if isinstance(obs.get("held"), dict):
@@ -1436,6 +1514,7 @@ class Assembly:
             del self.no_drop[arm]  # 그 조각 때문인 거절은 그 조각과 함께 잊는다 (P2-6)
         self.holding.pop(arm, None)
         self.held_t.pop(arm, None)
+        self.drop_blocked.pop(arm, None)
         self.held_geom.pop(arm, None)
         self.held_from.pop(arm, None)
         self.no_back.pop(arm, None)

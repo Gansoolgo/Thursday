@@ -40,6 +40,9 @@ WORLD_SETTLE_S = 0.5
 MOTION_TOL_DEG = 1.0
 # 손 정지 판단: 이 시간 안에 움직임을 본 팔은 아직 움직이는 것으로 본다 (D-20, 손 감지 0.5초의 2배)
 HAND_MOVING_S = 1.0
+# 손바닥 모델 결과를 MediaPipe 손에 붙여도 되는 나이 (위 카메라 화면 시각 차이, 초). 더 낡으면
+# 손바닥을 모르는 것으로 본다 — 손바닥 추론은 손 정지와 따로 돈다 (Codex: 정지를 늦추지 않게)
+PALM_MAX_AGE_S = 0.3
 
 
 def mock_devices() -> dict:
@@ -258,17 +261,89 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
         return rgb, (t or None)
 
     seen: dict = {}  # 마지막으로 손을 찾은 화면 크기 (너비, 높이) — 구역 판단이 H 를 믿을지
+    # 손바닥 모델 (손 위 건네기 자리, #38): 손 감지가 처음 돌 때 따로 스레드를 띄워 새 화면마다
+    # 돌린다. "last" = (화면 시각, 손바닥 손 목록). 모델이 없으면 "missing" = True
+    palm: dict = {}
+
+    def load_palm() -> None:
+        """손바닥 모델을 찾는다 (설정 읽기 · 파일 확인만, 모델은 처음 부를 때 올림).
+        없으면 palm["missing"] — 첫 화면부터 예전처럼 MediaPipe 손만 (스레드도 띄우지 않음)."""
+        try:
+            from app.vision.palm import default_palm_finder
+
+            palm["run"] = default_palm_finder()
+        except Exception as e:  # 설정이 깨져도 손 감지(정지)는 계속
+            palm["run"], palm["error"] = None, f"{type(e).__name__}: {e}"
+        if palm["run"] is None:
+            palm["missing"] = True
+
+    def find_palms(rgb):
+        """손바닥 모델 손 목록. 실패하면 None (→ 그 화면은 손바닥을 모름)."""
+        try:
+            out = palm["run"](rgb)
+        except Exception as e:  # 손바닥 모델이 깨져도 손 감지(정지)는 계속 — 손바닥 정보만 없음
+            palm["error"] = f"{type(e).__name__}: {e}"
+            return None
+        palm.pop("error", None)
+        return out
+
+    def palm_loop() -> None:
+        """새 위 카메라 화면마다 손바닥을 찾아 palm["last"] 에 둔다."""
+        done = 0.0
+        while True:
+            t = hub.frame_time("top")
+            if not t or t == done:
+                time.sleep(0.02)
+                continue
+            rgb, _ = hub.frame("top")
+            if rgb is None:
+                time.sleep(0.02)
+                continue
+            out = find_palms(rgb)
+            done = t
+            palm["last"] = (t, out)
+            if out is None:
+                time.sleep(0.2)  # 깨진 모델을 쉬지 않고 다시 부르지 않게
+
+    def palms_now() -> tuple[list[dict], bool] | None:
+        """지금 화면에 붙일 (손바닥 손 목록, 아는가). 모델이 없으면 None (palm 키 없이 예전처럼).
+        아직 결과가 없거나 낡았거나 실패했으면 ([], False) — 손바닥을 모름: 건네기를 시작하지
+        않고, 놓기 직전이면 놓지 않는다 (가려서 못 본 손과 다르게, Codex F2)."""
+        if "run" not in palm:
+            load_palm()
+        if palm.get("missing"):
+            return None
+        if "thread" not in palm:
+            palm["thread"] = threading.Thread(target=palm_loop, name="palm", daemon=True)
+            palm["thread"].start()
+        last = palm.get("last")
+        if last is None or last[1] is None:
+            return [], False
+        t = hub.frame_time("top")
+        return (last[1], True) if t and abs(t - last[0]) <= PALM_MAX_AGE_S else ([], False)
 
     def detect(rgb):
         from app.ui import ai
         from app.vision import backend
+        from app.vision.palm import merge
 
         path = ai.model_path("hand")
         if path is None:
             raise FileNotFoundError("hand_landmarker.task")
         shape = getattr(rgb, "shape", None)  # 크기를 모르면 구역 판단이 H 를 믿지 않는다
         seen["size"] = (int(shape[1]), int(shape[0])) if shape is not None else None
-        return backend.hand_centers(path, rgb)
+        hands = backend.hand_centers(path, rgb)
+        # 손 정지는 MediaPipe 손으로 (예전 그대로). 손바닥 모델은 따로 도는 스레드의 마지막 결과를
+        # 붙이기만 한다 (palm.merge) — 손바닥 추론을 기다리지 않는다. 붙이다 깨져도 MediaPipe 손은
+        # 그대로 알린다 — 손바닥 쪽 잘못이 손 정지를 막지 않게
+        try:
+            got = palms_now()
+            if got is None:
+                return hands
+            return merge(hands, got[0], known=got[1])
+        except Exception as e:
+            palm["error"] = f"{type(e).__name__}: {e}"
+            return hands
 
     def make(brain) -> EyesLoop:
         # 구역 판단 (D-20). --mock 은 위 카메라 보정이 없어 판단하지 않는다 (손이 보이면 다 멈춤).
@@ -397,6 +472,11 @@ def hand_judge(
 ) -> Callable[[list], list[dict] | None]:
     """손 목록(위 카메라 픽셀) → 손마다 {x_mm, y_mm, zone, arm, handover_arm} 를 돌려주는 함수.
 
+    손이 dict 이고 "palm" 키가 있으면 (손바닥 모델이 돎, app/vision/palm.merge) palm_mm 도 붙인다:
+    손바닥 부분 중심의 매트 mm, 손바닥이 위가 아니면 None. 손바닥 자리를 mm 로 못 옮기면 None.
+    palm_down: 손바닥 모델이 그 손을 손등 등으로 봄 (가려서 못 본 손은 False).
+    palm_unknown: 손바닥 결과가 없거나 낡음 (가려서 못 본 손과 달리 놓지 않는다).
+
     H: 위 카메라 픽셀 → 매트 mm, size: 보정한 화면 크기, zones: hand_zone.Zones,
     arms: {팔 id: 받침 회전축 매트 좌표}, handover: {전달 칸 id: ((x, y), 그 칸에 놓는 팔)}.
     handover_arm: 손이 전달 칸 가운데에서 clear_mm 안이면 그 칸 팔 (D-01, 가장 가까운 칸),
@@ -436,10 +516,26 @@ def hand_judge(
             if not (math.isfinite(x) and math.isfinite(y)):  # 보정 행렬이 이상함 (Codex F4)
                 return None
             zone, arm = hz.zone_of(x, y, zones), hz.nearest_arm(x, y, arms)
-            out.append(
-                {"x_mm": x, "y_mm": y, "zone": zone, "arm": arm, "handover_arm": near_slot(x, y)}
-            )
+            view = {"x_mm": x, "y_mm": y, "zone": zone, "arm": arm, "handover_arm": near_slot(x, y)}
+            if isinstance(h, dict) and "palm" in h:
+                view["palm_mm"] = to_mm(h["palm"])
+                view["palm_down"] = bool(h.get("palm_down"))
+                view["palm_unknown"] = bool(h.get("palm_unknown"))
+            out.append(view)
         return out
+
+    def to_mm(px) -> tuple[float, float] | None:
+        """손바닥 픽셀 → 매트 mm. 없거나 못 옮기면 None (손바닥이 위가 아닌 것과 같게 본다)."""
+        if px is None:
+            return None
+        try:
+            q = np.asarray(H, float) @ np.array([float(px[0]), float(px[1]), 1.0])
+        except (TypeError, ValueError, IndexError):
+            return None
+        if not (np.all(np.isfinite(q)) and abs(q[2]) > 1e-12):
+            return None
+        x, y = float(q[0] / q[2]), float(q[1] / q[2])
+        return (x, y) if math.isfinite(x) and math.isfinite(y) else None
 
     return judge
 

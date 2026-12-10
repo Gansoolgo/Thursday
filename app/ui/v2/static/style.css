@@ -423,3 +423,11 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 .calib-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
 .calib-table th, .calib-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 .calib-table th { color: var(--muted); font-weight: 650; white-space: nowrap; }
+
+/* 카메라 아래 건넴 영역 켜고 끄기 */
+.overlay-toggle {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin: 6px 0;
+}

@@ -184,3 +184,74 @@ def test_r5_hand_is_unknown_when_the_calibration_cannot_be_inverted(slots):
     assert not b.calibrated
     hands = [s for s in b.shapes(hands=[(600, 200)]) if s["kind"] == "hand"]
     assert hands and hands[0]["state"] == "unknown"
+
+
+# ---------------- 손바닥 모델 손 · 건넴 영역 (12/10) ----------------
+def test_dict_hands_from_palm_merge_are_drawn_not_an_error(builder):
+    """손바닥 모델을 이은 뒤 손은 dict (palm.merge). 예전엔 hand[0] 에서 KeyError 로
+    화면 도형이 통째로 "겹쳐 그리기 오류" 가 됐다 (12/10 실물)."""
+    shapes = builder.shapes(hands=[{"u": 320.0, "v": 240.0, "palm": None, "palm_down": False}])
+    hands = by_kind(shapes, "hand")
+    assert len(hands) == 1 and hands[0]["center"] == [0.5, 0.5]
+    assert by_kind(shapes, "slot")  # 칸도 그대로 그린다
+
+
+def test_palm_up_hand_gets_a_palm_point_and_label(builder):
+    shapes = builder.shapes(
+        hands=[{"u": 320.0, "v": 240.0, "palm": (330.0, 250.0), "palm_down": False}]
+    )
+    (hand,) = by_kind(shapes, "hand")
+    assert hand["palm"] == "up" and hand["label"] == "손바닥 위"
+    (palm,) = by_kind(shapes, "palm")
+    assert palm["center"] == [round(330 / 640, 4), round(250 / 480, 4)]
+
+
+def test_palm_down_and_hidden_hands_are_labelled_without_a_point(builder):
+    shapes = builder.shapes(
+        hands=[
+            {"u": 100.0, "v": 100.0, "palm": None, "palm_down": True},
+            {"u": 500.0, "v": 300.0, "palm": None, "palm_down": False},
+        ]
+    )
+    assert [h["label"] for h in by_kind(shapes, "hand")] == ["손등", "손바닥 모름"]
+    assert by_kind(shapes, "palm") == []
+
+
+def test_tuple_hands_stay_as_before_without_palm_label(builder):
+    (hand,) = by_kind(builder.shapes(hands=[(320.0, 240.0)]), "hand")
+    assert "palm" not in hand and "label" not in hand
+
+
+def test_handover_areas_follow_the_band_config(tmp_path, slots):
+    zones = tmp_path / "zones.yaml"
+    zones.write_text(
+        "handover_band: {x_min: 0, x_max: 600, y_min: 160, y_max: 230}\n", encoding="utf-8"
+    )
+    band = tmp_path / "band.yaml"
+    band.write_text(
+        "split_x_mm: 300\narms: {left: follower_1, right: follower_2}\npath_y_mm: [150, 270]\n",
+        encoding="utf-8",
+    )
+    areas = ov.load_handover_areas(band, zones)
+    assert [(s, label) for s, label, _ in areas] == [
+        ("band", "건넴 띠 (손 멈추는 곳)"),
+        ("area", "팔 1 손바닥 놓는 곳"),
+        ("area", "팔 2 손바닥 놓는 곳"),
+    ]
+    assert areas[2][2] == [(300.0, 150.0), (600.0, 150.0), (600.0, 270.0), (300.0, 270.0)]
+    shapes = ov.OverlayBuilder(slots, H, SIZE, handover=areas).shapes()
+    drawn = by_kind(shapes, "handover")
+    assert [s["state"] for s in drawn] == ["band", "area", "area"]
+    # 팔 2 네모: 매트 (300, 150) → 픽셀 (300·640/580, 150·480/420) 의 화면 비율
+    assert drawn[2]["points"][0] == [round(300 / 580, 4), round(150 / 420, 4)]
+
+
+def test_handover_areas_missing_config_draws_nothing(tmp_path, slots):
+    assert ov.load_handover_areas(tmp_path / "no.yaml", tmp_path / "no2.yaml") == []
+    shapes = ov.OverlayBuilder(slots, H, SIZE, handover=[]).shapes()
+    assert by_kind(shapes, "handover") == []
+
+
+def test_default_builder_reads_the_repo_handover_areas():
+    areas = ov.load_handover_areas()
+    assert [s for s, _, _ in areas] == ["band", "area", "area"]

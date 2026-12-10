@@ -1,0 +1,160 @@
+"""손바닥 찾기 — 손 위 건네기에서 조각을 놓을 자리 (박휘성 hand3_v2, #38 · #230).
+
+위 카메라 한 장에서 손마다 손바닥이 위인지와 손가락을 뺀 손바닥 부분 중심(픽셀)을 찾는다.
+추론은 app/vision/backend.py 의 palm_segmentation 한 곳에서만 한다 (D-17).
+
+손 정지는 지금처럼 MediaPipe 손 위치로 한다. 이 파일은 MediaPipe 가 찾은 손에 손바닥
+정보를 붙이기만 한다 (merge). 손바닥 모델만 찾은 손은 더하지 않는다 — 손 정지 · 명령 직전
+검사의 손 목록은 MediaPipe 그대로 (사용자 결정, Codex).
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+HAND_KINDS = ("left_palm", "right_palm", "hand_other")
+PALM_UP = ("left_palm", "right_palm")
+PALM_AREA = "palm_area"
+# MediaPipe 손 중심이 손바닥 모델 손 윤곽 밖이면, 윤곽 중심에서 이만큼(픽셀) 안일 때만 같은 손
+MATCH_PX = 50.0
+
+PalmFinder = Callable[[np.ndarray], list[dict]]
+
+
+def hands_from(dets: Sequence[tuple[str, float, np.ndarray]]) -> list[dict]:
+    """palm_segmentation 결과 → 손마다 {kind, score, u, v, palm, mask}.
+
+    u, v: 손 윤곽 중심 픽셀. palm: 손바닥 부분 중심 픽셀 (손바닥이 위인 손에 붙은 것만,
+    없으면 None). 손바닥 부분은 가장 많이 겹치는 손에 붙이고, 둘 이상 붙으면 큰 것을 쓴다.
+    """
+    hands: list[dict] = []
+    for kind, score, mask in dets:
+        if kind not in HAND_KINDS:
+            continue
+        ys, xs = np.nonzero(mask)
+        if not xs.size:
+            continue
+        hands.append(
+            {
+                "kind": kind,
+                "score": float(score),
+                "u": float(xs.mean()),
+                "v": float(ys.mean()),
+                "palm": None,
+                "mask": mask,
+            }
+        )
+    best_area: dict[int, int] = {}
+    for kind, _score, pm in dets:
+        if kind != PALM_AREA or not hands:
+            continue
+        overlap = [int((h["mask"] & pm).sum()) for h in hands]
+        i = int(np.argmax(overlap))
+        if overlap[i] <= 0 or hands[i]["kind"] not in PALM_UP:
+            continue  # 주인 없는 손바닥 부분 · 손바닥 아닌 손에 붙은 것은 쓰지 않는다
+        ys, xs = np.nonzero(pm)
+        if xs.size > best_area.get(i, 0):
+            best_area[i] = int(xs.size)
+            hands[i]["palm"] = (float(xs.mean()), float(ys.mean()))
+    return hands
+
+
+def _inside(mask: np.ndarray, u: float, v: float) -> bool:
+    r, c = int(round(v)), int(round(u))
+    return 0 <= r < mask.shape[0] and 0 <= c < mask.shape[1] and bool(mask[r, c])
+
+
+def merge(
+    mp_hands: Sequence,
+    palm_hands: Sequence[dict] | None,
+    match_px: float = MATCH_PX,
+    *,
+    known: bool = True,
+) -> list:
+    """MediaPipe 손 (u, v) 목록에 손바닥 정보를 붙인다. 손 수 · 순서 · 위치는 그대로다.
+
+    palm_hands 가 None 이면 (손바닥 모델이 안 돎) MediaPipe 손을 그대로 돌려준다.
+    아니면 손마다 dict {"u", "v", "palm", "palm_down", "palm_unknown"}:
+    - palm: 같은 손으로 본 손바닥 모델 손의 손바닥 부분 중심 (없으면 None)
+    - palm_down: 손바닥 모델이 그 손을 보았고 손바닥이 위가 아니라고 봄 (손등 등).
+      못 본 손 (가림)은 False — 놓기 직전 손을 뒤집은 것과 가린 것을 나눈다 (Codex)
+    - palm_unknown: known=False (손바닥 결과가 아직 없거나 낡음) — 모든 손이 palm None.
+      가린 것과 달리 놓기 직전이면 놓지 않는다 (Codex F2)
+    같은 손 = 먼저 MediaPipe 중심이 손 윤곽 안인 짝을 모든 손에 대해 정하고, 남은 손끼리는
+    윤곽 중심에서 match_px 안의 짝을 모두 모아 가까운 짝부터 정한다 (입력 순서와 상관없이,
+    가까운 두 손이 서로의 손바닥을 가져가지 않게). 손바닥 모델 손 하나는 한 번만 쓴다.
+    """
+    if palm_hands is None:
+        return list(mp_hands)
+    pts = []
+    for h in mp_hands:
+        u, v = (h["u"], h["v"]) if isinstance(h, dict) else (h[0], h[1])
+        pts.append((float(u), float(v)))
+    if not known:
+        return [
+            {"u": u, "v": v, "palm": None, "palm_down": False, "palm_unknown": True} for u, v in pts
+        ]
+    used: set[int] = set()
+    pick: list[int | None] = [None] * len(pts)
+    for k, (u, v) in enumerate(pts):  # 1) 윤곽 안
+        for i, p in enumerate(palm_hands):
+            if i not in used and _inside(p["mask"], u, v):
+                pick[k] = i
+                used.add(i)
+                break
+    pairs = sorted(  # 2) 남은 손끼리 가까운 짝부터
+        (d, k, i)
+        for k, (u, v) in enumerate(pts)
+        if pick[k] is None
+        for i, p in enumerate(palm_hands)
+        if i not in used and (d := math.hypot(p["u"] - u, p["v"] - v)) <= match_px
+    )
+    for _d, k, i in pairs:
+        if pick[k] is None and i not in used:
+            pick[k] = i
+            used.add(i)
+    out: list = []
+    for (u, v), i in zip(pts, pick, strict=True):
+        p = None if i is None else palm_hands[i]
+        out.append(
+            {
+                "u": u,
+                "v": v,
+                "palm": None if p is None else p["palm"],
+                "palm_down": p is not None and p.get("kind") not in PALM_UP,
+                "palm_unknown": False,
+            }
+        )
+    return out
+
+
+def default_palm_finder(confidence: float = 0.5) -> PalmFinder | None:
+    """config/devices.yaml 의 models.hand3 (OpenVINO 폴더 또는 .xml) 로 손바닥을 찾는 함수.
+
+    추론 장치는 inference.hand3 (없으면 CPU). 설정이 없거나 모델 파일이 없으면 None
+    (→ 손바닥 정보 없이 예전처럼). 모델은 처음 부를 때 올린다.
+    """
+    import yaml
+
+    cfg = yaml.safe_load((ROOT / "config" / "devices.yaml").read_text(encoding="utf-8")) or {}
+    ref = (cfg.get("models") or {}).get("hand3")
+    if not ref:
+        return None
+    path = Path(str(ref))
+    path = path if path.is_absolute() else ROOT / path
+    xml = next(iter(sorted(path.glob("*.xml"))), None) if path.is_dir() else path
+    if xml is None or not xml.exists() or not xml.with_suffix(".bin").exists():
+        return None
+    device = str((cfg.get("inference") or {}).get("hand3", "CPU"))
+
+    def run(rgb: np.ndarray) -> list[dict]:
+        from app.vision import backend
+
+        return hands_from(backend.palm_segmentation(xml, device, rgb, confidence))
+
+    return run

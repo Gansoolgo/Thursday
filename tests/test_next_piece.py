@@ -231,6 +231,9 @@ def test_a_just_used_slot_stays_full_until_the_camera_sees_it_filled_and_emptied
     assert a.slot_wait == {"H1": "seen"} and [c[0] for c in sk.calls].count("drop") == 1
     a.seen["ws"] = wsh()  # 사람이 P 를 가져감
     a.tick(True, set())
+    assert [c[0] for c in sk.calls].count("drop") == 1  # 칸이 비면 3초 손 확인부터 다시 (#234 E4)
+    clock.t += asm.DROP_WAIT_S
+    a.tick(True, set())
     assert sk.calls[-1][:3] == ("drop", "follower_1", "H1")
 
 
@@ -536,6 +539,9 @@ def test_brain_slot_drop_taken_by_the_person_is_used_and_frees_the_slot(two, wor
     for _ in range(br.USED_MISSES):  # 사람이 P 를 가져감
         look(wsh(("soma_t", "S2")))
     assert b.used_pieces() == ["soma_p"] and b.used[0]["via"] == "H1"
+    look(wsh(("soma_t", "S2")))  # 조립 흐름이 빈 칸을 처음 봄 — 여기서부터 3초 손 확인 (#234 E4)
+    assert [c[0] for c in sk.calls].count("drop") == 1
+    clock.t += asm.DROP_WAIT_S
     look(wsh(("soma_t", "S2")))
     assert sk.calls[-1][:3] == ("drop", "follower_1", "H1")  # 빈 H1 에 T 를 놓음
 

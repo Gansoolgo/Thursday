@@ -281,7 +281,10 @@ def test_p2_3_restart_lets_a_valid_empty_view_clear_a_slot_the_camera_never_saw(
     assert "drop" not in [c[0] for c in sk.calls] and "조립 시작" in said[0]  # 푸는 길을 알려 줌
     a.start()
     a.tick(True, set())
-    assert a.slot_wait == {} and sk.calls[-1][0] == "drop"
+    assert a.slot_wait == {}
+    clock.t += asm.DROP_WAIT_S  # 칸이 빈 것을 본 뒤 3초 손 확인 (#234 E4)
+    a.tick(True, set())
+    assert sk.calls[-1][0] == "drop"
 
 
 # ---------------- P2-4 생각 중에는 조립 질문을 올리지 않는다 ----------------

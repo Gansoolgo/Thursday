@@ -14,6 +14,14 @@ OpenCV 로 원본 프레임에 그린다. 이 파일은 카메라 · 모델 · �
   {"kind": "hand", "shape": "circle", "center": [x, y], "radius": 0.04, "state": STATE}
       radius 는 화면 너비에 대한 비율.
       STATE = "stop" 작업 구역 안(팔 멈춤) · "safe" 구역 밖 · "unknown" 구역을 모름
+      손이 dict 이고 "palm" 키가 있으면 (손바닥 모델이 돎, app/vision/palm.merge) "palm" 과
+      "label" 이 붙는다: "up" 손바닥 위 · "down" 손등 등 · "unknown" 손바닥 모름 (가림 등).
+  {"kind": "palm", "shape": "circle", "center": [x, y], "radius": 0.012, "state": "up"}
+      손바닥 모델이 찾은 손바닥 부분 중심 (손 위 건네기에서 조각을 놓을 자리, #38).
+  {"kind": "handover", "shape": "polygon", "points": [...], "state": "band" | "area",
+   "label": "..."}
+      손 위 건네기 영역 (config/handover_band.yaml · zones.yaml). "band" = 손을 멈추는 건넴 띠,
+      "area" = 팔마다 손바닥 중심이 여기 있어야 팔이 가는 네모 (side_box). 화면에서 켜고 끈다.
   {"kind": "note", "shape": "text", "pos": [x, y], "text": "...", "state": "info" | "warn"}
 
 칸 상태(World State, PR #195)가 없으면 칸은 모두 "unknown" 이고 "칸 상태 모름" 글이 하나 붙는다.
@@ -31,6 +39,8 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 SLOTS_SOMA = ROOT / "config" / "slots_soma.yaml"
 CAMERA_CALIBRATION = ROOT / "config" / "camera_calibration.yaml"
+HANDOVER_BAND = ROOT / "config" / "handover_band.yaml"
+ZONES = ROOT / "config" / "zones.yaml"
 
 # 작업 구역 = 매트 격자 전체 (table 좌표 mm, x0 · y0 · x1 · y1).
 # 빨간 선 · 건넴 띠 좌표는 아직 미정이라 (interfaces.md 0장 · config/zones.yaml)
@@ -38,6 +48,9 @@ CAMERA_CALIBRATION = ROOT / "config" / "camera_calibration.yaml"
 DEFAULT_ZONE_MM = (0.0, 0.0, 580.0, 420.0)
 UNSURE_CONFIDENCE = 0.6  # 칸에 있는 물건의 인식 신뢰도가 이보다 낮으면 "확실하지 않음"
 HAND_RADIUS = 0.04  # 손 원 반지름 (화면 너비 비율)
+PALM_RADIUS = 0.012  # 손바닥 중심 점 반지름 (화면 너비 비율)
+PALM_LABEL = {"up": "손바닥 위", "down": "손등", "unknown": "손바닥 모름"}
+ARM_NAME = {"follower_1": "팔 1", "follower_2": "팔 2"}
 
 
 @dataclass(frozen=True)
@@ -85,6 +98,41 @@ def load_pixel_to_table(
         return None
 
 
+def load_handover_areas(
+    band_path: Path = HANDOVER_BAND, zones_path: Path = ZONES
+) -> list[tuple[str, str, list[tuple[float, float]]]]:
+    """손 위 건네기 영역 (상태, 이름, 네모 꼭짓점 mm). 설정이 없거나 깨졌으면 [].
+
+    band: 건넴 띠 (zones.yaml handover_band) — 손이 여기서 멈춰야 건넨다.
+    area: 팔마다 side_box (handover_band.yaml split_x_mm · arms · path_y_mm, app/skills/
+    band_handover.BandConfig.side_box 와 같은 계산) — 손바닥 중심이 여기 있어야 팔이 간다.
+    """
+    import yaml
+
+    try:
+        z = yaml.safe_load(Path(zones_path).read_text(encoding="utf-8"))["handover_band"]
+        b = yaml.safe_load(Path(band_path).read_text(encoding="utf-8"))
+        x0, x1 = float(z["x_min"]), float(z["x_max"])
+        y0, y1 = float(z["y_min"]), float(z["y_max"])
+        split = float(b["split_x_mm"])
+        py0, py1 = (float(v) for v in b["path_y_mm"])
+        left, right = b["arms"]["left"], b["arms"]["right"]
+    except (OSError, KeyError, TypeError, ValueError):
+        return []
+    out = [("band", "건넴 띠 (손 멈추는 곳)", _rect_from_bounds((x0, y0, x1, y1)))]
+    for arm, xs in ((left, (x0, split)), (right, (split, x1))):
+        name = ARM_NAME.get(str(arm), str(arm))
+        out.append(("area", f"{name} 손바닥 놓는 곳", _rect_from_bounds((xs[0], py0, xs[1], py1))))
+    return out
+
+
+def _hand_xy(hand) -> tuple[float, float]:
+    """손 하나 → 픽셀 (u, v). (u, v) 묶음이든 palm.merge 의 dict 든 읽는다."""
+    if isinstance(hand, dict):
+        return float(hand["u"]), float(hand["v"])
+    return float(hand[0]), float(hand[1])
+
+
 # ---------------- 좌표 ----------------
 def _apply(h: np.ndarray, pts: Sequence[Sequence[float]]) -> np.ndarray | None:
     """3x3 변환 h 로 점들을 옮긴다. 무한대로 가는 점이 있으면 None."""
@@ -122,6 +170,7 @@ class OverlayBuilder:
         pixel_to_table: np.ndarray | None,
         size: tuple[int, int],
         zone_mm: tuple[float, float, float, float] = DEFAULT_ZONE_MM,
+        handover: Sequence[tuple[str, str, Sequence[Sequence[float]]]] = (),
     ):
         self.size = (int(size[0]), int(size[1]))
         self.zone_mm = tuple(float(v) for v in zone_mm)
@@ -137,6 +186,9 @@ class OverlayBuilder:
         self._slot_polys = {
             s.id: self._polygon_px(_rect(*s.center_mm, *s.size_mm)) for s in self.slots
         }
+        self._handover = [
+            (state, label, self._polygon_px(pts)) for state, label, pts in handover or ()
+        ]
 
     @property
     def calibrated(self) -> bool:
@@ -165,21 +217,40 @@ class OverlayBuilder:
         x0, y0, x1, y1 = self.zone_mm
         return "stop" if x0 <= x <= x1 and y0 <= y <= y1 else "safe"
 
-    def _hand_shapes(self, hands: Iterable[Sequence[float]]) -> list[dict]:
+    def _hand_shapes(self, hands: Iterable) -> list[dict]:
         w, h = self.size
         out = []
         for hand in hands or []:
             try:
-                u, v = float(hand[0]), float(hand[1])
-            except (TypeError, ValueError, IndexError):
+                u, v = _hand_xy(hand)
+            except (TypeError, ValueError, IndexError, KeyError):
                 continue  # 모양이 다른 손 한 개 때문에 화면 전체를 그리지 못하게 건너뛴다
+            shape = {
+                "kind": "hand",
+                "shape": "circle",
+                "center": [round(u / w, 4), round(v / h, 4)],
+                "radius": HAND_RADIUS,
+                "state": self._hand_state(u, v),
+            }
+            out.append(shape)
+            if not (isinstance(hand, dict) and "palm" in hand):
+                continue  # 손바닥 모델이 안 돎 — 예전처럼 손 원만
+            palm = hand.get("palm")
+            st = "up" if palm is not None else "down" if hand.get("palm_down") else "unknown"
+            shape["palm"], shape["label"] = st, PALM_LABEL[st]
+            if palm is None:
+                continue
+            try:
+                pu, pv = float(palm[0]), float(palm[1])
+            except (TypeError, ValueError, IndexError):
+                continue
             out.append(
                 {
-                    "kind": "hand",
+                    "kind": "palm",
                     "shape": "circle",
-                    "center": [round(u / w, 4), round(v / h, 4)],
-                    "radius": HAND_RADIUS,
-                    "state": self._hand_state(u, v),
+                    "center": [round(pu / w, 4), round(pv / h, 4)],
+                    "radius": PALM_RADIUS,
+                    "state": "up",
                 }
             )
         return out
@@ -230,6 +301,17 @@ class OverlayBuilder:
         if not self.calibrated:
             out.append(_note("카메라 보정이 없어 구역 · 칸을 그리지 않아요", "warn"))
         else:
+            for state, label, poly in self._handover:
+                if poly is not None:
+                    out.append(
+                        {
+                            "kind": "handover",
+                            "shape": "polygon",
+                            "points": poly,
+                            "state": state,
+                            "label": label,
+                        }
+                    )
             if self._zone is not None:
                 out.append(
                     {
@@ -280,4 +362,4 @@ def default_builder(cal: tuple | None = None) -> OverlayBuilder:
     if cal is None:
         return OverlayBuilder(slots, None, (640, 480))
     h, size = cal
-    return OverlayBuilder(slots, h, size)
+    return OverlayBuilder(slots, h, size, handover=load_handover_areas())

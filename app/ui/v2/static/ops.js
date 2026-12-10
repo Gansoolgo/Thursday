@@ -22,7 +22,8 @@
   const IDLE_FSM = new Set(["IDLE", "DONE", "ESTOP"]);
   const LEGEND =
     "빨간 원 = 작업 구역 안의 손(팔이 멈춰요) · 하늘색 원 = 구역 밖 손 · 채운 칸 = 물건이 있음 · " +
-    "굵은 하늘색 칸 = 목표 · 점선 칸 = 모름 또는 확실하지 않음";
+    "굵은 하늘색 칸 = 목표 · 점선 칸 = 모름 또는 확실하지 않음 · " +
+    "초록 점 = 손바닥 중심 (손바닥 모델), 손 옆 글 = 손바닥 위 · 손등 · 손바닥 모름";
 
   const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -161,6 +162,23 @@
     return { x: (W - nw * k) / 2, y: (H - nh * k) / 2, w: nw * k, h: nh * k };
   }
 
+  /* 건넴 영역 켜고 끄기 (브라우저에 기억) */
+  const HANDOVER_KEY = "hb.showHandover";
+  function handoverShown() {
+    try {
+      return localStorage.getItem(HANDOVER_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  }
+  function setHandoverShown(on) {
+    try {
+      localStorage.setItem(HANDOVER_KEY, on ? "1" : "0");
+    } catch {
+      /* 저장 못 해도 이번 화면에는 적용 */
+    }
+  }
+
   function drawOverlay(shapes) {
     const v = cams[BIG];
     const cv = v.canvas;
@@ -182,7 +200,10 @@
       busy: css("--busy", "#fb923c"),
       stop: css("--stop", "#ef4444"),
       muted: css("--muted", "#94a3b8"),
+      ok: css("--ok", "#34d399"),
+      think: css("--think", "#a78bfa"),
     };
+    const showHandover = handoverShown();
     const px = (p) => [r.x + p[0] * r.w, r.y + p[1] * r.h];
     const poly = (points) => {
       ctx.beginPath();
@@ -195,8 +216,45 @@
     };
     ctx.font = "13px system-ui, sans-serif";
     ctx.textBaseline = "middle";
+    const label = (text, x, y, color) => {
+      const w = ctx.measureText(text).width + 10;
+      ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(5, 8, 12, 0.72)";
+      ctx.fillRect(x, y - 10, w, 20);
+      ctx.fillStyle = color;
+      ctx.fillText(text, x + 5, y);
+    };
     for (const s of shapes || []) {
-      if (s.kind === "zone") {
+      if (s.kind === "handover") {
+        if (!showHandover) continue;
+        const band = s.state === "band";
+        ctx.setLineDash(band ? [6, 5] : []);
+        ctx.lineWidth = band ? 1.5 : 2;
+        ctx.strokeStyle = band ? C.think : C.ok;
+        poly(s.points);
+        if (!band) {
+          ctx.globalAlpha = 0.14;
+          ctx.fillStyle = C.ok;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+        ctx.stroke();
+        // 이름: 띠는 왼쪽 위, 팔 네모는 왼쪽 아래 (서로 겹치지 않게)
+        const xs = s.points.map((p) => px(p)[0]);
+        const ys = s.points.map((p) => px(p)[1]);
+        const x0 = Math.min(...xs);
+        label(s.label || "", x0 + 4, band ? Math.min(...ys) + 12 : Math.max(...ys) - 12, band ? C.think : C.ok);
+      } else if (s.kind === "palm") {
+        const [x, y] = px(s.center);
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.arc(x, y, Math.max(4, s.radius * r.w), 0, Math.PI * 2);
+        ctx.fillStyle = C.ok;
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "#04202e";
+        ctx.stroke();
+      } else if (s.kind === "zone") {
         ctx.setLineDash([8, 6]);
         ctx.strokeStyle = C.accent;
         ctx.lineWidth = 2;
@@ -232,6 +290,10 @@
           ctx.globalAlpha = 1;
         }
         ctx.stroke();
+        if (s.label) {
+          const color = s.palm === "up" ? C.ok : s.palm === "down" ? C.stop : C.muted;
+          label(s.label, x + s.radius * r.w + 4, y - s.radius * r.w, color);
+        }
       } else if (s.kind === "note") {
         const [x, y] = px(s.pos);
         const w = ctx.measureText(s.text).width + 12;
@@ -650,6 +712,14 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     build();
+    const box = $("#show-handover");
+    if (box) {
+      box.checked = handoverShown();
+      box.addEventListener("change", () => {
+        setHandoverShown(box.checked);
+        drawOverlay(HB.overlay);
+      });
+    }
     document.addEventListener("hb:tab", () => {
       for (const slot of [BIG, ...SMALL]) syncPreview(slot);
       drawOverlay(HB.overlay);

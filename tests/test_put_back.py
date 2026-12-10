@@ -12,6 +12,7 @@ from test_assembly import STORAGE, two
 from test_brain_v2 import Clock, hub, wait_until
 from test_next_piece import DropSkills, flow, settle
 
+from app.core import assembly as asm
 from app.core.types import SkillResult
 
 GEOM = {
@@ -370,10 +371,14 @@ def test_b13_a_cached_frame_older_than_the_job_does_not_move_the_arm(two):
 
 
 def test_b13_no_table_view_while_stuck_says_one_thing(two):
-    """F4-5 재검토: 쥔 채 막혔는데 작업대 화면이 없으면 "칸 상태를 몰라" 하나만, 되풀이 없음."""
+    """F4-5 재검토: 쥔 채 막혔는데 작업대 화면이 없으면 "칸 상태를 몰라" 하나만, 되풀이 없음.
+
+    막 모르기 시작한 WS_UNKNOWN_GRACE_S 동안은 아무 말도 하지 않는다 (I8)."""
     sk = BackSkills(ok_arms=("follower_1",))
     a = blocked_left(two, sk)
     a.seen["ws"] = None
+    assert a.tick(True, set()) == [] and calls(sk, "putback") == []
+    a.clock.t += asm.WS_UNKNOWN_GRACE_S
     first = a.tick(True, set())
     assert len(first) == 1 and calls(sk, "putback") == []
     assert a.tick(True, set()) == [] and a.tick(True, set()) == []
@@ -413,6 +418,8 @@ def test_b13_table_view_lost_between_two_reads_in_one_tick_says_one_thing(two):
         return base() if n["i"] % 2 else None  # 한 tick 안 첫 읽기는 됨, 두 번째는 없음
 
     a.world_state = flaky
+    assert a.tick(True, set()) == [] and calls(sk, "putback") == []  # 유예 (I8)
+    a.clock.t += asm.WS_UNKNOWN_GRACE_S
     first = a.tick(True, set())
     assert len(first) == 1 and calls(sk, "putback") == [], first
     assert a.tick(True, set()) == []
