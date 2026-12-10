@@ -22,6 +22,7 @@ PR2a: 시간 흐름 — CubeLive.step_view(Obs) → CubeReport
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -203,8 +204,9 @@ def _reread_first(state, view, pose, left, color_for_pose, blur_mm) -> Reading |
     return best
 
 
-def _shift_read(state, view, pose, left, color_for_pose, blur_mm) -> Reading | None:
-    """3×3 격자가 한 칸 밀린 경우: 앞 상태를 칸 단위로 옮겨 보며 가장 잘 맞는 것 (엄격한 기준)."""
+def _shift_read(state, view, pose, left, color_for_pose, blur_mm, loose=False) -> Reading | None:
+    """3×3 격자가 한 칸 밀린 경우: 앞 상태를 칸 단위로 옮겨 보며 가장 잘 맞는 것.
+    loose=False 엄격한 기준 · True 1등 후보 (받을지는 부르는 쪽이 높아진 양으로 정함)."""
     best = None
     for dx in range(-2, 3):
         for dy in range(-2, 3):
@@ -217,7 +219,7 @@ def _shift_read(state, view, pose, left, color_for_pose, blur_mm) -> Reading | N
                 moved,
                 fill_hidden(view, p, moved, blur_mm),
                 p,
-                **_kw(left, color_for_pose, p, blur_mm, False),
+                **_kw(left, color_for_pose, p, blur_mm, loose),
             )
             if g.piece is not None and (best is None or g.score < best.guess.score):
                 best = Reading(g, p, moved, "격자 한 칸 밀림 → 옮겨서 읽음")
@@ -235,6 +237,7 @@ def read_view(
     blur_mm: float = 0.0,
     fresh: bool = True,
     loose: bool = False,
+    shift: bool = True,
 ) -> Reading:
     """놓기 전 상태(state, 칸 번호는 pose 기준) + 지금 높이 지도 → 새 조각 판독.
 
@@ -257,7 +260,7 @@ def read_view(
                 r2 = _read(st1, view, r1.pose, left, color_for_pose, yaw_fn, blur_mm)
                 if r2.guess.piece is not None and better(r2.guess.score):
                     return replace(r2, note="첫 조각을 처음부터 (각도까지) 다시 읽음")
-    if state and pose is not None and g.reason.startswith("큐브 자리가 맞지 않아요"):
+    if shift and state and pose is not None and g.reason.startswith("큐브 자리가 맞지 않아요"):
         s = _shift_read(state, view, pose, left, color_for_pose, blur_mm)
         if s is not None:
             return s
@@ -314,7 +317,6 @@ MULTI_SAME = 1.2  # 조각 여러 개: 솟은 양이 이 배 안이면 그대로
 NO_SOL_PENALTY = 3.0  # 확실하지 않을 때 해답이 0개가 되는 풀이는 이만큼 손해
 MOVE_PENALTY = 1.0  # '옮김' 은 '새 조각' 보다 이만큼 좋아야 고른다
 MULTI_MORE = 2.5  # 받은 뒤에도 이만큼(칸) 더 높으면 한꺼번에 놓은 것 → 한 번 더 읽기
-DROP_COLS = 2  # 뺀 조각이 맨 위였던 기둥이 이만큼 반 칸 넘게 낮아지면 뺌 (맨 위층)
 CUBE_GONE_MM = 12.0  # 9기둥이 모두 이보다 낮으면 큐브를 다 치운 것
 RETRY = 5  # 큐브를 못 찾으면 1초 뒤 다시 (이만큼)
 
@@ -323,11 +325,13 @@ RETRY = 5  # 큐브를 못 찾으면 1초 뒤 다시 (이만큼)
 class Obs:
     """카메라 한 번 본 것을 정리한 관찰 (사진 → 관찰은 다음 PR)."""
 
-    view: cr.TopView  # 작업대(조립 구역) 위 높이 지도
+    view: cr.TopView | None  # 작업대(조립 구역) 위 높이 지도 (손이 있으면 None 이어도 됨)
     t: float  # 초
     hand: bool = False  # 작업대 위에 손 · 팔이 있음
     slots: dict[str, str] | None = None  # 칸 이름 → 들어 있는 조각 (None = 칸 정보 없음)
     seen: frozenset[str] = frozenset()  # 보관대 어딘가에 보이는 조각 (칸 밖이어도)
+    raised_px: int | None = None  # 작업대 전체 솟은 점 수 (None = 지도에서 셈) — 뺌 · 옮김 판단
+    fill: Callable | None = None  # 읽을 때만 → (칸 출석, 보관대, 색 비교, 사진 각도) 무거움
 
 
 @dataclass
@@ -377,8 +381,16 @@ def _none(reason: str) -> cr.Guess:
 class CubeLive:
     """화면 없는 판독기. 매 프레임 step_view(관찰) → CubeReport."""
 
-    def __init__(self, blur_mm: float = 0.0):
-        self.blur_mm = blur_mm
+    def __init__(self, blur_mm: float = 0.0, cams=None):
+        self.cams = cams  # 사진 → 관찰 (cube_live_cam.CubeCameras). step_view 만 쓰면 None
+        self.blur_mm = getattr(cams, "blur_mm", blur_mm)
+        self.slots: dict[str, str] = {}  # 지난 칸 출석
+        self._color = None  # 이번 읽기의 색 비교 (자리 → 조립 → 0~1)
+        self._yaw = None  # 이번 읽기의 사진 각도 (작은 조각 각도는 깊이로 못 정함)
+        self.log: list[
+            tuple[float, str]
+        ] = []  # (시각, 무엇을 판단했나) — 로그 · 화면 · 채점 비교용
+        self.t = 0.0
         self.reset()
         self.busy = True  # 켤 때 이미 놓인 조각도 한 번 읽는다 (12/09)
         self.quiet_t: float | None = None
@@ -424,24 +436,15 @@ class CubeLive:
         best = min((err({k: v for k, v in self.state.items() if k != q}), q) for q in self.state)
         return best[1] if best[0] < base - REMOVE_GAIN_MM else None
 
-    def dropped_cols(self, view: cr.TopView, q: str) -> int:
-        """조각 q 가 맨 위였던 기둥 중, 지금 높이가 예상보다 반 칸 넘게 낮은 기둥 수."""
-        if self.pose is None or q not in self.state:
-            return 0
-        rest = {k: v for k, v in self.state.items() if k != q}
-        full = self._expect(self.state)
-        top = (full - self._expect(rest)) > cr.CUBE_MM / 2
-        hts = self._hts(view, self.pose)
-        with np.errstate(invalid="ignore"):
-            low = (full - hts) > cr.CUBE_MM / 2
-        return int((top & low).sum())
-
     def cube_gone(self, view: cr.TopView) -> bool:
         if self.pose is None:
             return False
         return bool(np.nan_to_num(self._hts(view, self.pose), nan=0.0).max() < CUBE_GONE_MM)
 
     # ---- 상태 바꾸기 ----
+    def note(self, text: str) -> None:
+        self.log.append((self.t, text))
+
     def _push(self) -> None:
         self.history.append((dict(self.state), self.pose, list(self.order)))
 
@@ -450,18 +453,47 @@ class CubeLive:
         self.state, self.pose, self.new = r.state, r.pose, r.guess.piece
         self.last_px = cur_px
         self.order.append(_name(r.guess.piece) + ("" if sure else "?"))
+        self.note(f"읽음 {self.order[-1]} (점수 {r.guess.score:.2f}) {r.note}".rstrip())
 
-    def _drop(self, q: str) -> None:
+    def _drop(self, q: str, why: str = "") -> None:
         self._push()
         self.state = {k: v for k, v in self.state.items() if k != q}
         self.order.append("-" + _name(q))
         self.new = None
+        self.note(f"뺌 {_name(q)} {why}".rstrip())
 
-    def _read(self, view, **kw) -> Reading:
-        return read_view(self.state, view, self.pose, blur_mm=self.blur_mm, **kw)
+    def _shift(self, view, left) -> Reading | None:
+        """격자 한 칸 밀림을 느슨하게 → 1등 후보 (없으면 None)."""
+        if not self.state or self.pose is None:
+            return None
+        return _shift_read(self.state, view, self.pose, left, self._color, self.blur_mm, True)
+
+    def _read(self, view, state=None, main=False, **kw) -> Reading:
+        """main = 새 조각을 읽는 첫 읽기 (첫 조각 각도부터 다시 · 격자 밀림은 여기서만)."""
+        st = self.state if state is None else state
+        return read_view(
+            st,
+            view,
+            self.pose,
+            blur_mm=self.blur_mm,
+            color_for_pose=self._color,
+            yaw_fn=self._yaw,
+            fresh=main,
+            shift=main,
+            **kw,
+        )
 
     # ---- 한 프레임 ----
+    def step(self, top_rgb, top_depth, side_rgb, t: float) -> CubeReport:
+        """카메라 사진 3장 → 관찰(cams.observe) → step_view."""
+        if self.cams is None:
+            raise ValueError("사진으로 읽으려면 CubeLive(cams=CubeCameras(...)) 로 만드세요")
+        return self.step_view(
+            self.cams.observe(top_rgb, top_depth, side_rgb, t, self.pose, self.slots)
+        )
+
     def step_view(self, obs: Obs) -> CubeReport:
+        self.t = obs.t
         if obs.hand:
             self.busy, self.quiet_t, self.tries = True, None, 0
             return self.report()
@@ -474,24 +506,39 @@ class CubeLive:
 
     def _read_once(self, obs: Obs) -> None:
         view = obs.view
-        cur_px = int((np.nan_to_num(view.height) > RAISED_MM).sum())
+        cur_px = obs.raised_px
+        if (
+            cur_px is None
+        ):  # 지도는 큐브 둘레뿐 → 멀리 옮긴 조각은 못 셈 (카메라 쪽이 작업대 전체로 줌)
+            cur_px = int((np.nan_to_num(view.height) > RAISED_MM).sum())
         n_hist = len(self.history)
-        in_slots = set(obs.slots.values()) if obs.slots else set()
+        filled = obs.fill() if obs.fill else (obs.slots, obs.seen, None, None)
+        slots, seen, self._color, self._yaw = filled
+        if slots is not None:
+            self.slots = dict(slots)
+        in_slots = set(slots.values()) if slots else set()
         # 큐브에 있다던 조각이 칸으로 돌아옴 · 보관대에 보임 → 큐브에서 뺌
         shr_px, returned = float(self.last_px), False
-        for q in [k for k in self.state if k in in_slots or k in obs.seen]:
+        for q in [k for k in self.state if k in in_slots or k in seen]:
             tot = sum(len(v) for v in self.state.values())
             shr_px = shr_px * (tot - len(self.state[q])) / tot
-            self._drop(q)
+            self._drop(q, "(칸으로 돌아옴)" if q in in_slots else "(보관대에 보임)")
             returned = True
         if not self.state:
             self.pose = None
-        out = [p for p in SHAPES if p not in in_slots and p not in self.state and p not in obs.seen]
+        out = [p for p in SHAPES if p not in in_slots and p not in self.state and p not in seen]
         cand = out or None
         no_out = bool(in_slots) and cand is None  # 모든 조각이 칸이나 큐브에 있음 → 새 조각 없음
 
-        r = self._read(view)
+        free = [p for p in SHAPES if p not in self.state and p not in seen] if seen else None
+        r = self._read(view, left=free, main=True)
         g = r.guess
+        if g.reason.startswith("큐브 자리가 맞지 않아요") and not no_out:
+            # 엄격하게는 격자를 옮겨도 안 맞음 → 느슨하게 1등 후보, 충분히 높아졌으면 '?' 로 받기
+            rs = self._shift(view, free)
+            if rs and self.added_cells(rs.before, rs.pose, view) >= MIN_ADDED * len(rs.guess.cells):
+                self._take(rs, False, cur_px)
+                g = _none("새로 놓인 조각이 없어요 (격자 밀림 → 받음)")
         if (
             cand
             and len(cand) <= SLOT_PRIOR_MAX
@@ -499,6 +546,8 @@ class CubeLive:
             and not g.reason.startswith("새로 놓인 조각이 없어요")
         ):
             rl = self._read(view, left=cand, loose=True)
+            if rl.guess.piece is None and rl.guess.reason.startswith("큐브 자리가 맞지 않아요"):
+                rl = self._shift(view, cand) or rl
             gl = rl.guess
             if (
                 gl.piece
@@ -514,7 +563,9 @@ class CubeLive:
             pass
         elif g.reason.startswith("큐브가 안 보여요"):
             if self.state and self.cube_gone(view):
+                self.note("큐브 자리가 비었음 → 처음부터 (다른 곳에 놓았으면 바로 다시 읽기)")
                 self.reset()
+                self.busy, self.quiet_t = True, obs.t - QUIET_S
             elif self.state and self.tries < RETRY:
                 self.tries += 1
                 self.busy, self.quiet_t = True, obs.t
@@ -546,13 +597,14 @@ class CubeLive:
             )
         ):
             # 옛 자리 높이는 사라졌는데 솟은 양은 그대로 → 뺀 게 아니라 옮김 → 처음부터 다시 읽기
+            self.note(f"{_name(gone)} 를 옮김 (솟은 양 {cur_px}/{last}) → 다시 읽기")
             self.reset()
             self.busy, self.quiet_t = True, t - QUIET_S
             return
         same = len(self.state) > 1 and REMOVE_KEEP * last <= cur_px <= MULTI_SAME * last
-        if gone is not None and (not same or self.dropped_cols(view, gone) >= DROP_COLS):
+        if gone is not None and not same:
             self.last_px = cur_px
-            self._drop(gone)
+            self._drop(gone, f"(높이로, 솟은 양 {cur_px}/{last})")
             return
         r2 = self._read(view, left=cand, loose=True)
         if no_out:
@@ -569,7 +621,7 @@ class CubeLive:
         for q in recent:
             rest = {k: v for k, v in self.state.items() if k != q}
             left = [q] + (cand or [k for k in SHAPES if k not in self.state])
-            r3 = read_view(rest, view, self.pose, left=left, blur_mm=self.blur_mm, loose=True)
+            r3 = self._read(view, state=rest, left=left, loose=True)
             g3 = r3.guess
             if g3.piece and not (g3.piece == q and g3.cells == self.state.get(q)):
                 sc = g3.score + (NO_SOL_PENALTY if not ways_left(r3.state) else 0.0)
@@ -583,9 +635,14 @@ class CubeLive:
                 self.order.append(_name(q) + "~")
             else:
                 self.order += ["-" + _name(q), _name(r3.guess.piece) + "?"]
+            self.note(f"고쳐 놓음 {' '.join(self.order[-2:])} (점수 {r3.guess.score:.2f})")
             return
         if new_ok:
             self._take(r2, False, cur_px)
+        elif g2.piece:
+            self.note(f"건드림: 1등 {_name(g2.piece)} 이지만 높아진 양 {added:.1f}칸 < {need:.1f}")
+        else:
+            self.note(f"못 읽음: {g2.reason}")
 
     def report(self) -> CubeReport:
         ways = ways_left(self.state)

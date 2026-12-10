@@ -1,0 +1,368 @@
+"""소마 큐브 판독 부품의 '눈' — 카메라 사진 3장 → CubeLive 가 읽을 관찰(Obs) (#228 PR2b).
+
+위 HP60C (깊이 + 색) 와 옆 HP60C (색) 사진을 받아:
+- 작업대 높이 지도 (수납칸 · 전달 칸은 0 mm 로 지워 큐브로 안 봄)
+- 손 (작업대 위 높은 점 · 가장자리로 들어온 팔 · 조각 색이 아닌 솟은 점 · 밝기 변화)
+- 칸 출석 (칸 둘레 높은 점의 색 투표) · 보관대 어딘가에 보이는 조각
+- 두 카메라 색 비교 함수 (앞을 가린 픽셀은 뺀다) → read_view 점수에 넣음
+
+설정은 읽기만: config/zones.yaml (건넴 띠) · config/slots_soma.yaml (수납칸 · 전달 칸) ·
+config/camera_calibration.yaml (옆 카메라 H). 위 카메라 3D 모델은 soma_real 세션(calib.json).
+숫자 출처: 실물 판독기(#216) 12/09~10 녹화. 로봇을 움직이지 않는다.
+"""
+
+from __future__ import annotations
+
+import itertools
+import json
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+import cv2
+import numpy as np
+import yaml
+
+from app.skills.grasp import SHAPES
+from app.vision import cube_colors as cc
+from app.vision import cube_live as cl
+from app.vision import cube_reader as cr
+from app.vision import depth_topview as dt
+from app.vision import soma_real as sr
+from app.vision import table_calib as tc
+
+ROOT = Path(__file__).resolve().parents[2]
+MAT_X, MAT_Y = 580.0, 420.0  # 매트 크기 mm
+HIGH_MM, HIGH_PX = 95.0, 150  # 이보다 높은 점이 이만큼 넘으면 손
+ARM_MM, ARM_PX, EDGE_MM = 30.0, 200, 15.0  # 매트 가장자리 띠에 솟은 점 → 들어온 팔
+HAND_UNK = 1000  # 작업대 위 '솟았는데 조각 색이 아닌' 점 (12/09: 손 4500~5600, 없을 때 120 이하)
+MOVE_PX = 1500  # 앞 프레임과 밝기가 크게 다른 픽셀 수 → 움직임
+RAISED_MM = 12.0  # 솟은 점
+SLOT_NEAR_MM = 55.0  # 칸 가운데에서 이 안의 높은 점은 그 칸 것
+SLOT_MIN_PTS = 60  # 높은 점이 이만큼 있어야 '조각 있음'
+SLOT_KEEP_FRAC = 0.3  # 원래 칸 조각: 그 색 표가 이 비율 아래면 빠진 것 (옆 조각이 걸쳐도)
+SLOT_MIN_FRAC = 0.5  # 새로 찬 칸: 그 조각 색 표가 이 비율 넘어야 '그 조각이 들어옴'
+SEEN_MIN = 120  # 보관대 덩어리가 이만큼 커야 색을 본다
+OCCL_MM = 8.0  # 큐브 상자 들어가는 곳보다 이만큼 더 가까우면 가림 (색 비교에서 뺌)
+ZONE_MARGIN_MM = 60.0  # 높이 지도: 큐브 75 mm + 둘레
+
+
+@dataclass
+class Layout:
+    """작업대 구역 · 칸 자리 (팀 config 읽기만)."""
+
+    asm_y_max: float  # 작업대(사람 구역) y 끝 = 건넴 띠 5 mm 앞
+    handover: list[tuple[float, float]]  # 전달 칸 가운데
+    slot_half: float  # 칸 반 + 둘레 10 mm
+    storage: dict[str, tuple[float, float]]  # 수납칸 가운데
+
+    @classmethod
+    def from_config(cls, root: Path = ROOT) -> Layout:
+        z = yaml.safe_load((root / "config" / "zones.yaml").read_text(encoding="utf-8"))
+        s = yaml.safe_load((root / "config" / "slots_soma.yaml").read_text(encoding="utf-8"))
+        return cls(
+            float(z["handover_band"]["y_min"]) - 5.0,
+            [tuple(v["center_mm"]) for v in s["handover"].values()],
+            float(s["slot_mm"][0]) / 2 + 10.0,
+            {k: tuple(v["center_mm"]) for k, v in s["storage"].items()},
+        )
+
+    def in_assembly(self, X, Y) -> np.ndarray:
+        """작업대 안인가 — 매트 안, 사람 구역, 전달 칸 밖."""
+        X, Y = np.asarray(X, float), np.asarray(Y, float)
+        with np.errstate(invalid="ignore"):
+            ok = (X > 5) & (X < MAT_X - 5) & (Y > 5) & (Y < self.asm_y_max)
+            for hx, hy in self.handover:
+                ok &= ~((np.abs(X - hx) < self.slot_half) & (np.abs(Y - hy) < self.slot_half))
+        return ok
+
+    def in_storage(self, X, Y) -> np.ndarray:
+        """보관대 구역 (건넴 띠 뒤 로봇 쪽, 매트 안)."""
+        with np.errstate(invalid="ignore"):
+            return (Y > self.asm_y_max + 20) & (Y < 400) & (X > 15) & (X < MAT_X - 15)
+
+
+def _inmat(X, Y) -> np.ndarray:
+    with np.errstate(invalid="ignore"):
+        return (X > 0) & (X < MAT_X) & (Y > 0) & (Y < MAT_Y)
+
+
+def hand_seen(h, X, Y, layout: Layout, unknown_px: int = 0, moving_px: int = 0) -> bool:
+    """작업대(+3 cm) 위 손 · 팔. 보관대 쪽 손은 읽기를 막지 않는다."""
+    with np.errstate(invalid="ignore"):
+        near = _inmat(X, Y) & (Y < layout.asm_y_max + 30)
+        high = int(((h > HIGH_MM) & near).sum())
+        edge = near & ((X < EDGE_MM) | (X > MAT_X - EDGE_MM) | (Y < EDGE_MM))
+        arm = int(((h > ARM_MM) & edge).sum())
+    return high > HIGH_PX or arm > ARM_PX or unknown_px > HAND_UNK or moving_px > MOVE_PX
+
+
+def assembly_view(view: cr.TopView, layout: Layout) -> cr.TopView:
+    """작업대 밖(수납칸 · 전달 칸)은 0 mm 로 지운 지도."""
+    X, Y = view.grid()
+    return cr.TopView(
+        np.where(layout.in_assembly(X, Y), view.height, 0.0),
+        view.color,
+        view.x0,
+        view.y0,
+        view.mm_per_px,
+    )
+
+
+def _frac(votes, s, p) -> float:
+    return votes[s][1].get(p, 0) / max(1, sum(votes[s][1].values()))
+
+
+def assign_slots(prev: dict[str, str], votes: dict[str, tuple[int, dict[str, int]]]) -> dict:
+    """칸 → 조각. 그대로 차 있는 칸은 앞 이름, 새로 찬 칸은 남은 조각 중 색 표가 가장 많은 짝.
+
+    votes: 칸 → (높은 점 수, {조각: 색 표 수}). 한 조각은 한 칸.
+    """
+    keep = {
+        s: p
+        for s, p in prev.items()
+        if s in votes
+        and votes[s][0] >= SLOT_MIN_PTS
+        and (sum(votes[s][1].values()) < 10 or _frac(votes, s, p) >= SLOT_KEEP_FRAC)
+    }
+    new = [s for s in votes if votes[s][0] >= SLOT_MIN_PTS and s not in keep]
+    free = [p for p in SHAPES if p not in keep.values()]
+    if not new:
+        return keep
+    if len(new) <= len(free):
+        best, best_sc = None, -1.0
+        for perm in itertools.permutations(free, len(new)):
+            sc = sum(_frac(votes, s, p) for s, p in zip(new, perm, strict=True))
+            if sc > best_sc:
+                best, best_sc = perm, sc
+        for s, p in zip(new, best, strict=True):
+            if _frac(votes, s, p) >= SLOT_MIN_FRAC:  # 옆 칸 조각이 걸친 것 · 손 그림자 빼기
+                keep[s] = p
+    else:  # 칸이 남은 조각보다 많음 (조각 아닌 물건?) → 표 많은 칸부터
+        for s in sorted(new, key=lambda s: -sum(votes[s][1].values())):
+            if free:
+                p = max(free, key=lambda p: votes[s][1].get(p, 0))
+                if _frac(votes, s, p) >= SLOT_MIN_FRAC:
+                    keep[s] = p
+                    free.remove(p)
+    return keep
+
+
+def save_colors(tables: dict[str, cc.ColorTable], path: Path) -> None:
+    data = {
+        k: {"names": t.names, "lab": np.asarray(t.lab).tolist(), "max_dist": t.max_dist}
+        for k, t in tables.items()
+    }
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def load_colors(path: Path) -> dict[str, cc.ColorTable]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    return {
+        k: cc.ColorTable(list(v["names"]), np.asarray(v["lab"], float), float(v["max_dist"]))
+        for k, v in data.items()
+    }
+
+
+def learn_colors(top_rgb, side_rgb, segment) -> dict[str, cc.ColorTable]:
+    """조각 7개를 펼쳐 둔 사진 두 장 + 분할 모델(rgb → [(조각 ID, 점수, 마스크)]) → 색표."""
+    tables = {}
+    for key, rgb in (("top", top_rgb), ("side", side_rgb)):
+        masks: dict[str, np.ndarray] = {}
+        for raw, _, m in segment(rgb):
+            name = "_".join(raw.split("_")[:2])  # soma_p_0 → soma_p
+            if name not in masks or m.sum() > masks[name].sum():
+                masks[name] = m
+        tables[key] = cc.ColorTable.learn(rgb, masks)
+    return tables
+
+
+def _count(names) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for n in names:
+        if n:
+            out[n] = out.get(n, 0) + 1
+    return out
+
+
+class CubeCameras:
+    """사진 → 관찰. CubeLive(cams=CubeCameras(...)).step(top_rgb, top_depth, side_rgb, t)."""
+
+    def __init__(self, cal: sr.Calib, side, colors: dict[str, cc.ColorTable], layout: Layout):
+        self.cal, self.layout, self.colors = cal, layout, colors
+        self.model = cal.model()
+        self.plane = cal.mat_plane()
+        self.top_cam = cc.from_depth_model(self.model)
+        self.side_cam = side
+        self.blur_mm = cal.blur_mm
+        self.use_motion = True  # 녹화(1~2초 간격)는 밝기 변화로 못 봄 → False
+        self.zone: cr.CubePose | None = None
+        self._gray = None
+
+    @classmethod
+    def from_session(cls, folder: Path, colors: Path, cfg: dict | None = None) -> CubeCameras:
+        """위 카메라 = soma_real 세션 calib.json, 옆 카메라 = 팀 보정 H (읽기만)."""
+        cal = sr.Session.load(Path(folder)).cal
+        if cal is None:
+            raise FileNotFoundError(f"{folder} 에 calib.json 이 없어요 (빈 작업대로 보정 먼저)")
+        side = cl.side_camera(cfg if cfg is not None else tc.load())
+        return cls(cal, side, load_colors(colors), Layout.from_config())
+
+    # ---- 사진에서 보는 것들 ----
+    def _unknown(self, h, X, Y, top_rgb) -> int:
+        """작업대 위 솟았는데 어느 조각 색도 아닌 점 수 (어림) — 책상에 얹은 손 · 소매."""
+        with np.errstate(invalid="ignore"):
+            m = _inmat(X, Y) & self.layout.in_assembly(X, Y) & (h > RAISED_MM)
+        rr, cc_ = np.nonzero(m)
+        if len(rr) < HAND_UNK:
+            return 0
+        st = max(1, len(rr) // 400)
+        nm = self.colors["top"].classify(top_rgb, np.c_[cc_[::st], rr[::st]])
+        return int((nm == "").sum()) * st
+
+    def _hi_storage(self, h, X, Y) -> np.ndarray:
+        with np.errstate(invalid="ignore"):
+            return (h > RAISED_MM) & (h < 85) & self.layout.in_storage(X, Y)
+
+    def slot_votes(self, h, X, Y, Z, top_rgb) -> dict:
+        """칸마다 (높은 점 수, {조각: 표 수}) — 칸 둘레 높은 점의 사진 색으로 투표."""
+        names = list(self.layout.storage)
+        out: dict = {s: (0, {}) for s in names}
+        hi = self._hi_storage(h, X, Y)
+        xs, ys, zs = X[hi], Y[hi], Z[hi]
+        if len(xs) == 0:
+            return out
+        sc = np.array([self.layout.storage[s] for s in names], float)
+        d = np.hypot(xs[:, None] - sc[None, :, 0], ys[:, None] - sc[None, :, 1])
+        k = np.argmin(d, axis=1)
+        near = d[np.arange(len(k)), k] < SLOT_NEAR_MM
+        for i, s in enumerate(names):
+            m = near & (k == i)
+            n = int(m.sum())
+            if n < SLOT_MIN_PTS:
+                out[s] = (n, {})
+                continue
+            idx = np.flatnonzero(m)[:: max(1, n // 80)]  # 80 점 정도만 색 보기
+            px = self.top_cam.project(np.stack([xs[idx], ys[idx], zs[idx]], 1))
+            out[s] = (n, _count(self.colors["top"].classify(top_rgb, px)))
+        return out
+
+    def storage_seen(self, h, X, Y, top_rgb) -> frozenset[str]:
+        """보관대 구역 솟은 덩어리마다 색 다수결 → 확실히 보이는 조각.
+        전체 색을 한꺼번에 세면 갈색 A 의 어두운 곳을 보라 P 로 셌다 (12/09)."""
+        hi = self._hi_storage(h, X, Y)
+        n, lab, stats, _ = cv2.connectedComponentsWithStats(hi.astype(np.uint8), connectivity=8)
+        seen = set()
+        for k in range(1, n):
+            if stats[k, cv2.CC_STAT_AREA] < SEEN_MIN:
+                continue
+            rr, cc_ = np.nonzero(lab == k)
+            step = max(1, len(rr) // 150)
+            names = self.colors["top"].classify(top_rgb, np.c_[cc_[::step], rr[::step]])
+            cnt = _count(names)
+            if not cnt:
+                continue
+            top2 = sorted(cnt.values(), reverse=True) + [0]
+            if top2[0] >= 0.6 * len(names) and top2[0] >= 2 * top2[1]:
+                seen.add(max(cnt, key=cnt.get))
+        return frozenset(seen)
+
+    def _occluded(self, p: cr.CubePose, px: np.ndarray, X, Y, Z) -> np.ndarray:
+        """픽셀마다: 깊이로 본 점이 큐브 상자(75 mm) 빛 입구보다 OCCL_MM 넘게 가까우면 True."""
+        cam = self.top_cam
+        u = np.clip(np.round(px[:, 0]).astype(int), 0, X.shape[1] - 1)
+        v = np.clip(np.round(px[:, 1]).astype(int), 0, X.shape[0] - 1)
+        P = np.c_[X[v, u], Y[v, u], Z[v, u]]
+        c = cam.center()
+        d_obs = np.linalg.norm(P - c, axis=1)
+        d = (np.c_[px, np.ones(len(px))] @ np.linalg.inv(cam.K).T) @ cam.R
+        d /= np.linalg.norm(d, axis=1, keepdims=True)
+        cu, cv_ = p.to_cube(np.array(c[0]), np.array(c[1]))
+        a = np.radians(p.yaw_deg)
+        D = np.c_[
+            d[:, 0] * np.cos(a) + d[:, 1] * np.sin(a),
+            -d[:, 0] * np.sin(a) + d[:, 1] * np.cos(a),
+            d[:, 2],
+        ]
+        o = np.array([float(cu), float(cv_), c[2]])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t1, t2 = (0.0 - o) / D, (3 * cr.CUBE_MM - o) / D
+            tmin = np.nanmax(np.minimum(t1, t2), axis=1)
+            return np.isfinite(d_obs) & (d_obs < tmin - OCCL_MM)
+
+    def color_for_pose(self, top_rgb, side_rgb, X, Y, Z) -> Callable:
+        """자리 p → (조립 → 두 카메라 픽셀 색이 다른 비율 0~1) 함수."""
+
+        def at(p: cr.CubePose):
+            vs = []
+            for cam, rgb, key in (
+                (self.top_cam, top_rgb, "top"),
+                (self.side_cam, side_rgb, "side"),
+            ):
+                rays = cc.CubeRays.grid(cam, p, rgb.shape, 4)
+                obs = self.colors[key].classify(rgb, rays.px)
+                if key == "top" and len(rays.px):
+                    obs[self._occluded(p, rays.px, X, Y, Z)] = ""  # 앞을 가린 픽셀은 비교 안 함
+                vs.append((rays, obs))
+
+            def f(asm):
+                bad = n = 0
+                for rays, obs in vs:
+                    b, k = rays.mismatch(asm, obs)
+                    if k >= 20:
+                        bad, n = bad + b, n + k
+                return bad / n if n else 0.0
+
+            return f
+
+        return at
+
+    def _zone(self, h, X, Y, pose) -> cr.CubePose:
+        """읽을 범위: 큐브가 있으면 큐브를 따라가고, 없으면 작업대에서 가장 큰 솟은 덩어리."""
+        if pose is not None:
+            cx, cy = pose.to_table(np.array(37.5), np.array(37.5))
+            return cr.CubePose(float(cx) - 37.5, float(cy) - 37.5, 0.0)
+        with np.errstate(invalid="ignore"):
+            m = (_inmat(X, Y) & self.layout.in_assembly(X, Y) & (h > 12.5)).astype(np.uint8)
+        n, lab, st, _ = cv2.connectedComponentsWithStats(m)
+        if n >= 2:
+            k = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
+            if st[k, cv2.CC_STAT_AREA] >= 150:
+                cx, cy = float(np.median(X[lab == k])), float(np.median(Y[lab == k]))
+                self.zone = cr.CubePose(cx - 37.5, cy - 37.5, 0.0)
+        return self.zone or cr.CubePose(MAT_X / 2 - 37.5, 80.0, 0.0)
+
+    def observe(self, top_rgb, top_d, side_rgb, t, pose, slots) -> cl.Obs:
+        X, Y, Z = self.model.table_points(top_d)
+        with np.errstate(invalid="ignore"):
+            h = np.nan_to_num(Z - self.plane.z(X, Y), nan=0.0)
+        moving = 0
+        if self.use_motion:
+            gray = cv2.GaussianBlur(cv2.cvtColor(top_rgb, cv2.COLOR_RGB2GRAY), (5, 5), 0)
+            if self._gray is not None:
+                near = _inmat(X, Y) & (Y < self.layout.asm_y_max + 30)
+                moving = int(((cv2.absdiff(gray, self._gray) > 25) & near).sum())
+            self._gray = gray
+        hand = hand_seen(h, X, Y, self.layout, self._unknown(h, X, Y, top_rgb), moving)
+        if hand:
+            return cl.Obs(None, t, hand=True)
+        zone = self._zone(h, X, Y, pose)
+        view = dt.make_topview(
+            self.model,
+            top_d,
+            zone,
+            plane=self.plane,
+            scale=self.cal.scale,
+            margin_mm=ZONE_MARGIN_MM,
+        )
+
+        def fill():  # 읽을 때만 (칸 출석 · 보관대 · 색 비교는 무거움)
+            sl = assign_slots(slots or {}, self.slot_votes(h, X, Y, Z, top_rgb))
+            seen = self.storage_seen(h, X, Y, top_rgb)
+            color = self.color_for_pose(top_rgb, side_rgb, X, Y, Z)
+            return sl, seen, color, lambda pts: cc.image_yaw(top_rgb, self.top_cam, pts)
+
+        with np.errstate(invalid="ignore"):
+            raised = int((_inmat(X, Y) & self.layout.in_assembly(X, Y) & (h > RAISED_MM)).sum())
+        return cl.Obs(assembly_view(view, self.layout), t, raised_px=raised, fill=fill)
