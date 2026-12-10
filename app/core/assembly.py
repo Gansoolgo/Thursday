@@ -14,6 +14,9 @@ D-14 1단계 · D-20 1-3 (12/07 회의 C · D):
 - 사람이 쓴 조각(used)을 보고 다음 조각을 다시 고른다. 전달 칸 조각을 건너뛰고 다른 것을 먼저
   쓰면 정한 순서 작업대는 알리고, 자유 순서(소마)는 더 이을 수 없을 때 "정리할까요?" 를 묻는다
   (next-piece-flow.md 3장). 다음 것 고르기는 작업대 모듈(app/core/workbench.py)이 한다.
+- 막히면 (쥔 조각이 모두 지금 순서에 안 맞고 쉬는 팔이 집을 것도 없음) 새 후보가 있는 수납칸
+  쪽 팔의 쥔 조각을 집은 자리에 되돌리고 새 후보를 집는다 (F4, place_back). 그 칸이 믿을 수
+  있는 World State 로 비어 있어야 하고, 아니면 쥔 채 이유를 말한다.
 
 두뇌가 잠금 안에서 tick() 으로 부른다. 팔은 hub 작업 스레드에서만 움직인다 (이 파일은 계획만).
 각 집기 전에 공통 Gate 로 그 조각 건네기를 검사한다 (gate).
@@ -42,6 +45,13 @@ TRIES = 2  # 한 조각을 집어 보는 횟수 (실패 1번은 다시 해 본�
 WS_UNKNOWN = "작업대 칸 상태를 몰라 다음 조각을 집지 못해요."
 # 계획에서 거절된 조각을 다시 집어 볼 만큼 옮겼나 (비전 흔들림보다 크게)
 MOVED_MM, MOVED_DEG = 5.0, 5.0
+# 되돌리기 직전 칸을 다시 볼 때, 작업을 시작한 뒤 찍힌 화면을 이만큼까지 기다린다 (Codex F4-1).
+# 조각 하나 인식에 2~9초 걸린 기록이 있다 (docs/guide/camgrasp-1209.md) — 그보다 넉넉히.
+# 기다리는 동안 팔은 쥔 채 서 있고, 정지되면 바로 그만둔다
+FRESH_WAIT_S = 12.0
+# 되돌리기 옆 물체: 집을 때 화면과 같은 종류가 이만큼 안에 같은 방향으로 있으면 "그대로 있던 것"
+SAME_MM = 10.0
+SAME_DEG = 10.0
 DROP_WAIT_S = 3.0  # 쥔 뒤 건넴 띠 손을 기다리는 시간 — 지나면 빈 전달 칸에 놓는다 (D-08 "약 3초")
 
 
@@ -62,12 +72,12 @@ def arm_name(arm_id: str) -> str:
 @dataclass
 class Job:
     # "pick" (집어 들고 기다리기) | "give" (손 위에 놓기) | "drop" (전달 칸에 놓기)
-    # | "back" (대기 자리로 돌아가기)
+    # | "back" (대기 자리로 돌아가기) | "putback" (집은 자리에 되돌리기, F4)
     kind: str
     piece: str
     m: dict  # hub 작업
     t0: float  # 두뇌 시계로 시작한 시각
-    oid: str = ""  # 집는 물건 id (World State). drop 이면 놓을 전달 칸 id
+    oid: str = ""  # 집는 물건 id (World State). drop 이면 놓을 전달 칸 id, putback 이면 수납칸 id
 
 
 class Assembly:
@@ -128,6 +138,8 @@ class Assembly:
         self.used_fn = used
         self.handover_slot = dict(handover_slot or {})
         self.drop_wait_s = drop_wait_s
+        self.fresh_wait_s = FRESH_WAIT_S
+        self.table_unknown = False
         # 집기가 팔 자세(접힘 · 범위 밖) 때문에 계획에서 멈추면 팔을 펴 본다 (작업 스레드, R3).
         # (집기 결과, 팔들, World State, 취소) → False: 펼 것 아님 · True: 폈음 · 결과: 못 폈음
         self.unfold = unfold
@@ -166,6 +178,12 @@ class Assembly:
         # 세지 않고, 사람이 조각을 옮기거나 돌릴 때까지 다시 집지 않는다.
         self.unpickable: dict[str, tuple[float, float, float | None, str]] = {}
         self.pick_pose: dict[str, tuple[float, float, float | None]] = {}  # 집기 시작한 조각 자리
+        self.pick_slot: dict[str, str] = {}  # 집기 시작한 조각 → 그 수납칸 id
+        self.pick_scene: dict[str, list] = {}  # 집기 시작한 조각 → 그때 보인 다른 물건 (ObjectInfo)
+        self.held_from: dict[str, str] = {}  # 팔 → 쥔 조각을 집은 수납칸 id (되돌릴 곳, F4)
+        # 집은 자리에 되돌리기가 계획에서 거절된 팔 → (그 조각, 이유). 그 조각을 놓거나 "조립
+        # 시작" 까지 다시 해 보지 않는다 (팔은 안 움직였다)
+        self.no_back: dict[str, tuple[str, str]] = {}
         self.wait_clear: set[str] = (
             set()
         )  # 건네기가 안 된 팔: 띠 그쪽 손이 한 번 빠질 때까지 기다림
@@ -228,6 +246,7 @@ class Assembly:
         self.unpickable = {}
         self.unfold_failed = {}  # 사람이 팔을 옮겼을 수 있다
         self.no_drop = {}
+        self.no_back = {}
         # 전달 칸 쪽에 선 팔(astray)은 지우지 않는다 — 돌아온 것을 확인할 때까지 다른 일을
         # 시키지 않고 먼저 대기 자리로 돌린다 (Codex P1-2)
         # 놓았는데 카메라가 한 번도 못 본 칸: 사람이 "조립 시작" 으로 확인했으니, 이제 믿을 수
@@ -326,14 +345,31 @@ class Assembly:
                     giving = giving or started
                 continue
             if piece != due:  # 먼저 집은 조각을 먼저 놓아야 집을 때 본 해답이 이어진다
-                say += self._wait(self._due_words(due))
+                if due is not None:  # 건넬 것이 없으면 (막힘) 아래에서 한 가지 말만 한다
+                    say += self._wait(self._due_words(due))
                 continue
             say += self._start_give(arm, piece, hand)
             giving = True
-        if due is None and self.holding and not self._picking():
+        stuck = due is None and bool(self.holding) and not self._picking()
+        # 작업대를 모르면 _pick_next 가 "작업대 칸 상태를 몰라" 하나만 말한다 (Codex F4-5 재검토).
+        # tick 이 본 화면과 _pick_next 가 다시 읽은 화면 중 하나라도 모르면 막힘 말을 하지 않는다
+        stuck = stuck and not self._table_unknown(ws)
+        picked = self._pick_next(danger | stopped | self.astray)
+        stuck = stuck and not self.table_unknown
+        if stuck and self.active and not self.jobs:
+            # 막힘 (F4): 건넬 쥔 조각이 없고 쉬는 팔이 집기도 시작하지 못했다 → 쥔 조각 되돌리기
+            say += self._put_back(ws, danger | stopped | self.astray)
+        elif stuck:
             say += self._wait(self._due_words(None))
-        say += self._pick_next(danger | stopped | self.astray)
-        return say
+        return say + picked
+
+    def _table_unknown(self, ws) -> bool:
+        """_pick_next 가 작업대를 몰라 기다리는가 (화면 없음 · 팔이 움직인 뒤 새 화면 전)."""
+        if ws is None:
+            return True
+        if self.unfolded_at:
+            return float(ws.get("timestamp") or 0.0) <= max(self.unfolded_at.values())
+        return False
 
     def _cand(self, seq) -> dict[str, int]:
         return self.bench.candidates(tuple(seq))
@@ -656,6 +692,175 @@ class Assembly:
 
         return self._start(arm, "back", piece, f"조립: {arm_name(arm)} 대기 자리로", work)
 
+    # ---------- 막혔을 때 쥔 조각 되돌리기 (F4) ----------
+    def _put_back(self, ws, blocked: set) -> list[str]:
+        """막힘: 쥔 조각이 모두 지금 순서에 안 맞고 쉬는 팔이 집기를 시작하지 못했다.
+
+        소마는 모든 해답이 7조각을 다 써서 지금 안 맞는 쥔 조각도 나중에는 맞는다. 그래서 막혔을
+        때만, 새 후보가 보이는 수납칸 쪽 팔의 쥔 조각을 집은 자리에 되돌린다 (그 팔이 새 후보를
+        집게). 되돌릴 수 없으면 쥔 채 이유를 말한다 (팔은 움직이지 않는다).
+        """
+        stuck = self._due_words(None)
+        arms = self._free_for(ws)
+        if not arms:
+            return self._wait(stuck)  # 되돌려도 집을 새 후보가 안 보인다
+        why: list[str] = []
+        for arm in arms:
+            piece = self.holding[arm][0]
+            bad = self._back_problem(arm, piece, ws, blocked)
+            if not bad:
+                if self._start_put_back(arm, piece, self.held_from[arm]):
+                    self.waiting = None
+                    return [
+                        f"{piece_name(piece)}은 지금 순서에 안 맞아서 집은 자리에 되돌려 놓고 "
+                        "다음 조각을 집을게요."
+                    ]
+                bad = "지금 팔을 움직일 수 없음"
+            why.append(f"{piece_name(piece)}: {bad}")
+        return self._wait(f"{stuck} 집은 자리에 되돌릴 수도 없어요 ({' · '.join(why)}).")
+
+    def _free_for(self, ws) -> list[str]:
+        """쥔 팔 중 그 팔 수납칸에 지금 순서의 새 후보가 보이는 팔 (되돌리면 그 후보를 집는다)."""
+        if not _valid(ws):
+            return []
+        here: dict[str, dict] = {}
+        for o in ws.get("objects") or []:
+            if o.get("slot_id") in self.storage_arm and o.get("cls") in self.pieces:
+                here.setdefault(o["cls"], o)
+        busy = set(self._busy())
+        _, line, _ = self._line()
+        want: set[str] = set()
+        for p in self._cand(tuple(line)):
+            if p not in here or p in busy or p in self.excluded:
+                continue
+            arm = self.storage_arm[here[p]["slot_id"]]
+            if arm not in self.holding or arm in want or self._still_unpickable(p, here[p]):
+                continue
+            # 되돌린 뒤 정말 집을 수 있는 후보만 (_pick_next 와 같은 팔 · Gate 검사)
+            if self._usable(arm) or self.gate(here[p]["id"], ws):
+                continue
+            want.add(arm)
+        return sorted(want)
+
+    def _back_problem(self, arm: str, piece: str, ws, blocked: set) -> str:
+        """그 팔의 쥔 조각을 지금 집은 자리에 되돌릴 수 없는 이유. 되면 ""."""
+        if arm in blocked or arm in self.jobs:
+            return "팔 가까이 손이 보이거나 팔이 서 있음"
+        refused = self.no_back.get(arm)
+        if refused is not None and refused[0] == piece:
+            return refused[1]
+        geom = self.held_geom.get(arm) or {}
+        if not all(geom.get(k) for k in ("q_grasp", "q_above", "corners")):
+            return "집은 자세를 모름"
+        slot = self.held_from.get(arm)
+        if slot is None or self.storage_arm.get(slot) != arm:
+            return "집은 칸을 모름"
+        return self._storage_full(slot, ws) or ""
+
+    def _storage_full(self, slot: str, ws) -> str | None:
+        """수납칸이 찼거나 모르면 이유, 믿을 수 있는 World State 로 비었으면 None.
+
+        믿을 수 없는 World State (valid=False) · 칸 정보 없음은 모름이다 — 비어 보여도 놓지 않는다.
+        """
+        sl = (ws.get("slots") or {}).get(slot) if _valid(ws) else None
+        if sl is None:
+            return "칸 상태를 모름"
+        taken = sl.get("occupied_by") or any(
+            o.get("slot_id") == slot for o in ws.get("objects") or []
+        )
+        return f"{slot} 칸이 비어 있지 않음" if taken else None
+
+    def zone_ok(self, arm: str) -> str:
+        """그 팔이 수납칸 쪽으로 움직여도 되면 "", 아니면 이유 (작업 스레드에서 부른다).
+
+        손 위치 모름 · 그 팔 가까이 (또는 어느 팔인지 모르는) 로봇 구역 손이면 안 된다.
+        """
+        views = self.hands()
+        if views is None:
+            return "손 위치를 모름"
+        for v in views:
+            if v.get("zone") not in hz.SAFE_ZONES and v.get("arm") in (arm, None):
+                return "로봇 구역에 손이 보임"
+        return ""
+
+    def _fresh_ws(self, since: float, cancelled) -> dict | None:
+        """since (벽시계) 뒤에 찍힌 World State. FRESH_WAIT_S 안에 안 오면 None (작업 스레드)."""
+        end = time.time() + self.fresh_wait_s
+        while not cancelled():
+            ws = self.world_state()
+            if isinstance(ws, dict) and float(ws.get("timestamp") or 0.0) > since:
+                return ws
+            if time.time() >= end:
+                return None
+            time.sleep(0.05)
+        return None
+
+    @staticmethod
+    def _changed(objs: list, before: list | None, mine) -> list:
+        """지금 물건 중 집을 때 화면 (before) 에 없던 것 · 움직인 것 (쥔 조각 mine 은 뺀다).
+
+        집을 때 그대로 있던 물건 곁으로는 쥔 조각이 같은 길 (집은 길의 거꾸로) 로 빠져나왔다 —
+        그 물건은 집을 때와 같은 조건이라 다시 보지 않는다. 새로 생기거나 움직인 물건만 Skill 이
+        넉넉하게 (뒤집힌 모양 · 자세 모름 네모) 본다 (Codex F4-2 재검토). before 가 없으면 전부.
+        """
+
+        def same(o, b) -> bool:
+            if o.cls != b.cls:
+                return False
+            if math.dist(o.pose_mm[:3], b.pose_mm[:3]) > SAME_MM:
+                return False
+            if o.yaw_deg is None or b.yaw_deg is None:
+                return o.yaw_deg is None and b.yaw_deg is None
+            d = abs(float(o.yaw_deg) - float(b.yaw_deg)) % 360.0
+            return min(d, 360.0 - d) <= SAME_DEG
+
+        out = []
+        for o in objs:
+            if o.id == mine:
+                continue
+            if before is not None and any(same(o, b) for b in before):
+                continue
+            out.append(o)
+        return out
+
+    @staticmethod
+    def _objects(ws) -> list:
+        """World State 의 물건 (ObjectInfo, interfaces 1장)."""
+        from app.skills import registry
+
+        got = registry.to_world(ws)
+        return [] if got is None else list(got.objects)
+
+    def _start_put_back(self, arm: str, piece: str, slot: str) -> bool:
+        geom = self.held_geom.get(arm)
+        before = self.pick_scene.get(piece)
+        mine = self.holding.get(arm, (piece, None))[1]
+
+        def work(cancelled, arms):
+            t = time.time()
+            if cancelled():
+                return SkillResult("HOLD", "ESTOP", {"reason": "정지 — 실행 안 함"}, t, t)
+            # 움직이기 바로 직전, 이 작업을 시작한 뒤 찍힌 화면으로 그 칸을 다시 본다 (tick 이 본
+            # 화면 · 캐시는 이미 옛것일 수 있다, Codex F4-1). 옆 물체도 이 화면으로 넘긴다 (F4-2)
+            now = self._fresh_ws(t, cancelled)
+            if cancelled():
+                return SkillResult("HOLD", "ESTOP", {"reason": "정지 — 실행 안 함"}, t, t)
+            full = "새 작업대 화면이 오지 않음" if now is None else self._storage_full(slot, now)
+            try:
+                others = [] if full else self._changed(self._objects(now), before, mine)
+            except Exception:  # World State 형식이 틀림 → 움직이지 않는다
+                full = "작업대 형식을 읽지 못함"
+            if full:
+                why = f"움직이기 전에 다시 보니 {full}"
+                return SkillResult("FAILED", "STATE_INVALID", {"stage": "plan", "reason": why,
+                                                              "recheck": True}, t, t)  # fmt: skip
+            return self.make_skill(arms).place_back(
+                arm, geom, hand_ok=lambda: self.zone_ok(arm), others=others
+            )
+
+        label = f"조립: {piece_name(piece)} 집은 자리에 되돌리기 ({arm_name(arm)} → {slot})"
+        return self._start(arm, "putback", piece, label, work, slot)
+
     def _usable(self, arm: str) -> str | None:
         try:
             return self.make_skill(self.hub.skill_arms()).usable(arm)
@@ -664,15 +869,18 @@ class Assembly:
 
     def _pick_next(self, blocked: set) -> list[str]:
         """쉬는 팔마다 다음 조각을 골라 집기 시작한다. 할 일이 없으면 기다리는 이유를 말한다."""
+        self.table_unknown = False  # 이번에 작업대를 몰라 기다렸나 (tick 이 막힘 말을 고를 때 봄)
         if self._all_given():
             return []  # 다 건넸다 — 선 팔이 돌아오면 tick 이 끝낸다 (P2-1 · P2-7)
         ws = self.world_state()
         if ws is None:
+            self.table_unknown = True
             return self._wait(WS_UNKNOWN)
         if self.unfolded_at:
             # 팔을 편 뒤에는 편 것이 끝난 뒤 찍힌 화면으로만 고른다 — 움직이는 중 화면은 계획에
             # 쓰지 않는다 (interfaces 1장, Codex R3-F3 재검토). 말은 이미 한 WS_UNKNOWN 그대로
             if float(ws.get("timestamp") or 0.0) <= max(self.unfolded_at.values()):
+                self.table_unknown = True
                 return self._wait(WS_UNKNOWN)
             self.unfolded_at = {}
         here: dict[str, dict] = {}
@@ -797,6 +1005,9 @@ class Assembly:
         pose = _pose(obj)
         if pose is not None:
             self.pick_pose[piece] = pose
+        if obj.get("slot_id") in self.storage_arm:
+            self.pick_slot[piece] = obj["slot_id"]
+        self.pick_scene[piece] = [o for o in objs if o.id != info.id]
         return self._start(arm, "pick", piece, label, work, info.id)
 
     def _wait(self, why: str) -> list[str]:
@@ -824,6 +1035,8 @@ class Assembly:
             if ok:
                 self.holding[arm] = (j.piece, j.oid)
                 self.held_t[arm] = self.clock()
+                if j.piece in self.pick_slot:
+                    self.held_from[arm] = self.pick_slot[j.piece]
                 if isinstance(obs.get("held"), dict):
                     self.held_geom[arm] = obs["held"]
                 side = "왼쪽" if arm == self.settings.left_arm else "오른쪽"
@@ -908,6 +1121,8 @@ class Assembly:
             return self._dropped(arm, j, r, ok, stopped, latched, why)
         if j.kind == "back":
             return self._backed(arm, r, ok, stopped, latched, why)
+        if j.kind == "putback":
+            return self._put_back_done(arm, j, r, ok, stopped, why)
         # give — 집게를 열었으면(released) 물러나기가 멈춰도 조각은 건넨 것이다
         if ok or obs.get("released"):
             self._gave(arm, j.piece, "hand")
@@ -947,6 +1162,8 @@ class Assembly:
         self.holding.pop(arm, None)
         self.held_t.pop(arm, None)
         self.held_geom.pop(arm, None)
+        self.held_from.pop(arm, None)
+        self.no_back.pop(arm, None)
         self.order = [x for x in self.order if x != piece]
 
     def _gave(self, arm: str, piece: str, where: str) -> None:
@@ -1034,6 +1251,44 @@ class Assembly:
         return [
             f"{arm_name(arm)}을 대기 자리로 돌리지 못했어요 ({why}). "
             "팔을 확인한 뒤 조립 시작이라고 말해 주세요."
+        ]
+
+    def _put_back_done(self, arm, j: Job, r, ok, stopped, why) -> list[str]:
+        """집은 자리에 되돌리기가 끝났다 (F4)."""
+        obs = (r.observations or {}) if r is not None else {}
+        name = piece_name(j.piece)
+        if ok:
+            self._let_go(arm, j.piece)
+            # 팔이 움직였다 — 그 뒤 찍힌 화면으로만 다음 조각을 고른다 (되돌린 조각이 칸에 보이고
+            # 옛 화면으로 집지 않게, 편 뒤와 같은 규칙). 기다리는 말은 하지 않는다
+            self.unfolded_at[arm] = r.finished_at
+            self.waiting = WS_UNKNOWN
+            return [f"{name}을 집은 자리에 되돌려 놓았어요."]
+        if obs.get("release_unknown"):
+            return self._halt(
+                f"{name}을 집은 자리에 놓았는지 몰라요 ({why}). 팔과 수납칸을 확인해 주세요."
+            )
+        if obs.get("released"):
+            self._let_go(arm, j.piece)  # 조각은 수납칸에 놓았다
+            return self._halt(f"{name}을 놓고 돌아오다가 {arm_name(arm)}이 멈췄어요 ({why}).")
+        if obs.get("stage") == "run":
+            # 쥔 채 대기 자리 밖에 섰다 — 손 · 정지 때문이어도 자리를 모르니 모두 세운다
+            return self._halt(
+                f"{name}을 집은 자리에 되돌리다가 {arm_name(arm)}이 멈췄어요 ({why})."
+            )
+        if stopped:
+            return []  # 움직이기 전 정지 — 정지는 두뇌가 말한다. 풀린 뒤 다시 본다
+        if obs.get("recheck"):  # 칸이 그새 찼거나 모름 — 팔은 안 움직였다. 다음 tick 에 다시 본다
+            return self._wait(
+                f"{self._due_words(None)} 집은 자리에 되돌릴 수도 없어요 ({name}: {why})."
+            )
+        if "쥔 조각 없음" in str(obs.get("reason", "")):
+            self._let_go(arm, j.piece)
+            return [f"{name}을 놓친 것 같아요. 수납칸에 다시 놓아 주세요."]
+        self.no_back[arm] = (j.piece, why)  # 계획에서 거절 — 팔은 안 움직였다
+        return [
+            f"{name}을 집은 자리에 되돌리지 못해요 ({why}). 들고 있을게요. "
+            "다른 조각을 먼저 쓰시거나, 조립을 멈추고 다시 시작해 주세요."
         ]
 
     def _halt(self, what: str) -> list[str]:

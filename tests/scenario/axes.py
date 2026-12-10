@@ -14,6 +14,9 @@ Skill 실패를 모은다. 사건은 한 번에 하나만 넣는다 (조합이 �
 - again: 대기 → 집어 들기 → 손 위 건네기 → (같은 자리 · 방향의 같은 조각) 다시 집어 들기
          (끝: P1 — 출발 자세가 달라도 잡는 관절이 같아야 한다. 12/04 실물: 앞 동작 때문에 손목이
          180° 뒤집힌 해를 골라 조각을 넓게 잡음, failure-types.md T10)
+- back:  대기 → 집어 들기 → 집은 자리에 되돌리기 (place_back, F4) → 되돌린 조각 다시 집어 들기
+         → 손 위 건네기 → 대기 자세로 (끝: I1 대기, P1 — 되돌린 뒤 다시 잡는 관절도 같아야 한다.
+         place_back 이 앞 동작이 되는 길)
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ from tests.scenario import rig as rg
 
 PIECES = ("soma_v", "soma_l", "soma_t", "soma_z", "soma_p", "soma_a", "soma_b")
 YAWS = (0.0, 45.0, 90.0, 135.0)
-CHAINS = ("voice", "give", "slot", "fold", "stop", "again")
+CHAINS = ("voice", "give", "slot", "fold", "stop", "again", "back")
 STOP_AT = (1, 3, 5)  # stop 이음: 집어 들기의 몇 번째 걸음 뒤에 정지하나
 GRASP_TOL_DEG = 10.0  # P1: 같은 조각 · 방향을 잡는 관절이 이만큼 넘게 다르면 찾은 것
 
@@ -153,13 +156,22 @@ def run(case: Case) -> Outcome:
             if got is None:
                 return out
             held = got.observations.get("held")
-            if case.chain == "again":
-                if step("손 위 건네기", lambda: sk.hand_over(a, hand, lambda: "")) is None:
+            if case.chain in ("again", "back"):
+                if case.chain == "back":
+                    put = step("집은 자리에 되돌리기", lambda: sk.place_back(a, held, lambda: ""))
+                else:
+                    put = step("손 위 건네기", lambda: sk.hand_over(a, hand, lambda: ""))
+                if put is None:
                     return out
                 again = step("다시 집어 들기", lambda: r.pick_hold(a, piece, sk))
                 if again is not None and held and again.observations.get("held"):
                     q1, q2 = held["q_grasp"], again.observations["held"]["q_grasp"]
                     out.violations += same_grasp(a, q1, q2)
+                if case.chain == "back" and again is not None:
+                    if step("손 위 건네기", lambda: sk.hand_over(a, hand, lambda: "")) is None:
+                        return out
+                    if step("대기 자세로", lambda: r.go_standby(a)) is not None:
+                        out.violations += r.check_rest(a, "standby")
                 return out
             if case.chain in ("give", "fold"):
                 if step("손 위 건네기", lambda: sk.hand_over(a, hand, lambda: "")) is None:
