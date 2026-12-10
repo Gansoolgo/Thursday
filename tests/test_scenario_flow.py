@@ -20,10 +20,6 @@ WHY_COUNTED = (
     "의심 버그 (bcfd9db): assembly._finished 843~847줄이 접힌 자세 출발 거절(start_outside)을 "
     "집기 실패로 센다 → 두 번째에 그 조각을 뺀다. R.3 (펴기를 첫 걸음으로) 에서 고칠 것"
 )
-WHY_BOOT = (
-    "준비 거절 (bcfd9db, I8): 앱을 막 켠 뒤 '조립 시작' → '손 감지가 안 돌아서 조립을 "
-    "시작하지 않았어요' (brain._start_assembly). R.2 · R.4 (잠깐 모르면 기다리기) 에서 고칠 것"
-)
 WHY_FULL = (
     "말로 건네기 (bcfd9db): 수납칸 7칸이 다 찬 데모 상태에서 HandOverSkill 이 옆 조각을 피하느라 "
     "T 도 못 집는다 (OUT_OF_REACH: 'A 위에서 50mm 더 들어 올리면 관절 범위 밖'). 조각이 하나뿐이면 "
@@ -102,8 +98,12 @@ def test_folded_assembly_start_leaves_no_piece_out():
     assert dropped == []
 
 
-@pytest.mark.xfail(strict=True, reason=WHY_BOOT)
 def test_assembly_right_after_boot_is_not_refused_for_readiness():
+    """앱을 막 켠 뒤 '조립 시작' 은 준비 거절(I8)이 아니다 — 기다렸다가 시작한다.
+
+    bcfd9db 에서는 "손 감지가 안 돌아서 조립을 시작하지 않았어요" 로 거절했다. R.2 (잠깐 모르면
+    기다리기) 뒤에도 이 장치에서 깨졌던 것은 장치 잘못(위 카메라 · 보기 부품이 없음)이었다
+    (12/10)."""
     first = _first_command(flow.Case("boot", "asm"))
     assert first.ready  # 접힌 자세 · 빈손 · 정지 없음 (I8 의 준비 상태)
     assert first.outcome != "refused", first.reason

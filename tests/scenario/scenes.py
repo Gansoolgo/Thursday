@@ -1,7 +1,7 @@
 """시나리오 시험(작업 2.2)이 같이 쓰는 도움 함수 — flow.FlowRig 위에 장면 하나를 꾸민다.
 
-flow.py 는 고치지 않는다 (전수 탐색 기준선과 같게 두려고). 여기서는 만든 FlowRig 를 장면에 맞게
-조금 바꾼다: 작업대 조각 줄이기 · 위 카메라 붙이기 · 띠 손 빼기 · 집게 놓치기 · 느린 팔.
+만든 FlowRig 를 장면에 맞게 조금 바꾼다: 작업대 조각 줄이기 · 띠 손 빼기 · 집게 놓치기 · 느린 팔.
+(2.2 에서 찾은 장치 잘못 3개는 12/10 flow.FlowRig 에 바로잡아 넣었다.)
 """
 
 from __future__ import annotations
@@ -15,86 +15,20 @@ from app.core import hand_zone as hz
 from tests.scenario import flow
 
 
-class Loop:
-    """보기 부품(손 감지 · 작업대 보기)이 돈다 — 두뇌가 '잠깐 모름'으로 보고 기다리게 (R4)."""
-
-    def status(self) -> dict:
-        return {"on": True, "reason": None}
-
-
 @contextlib.contextmanager
 def rig(case: flow.Case, keep: tuple[str, ...] | None = None, camera: bool = True
         ) -> Iterator[flow.FlowRig]:  # fmt: skip
-    """장면 하나. keep: 수납칸에 남길 조각 (None = 7개 모두). camera: 위 카메라 · 보기 부품을
-    붙인다 (runtime 과 같음 — 없으면 켠 직후 작업대를 몰라도 기다리지 않고 바로 거절한다)."""
+    """장면 하나. keep: 수납칸에 남길 조각 (None = 7개 모두). camera: flow.FlowRig 와 같음."""
     with flow.memo_ik():
-        fr = flow.FlowRig(case)
+        fr = flow.FlowRig(case, camera=camera)
         try:
             if keep is not None:
                 for p in list(fr.table.where):
                     if p not in keep:
                         del fr.table.where[p]
-            if camera:
-                assert fr.hub.connect_cam("top", "usb:0").ok
-                fr.brain.eyes_loop, fr.brain.world_loop = Loop(), Loop()
-            _see_event_hand(fr)
-            _unfold_on_fake_clock(fr)
-            _let_waiters_see(fr)
             yield fr
         finally:
             fr.close()
-
-
-def _see_event_hand(fr: flow.FlowRig) -> None:
-    """장치 바로잡기: FlowRig._fire 는 사건 손을 만든 뒤 손 목록(fr.hands)을 다시 만들기 전에
-    손 감지를 부른다 — 그 작업 안에서는 손이 안 보이고 다음 바퀴에야 보인다. 작업이 한 바퀴 안에
-    끝나면(조립 흐름) 손 정지를 시험하지 못한다. 만든 손을 바로 보이게 한다."""
-    fire = fr._fire
-
-    def fire_seen(arm, q) -> None:
-        fire(arm, q)
-        if fr.event_hand is not None:
-            fr.hands = [*fr.hands, dict(fr.event_hand)]
-            fr._eyes()
-
-    fr._fire = fire_seen
-
-
-def _unfold_on_fake_clock(fr: flow.FlowRig) -> None:
-    """장치 바로잡기: 조립 흐름은 팔을 편 Skill 결과의 끝난 시각(실제 시계 time.time) 뒤에 찍힌
-    작업대만 쓴다 (assembly 846). 이 장치의 작업대 시각은 가짜 시계라 영영 기다린다. 실제 앱은
-    둘 다 time.time 이다 — 편 시각을 가짜 시계로 바꿔 적는다."""
-    a = fr.brain.assembly
-    if a is None:
-        return
-    finished = a._finished
-
-    def finished_fake(arm, j):
-        out = finished(arm, j)
-        for k, v in list(a.unfolded_at.items()):
-            if v > fr.clock.t + 1e6:  # 실제 시계 값 (가짜 시계는 1000 근처에서 시작)
-                a.unfolded_at[k] = fr.clock()
-        return out
-
-    a._finished = finished_fake
-
-
-def _let_waiters_see(fr: flow.FlowRig) -> None:
-    """장치 바로잡기: 잠깐 모를 때 두뇌는 기다리는 스레드가 실제 시간으로 WAIT_POLL_S(0.2초)마다
-    다시 본다 (brain._wait_then). 가짜 시계는 바퀴마다 바로 가서, 기다리는 스레드가 한 번
-    보기도 전에 시험이 끝난다. 기다리는 동안은 바퀴마다 실제 시간을 조금 주고 자주 보게 한다
-    (가짜 시계 0.25초 = 실제 0.02초 — 실제 시간으로 세는 WAIT_S 15초는 가짜 시계로 약 3분)."""
-    b = fr.brain
-    b.WAIT_POLL_S = 0.004
-    step = fr.step
-
-    def step_and_wait() -> None:
-        step()
-        end = time.monotonic() + 0.02
-        while b.waiting is not None and time.monotonic() < end:
-            time.sleep(0.002)
-
-    fr.step = step_and_wait
 
 
 def says(fr: flow.FlowRig) -> list[str]:

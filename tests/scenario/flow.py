@@ -19,6 +19,11 @@
 다른 점: 녹화 · 사건 파일 없음, 화면 소식 감시(heartbeat) 없음 (가짜 시계라 실제 시간 감시를 끔),
 계획은 다른 스레드가 아니라 바로 (spawn).
 
+12/10 (작업 2.2) 장치 잘못 3개를 바로잡음 — 그 전 보고서(12/09 1.6)는 이것을 감안해 읽는다:
+① 위 카메라 · 보기 부품이 없어 켠 직후 기다리지 않고 바로 거절 ② 팔 편 시각(실제 시계)과 작업대
+시각(가짜 시계)이 달라 접힌 자세 조립이 펴기 뒤 멈춤 ③ 사건 손을 손 목록에 넣기 전에 손 감지를 불러
+한 바퀴 안에 끝나는 작업의 손 정지를 못 봄.
+
 app/ 와 tests/scenario 의 다른 파일은 고치지 않는다. 필요한 것은 이 파일 안에서 상속해 쓴다.
 """
 
@@ -64,6 +69,11 @@ TAKE_SLOT_S = 2.0  # 전달 칸에 놓인 조각을 사람이 가져가기까지
 TAKE_HAND_S = 0.5  # 전달 칸 · 수납칸에서 가져가는 손이 보이는 시간
 STORAGE_TAKE_AT_S = 3.0  # 조립 시작 뒤 사람이 수납칸 조각을 직접 가져가는 때
 HAND_STAY_S = 1.5  # 사건 "로봇 구역 손" 이 머무는 시간
+# 두뇌가 '잠깐 모름'으로 기다릴 때 (brain._wait_then): 기다리는 스레드는 실제 시간으로 다시 본다.
+# 가짜 시계는 바퀴마다 바로 가므로, 기다리는 동안은 바퀴마다 실제 시간을 조금 주고 자주 보게 한다
+# (가짜 시계 0.25초 = 실제 0.02초 — 실제 시간으로 세는 WAIT_S 15초는 가짜 시계로 약 3분).
+WAITER_POLL_S = 0.004
+WAITER_REAL_S = 0.02
 RELEASE_AFTER_S = 1.0  # "멈춰" 뒤 화면에서 정지를 푸는 때
 HAND_REST_S = 1.5  # 건네받은 뒤 다음 손을 내밀기까지
 GIVE_DONE = 2  # 조립: 이만큼 건네받으면 그만 본다
@@ -309,6 +319,13 @@ class FlowArm(MockSO101Arm):
 
 
 # ---------------------------------------------------------------- 두뇌
+class _Loop:
+    """보기 부품(손 감지 · 작업대 보기)이 돈다 — 두뇌가 '잠깐 모름'으로 보고 기다리게 (R4)."""
+
+    def status(self) -> dict:
+        return {"on": True, "reason": None}
+
+
 class FlowBrain(br.Brain):
     """한 말(자막 · 소리 모두)과 질문을 가짜 시계 시각과 함께 남긴다."""
 
@@ -343,7 +360,9 @@ class Outcome:
 class FlowRig:
     """가짜 시계 · 장비 · 작업대 · 사람 · 실제 두뇌를 묶어 한 조합을 돌린다."""
 
-    def __init__(self, case: Case, cfg: config_v2.V2Config | None = None):
+    def __init__(self, case: Case, cfg: config_v2.V2Config | None = None, camera: bool = True):
+        """camera: 위 카메라 · 보기 부품(손 감지 · 작업대 보기)을 붙인다 (runtime 과 같음 — 없으면
+        켠 직후 작업대를 몰라도 기다리지 않고 바로 거절한다)."""
         self.case = case
         self.clock = FakeClock()
         self.t0 = self.clock.t
@@ -391,6 +410,11 @@ class FlowRig:
         for slot in ("follower_a", "follower_b"):
             self.hub.connect_arm(slot, f"MOCK-{slot}")
         self.brain = self._make_brain()
+        if camera:
+            assert self.hub.connect_cam("top", "usb:0").ok
+            self.brain.eyes_loop, self.brain.world_loop = _Loop(), _Loop()
+        self.brain.WAIT_POLL_S = WAITER_POLL_S
+        self._unfold_on_fake_clock()
         if case.start == "boot":
             self.blind_until = self.t0 + BOOT_WS_S
             self.hands_from = self.t0 + BOOT_HAND_S
@@ -435,6 +459,24 @@ class FlowRig:
         b.judge_hands = lambda hands: [dict(h) for h in hands]
         b.moving_arms = lambda: motion.poll() | motion.recent(rt.HAND_MOVING_S)
         return b
+
+    def _unfold_on_fake_clock(self) -> None:
+        """조립 흐름은 팔을 편 Skill 결과의 끝난 시각(실제 시계 time.time) 뒤에 찍힌 작업대만 쓴다
+        (assembly._finished `unfolded_at`). 이 장치의 작업대 시각은 가짜 시계라 그대로 두면 펴기 뒤
+        영영 기다린다. 실제 앱은 둘 다 time.time 이다 — 편 시각을 가짜 시계로 바꿔 적는다."""
+        a = self.brain.assembly
+        if a is None:
+            return
+        finished = a._finished
+
+        def finished_fake(arm, j):
+            out = finished(arm, j)
+            for k, v in list(a.unfolded_at.items()):
+                if v > self.clock.t + 1e6:  # 실제 시계 값 (가짜 시계는 1000 근처에서 시작)
+                    a.unfolded_at[k] = self.clock()
+            return out
+
+        a._finished = finished_fake
 
     def close(self) -> None:
         with contextlib.suppress(Exception):
@@ -543,7 +585,10 @@ class FlowRig:
             self.event_hand = {"x_mm": x, "y_mm": y, "zone": hz.ROBOT, "arm": arm.arm_id,
                                "handover_arm": None}  # fmt: skip
             self.event_hand_until = now + HAND_STAY_S
-            self._eyes()  # 손 감지 스레드가 바로 본 것처럼
+            # 손 감지 스레드가 바로 본 것처럼 — 손 목록에 넣고 나서 본다 (전에는 넣기 전에 봐서 그
+            # 작업 안에서는 손이 안 보였다. 한 바퀴 안에 끝나는 조립 작업의 손 정지를 못 봄)
+            self.hands = [*self.hands, dict(self.event_hand)]
+            self._eyes()
 
     # ---- 사람 · 손
     def _person(self) -> None:
@@ -651,6 +696,9 @@ class FlowRig:
         self.brain.tick()
         end = time.monotonic() + REAL_WAIT_S
         while self.hub.busy() and time.monotonic() < end:
+            time.sleep(0.002)
+        end = time.monotonic() + WAITER_REAL_S
+        while self.brain.waiting is not None and time.monotonic() < end:
             time.sleep(0.002)
         self.clock.advance(TICK_S)
 
