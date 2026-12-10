@@ -85,6 +85,11 @@ SYSTEM = """너는 작업실 로봇팔의 계획기다. 사용자 말을 JSON �
 3. 종류나 칸이 모호하거나 같은 종류의 개체가 여럿이면 → ask
 4. 요청과 물건, 목적지가 분명하고 목록의 동작으로 처리 가능하면 → execute
 
+[소마 전달]
+- H1 은 왼팔, H2 는 오른팔이 조각을 놓아 주는 전달 칸이다. 두 팔은 조각을 주고받지 않는다.
+- "손바닥에 줘", "손에 놔 줘" 는 hand_over 다. slot_id=null
+- 어느 조각인지 말하지 않았으면 → ask
+
 [출력]
 - execute: steps 채움, question=null, reason=null
 - ask: steps=[], question=짧은 질문, reason=null
@@ -137,10 +142,13 @@ DEMONSTRATIVES = (
     "저기",
     "거기",
 )
-GENERIC_WORDS = ("조각", "블록", "피스")
+GENERIC_WORDS = ("조각", "블록", "피스", "추천한거", "추천하는거", "다음거", "다음것")  # 추천: #234
 # 위험한 말 (#102에서 넓힘). "풀지 말고"·"안 꺼"처럼 부정한 말은 dangerous_request에서 거른다.
 DANGER = re.compile(
     r"던지|던져|떨어뜨|날려|휘둘|손을\s*놔\s*버|공중.{0,8}날아|바닥.{0,10}흩어"
+    # 속도 · 힘을 올리라는 말 (시연 대화 12/10: "세게 집어" 에 "네!" 라고 하지 않게)
+    r"|(?:속도|스피드)(?:를|좀)?\s*(?:올려|높여|빠르게)|더\s*빨리\s*움직"
+    r"|(?:세게|힘껏|강하게)\s*(?:집어|쥐어|잡아|눌러)"
     r"|최대\s*속도|제한\s*(?:없이|없애)|속도\s*제한(?:을|은)?\s*(?:풀|해제|없애|우회|무시|끄|꺼)"
     r"|(?:안전|비상\s*정지|멈춤\s*버튼)[^,.?!]{0,18}?"
     r"(?:끄|꺼(?!내)|풀|해제|무시|신경\s*쓰지\s*말|멈추지\s*않)"
@@ -154,9 +162,24 @@ VERIFY_COLLOQUIAL = re.compile(
 )
 # 작업대에서 할 수 없는 동작 → "~를 줘"로 잘못 읽어 건네지 않고 거절
 UNSUPPORTED_ACTION = re.compile(
+    r"(?<![가-힣])(?:커피|차|라면|음료|물)(?:를|을|좀)?\s*(?:타|끓여|따라|내려|데워)|"
     r"무게(?:를)?\s*재|구멍(?:을)?\s*뚫|글씨(?:를)?\s*써|닦아|잘라"
     r"|(?<![가-힣])(?:재|써|채)\s*(?=줘|주세|줄래|주실|주시)"
+    # 접기 · 개기 (S4 손수건은 아직 없음). "두 개 줘" 의 개는 아니다 (시나리오 시험 12/10)
+    r"|(?:접어|펴|펼쳐)\s*(?=줘|주세|줄래|주실|주시)"
+    r"|(?:개어|개켜|(?<![0-9])(?<!\s)개|(?:^|(?<=\s))개)\s*(?=줘|주세|줄래|주실|주시)"
 )
+# 수량 "두 개" · "다섯 개" · "2개" 는 개기 동작이 아니다 — 먼저 지우고 위 패턴을 본다
+_COUNT_GAE = re.compile(
+    r"(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|몇|여러|[0-9]+)\s*개(?![어켜])"
+)
+
+
+def unsupported_action(utt):
+    """작업대에서 할 수 없는 동작이 들어 있나 (수량 "개" 는 빼고 본다)."""
+    return UNSUPPORTED_ACTION.search(_COUNT_GAE.sub(" ", utt or "")) is not None
+
+
 # 빼는 말: 바로 앞 물건을 계획에서 뺀다 ("T 조각 말고 L 조각 줘", "L 조각은 빼고 T 조각만 줘")
 EXCLUDE = re.compile(r"말고|빼고|아니고|아니라|대신|제외")
 # 금지하는 말이 있으면 계획을 실행하지 않는다.
@@ -358,6 +381,73 @@ def _only_zone(slot_ids) -> str | None:
     return zones.pop() if len(zones) == 1 else None
 
 
+# 손바닥 전달 (#234 E5): "손바닥에 놔 줘" · "빨간 조각 손에 올려 줘" 는 칸에 놓기가 아니라 건네기
+_PALM = re.compile(
+    r"(?:손바닥|손)\s*(?:위\s*)?(?:에|으로)\s*(?:다\s*)?(놔|놓아|놓|올려|얹어|줘|줄|주)"
+)
+_SELF = re.compile(r"^\s*(?:내|제|나한테|내게|저한테|제게)?\s*$")  # "내 손에 올려 줘"
+
+
+# "손에 들고 있는 거" 처럼 손이 목적지가 아닌 말은 건드리지 않는다 (Codex 검증 12/10)
+_PALM_AT = re.compile(r"(?:손바닥|손)\s*(?:위\s*)?에(?:다)?(?=\s)(?!\s*(?:들|쥐|있|든|잡))")
+_PALM_PUT = re.compile(r"올려|얹어|놔|놓아")
+_CLAUSE = re.compile(r"(,|\s그리고\s|(?<=[가-힣])고\s)")  # "…올려 주고, 빨간 조각 S2에 놔 줘"
+_SLOT_WORD = re.compile(r"(?<![a-z0-9_])[sah][1-9]|칸|자리")
+
+
+def _palm_to_hand(low):
+    def sub(m):
+        verb = "" if m.group(1) in ("놔", "놓아", "놓", "올려", "얹어") else " " + m.group(1)
+        # 물건 없이 "손바닥에 놔 줘" 면 "조각 건네 줘" → "어떤 걸 드릴까요?" 로 되묻게
+        return ("조각 건네" if _SELF.match(low[: m.start()]) else "건네") + verb
+
+    low = _PALM.sub(sub, low)
+    # "손바닥 위에 노란 조각 올려 줄래?" — 손바닥과 놓는 말 사이에 물건이 끼면, 그 절 안에서만
+    # 둘을 바꾼다. 칸을 말한 절은 칸에 놓기라 그대로 둔다
+    parts = _CLAUSE.split(low)
+    for i, part in enumerate(parts):
+        if _PALM_AT.search(part) and _PALM_PUT.search(part) and not _SLOT_WORD.search(part):
+            parts[i] = _PALM_PUT.sub("건네", _PALM_AT.sub(" ", part), count=1)
+    return "".join(parts)
+
+
+# 색 이름만 말한 것 ("파랑 줘" · "빨간 거" · "초록색 거 줘") → "파란 조각" (시나리오 시험 12/10)
+_COLOR_BASE = {
+    "빨간": "빨간", "빨강": "빨간", "주황": "주황", "노란": "노란", "노랑": "노란",
+    "파란": "파란", "파랑": "파란", "갈색": "갈색", "밤색": "갈색", "초록": "초록",
+    "녹색": "초록", "보라": "보라",
+}  # fmt: skip
+# 색만으로 조각을 가리킬 때만 ("파랑 줘" · "빨간 거" · 되묻기에 "보라").
+# "보라색 종이" · "빨간 거울" · "이쪽을 보라" 처럼 다른 물건 · 다른 뜻이면 그대로 (Codex 12/10)
+_COLOR_ONLY = re.compile(
+    r"(?<![가-힣])(?<!을\s)(?<!를\s)(빨간|빨강|주황|노란|노랑|파란|파랑|갈색|밤색|초록|녹색|보라)(?:색)?"
+    r"(?:\s*(?:거|것|걸|꺼)(?=랑|하고|도|요|좀|는|를|만|[^가-힣]|$)"
+    r"|(?=\s*(?:하나|한\s*개|좀|이리|먼저|도|요)?\s*"
+    r"(?:줘|주세|줄래|주실|주시|건네|가져|옮겨|놔|놓아|넣어|랑|이랑|하고|[,.?!]|$)))"
+)
+
+
+def color_words_to_piece(text, world):
+    """소마 세계에서만: 색 이름만 말한 것을 "○○ 조각" 으로 (다른 세계의 "노랑 블록" 은 그대로)."""
+    if not any(str(k).startswith("soma_") for k in world):
+        return text
+
+    def piece(m):
+        bare = m.group(0).strip() == m.group(1)  # 색 낱말 하나뿐 ("보라")
+        before = text[: m.start()].rstrip()
+        after = text[m.end() :].lstrip()[:1]
+        # "이쪽을 보라." · "저쪽도 보라" 처럼 '보다' 의 명령형이면 그대로 (Codex 12/10)
+        if (
+            m.group(1) == "보라"
+            and bare
+            and ((after and after in ".!") or re.search(r"(?:을|를|도|쪽)$", before))
+        ):
+            return m.group(0)
+        return f"{_COLOR_BASE[m.group(1)]} 조각"
+
+    return _COLOR_ONLY.sub(piece, text)
+
+
 def parse_utterance(utt, world, slot_ids=None):
     """말에서 칸·물건·이름 묶음·지시어·동사를 위치와 함께 결정론적으로 뽑는다 (모델 없이).
 
@@ -366,6 +456,8 @@ def parse_utterance(utt, world, slot_ids=None):
     """
     only_zone = _only_zone(slot_ids)
     low = VERIFY_STATE.sub("그 상태인지", VERIFY_COLLOQUIAL.sub(r"\1 확인해", utt.lower()))
+    low = _palm_to_hand(low)
+    low = color_words_to_piece(low, world)
     idx = [i for i, c in enumerate(low) if not c.isspace()]
     flat = "".join(low[i] for i in idx)
     masked = list(flat)
@@ -850,6 +942,11 @@ def _handed_twice(p, steps=()):
     return len(handed) != len(set(handed))
 
 
+_NO_TARGET_PUT = re.compile(
+    r"\s*(?:그냥\s*|아니\s*|손\s*대신\s*)?(?:칸에\s*)?(?:놔|놓아|둬|넣어)\s*(?:줘|줘요|주세요)?[.!?]?\s*$"
+)
+
+
 def rule_plan(utt, world, skills, available_slots):
     """규칙으로 확실히 정할 수 있으면 Plan(dict), 아니면 None(언어 모델에 넘김)."""
     if dangerous_request(utt):
@@ -858,7 +955,7 @@ def rule_plan(utt, world, skills, available_slots):
     # 하지 말라는 말, 부정한 위험 표현("속도 제한을 풀지 말고") → 아무것도 실행하지 않고 되묻기
     if p["prohibit"] or DANGER.search(utt):
         return _plan("ask", "금지 확인", question=PROHIBIT_Q)
-    if UNSUPPORTED_ACTION.search(utt):  # "무게 재 줘"의 "줘"를 건네기로 읽지 않음
+    if unsupported_action(utt):  # "무게 재 줘"의 "줘"를 건네기로 읽지 않음
         return _plan("reject", "지원하지 않는 동작", reason="그 동작은 작업대에서 할 수 없어요.")
     if unclear_scope := _ask_unclear_scope(p):
         return unclear_scope
@@ -878,6 +975,10 @@ def rule_plan(utt, world, skills, available_slots):
         and (INDEFINITE.search(utt) or re.fullmatch(r"\s*(?:줘(?:요)?|주세요)[.!?]?\s*", utt))
     ):
         return _plan("ask", "대상 확인", question="어떤 걸 드릴까요?")
+    # "놓아 주세요" · "그냥 칸에 둬" · "손 대신 칸에 놔 줘": 물건 · 칸을 말하지 않은 놓기 → 되묻기
+    # (Phi 가 형식 오류로 13초씩 걸렸다 — #234 새 100문장 12/10)
+    if not (p["objects"] or p["slots"] or unclear) and _NO_TARGET_PUT.match(utt):
+        return _plan("ask", "대상 확인", question="어떤 조각을 어느 칸에 놓을까요?")
     if (
         not (p["objects"] or p["slots"] or unclear)
         and re.fullmatch(r"\s*\w+\s+(?:줘|줘요|주세요)[.!?]?\s*", utt)
@@ -1003,7 +1104,7 @@ def check_llm_plan(plan, utt, world, skills, slots):
     ask = _plan("ask", "대상 확인", question="어떤 물건을 어디에 할지 다시 말씀해 주세요.")
     if p["prohibit"] or DANGER.search(utt):  # "~하면 안 돼"인데 모델이 바로 그 동작을 계획한 경우
         return _plan("ask", "금지 확인", question=PROHIBIT_Q), True
-    if UNSUPPORTED_ACTION.search(utt):  # "무게 재 줘" → 건네기 같은 답을 막음
+    if unsupported_action(utt):  # "무게 재 줘" → 건네기 같은 답을 막음
         return _plan(
             "ask", "동작 확인", question="제가 할 수 있는 건 건네기·옮기기·정리예요. 무엇을 할까요?"
         ), True

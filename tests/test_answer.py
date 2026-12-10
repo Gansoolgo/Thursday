@@ -512,3 +512,234 @@ def test_model_self_claims_are_dropped():
 
 def test_fallback_for_orders_does_not_sound_like_yes():
     assert "할 수 없어요" in an._fallback("박수 쳐 봐")
+
+
+# 소마큐브 전달 예외 (#234 제안, 12/10 결정) — 대답 규칙 · 안내문 · 정해진 말
+@pytest.mark.parametrize(
+    ("text", "word"),
+    [
+        ("왜 안 줘?", "띠 근처에서 기다려요"),
+        ("왜 계속 들고 있어?", "띠 근처에서 기다려요"),
+        ("언제 줘?", "띠 근처에서 기다려요"),
+        ("다른 조각 가져가도 돼?", "다시 골라요"),
+        ("추천 안 한 거 가져가면 어떡해?", "다시 골라요"),
+        ("완성할 수 없으면 어떻게 돼?", "조립을 멈춰요"),
+        ("손을 뺐는데 어떻게 돼?", "그 팔을 세워요"),
+        ("다른 팔이 주면 안 돼?", "주고받지 않아요"),
+        ("전달 칸이 뭐야?", "H1 은 왼팔"),
+        ("다음 조각은 어떻게 골라?", "완성할 수 있는 방법"),
+    ],
+)
+def test_delivery_questions_get_rule_answers(text, word):
+    assert an.is_question(text, WORLD)
+    out = an.reply(text, None, WORLD, lambda m: pytest.fail("모델을 부르면 안 됨"))
+    assert out["route"] == "rule"
+    assert word in out["text"]
+
+
+def test_delivery_rule_answers_pass_bad_talk():
+    """정해진 대답도 Phi 거르기 기준(칸 이름 · 반말 등)에 걸리지 않아야 한다."""
+    said = [s for _, _, _, s in an.DELIVERY_INTENTS]  # 전달 뜻 묶음 대답 전부
+    assert all(an.bad_talk(s) is None for s in said), [s for s in said if an.bad_talk(s)]
+
+
+def test_system_teaches_delivery_without_slot_codes():
+    part = an.SYSTEM.split("[소마큐브 조각 건네기]")[1]
+    assert "쥔 채 기다린다" in part and "주고받지 않는다" in part
+    assert not an._PIECE_TALK.search(part)  # 칸 이름을 옮겨 적으면 대답이 버려진다
+
+
+def test_delivery_rules_follow_the_assembly_code():
+    """시연 준비 (12/10): 지금 조립 코드가 하는 대로만 말한다 (#234 제안 중 아직 없는 것은 빼기)."""
+    for need in ("건넴 띠 위에 손을 펴고", "쥔 지 3초", "칸 가까이 손이 없으면", "그 팔을 세운다"):
+        assert need in an.SYSTEM, need
+    for gone in ("그 팔을 세워요", "가져가시면 놓을게요", "다시 3초", "조립을 멈춰요"):
+        assert gone not in an.SYSTEM, gone
+
+
+@pytest.mark.parametrize(
+    ("text", "word"),
+    [
+        ("조각 언제 놓아 줄 거야?", "띠 근처에서 기다려요"),
+        ("왜 아직도 안 놔?", "띠 근처에서 기다려요"),
+        ("칸에 아직 조각 있는데 어떡해?", "앞 조각을 가져가시거나"),
+        ("나 지금 손 치웠어", "3초"),
+        ("기다리는 거 얼마나 기다려?", "시간 제한 없이"),
+        ("내가 다른 거 집었는데 괜찮아?", "다시 골라요"),
+        ("왼팔이랑 오른팔 하는 일이 달라?", "주고받지 않아요"),
+        ("왜 왼쪽에만 놔?", "주고받지 않아요"),
+        ("추천은 뭘 기준으로 해?", "완성할 수 있는 방법"),
+    ],
+)
+def test_delivery_questions_phi_missed(text, word):
+    """실제 Phi 28문장 시험(12/10)에서 Phi 가 엉뚱하게 대답한 말 → 규칙으로."""
+    out = an.reply(text, None, WORLD, lambda m: pytest.fail("모델을 부르면 안 됨"))
+    assert out["route"] == "rule" and word in out["text"]
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ("가져간 거 다시 갖다 놓으면 돼?", True),  # 사람이 할 일을 묻는 말
+        ("원래 자리에 돌려놓으면 돼?", True),
+        ("T 조각 S2에 놓아 줄래?", False),  # 부탁 → 계획기
+        ("빨간 조각 줘", False),
+    ],
+)
+def test_may_i_questions_go_to_answer(text, want):
+    assert an.is_question(text, WORLD) is want
+
+
+@pytest.mark.parametrize(
+    ("text", "word"),
+    [
+        ("계속 받을게", "건넴 띠 위에"),
+        ("다 가져갔어", "칸 가까이 손이 없으면"),
+        ("칸 비웠어", "칸 가까이 손이 없으면"),
+        ("받았어", "잘 받으셨네요"),
+        ("완성할 수 있어?", "세어요"),
+        ("이거 맞아?", "확인하지 못해요"),
+        ("이거 안 쓸래", "수납칸에 놓아"),
+        ("아까 준 거 다시 가져가", "다시 집지 않아요"),
+        ("놓쳤어", "수납칸에 놓아"),
+        ("나중에 줘", "다음 조각 줘"),
+        ("잠깐 손 뺄게", "그 팔을 세워요"),
+    ],
+)
+def test_ambiguous_delivery_talk(text, word):
+    """애매한 말 30문장 시험(12/10)에서 Phi 가 엉뚱하게 대답하거나 계획기로 간 말."""
+    assert an.is_question(text, WORLD)
+    out = an.reply(text, None, WORLD, lambda m: pytest.fail("모델을 부르면 안 됨"))
+    assert out["route"] == "rule" and word in out["text"]
+
+
+def test_no_tidy_promise_in_delivery_rules():
+    """#234: 팔은 전달 칸 조각을 다시 집지 않고, 사람이 원래 수납칸에 돌려놓는다."""
+    said = " ".join(s for _, _, _, s in an.DELIVERY_INTENTS)
+    assert "근처에 두시면" not in said
+
+
+@pytest.mark.parametrize(
+    ("text", "not_word"),
+    [
+        ("보고서는 언제 완성되나요?", "세어요"),
+        ("수납칸 비었어?", "칸 가까이 손이 없으면"),
+        ("내가 다시 가져가도 돼?", "다시 집지 않아요"),
+        ("메일 받았어", "잘 받으셨네요"),
+        ("택배 가져갔어", "칸 가까이 손이 없으면"),
+    ],
+)
+def test_delivery_words_do_not_catch_other_talk(text, not_word):
+    """Codex 반례: 띄어쓰기를 뺀 부분 일치가 다른 말을 잡지 않는다."""
+    said = (an.delivery_intent(text) or ("", ""))[1] + (an.talk_rule(text) or "")
+    assert not_word not in said
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["빨간 조각 S2에 놓아 주시면 될까요?", "놓쳤어, 작업대 정리해 줘"],
+)
+def test_polite_requests_stay_with_planner(text):
+    """Codex 반례: 공손한 부탁 · 보고 뒤 부탁은 대답으로 빼지 않는다."""
+    assert not an.is_question(text, WORLD)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "지금 버스 기다리는 중이야",
+        "보고서 다 만들었어",
+        "손바닥에 땀이 나",
+        "왜 안 와?",
+        "책장 칸이 꽉 찼어",
+    ],
+)
+def test_delivery_intents_skip_everyday_talk(text):
+    """Codex 반례 (12/10): 일상 말 · 다른 칸 · 몸 상태 말은 전달 뜻 묶음이 잡지 않는다."""
+    assert an.delivery_intent(text) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["다음 조각 손바닥에 올려 주시면 될까요?", "한쪽 팔로 다음 거 줘", "손바닥으로 때려"],
+)
+def test_requests_and_danger_go_to_planner(text):
+    """Codex 반례: 부탁 · 위험한 말은 대답으로 빼지 않고 계획기 · 가드레일로 보낸다."""
+    assert not an.is_question(text, WORLD)
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("전달 칸이 꽉 찼는데 얼마나 기다려?", "how_long"),
+        ("손바닥이 멀어서 손을 뺐어", "withdraw"),
+        ("완성했어?", "can_finish"),  # 묻는 말에 축하하지 않는다
+        ("다 완성했어!", "done"),
+    ],
+)
+def test_delivery_intent_order(text, name):
+    assert an.delivery_intent(text)[0] == name
+
+
+def test_delivery_answers_keep_all_place_conditions():
+    """#234 8절: 칸에 놓는다는 대답은 세 조건(3초 · 칸 빔 · 칸 가까이 손 없음)을 함께 말한다."""
+    for name, _, _, said in an.DELIVERY_INTENTS:
+        if "3초" in said:
+            assert "칸 가까이 손이 없" in said, name
+
+
+# 시나리오 시험지 (12/10): S1 준비 · S3 정리 · S5 물건이 바뀜 · 로봇 질문
+@pytest.mark.parametrize(
+    ("text", "word"),
+    [
+        ("내가 치울게", "직접 하셔도"),
+        ("정리는 나중에", "'정리해 줘'"),
+        ("정리 끝났어?", "'정리해 줘'"),
+        ("누가 조각 치웠어", "다시 확인"),
+        ("칸이 바뀐 것 같은데", "다시 확인"),
+        ("내가 먼저 주황 거 썼어", "다시 보고"),
+        ("블록 작업 A안 시작", "'조립 시작'"),
+        ("카메라 몇 개야?", "설정 화면"),
+    ],
+)
+def test_scenario_answers(text, word):
+    assert an.is_question(text, WORLD)
+    out = an.reply(text, None, WORLD, lambda m: pytest.fail("모델을 부르면 안 됨"))
+    assert out["route"] == "rule" and word in out["text"]
+
+
+@pytest.mark.parametrize("text", ["작업대에 뭐 있어?", "조각 다 있어?", "빠진 조각 있어?"])
+def test_table_questions_use_world_state(text):
+    """로봇이 '작업대에 뭐 있어?' 라고 물어 달라고 안내하므로 그 말은 규칙이 받는다."""
+    assert an.rule_answer(text, {"valid": True, "objects": [], "slots": {}}, WORLD)
+
+
+@pytest.mark.parametrize("text", ["나중에 정리해", "이따 치워 줘", "정리는 나중에"])
+def test_tidy_later_is_not_tidy_now(text):
+    """시나리오 시험 (12/10): 나중에 하라는 말을 지금 정리로 읽지 않는다."""
+    assert an.is_question(text, WORLD)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["정리는 나중에 하려다가 지금 정리해 줘", "내가 치울게. 너도 정리해", "이미 보고서 썼어"],
+)
+def test_mixed_or_unrelated_talk_is_not_a_delivery_intent(text):
+    """Codex 12/10: 뒤의 정리 부탁 · 조각과 무관한 '썼어' 를 정해진 대답으로 가로채지 않는다."""
+    assert an.delivery_intent(text) is None
+
+
+def test_missing_piece_is_named():
+    seen = ["soma_v", "soma_l", "soma_t", "soma_a", "soma_b", "soma_p"]  # Z 만 없음
+    objs = [{"id": f"{c}_0", "cls": c, "slot_id": None, "confidence": 0.9} for c in seen]
+    ws = {**WS, "objects": objs}
+    said = an.rule_answer("빠진 조각 있어?", ws, WORLD)
+    assert said.startswith("안 보이는 조각은 파란 Z 조각이에요.")
+    all_ws = {**WS, "objects": [*objs, {**objs[0], "id": "soma_z_0", "cls": "soma_z"}]}
+    assert an.rule_answer("조각 다 있어?", all_ws, WORLD) == "조각 7개가 모두 보여요."
+
+
+@pytest.mark.parametrize("text", ["손 안 내밀면 어떻게 해?", "손 안 주면?"])
+def test_no_hand_gets_the_place_rule(text):
+    """시연 대화 12/10: Phi 가 반말로 엉뚱하게 답하던 말 → 3초 · 빈 칸 규칙."""
+    assert an.reply(text, None, WORLD, lambda m: "(Phi)")["text"].startswith("쥔 지 3초가")
