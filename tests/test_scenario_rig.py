@@ -50,7 +50,7 @@ def test_pick_hold_from_standby_runs_through_checks():
     assert r.check_basic() == []
 
 
-@pytest.mark.parametrize("chain", ["give", "slot", "fold", "stop", "again"])
+@pytest.mark.parametrize("chain", ["give", "slot", "fold", "stop", "again", "back"])
 def test_sweep_chain_runs_without_rig_error(chain):
     """전수 탐색(axes)이 깨지지 않게 이음마다 한 조합만 돌려 본다 (찾은 것 여부는 보지 않음)."""
     from tests.scenario import axes
