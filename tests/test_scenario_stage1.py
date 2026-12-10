@@ -97,21 +97,16 @@ def test_a5_other_arms_handover_slot_full_still_gives():
     assert sc.given(fr, "soma_t"), says
 
 
-WHY_A5 = (
-    "진짜 문제 (2.2 에서 찾음): 팔마다 닿는 전달 칸이 하나뿐이다 (H1 = 팔 1, H2 = 팔 2). 팔 1 쪽 "
-    "수납칸 조각을 달라는데 H1 이 차 있으면 Gate 가 빈 H2 를 고르고 닿는 팔이 없어 'S3 칸에 닿는 "
-    "로봇팔이 없어요. 다른 칸을 말씀해 주세요' 로 거절한다 — 할 일(전달 칸 조각 가져가기)과 다른 말"
-)
-
-
-@pytest.mark.xfail(strict=True, reason=WHY_A5)
 def test_a5_own_handover_slot_full_says_take_the_piece():
+    """팔마다 닿는 전달 칸이 하나다 (H1 = 팔 1, H2 = 팔 2). 팔 1 쪽 T 를 달라는데 H1 이 차 있으면
+    빈 H2 로 가지 않고, 전달 칸 조각을 먼저 가져가 달라고 한다 (고치기 전: "S3 칸에 닿는 로봇팔이
+    없어요. 다른 칸을 말씀해 주세요")."""
     with sc.rig(flow.Case("fold", "give", "soma_t"), keep=("soma_t", "soma_v")) as fr:
         fr.table.where["soma_v"] = ("slot", "H1")
         _give(fr, s=3.0)
         says = sc.says(fr)
     assert fr.log.moves == [], says
-    assert any("전달 칸" in s and "가져가" in s for s in says), says
+    assert any("전달 칸 1에만" in s and "가져가" in s for s in says), says
     assert not any("닿는 로봇팔이 없어요" in s for s in says), says
 
 

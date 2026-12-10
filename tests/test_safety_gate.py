@@ -1,5 +1,6 @@
 """Safety Gate 테스트 (#11, interfaces.md 4장). 로봇 없이 샘플 World State 로만 돈다."""
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -327,6 +328,60 @@ def test_a6_handover_full_tells_what_to_do():
     d = check(GIVE_BLUE, w)
     assert (d.verdict, d.reason_code) == ("REJECT", "SLOT_OCCUPIED")
     assert "가져가" in d.message and "다른 칸" not in d.message
+
+
+# 시나리오 A5: 팔마다 닿는 전달 칸이 하나 (소마 작업대 H1 = 팔 1, H2 = 팔 2)
+A5_REACH = {"S1": ["follower_1"], "S2": ["follower_2"], "H": ["follower_1"], "H2": ["follower_2"]}
+A5_RULES = {**CONFIG, "reach": A5_REACH}
+
+
+def a5_world(h=None, h2=None) -> WorldState:
+    """파랑@S1 (팔 1), 노랑@S2 (팔 2), 전달 칸 H (팔 1) · H2 (팔 2)."""
+    w = world()
+    w.slots["H2"] = dataclasses.replace(w.slots["H"], id="H2", occupied_by=h2)
+    w.slots["H"].occupied_by = h
+    return w
+
+
+def test_a5_own_handover_slot_full_tells_to_take_the_piece():
+    """팔 1 쪽 파랑을 달라는데 팔 1 의 전달 칸이 차 있다 — 빈 H2 는 팔 1 이 안 닿는다.
+    "S1 칸에 닿는 로봇팔이 없어요" 가 아니라 그 전달 칸 조각을 가져가 달라고 한다."""
+    d = check(GIVE_BLUE, a5_world(h="block_yellow_0"), rules=A5_RULES)
+    assert (d.verdict, d.reason_code) == ("REJECT", "SLOT_OCCUPIED")
+    assert "전달 칸 H" in d.message and "가져가" in d.message, d.message
+    assert "닿는 로봇팔이 없어요" not in d.message and "모두 차" not in d.message, d.message
+
+
+def test_a5_other_arms_handover_slot_full_still_passes():
+    d = check(GIVE_BLUE, a5_world(h2="block_yellow_0"), rules=A5_RULES)
+    assert d.verdict == "OK", d.message
+
+
+def test_a5_both_handover_slots_full_is_a6():
+    d = check(GIVE_BLUE, a5_world(h="block_yellow_0", h2="block_yellow_0"), rules=A5_RULES)
+    assert (d.reason_code, d.message) == ("SLOT_OCCUPIED", sg.MESSAGES["HANDOVER_FULL"])
+
+
+def test_a5_both_handover_slots_full_is_a6_for_either_arm():
+    """두 칸이 다 차면 어느 팔 쪽 조각이든 A6 문구 — 팔 2 쪽 노랑도 "전달 칸 H2에만" 이 아니다
+    (_handover_slot 이 다 찼을 때 첫 칸 H 를 돌려주므로, 팔 2 는 그 칸에 안 닿는다. R6-F1)."""
+    give_yellow = plan(("hand_over", "block_yellow_0", None))
+    d = check(give_yellow, a5_world(h="piece_x", h2="piece_y"), rules=A5_RULES)
+    assert (d.reason_code, d.message) == ("SLOT_OCCUPIED", sg.MESSAGES["HANDOVER_FULL"])
+
+
+def test_a5_arm2_own_handover_slot_full_tells_to_take_the_piece():
+    give_yellow = plan(("hand_over", "block_yellow_0", None))
+    d = check(give_yellow, a5_world(h2="piece_y"), rules=A5_RULES)
+    assert (d.verdict, d.reason_code) == ("REJECT", "SLOT_OCCUPIED")
+    assert "전달 칸 2에만" in d.message, d.message
+
+
+def test_a5_no_arm_reaches_the_piece_is_still_out_of_reach():
+    """집을 팔이 아예 없으면 (칸 범위 · 팔 고장) 전달 칸이 차 있어도 닿는 팔이 없다고 한다."""
+    rules = {**CONFIG, "reach": {**A5_REACH, "S1": []}}
+    d = check(GIVE_BLUE, a5_world(h="block_yellow_0"), rules=rules)
+    assert d.reason_code == "OUT_OF_REACH", d.message
 
 
 def test_6_no_handover_slot_rejects():

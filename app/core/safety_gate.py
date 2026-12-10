@@ -53,6 +53,10 @@ MESSAGES = {
     "SLOT_OCCUPIED": "{slot} 칸이 없거나 이미 차 있어요. 다른 칸을 말씀해 주세요.",
     # 건네기는 사람이 칸을 고르지 않는다 — 할 일은 전달 칸의 조각을 가져가는 것 (시나리오 A6)
     "HANDOVER_FULL": "전달 칸이 모두 차 있어요. 전달 칸에 있는 조각을 먼저 가져가 주세요.",
+    "HANDOVER_MINE_FULL": (
+        "이 조각은 {slot}에만 놓을 수 있는데 지금 차 있어요. "
+        "전달 칸에 있는 조각을 먼저 가져가 주세요."
+    ),
     "OUT_OF_REACH": "{slot}에 닿는 로봇팔이 없어요. 다른 칸을 말씀해 주세요.",
     # 7번: 칸 밖에 놓인 물건이 checked_area_mm 밖 (D-01 · D-02)
     "OUT_OF_AREA": "{obj_i} 로봇팔이 닿지 않는 곳에 있어요. "
@@ -324,6 +328,32 @@ def _handover_slot(world: WorldState, occ: dict | None = None, reachable=None) -
     return (usable or empty or slots or [None])[0]
 
 
+def _handover_word(slot_id: str) -> str:
+    """전달 칸 id → 말 ("H1" → "전달 칸 1", workbench.slot_word 와 같음)."""
+    num = slot_id.removeprefix("H")
+    return f"전달 칸 {num}" if num.isdigit() else f"전달 칸 {slot_id}"
+
+
+def _handover_mine_full(world: WorldState, occ: dict, obj: str, can, slot: str | None) -> str:
+    """고른 전달 칸(slot)에 물건을 집을 팔이 안 닿는데, 그 팔이 닿는 전달 칸이 있고 모두 차 있으면
+    그 칸들의 말 ("전달 칸 1"). 아니면 "" — 닿는 팔이 아예 없으면 지금처럼 7번(닿는 팔)이 거절한다.
+
+    소마 작업대는 팔마다 닿는 전달 칸이 하나다 (H1 = 팔 1, H2 = 팔 2). 팔 1 쪽 조각을 달라는데
+    H1 이 차 있으면 _handover_slot 이 빈 H2 를 골라 "S3 칸에 닿는 로봇팔이 없어요. 다른 칸을
+    말씀해 주세요" 로 거절했다 — 사람이 할 일(전달 칸 조각 가져가기)과 다른 말 (시나리오 A5).
+    고른 칸이 비어 있을 때만 본다: 다 찼으면 _handover_slot 이 첫 칸을 돌려주는데, 그때는 어느 팔
+    쪽 물건이든 A6("전달 칸이 모두 차 있어요")이어야 한다 (R6-F1).
+    """
+    if can is None or slot is None or occ.get(slot) is not None or can(slot):
+        return ""
+    mine = [
+        sid
+        for sid, s in world.slots.items()
+        if s.zone == "handover" and can(sid) and occ.get(sid) not in (None, obj)
+    ]
+    return " · ".join(_handover_word(sid) for sid in mine)
+
+
 def validate(
     plan: Plan | dict | None,
     world: WorldState,
@@ -471,13 +501,13 @@ def validate(
                 )
             if skill == "hand_over":
                 src0, holder0 = where[obj], held_by.get(obj)
-                slot = _handover_slot(
-                    world,
-                    occ,
-                    (lambda h, o=obj, s=src0, k=holder0: _can_reach(h, o, s, k))
-                    if reach
-                    else None,
+                can = (
+                    (lambda h, o=obj, s=src0, k=holder0: _can_reach(h, o, s, k)) if reach else None
                 )
+                slot = _handover_slot(world, occ, can)
+                mine = _handover_mine_full(world, occ, obj, can, slot)
+                if mine:  # 집을 팔이 닿는 전달 칸은 있는데 모두 참 (A5)
+                    return _fail("REJECT", "SLOT_OCCUPIED", _msg("HANDOVER_MINE_FULL", slot=mine))
             if slot is None or slot not in occ or occ[slot] not in (None, obj):
                 if skill == "hand_over" and slot is not None:  # 전달 칸이 있는데 모두 참 (A6)
                     return _fail("REJECT", "SLOT_OCCUPIED", _msg("HANDOVER_FULL"))
