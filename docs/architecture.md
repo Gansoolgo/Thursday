@@ -382,7 +382,7 @@ notes: 사용자 쪽 칸(A1)부터 먼 쪽으로 순서대로 놓는다   # 전�
 ```text
 Thursday/
 ├── app/
-│   ├── ui/          # v1 Streamlit 화면(pages_*.py 등), v2 화면 서버(ui/v2/: server · runtime · static)
+│   ├── ui/          # v2 화면 서버(ui/v2/: server · runtime · static), 계획 · 가드레일 연결(ai · logic · slots · settings)
 │   ├── core/        # 두뇌(brain), Planner, 가드레일, 귀·눈·손짓 스레드, 녹화, 사건 기록
 │   ├── vision/      # 인식, 좌표 변환, 손 감지·손짓, 겹쳐 그리기
 │   ├── skills/      # Skill 구현 (grasp, ik, optimize_layout, registry)
@@ -403,7 +403,7 @@ Thursday/
 
 결론: 한방 v2는 한 노트북, 한 Python 프로세스 안에서 돈다. 두뇌가 말을 받아 계획, 검사, 확인, 실행, 결과의 6단계로 나누고, 팔과 카메라는 장치 모음(hub)만 만진다.
 
-v2는 v1 Streamlit 화면을 대신하는 새 앱이다. 설계 이유와 요구사항은 [design.md](plan/hanbang-v2/design.md)와 [prd.md](plan/hanbang-v2/prd.md)에 있다. v1 코드는 저장소에 남아 있지만 v1과 v2를 동시에 켜지 않는다. 같은 COM 포트, 카메라, 마이크를 잡기 때문이다.
+v2는 v1 Streamlit 화면을 대신하는 새 앱이다. 설계 이유와 요구사항은 [design.md](plan/hanbang-v2/design.md)와 [prd.md](plan/hanbang-v2/prd.md)에 있다. v1 화면 코드는 저장소에서 지웠다 (git 기록에는 남아 있다).
 
 실행은 `python -m app.ui.v2` (실장비) 또는 `python -m app.ui.v2 --mock` (가짜 장비)이다. 화면은 `http://127.0.0.1:8502`에서 열린다. 이 주소는 설정으로 바꿀 수 없어서 같은 노트북 밖에서는 조작할 수 없다. 작업대는 소마(`soma`)만 지원한다.
 
