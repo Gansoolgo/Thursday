@@ -20,13 +20,15 @@ LOOK = sd.Look(noise_mm=2.0, holes=0.02)
 
 
 def world(cells, pose: cr.CubePose) -> set[tuple[int, int, int]]:
-    """칸 (i, j, 층) → (작업대 x, y 5 mm 단위, 층). 칸 번호 매기는 법이 달라도 같은 자리면 같다."""
+    """칸 (i, j, 층) → 실제 큐브(sd.POSE) 기준 칸 번호. 판독이 칸 번호를 다르게 매기거나
+    자리를 몇 mm 다르게 잡아도, 같은 칸이면 같다 (반 칸 12.5 mm 안)."""
     out = set()
     for i, j, k in cells:
         x, y = pose.to_table(np.array(i * cr.CUBE_MM + 12.5), np.array(j * cr.CUBE_MM + 12.5))
+        u, v = sd.POSE.to_cube(x, y)
         out.add(
-            (5 * round(float(x) / 5), 5 * round(float(y) / 5), int(k))
-        )  # 자리 다듬기 1 mm 차이 무시
+            (int(np.floor(float(u) / cr.CUBE_MM)), int(np.floor(float(v) / cr.CUBE_MM)), int(k))
+        )
     return out
 
 
