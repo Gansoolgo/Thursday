@@ -27,11 +27,11 @@
 
 | 칸 | 쓰는 것 | 나쁜 예 → 좋은 예 |
 |---|---|---|
-| **① 목표** | 한 문장. 무엇을 왜 | "전달 기능" → "물건을 전달 칸 H에 놓는 `hand_over` Skill을 만든다 (US-03)" |
-| **② 입력 / 출력** | 함수 모양, 데이터 형식, **예시 값** | "World State 받아서 처리" → "`execute(step: PlanStep, world: WorldState) -> SkillResult`, interfaces.md 5장. 예: step=`{skill: hand_over, object_id: block_blue_0}` → `status=SUCCESS, observations={placed_slot: H}`" |
+| **① 목표** | 한 문장. 무엇을 왜 | "전달 기능" → "물건을 전달 칸 H1 · H2에 놓는 `hand_over` Skill을 만든다 (US-03)" |
+| **② 입력 / 출력** | 함수 모양, 데이터 형식, **예시 값** | "World State 받아서 처리" → "`execute(step: PlanStep, world: WorldState) -> SkillResult`, interfaces.md 5장. 예: step=`{skill: hand_over, object_id: soma_t}` → `status=SUCCESS, observations={placed_slot: H1}`" |
 | **③ 수정할 파일** | 만들거나 고칠 파일 목록 | (없음) → "`app/skills/hand_over.py`(새로), `tests/test_hand_over.py`(새로)" |
 | **④ 건드리지 말 것** | 바꾸면 안 되는 것 | (없음) → "`app/core/types.py` 수정 금지, 실제 로봇 실행 금지, 새 패키지 설치 금지" |
-| **⑤ 완료 조건** | **테스트로 확인할 수 있는** 문장 | "잘 동작" → "① H가 비면 SUCCESS ② H가 차 있으면 FAILED + `SLOT_OCCUPIED` ③ 물건이 없으면 `OBJECT_NOT_FOUND` ④ MockRobotArm으로 pytest 통과" |
+| **⑤ 완료 조건** | **테스트로 확인할 수 있는** 문장 | "잘 동작" → "① 그 팔의 전달 칸(H1 또는 H2)이 비면 SUCCESS ② 그 칸이 차 있으면 FAILED + `SLOT_OCCUPIED` ③ 물건이 없으면 `OBJECT_NOT_FOUND` ④ MockRobotArm으로 pytest 통과" |
 | **⑥ 확인 방법** | 사람이 직접 볼 방법 | (없음) → "`pytest tests/test_hand_over.py -v`, 그다음 실제 로봇 저속 3회" |
 
 > **⑤가 가장 중요합니다.** 완료 조건이 테스트로 바뀌면, AI는 그 테스트를 통과할 때까지 스스로 고치고, 사람은 테스트 결과만 보면 됩니다.
@@ -147,7 +147,7 @@ tests/test_hand_over.py를 통과하도록 app/skills/hand_over.py를 구현해 
 ```text
 실제 로봇에서 hand_over를 저속으로 5번 돌렸어. 결과:
 - 성공 3 / 실패 2
-- 실패 모습: 물건을 집었는데 H 칸 중심에서 약 15mm 왼쪽에 놓음 (2번 모두)
+- 실패 모습: 물건을 집었는데 H1 칸 중심에서 약 15mm 왼쪽에 놓음 (2번 모두)
 - 로그: <붙여 넣기>
 원인 후보를 확률 순으로 말해 주고, 코드를 고치기 전에 확인해 볼 것을 먼저 알려 줘.
 ```

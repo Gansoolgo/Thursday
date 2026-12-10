@@ -331,6 +331,9 @@ class ScreenServer:
         world = getattr(self.brain, "world_loop", None)
         if world is not None:
             world.start()  # 위 카메라 → World State. 못 하면 World State 없음 → 로봇 명령 보류
+        cube = getattr(self.brain, "cube_loop", None)
+        if cube is not None:
+            cube.start()  # 소마 큐브 판독 (#235). 보정이 없으면 status 에 이유만 남는다
         gesture = getattr(self.brain, "gesture", None)
         if gesture is not None:
             gesture.start()  # 손짓 스레드. 카메라 · 모델이 없으면 status 에 이유만 남는다
@@ -371,6 +374,9 @@ class ScreenServer:
         world = getattr(self.brain, "world_loop", None)
         if world is not None:
             world.stop()
+        cube = getattr(self.brain, "cube_loop", None)
+        if cube is not None:
+            cube.stop()
         gesture = getattr(self.brain, "gesture", None)
         if gesture is not None:
             gesture.stop()
@@ -396,6 +402,8 @@ class ScreenServer:
             snap = self.brain.snapshot()
             world = getattr(self.brain, "world_loop", None)  # 작업대 보기: 왜 모르는지 (작업 4.4)
             snap["world"] = None if world is None else world.status()
+            cube = getattr(self.brain, "cube_loop", None)  # 소마 큐브 판독 (#235)
+            snap["cube"] = None if cube is None else cube.status()
             msg = {"type": "state", "snapshot": snap}
         except Exception as e:
             msg = {"type": "state_error", "error": f"{type(e).__name__}: {e}"}

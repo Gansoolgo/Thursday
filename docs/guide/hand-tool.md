@@ -4,7 +4,7 @@
 
 ## 바로 확인하기
 
-Windows PowerShell에서 저장소 폴더로 이동한다. 프로젝트 가상환경과 한방 2-4에서 준비한 MediaPipe 손 모델을 사용한다. HP60C 영상을 받으려면 카메라 브리지가 켜져 있어야 한다.
+Windows PowerShell에서 저장소 폴더로 이동한다. 프로젝트 가상환경과 MediaPipe 손 모델(`hand_landmarker.task`)을 사용한다. 손 모델은 바탕화면 앱을 설치할 때 내려받거나, `python -c "from app.ui import ai; print(ai.download('hand'))"`로 내려받는다 ([desktop/README.md](../../desktop/README.md)). HP60C 영상을 받으려면 카메라 브리지가 켜져 있어야 한다.
 
 ```powershell
 $py = '.\.venv\Scripts\python.exe'
