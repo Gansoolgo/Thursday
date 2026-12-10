@@ -78,6 +78,9 @@ RELEASE_AFTER_S = 1.0  # "멈춰" 뒤 화면에서 정지를 푸는 때
 HAND_REST_S = 1.5  # 건네받은 뒤 다음 손을 내밀기까지
 GIVE_DONE = 2  # 조립: 이만큼 건네받으면 그만 본다
 SETTLE_S = 4.0  # 조용한 채로 이만큼 지나면 끝 (조립 DROP_WAIT_S 3초보다 길게)
+# 목표에 닿은 뒤 상태를 비교하기 전에 더 돌리는 시간: 쓴 조각은 화면 3장을 보고 정하고(UsedWatch)
+# 팔이 움직이는 동안은 화면이 없어 그만큼 늦게 맞춰진다 (1.7 I4 — 늦음은 설계대로)
+USED_LAG_S = 2.0
 VOICE_MAX_S = 40.0  # 말로 건네기 한 번을 보는 최대 시간 (가짜 시계)
 ASM_MAX_S = 60.0  # 조립을 보는 최대 시간
 GRIP_NEAR_MM = 40.0  # 집게를 닫은 손끝에서 이 안의 조각을 쥔다
@@ -771,6 +774,7 @@ class FlowRig:
                 last, quiet_from = act, self.clock.t
                 continue
             if self.case.cmd != "give" and self.goal():
+                self.run_for(USED_LAG_S)
                 return
             quiet = self.clock.t - quiet_from
             if quiet >= RETRY_S and self._retry():

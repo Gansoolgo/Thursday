@@ -283,6 +283,7 @@ class Assembly:
         if self._all_given():
             self.placed, self.order, self.given, self.told = [], [], [], set()
             self.aside = set()
+            getattr(self.bench, "seen", {}).clear()  # 새 큐브 (F6)
             self.stale = set(self._used_list() or ())
         self.fails, self.excluded = {}, set()  # 사람이 조각을 다시 놓았을 수 있다
         self.unpickable = {}
@@ -665,8 +666,48 @@ class Assembly:
         self.excluded.discard(piece)
         self.unpickable.pop(piece, None)
         self.told = {k for k in self.told if k[0] != piece}
+        getattr(self.bench, "seen", {}).pop(piece, None)  # 큐브에서 빠졌다 (F6)
         if self.waiting == NO_WAY:
             self.waiting = None  # 다시 계산한 결과가 또 0 이면 다시 말한다
+
+    # ---------- 큐브 판독 자리 (F6 · B7 · B14, #216 이 들어오면 두뇌가 부른다) ----------
+    def cube_read(self, piece: str | None, cells=None) -> list[str]:
+        """큐브 판독 결과 하나를 받는다. 할 말을 돌려준다 (팔은 움직이지 않는다).
+
+        piece · cells: 판독이 본 조각과 그 조각이 차지한 칸 (soma 큐브 좌표). 모르면 None — 그때는
+        지금처럼 조각 종류만으로 고른다. 받은 칸과 맞는 해답만 남겨 다음 조각을 고른다 (B7).
+        그 때문에 준비해 둔 조각(건넨 · 쥔 · 집는 조각)이 이제 이어지지 않으면 "다르게 놓음" 으로
+        알린다 (B14). 맞는 해답이 하나도 없으면 원래 자리로 돌려 달라고 한다 (#234 A4).
+        이어지지 않게 된 쥔 조각은 막혔을 때 되돌리기(F4)가 처리한다.
+        """
+        seen = getattr(self.bench, "seen", None)
+        if seen is None or not piece or cells is None or piece not in self.pieces:
+            return []
+        try:
+            got = frozenset(tuple(int(v) for v in c) for c in cells)
+        except (TypeError, ValueError):
+            return []  # 형식이 틀린 판독은 모름으로 본다
+        if not got or seen.get(piece) == got:
+            return []
+        _, before, _ = self._line()
+        seen[piece] = got
+        used, after, _ = self._line()
+        name = piece_name(piece)
+        done = set(used) | {piece}
+        if len(done) < len(self.pieces) and not self._cand(used):
+            self.waiting = NO_WAY
+            return [
+                f"{name}을 놓은 모습으로는 완성할 수 있는 경우가 없어요. 원래 자리로 돌려 주세요."
+            ]
+        dropped = [p for p in before if p not in after and p != piece]
+        if not dropped:
+            return []
+        names = " · ".join(piece_name(p) for p in dropped)
+        self.waiting = None  # 다시 고른 결과로 기다리는 말을 새로 한다
+        return [
+            f"{name}을 안내와 다르게 놓으셨네요. 그 모습으로는 {names}이 다음에 맞지 않아서, "
+            "놓은 모습에 맞춰 다음 조각을 다시 고를게요."
+        ]
 
     # ---------- 전달 칸 (next-piece-flow.md 2장) ----------
     def _note_slots(self, ws) -> None:

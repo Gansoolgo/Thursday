@@ -212,6 +212,46 @@ def pair_weights() -> dict[tuple[str, str], float]:
     return {k: v / total_orders for k, v in sorted(pair.items())}
 
 
+def next_pieces_seen(
+    placed: list[str] | tuple[str, ...], seen: dict[str, frozenset[Cell]]
+) -> dict[str, int]:
+    """next_pieces 와 같되, 큐브 판독(#216)이 본 조각의 실제 칸과 맞는 해답만 센다 (F6, B7 · B14).
+
+    seen: 조각 이름 → 그 조각이 차지한 칸 (큐브 좌표, 판독 결과). seen 의 조각은 놓은 것으로 본다
+    (placed 에 없으면 뒤에 붙인다). 판독한 칸은 큐브를 실제로 놓은 방향 그대로라서, 세로축으로
+    돌린 것을 같게 보는 builds() 가 아니라 모든 방향(solutions)에서 찾는다. 그래서 해답 수는
+    next_pieces 와 단위가 다르다 (조각끼리 비교에만 쓴다). seen 이 비면 next_pieces 와 같다.
+    맞는 해답이 없으면 빈 dict.
+    """
+    if not seen:
+        return next_pieces(placed)
+    seq = tuple(placed) + tuple(sorted(p for p in seen if p not in placed))
+    key = frozenset((p, frozenset(c)) for p, c in seen.items())
+    return dict(_next_seen(seq, key))
+
+
+@cache
+def _next_seen(seq: tuple[str, ...], seen: frozenset) -> tuple[tuple[str, int], ...]:
+    want = dict(seen)
+    out: dict[str, int] = {}
+    for sol in solutions():
+        if any(sol.get(p) != cells for p, cells in want.items()):
+            continue
+        filled: set[Cell] = set()
+        ok = True
+        for p in seq:
+            if p not in sol or not supported(sol[p], filled):
+                ok = False
+                break
+            filled |= sol[p]
+        if not ok:
+            continue
+        for p, cells in sol.items():
+            if p not in seq and supported(cells, filled):
+                out[p] = out.get(p, 0) + 1
+    return tuple(sorted(out.items()))
+
+
 @cache
 def _consistent(seq: tuple[str, ...]) -> tuple[tuple[int, frozenset[Cell]], ...]:
     """이 순서로 놓을 수 있는 쌓기 해답들 (해답 번호, 놓은 뒤 찬 칸).

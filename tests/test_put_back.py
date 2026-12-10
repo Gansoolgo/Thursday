@@ -129,6 +129,7 @@ def test_b13_a_held_piece_left_out_of_the_order_is_put_back_then_the_new_one_is_
     sk = BackSkills(ok_arms=("follower_1",))
     a = blocked_left(two, sk)
     said = a.tick(True, set())
+    assert wait_until(lambda: calls(sk, "putback"))  # 작업 스레드가 Skill 을 부를 때까지
     assert calls(sk, "putback") == [("putback", "follower_1", GEOM)]  # 집을 때 관절 그대로 넘김
     assert sk.put_others == [[]]  # 집을 때 그대로 있던 T 는 다시 보지 않는다
     assert "P 조각은 지금 순서에 안 맞아서 집은 자리에 되돌려 놓고 다음 조각을 집을게요." in said
@@ -246,7 +247,7 @@ def test_b13_a_refused_plan_says_why_and_does_not_retry(two):
     assert len(calls(sk, "putback")) == 1  # 같은 조각은 다시 해 보지 않는다
     a.start()  # "조립 시작" 이면 다시 본다
     a.tick(True, set())
-    assert len(calls(sk, "putback")) == 2
+    assert wait_until(lambda: len(calls(sk, "putback")) == 2)
     settle(a, two)
 
 
@@ -265,7 +266,7 @@ def test_b13_a_stop_before_moving_keeps_holding_and_retries(two):
     assert two.release_arm("follower_1")
     sk.put = lambda arm, held, hand_ok: ("SUCCESS", None, {"stage": "run", "released": True})
     a.tick(True, set())
-    assert len(calls(sk, "putback")) == 2  # 풀린 뒤 다시 되돌린다
+    assert wait_until(lambda: len(calls(sk, "putback")) == 2)  # 풀린 뒤 다시 되돌린다
     settle(a, two)
 
 
@@ -329,7 +330,7 @@ def test_b13_the_slot_is_checked_again_on_a_new_frame_right_before_moving(two):
     assert "follower_1" not in a.no_back  # 칸이 비면 다시 해 본다
     a.world_state = tick_ws
     a.tick(True, set())
-    assert len(calls(sk, "putback")) == 1
+    assert wait_until(lambda: len(calls(sk, "putback")) == 1)
     settle(a, two)
 
 

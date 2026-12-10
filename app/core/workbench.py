@@ -49,18 +49,28 @@ class SomaBench:
             items = SHAPES if items is None else items
         self._next = next_pieces
         self.items = tuple(sorted(items))
-        self._memo: dict[tuple[str, ...], dict[str, int]] | None = {} if memo else None
+        self._memo: dict[tuple, dict[str, int]] | None = {} if memo else None
+        # 큐브 판독(#216)이 본 조각의 실제 칸 (조각 → 큐브 좌표 칸). 있으면 그 칸과 맞는 해답만 센다
+        # (F6). 조립 흐름이 채우고 지운다
+        self.seen: dict[str, frozenset] = {}
+
+    def _count(self, seq: tuple[str, ...]) -> dict[str, int]:
+        if not self.seen:
+            return dict(self._next(seq))
+        from app.core import soma
+
+        return soma.next_pieces_seen(seq, dict(self.seen))
 
     def candidates(self, seq: Sequence[str]) -> dict[str, int]:
-        key = tuple(seq)
+        key = (tuple(seq), frozenset(self.seen.items()))
         if self._memo is None:
             try:
-                return dict(self._next(key))
+                return self._count(key[0])
             except ValueError:
                 return {}
         if key not in self._memo:
             try:
-                got = dict(self._next(key))
+                got = self._count(key[0])
             except ValueError:
                 got = {}
             if len(self._memo) > 512:  # 조립 한 번에 나오는 순서는 많지 않다 — 넘치면 비운다
