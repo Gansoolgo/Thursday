@@ -222,7 +222,7 @@ def main() -> None:
     model = Model(a.model, a.device)
     src = frames_from_images(a.images) if a.images else frames_from_camera(a.cam)
     snap_dir = Path.cwd() / "logs" / "hand3_view"
-    win = "hand3 - 손바닥 확인 (q 끝 / s 저장 / d 장치)"
+    win = "hand3 palm view (q quit / s save / d device)"  # OpenCV 창 제목은 한글이 깨짐 (Windows)
     fps, last, n_img = 0.0, time.perf_counter(), 0
     for bgr, depth, tag in src:
         dets, ms = model(bgr, a.conf)
