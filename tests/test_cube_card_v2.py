@@ -129,8 +129,8 @@ def test_drawing_is_opaque_and_marks_next_lighter():
     r = run_js(
         PAGE
         + f"const c = {json.dumps(c)};"
-        + "push(c); const f = HBCube.faces(c.report.pieces, c.next[0]);"
-        + "out({ view: view(), faces: f, base: HBCube.color(c.next[0].piece) });"
+        + "push(c); const f = win.HBCube.faces(c.report.pieces, c.next[0]);"
+        + "out({ view: view(), faces: f, base: win.HBCube.color(c.next[0].piece) });"
     )
     v, faces = r["view"], r["faces"]
     assert v["fills"] and all(HEX.match(x) for x in v["fills"])
@@ -153,7 +153,7 @@ def test_faces_are_drawn_back_to_front():
     """뒤(먼) 칸부터 앞 칸 순서로 그린다 (투명 없이 가려진 면이 덮이도록)."""
     sol = soma.solutions()[0]
     pieces = {p: sorted(map(list, c)) for p, c in sol.items()}
-    r = run_js(PAGE + f"out(HBCube.faces({json.dumps(pieces)}, null));")
+    r = run_js(PAGE + f"out(win.HBCube.faces({json.dumps(pieces)}, null));")
     keys = [(x + y, z) for x, y, z in (f["cell"] for f in r)]
     assert keys == sorted(keys) and len({tuple(f["cell"]) for f in r}) == 27
 
