@@ -1,0 +1,176 @@
+"""한방 v2 화면에 소마 큐브 판독 결과 — PR-A: 판독 돌리기 (#235).
+
+CubeLoop 가 1초마다 위 · 옆 카메라 화면을 CubeLive 에 넣고, 서버가 그 결과를 상태 소식
+(snapshot["cube"]) 에 붙인다. 가짜 장비(Mock)는 SampleCube 가 정해진 순서로 가짜 보고를 낸다.
+실제 카메라 · 팔은 쓰지 않는다.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+
+import numpy as np
+import pytest
+from test_server_v2 import CFG, brain, hub, make_client, parts, wait_until  # noqa: F401
+
+from app.core import soma
+from app.ui.v2 import cube, runtime
+from app.vision import cube_live as cl
+
+SOL = soma.solutions()[0]
+
+
+class FakeLive:
+    """CubeLive 흉내: step 을 부른 횟수를 세고, 정해진 보고를 낸다."""
+
+    def __init__(self, state=None):
+        self.calls = 0
+        self.state = dict(state or {})
+        self.log = [(0.0, "읽음 L")]
+
+    def step(self, top, depth, side, t):
+        self.calls += 1
+        order = [p[5:].upper() for p in self.state]
+        return cl.CubeReport(
+            dict(self.state), order, None, None, cl.ways_left(self.state), "reading"
+        )
+
+
+class Clock:
+    def __init__(self, t=1000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def frames_at(clock, age=0.0):
+    """(위 색, 위 깊이, 옆 색, 받은 시각) — age 초 전에 받은 화면."""
+    rgb = np.zeros((4, 4, 3), np.uint8)
+    depth = np.zeros((4, 4), np.uint16)
+    return lambda: (rgb, depth, rgb, clock() - age)
+
+
+def first_piece():
+    p = sorted(SOL)[0]
+    return {p: SOL[p]}
+
+
+def test_loop_reads_fresh_frame():
+    """팔이 멈춰 있고 화면이 새것이면 한 번 읽고, 보고를 status 에 낸다."""
+    clock, live = Clock(), FakeLive(first_piece())
+    loop = cube.CubeLoop(frames=frames_at(clock), make_live=lambda: live, wall=clock)
+    loop.step_once()
+    st = loop.status()
+    assert live.calls == 1 and st["on"] is True
+    assert cl.CubeReport.from_dict(st["report"]).pieces == live.state
+    assert st["log"] == ["읽음 L"]
+
+
+def test_loop_skips_while_arm_moving():
+    """팔이 움직이는 중이면 읽지 않고 이유를 남긴다 (팔이 큐브를 가리거나 손으로 잘못 봄)."""
+    clock, live = Clock(), FakeLive()
+    loop = cube.CubeLoop(
+        frames=frames_at(clock), make_live=lambda: live, moving=lambda: True, wall=clock
+    )
+    loop.step_once()
+    assert live.calls == 0
+    assert "팔" in loop.status()["reason"]
+
+
+def test_loop_skips_stale_frame():
+    """화면이 오래됐으면(카메라 멈춤) 읽지 않고 이유를 남긴다."""
+    clock, live = Clock(), FakeLive()
+    loop = cube.CubeLoop(
+        frames=frames_at(clock, age=10.0), make_live=lambda: live, max_age_s=3.0, wall=clock
+    )
+    loop.step_once()
+    assert live.calls == 0
+    assert "화면" in loop.status()["reason"]
+
+
+def test_loop_off_without_calibration():
+    """보정 · 색표가 없으면 꺼진 상태(on False)와 이유만 남고, 예외로 죽지 않는다."""
+
+    def missing():
+        raise FileNotFoundError("calib.json 이 없어요")
+
+    clock = Clock()
+    loop = cube.CubeLoop(frames=frames_at(clock), make_live=missing, wall=clock)
+    loop.step_once()
+    st = loop.status()
+    assert st["on"] is False and "calib.json" in st["reason"] and st["report"] is None
+
+
+def test_next_moves_follow_solutions():
+    """다음 후보는 지금 상태에 더해도 해답이 남는 조각 · 자리이고, 해답 수 많은 순이다."""
+    state = first_piece()
+    moves = cube.next_moves(state)
+    assert 1 <= len(moves) <= 3
+    ways = [m["ways"] for m in moves]
+    assert ways == sorted(ways, reverse=True) and ways[0] > 0
+    for m in moves:
+        p = f"soma_{m['piece'].lower()}"
+        assert p not in state
+        cells = frozenset(tuple(c) for c in m["cells"])
+        assert cl.ways_left({**state, p: cells}) > 0
+
+
+def test_next_moves_empty_at_dead_end():
+    """해답이 없는 상태(막힘)면 다음 후보도 없다."""
+    a, b = sorted(SOL)[:2]
+    wrong = {a: SOL[a], b: frozenset((x, y, z + 1) for x, y, z in SOL[b])}  # 떠 있는 자리
+    if cl.ways_left(wrong):
+        pytest.skip("고른 자리가 우연히 해답이 있음")
+    assert cube.next_moves(wrong) == []
+
+
+def test_sample_cube_moves_on():
+    """가짜 장비: 시간이 지나면 한 조각씩 늘어나고, 다 놓으면 처음부터."""
+    clock = Clock()
+    s = cube.SampleCube(period_s=4.0, wall=clock)
+    n0 = len(s.status()["report"]["order"])
+    clock.t += 8.0
+    n2 = len(s.status()["report"]["order"])
+    assert n2 == n0 + 2
+    clock.t += 4.0 * 8
+    assert len(s.status()["report"]["order"]) <= 7
+
+
+def test_config_missing_keeps_loop_off(tmp_path):
+    """설정에 경로가 없으면 실장비 루프는 꺼진 채로, 고칠 곳(config/cube_live.yaml)을 알려 준다."""
+    p = tmp_path / "cube_live.yaml"
+    p.write_text("session: ''\ncolors: ''\n", encoding="utf-8")
+    assert cube.load_config(p)["session"] == ""
+    assert cube.load_config(tmp_path / "없음.yaml")["period_s"] == 1.0
+    h = runtime.build_mock_hub(CFG)
+    try:
+        loop = runtime.build_cube(CFG, h, mock=False, config_path=p)(None)
+        loop.step_once()
+        st = loop.status()
+        assert st["on"] is False and "cube_live.yaml" in st["reason"]
+    finally:
+        h.close()
+
+
+def test_snapshot_has_cube_in_mock(brain, hub):  # noqa: F811
+    """가짜 장비로 켜면 상태 소식에 cube 가 있고, report 는 CubeReport 로 읽힌다."""
+    brain.cube_loop = runtime.build_cube(CFG, hub, mock=True)(brain)
+    with make_client(brain) as c:
+        msg = json.loads(c.app.state.server.state_message())
+    got = msg["snapshot"]["cube"]
+    assert got["on"] is True
+    rep = cl.CubeReport.from_dict(got["report"])
+    assert rep.status in {"hand", "reading", "done", "dead_end"}
+    assert isinstance(got["next"], list)
+
+
+def test_server_stop_stops_cube_loop(brain, hub):  # noqa: F811
+    """서버를 켜면 큐브 루프도 켜지고, 끄면 같이 멈춘다."""
+    clock = Clock(time.time())
+    loop = cube.CubeLoop(frames=frames_at(clock), make_live=FakeLive, period_s=0.05)
+    brain.cube_loop = loop
+    with make_client(brain):
+        assert wait_until(lambda: loop.running)
+    assert not loop.running
