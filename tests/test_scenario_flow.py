@@ -32,7 +32,9 @@ def test_assembly_from_standby_runs_through_checks():
     out = flow.run(flow.Case("standby", "asm"))
     assert out.error == "", out.error
     assert out.moves > 0
-    assert out.commands[0].text == "조립 시작" and out.commands[0].outcome == "started"
+    # "조립 시작" → "조각 전달을 시작할까요?" (F3) → "응" 에 팔이 움직인다
+    assert out.commands[0].text == "조립 시작" and out.commands[0].outcome == "asked"
+    assert out.commands[1].text == "응" and out.commands[1].outcome == "started"
     assert any("놓았어요" in s for _, s in out.says)
     assert [v.key for v in out.violations if v.rule in ("I4", "I5", "I6")] == []
     assert "# " in flow.report([out])

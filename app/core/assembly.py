@@ -55,6 +55,13 @@ SAME_DEG = 10.0
 DROP_WAIT_S = 3.0  # 쥔 뒤 건넴 띠 손을 기다리는 시간 — 지나면 빈 전달 칸에 놓는다 (D-08 "약 3초")
 
 
+# 조립 흐름이 집어 들고 기다린다는 안내 (시작 · 사람 첫 조각 뒤)
+HOLD_WORDS = (
+    "다음 조각을 집어 들고 띠 근처에서 기다릴게요. "
+    "받을 때는 건넴 띠 위에 손을 펴고 잠깐 멈춰 주세요."
+)
+
+
 def is_start(text: str) -> bool:
     """ "조립 시작" 류의 말인가 (말 전체가 정한 문구 — 띄어쓰기 · 문장부호 무시)."""
     t = "".join(ch for ch in text if ch.isalnum())
@@ -167,6 +174,9 @@ class Assembly:
         # 빠짐). 목록에서 한 번 빠질 때까지 이번 조립에서는 쓴 것으로 세지 않는다
         self.stale: set[str] = set()
         self.active = False
+        # 사람이 첫 조각을 놓고 시작함 (F3 · 12/10 사용자 결정): 사람이 수납칸에서 첫 조각을
+        # 가져간 것(두뇌의 쓴 조각)을 볼 때까지 팔은 펴지도 집지도 않는다
+        self.person_first = False
         self.done_count = 0  # 조각을 다 건네 잘 끝난 조립 수 (두뇌가 끝난 뒤 쉬는 자세로, R5)
         self.placed: list[str] = []  # 사람 손에 건넨 조각 (순서대로)
         self.holding: dict[str, tuple[str, str]] = {}  # 팔 → (조각, 물건 id) 쥐고 기다리는 중
@@ -236,8 +246,19 @@ class Assembly:
         }
 
     # ---------- 시작 · 멈춤 ----------
-    def start(self) -> str:
-        """조립을 시작(또는 이어서)한다. 할 말을 돌려준다. 팔은 tick() 에서 움직인다."""
+    def is_new(self) -> bool:
+        """새 조립인가: 지난 조립을 다 끝냈거나, 건넨 · 쥔 · 사람이 쓴 조각이 아직 없다.
+
+        이때만 두뇌가 "조각 전달을 시작할까요?" 를 묻는다 (F3). 이어 하는 조립은 묻지 않는다.
+        """
+        return self._all_given() or not (self.placed or self.holding or self._used())
+
+    def start(self, person_first: bool = False) -> str:
+        """조립을 시작(또는 이어서)한다. 할 말을 돌려준다. 팔은 tick() 에서 움직인다.
+
+        person_first: 사람이 첫 조각을 직접 가져가 놓는다 ("내가 할게", F3). 이미 쓴 조각이
+        있으면 첫 조각은 끝났으니 무시한다.
+        """
         if self._all_given():
             self.placed, self.order, self.given, self.told = [], [], [], set()
             self.aside = set()
@@ -263,15 +284,19 @@ class Assembly:
         missing = [
             p for p in self.pieces if p not in self.placed and p not in held and p not in seen
         ]
+        self.person_first = person_first and not self._used()
         first = (
             f"조립을 이어서 할게요 ({len(self.placed)}개 건넴)."
             if self.placed
             else "조립을 시작할게요."
         )
-        words = (
-            f"{first} 다음 조각을 집어 들고 띠 근처에서 기다릴게요. "
-            "받을 때는 건넴 띠 위에 손을 펴고 잠깐 멈춰 주세요."
-        )
+        if self.person_first:
+            words = (
+                "알겠어요. 첫 조각은 수납칸에서 직접 가져가 놓아 주세요. "
+                "가져가신 조각을 보고 다음 조각부터 집어서 드릴게요."
+            )
+        else:
+            words = f"{first} {HOLD_WORDS}"
         if missing:
             words += (
                 f" {' · '.join(piece_name(p) for p in missing)}이 안 보여요. 수납칸에 놓아 주세요."
@@ -328,6 +353,12 @@ class Assembly:
             if arm in self.jobs or arm in danger or arm in stopped or self.slot_ok(arm):
                 continue
             self._start_back(arm)
+        if self.person_first:
+            used = self._used()
+            if not used:
+                return say  # 사람이 첫 조각을 가져갈 때까지 집지도 펴지도 않는다 (F3)
+            self.person_first = False
+            say.append(f"{piece_name(used[0])}을 가져가셨네요. {HOLD_WORDS}")
         due = self._due()
         giving = any(j.kind in ("give", "drop") for j in self.jobs.values())
         for arm, (piece, _) in list(self.holding.items()):

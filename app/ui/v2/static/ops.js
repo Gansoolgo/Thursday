@@ -632,9 +632,10 @@
     renderSteps(s);
     for (const slot of FOLLOWERS) if (d.arms && d.arms[slot]) renderArm(slot, d.arms[slot], busy);
     for (const [pair] of PAIRS) if (d.teleop && d.teleop[pair]) renderTele(pair, d.teleop[pair], d.arms || {});
-    // 로봇이 물으면 말로 대답하라고만 알린다 (화면에 승인 버튼은 없다)
+    // 로봇이 물으면 말로 대답하라고만 알린다 (화면에 승인 버튼은 없다).
+    // 로봇 계획 · "조각 전달을 시작할까요?" (F3) 처럼 말로만 대답하는 질문
     const q = s.question;
-    const ask = q && q.kind === "plan" ? q : null;
+    const ask = q && q.voice_only ? q : null;
     $("#ops-ask").hidden = !ask;
     if (ask) $("#ops-ask-text").textContent = ask.prompt;
     const said = (s.said || []).slice(-1)[0];

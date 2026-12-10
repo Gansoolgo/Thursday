@@ -882,8 +882,20 @@ def b2(two, world, clock, said):
     return b
 
 
-def test_start_assembly_by_voice_without_a_question(b2, two, clock, said):
+def start_voice(b, clock, answer="응"):
+    """ "조립 시작" → "조각 전달을 시작할까요?" (F3) → 대답. 대답의 hear() 결과를 돌려준다."""
+    assert voice(b, "조립 시작", clock) == "assembly"
+    assert b.question is not None and b.question["kind"] == "asm_start", b.question
+    return voice(b, answer, clock)
+
+
+def test_start_assembly_by_voice_asks_first_then_yes_starts(b2, two, clock, said):
+    """F3: 새 조립은 "조각 전달을 시작할까요?" 를 묻고, "응" 이면 로봇이 첫 조각부터 집는다."""
     assert voice(b2, "조립 시작", clock) == "assembly"
+    assert not b2.assembly.active and said[-1] == br.START_ASK
+    b2.tick()
+    assert b2.skills.calls == []  # 대답 전에는 움직이지 않는다
+    assert voice(b2, "응", clock) == "answer"
     assert b2.question is None and b2.assembly.active and "조립을 시작할게요" in said[-1]
     assert b2.log.events()[-1]["res"] == "OK"
     b2.tick()
@@ -897,8 +909,77 @@ def test_start_assembly_refused_without_hand_detection(b2, clock, said):
     assert not b2.assembly.active and "손 감지" in said[-1]
 
 
-def test_screen_stop_ends_assembly(b2, two, clock):
+# ---------- F3: 사람이 첫 조각을 놓고 시작 (12/10 사용자 결정) ----------
+@pytest.mark.parametrize(
+    "answer", ["내가 할게", "아니", "아니 내가 가져올래", "제가 먼저 놓을게요"]
+)
+def test_f3_person_first_waits_for_the_first_piece_then_gives_the_next(
+    b2, world, clock, said, answer
+):
+    """ "내가 할게" · "아니" → 팔은 사람이 첫 조각을 가져갈 때까지 움직이지 않고, 가져간 조각을
+    쓴 것으로 본 뒤 남은 조각으로 다음 조각을 집는다. 두 번째 조각은 다시 묻지 않는다."""
+    assert start_voice(b2, clock, answer) == "answer"
+    assert b2.assembly.active and b2.assembly.person_first and "직접 가져가" in said[-1]
+    for _ in range(3):
+        clock.t += 0.5
+        b2.eyes([], t=clock.t)
+        b2.tick()
+    assert b2.skills.calls == []  # 첫 조각 전에는 펴지도 집지도 않는다
+    world.ws = ws(("soma_t", "S2"))  # 사람이 S1 의 P 를 가져감
+    b2._mark_used("soma_p", None, "storage", slot="S1")
+    b2.tick()
+    assert any("P 조각을 가져가셨네요" in s for s in said), said
+    assert wait_until(lambda: b2.skills.calls)
+    assert any("조립 soma_t_0 건네기" in s["t"] for s in b2.log.steps() if s["k"] == "gate")
+    assert b2.question is None and not b2.assembly.person_first
+    assert not any("맞나요" in s for s in said)
+
+
+@pytest.mark.parametrize("answer", ["취소", "됐어", "하지마"])
+def test_f3_cancel_does_not_start(b2, clock, answer):
+    assert start_voice(b2, clock, answer) == "answer"
+    assert not b2.assembly.active and "시작하지 않을게요" in b2.said[-1]["text"]  # 화면 자막
+    assert b2.log.events()[-1]["res"] == "CANCEL"
+    b2.tick()
+    assert b2.skills.calls == []
+
+
+def test_f3_yes_after_a_stop_does_not_start(b2, two, clock):
+    """묻는 사이 정지(■ · 손 · 감시기) · 풀기가 있었으면 옛 "응" 으로 조립을 시작하지 않는다."""
     voice(b2, "조립 시작", clock)
+    two.stop_all()
+    assert two.release_all().ok
+    assert voice(b2, "응", clock) != "answer"  # 질문이 버려져 "응" 은 새 말이 된다
+    assert not b2.assembly.active
+    assert b2.question is None or b2.question["kind"] != "asm_start"
+    assert any("정지가 있어서 앞의 제안은 취소" in x["text"] for x in b2.said)
+
+
+def test_f3_resumed_assembly_does_not_ask(b2, clock, said):
+    """이어 하는 조립(건넨 조각이 있음)은 묻지 않고 바로 이어 간다."""
+    b2.assembly.placed = ["soma_l"]
+    assert voice(b2, "조립 시작", clock) == "assembly"
+    assert b2.question is None and b2.assembly.active and "이어서" in said[-1]
+
+
+def test_f3_start_question_is_voice_only(b2, clock):
+    voice(b2, "조립 시작", clock)
+    assert b2.snapshot()["question"]["voice_only"] is True
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [("응", "robot"), ("네", "robot"), ("시작해 줘", "robot"), ("내가 할게", "person"),
+     ("아니", "person"), ("아니요, 내가 가져올래", "person"), ("직접 할게", "person"),
+     ("취소", "cancel"), ("아니 취소해", "cancel"), ("됐어", "cancel"),
+     ("내가 할까?", None), ("T 조각 줘", None), ("조립 시작", None)],
+)  # fmt: skip
+def test_f3_start_reply(text, want):
+    assert br.start_reply(text) == want
+
+
+def test_screen_stop_ends_assembly(b2, two, clock):
+    start_voice(b2, clock)
     b2.stop()
     assert not b2.assembly.active and two.estop
 
@@ -913,7 +994,7 @@ def test_voice_job_leaves_out_the_arm_holding_a_piece(b2, two, world, clock):
 
 def test_hand_detection_stopping_stops_assembly_jobs_too(b2, two, clock, said):
     b2.skills.go.clear()
-    voice(b2, "조립 시작", clock)
+    start_voice(b2, clock)
     b2.tick()
     assert two.busy_arms() == {"follower_1"}
     clock.t += 4.5
@@ -925,7 +1006,7 @@ def test_hand_detection_stopping_stops_assembly_jobs_too(b2, two, clock, said):
 
 def test_assembly_arm_ignores_the_handover_slot_mark_but_not_a_robot_hand(b2, two, clock):
     b2.skills.go.clear()
-    voice(b2, "조립 시작", clock)
+    start_voice(b2, clock)
     b2.tick()
     clock.t += br.HAND_START_S + 0.1
     b2.moving_arms = lambda: {"follower_1"}

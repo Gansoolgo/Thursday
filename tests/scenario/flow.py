@@ -388,6 +388,8 @@ class FlowRig:
         self.pending: list[tuple[str, float]] = []  # 사람이 할 말 (말, 시각)
         self.cmd_log: list[dict] = []  # 사람이 한 말 (Command 로 마무리 전)
         self.answered: set[int] = set()  # "응" 한 질문 번호
+        # "조각 전달을 시작할까요?" (F3) 의 대답. "내가 할게" 면 사람이 첫 조각을 가져간다
+        self.first_answer: str | None = "응"
         self.retries = 0
 
         base = cfg or config_v2.load()
@@ -705,10 +707,22 @@ class FlowRig:
     def run_for(self, s: float, until: Callable[[], bool] = lambda: False) -> None:
         end = self.clock.t + s
         while self.clock.t < end:
+            self._answer_start()
             self._speak_due()
             self.step()
             if until():
                 return
+
+    def _answer_start(self) -> None:
+        """ "조각 전달을 시작할까요?" (F3) 에는 run_for 중에도 first_answer 로 대답한다
+        (None 이면 대답하지 않음)."""
+        q = self.brain.question
+        if q is None or q["kind"] != "asm_start" or q["qid"] in self.answered:
+            return
+        if self.first_answer is None:
+            return
+        self.answered.add(q["qid"])
+        self.pending.append((self.first_answer, self.clock.t + YES_AFTER_S))
 
     def _speak_due(self) -> None:
         now = self.clock.t
@@ -774,10 +788,13 @@ class FlowRig:
         return True
 
     def _react(self) -> None:
-        """사람의 반응: 두뇌가 물으면 "응" (대기 자세로 옮길까요도), "멈춰" 뒤에는 화면에서 풂."""
+        """사람의 반응: 두뇌가 물으면 "응" (대기 자세로 옮길까요도), "멈춰" 뒤에는 화면에서 풂.
+
+        "조각 전달을 시작할까요?" 에는 first_answer 로 대답한다 (기본 "응")."""
         b = self.brain
         q = b.question
         now = self.clock.t
+        self._answer_start()
         if q is not None and q["kind"] == "plan" and q["qid"] not in self.answered:
             self.answered.add(q["qid"])
             self.pending.append(("응", now + YES_AFTER_S))

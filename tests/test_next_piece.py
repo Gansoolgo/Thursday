@@ -8,7 +8,16 @@ import time
 
 import numpy as np
 import pytest
-from test_assembly import COUNTS, LEFT_HAND, SETTINGS, STORAGE, Skills, next_pieces, two
+from test_assembly import (
+    COUNTS,
+    LEFT_HAND,
+    SETTINGS,
+    STORAGE,
+    Skills,
+    next_pieces,
+    start_voice,
+    two,
+)
 from test_brain_v2 import Clock, clock, hub, make, said, voice, wait_until
 from test_brain_v2 import world as world_fixture
 
@@ -511,7 +520,7 @@ def test_brain_slot_drop_taken_by_the_person_is_used_and_frees_the_slot(two, wor
         look()
 
     look(wsh(("soma_p", "S1"), ("soma_t", "S2")))
-    assert voice(b, "조립 시작", clock) == "assembly"
+    assert start_voice(b, clock) == "answer"
     look()
     done()  # P 집음
     assert a.holding == {"follower_1": ("soma_p", "soma_p_0")}

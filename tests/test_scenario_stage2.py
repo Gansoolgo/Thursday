@@ -50,7 +50,8 @@ def test_b0_assembly_right_after_boot_waits_then_hands_a_piece():
         says = sc.says(fr)
     assert fr.table.used(), says
     assert not any("시작하지 않았어요" in s or "뺄게요" in s for s in says), says
-    assert [c["text"] for c in fr.cmd_log] == ["조립 시작"], says  # 다시 말하지 않아도 됨
+    # 다시 말하지 않아도 됨 ("응" 은 "조각 전달을 시작할까요?" 의 대답, F3)
+    assert [c["text"] for c in fr.cmd_log] == ["조립 시작", "응"], says
 
 
 # ---------------------------------------------------------------- B1 빠진 조각
@@ -112,6 +113,28 @@ def test_b5_hand_while_unfolding_stops_only_the_near_arm():
     assert fr.event_fired is not None, says
     assert not fr.hub.estop, says
     assert {s.arm for s in fr.log.stops} == {"follower_1"}, (fr.log.stops, says)
+
+
+# ---------------------------------------------------------------- F3 사람이 첫 조각
+@pytest.mark.parametrize("start", ["standby", "fold"])
+def test_f3_person_takes_the_first_piece_then_the_robot_gives_the_next(start):
+    """ "조립 시작" → "조각 전달을 시작할까요?" → "내가 할게". 사람이 수납칸 T 를 가져갈 때까지
+    팔은 펴지도 집지도 않고, T 를 쓴 조각으로 본 뒤 다음 조각부터 건넨다 (다시 묻지 않음)."""
+    with sc.rig(flow.Case(start, "take", "soma_t")) as fr:
+        fr.first_answer = "내가 할게"
+        _start(fr)
+        used = lambda: [u["piece"] for u in fr.brain.used]  # noqa: E731
+        fr.run_for(60.0, until=lambda: bool(fr.log.moves))
+        first_move_used = used()
+        fr.run_for(60.0, until=lambda: bool(_handed(fr)))
+        says = sc.says(fr)
+        handed = _handed(fr)
+    assert fr.storage_taken, says
+    assert first_move_used and first_move_used[0] == "soma_t", (first_move_used, says)
+    assert handed and "soma_t" not in handed, (handed, says)
+    assert "soma_t" not in [p for _t, _a, p in fr.table.picks], fr.table.picks
+    assert any("T 조각을 가져가셨네요" in x for x in says), says
+    assert not any("맞나요" in x for x in says), says
 
 
 # ---------------------------------------------------------------- B4 · B11 수납칸에서 가져감
@@ -248,6 +271,7 @@ def test_b18_all_seven_pieces_end_the_assembly():
     with sc.rig(flow.Case("fold", "asm")) as fr:
         a = fr.brain.assembly
         _start(fr)
+        fr.run_for(20.0, until=lambda: a.active)  # "조각 전달을 시작할까요?" → "응" (F3)
         for _ in range(12):
             fr.run_for(40.0, until=lambda: not a.active)
             if not a.active:

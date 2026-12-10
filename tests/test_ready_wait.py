@@ -165,7 +165,10 @@ class Assembly:
     def __init__(self):
         self.started = 0
 
-    def start(self):
+    def is_new(self):
+        return False  # 이어 하는 조립 — 시작 질문(F3) 없이 바로 시작한다
+
+    def start(self, person_first=False):
         self.started += 1
         return "조립을 시작할게요."
 
