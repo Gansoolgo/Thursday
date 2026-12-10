@@ -106,15 +106,18 @@ def parse_target(text: str) -> tuple[int, int, int]:
 
 
 def open_wrist(arm: str, src: str | None):
+    from app.hw import hub as hb
     from app.hw import usb_location as ul
-    from app.ui import devices as dv
-    from app.ui.cam_view import open_source, resolve
 
     slot = SLOT[arm]
-    s = src or resolve(slot, dv.cam_default(slot), ul.list_cameras())
+    s = src or hb.cam_default(slot)
+    if s.startswith("usb@"):  # 허브 구멍 위치 → 지금 번호
+        i = ul.find_index(ul.list_cameras(), s[4:])
+        s = f"usb:{i}" if i is not None else "none"
     if s == "none":
         raise SystemExit(f"{slot} 손목 카메라를 못 찾았습니다 (--src usb:<번호> 로 지정)")
-    cam = open_source(s)
+    cam = hb.make_camera(s)
+    cam.open()
     if cam.status != "연결됨":
         raise SystemExit(f"{s}: {cam.status} {cam.error}")
     return cam
