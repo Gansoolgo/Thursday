@@ -45,6 +45,7 @@ SLOT_MIN_FRAC = 0.5  # 새로 찬 칸: 그 조각 색 표가 이 비율 넘어�
 SEEN_MIN = 120  # 보관대 덩어리가 이만큼 커야 색을 본다
 OCCL_MM = 8.0  # 큐브 상자 들어가는 곳보다 이만큼 더 가까우면 가림 (색 비교에서 뺌)
 ZONE_MARGIN_MM = 60.0  # 높이 지도: 큐브 75 mm + 둘레
+SHAPE_PAD_PX, SHAPE_STEP = 40, 3  # 색 확인: 큐브 상자가 비치는 곳 둘레 · 픽셀 간격
 
 
 @dataclass
@@ -318,6 +319,35 @@ class CubeCameras:
 
         return at
 
+    def shape_diff(self, piece, asm, p, rgb, cam, key, xyz=None) -> dict | None:
+        """예측 그림(이 조립이면 픽셀마다 보일 조각) ↔ 실제 색.
+
+        돌려줌: dict(n=예측에서 새 조각 픽셀 수, miss=그중 다른 색으로 보인 비율) 또는 None.
+        xyz 를 주면(위 카메라) 큐브 앞을 가린 픽셀은 뺀다.
+        """
+        side = 3 * cr.CUBE_MM
+        corners = []
+        for u in (0, side):
+            for v in (0, side):
+                x, y = p.to_table(np.array(float(u)), np.array(float(v)))
+                for z in (0, side):
+                    corners.append([float(x), float(y), z])
+        uv = cam.project(np.asarray(corners))
+        h, w = rgb.shape[:2]
+        u0, v0 = np.clip(np.floor(uv.min(0)) - SHAPE_PAD_PX, 0, [w - 1, h - 1]).astype(int)
+        u1, v1 = np.clip(np.ceil(uv.max(0)) + SHAPE_PAD_PX, 0, [w - 1, h - 1]).astype(int)
+        us, vs = np.meshgrid(np.arange(u0, u1 + 1, SHAPE_STEP), np.arange(v0, v1 + 1, SHAPE_STEP))
+        px = np.c_[us.ravel(), vs.ravel()].astype(float)
+        exp = cc.CubeRays.at_points(cam, p, px).expected(asm)
+        obs = self.colors[key].classify(rgb, px)
+        if xyz is not None:
+            obs[self._occluded(p, px, *xyz)] = ""
+        mine = exp == piece
+        n = int(mine.sum())
+        if n == 0:
+            return None
+        return dict(n=n, miss=float((obs[mine] != piece).mean()))
+
     def _zone(self, h, X, Y, pose) -> cr.CubePose:
         """읽을 범위: 큐브가 있으면 큐브를 따라가고, 없으면 작업대에서 가장 큰 솟은 덩어리."""
         if pose is not None:
@@ -361,7 +391,17 @@ class CubeCameras:
             sl = assign_slots(slots or {}, self.slot_votes(h, X, Y, Z, top_rgb))
             seen = self.storage_seen(h, X, Y, top_rgb)
             color = self.color_for_pose(top_rgb, side_rgb, X, Y, Z)
-            return sl, seen, color, lambda pts: cc.image_yaw(top_rgb, self.top_cam, pts)
+
+            def yaw(pts):
+                return cc.image_yaw(top_rgb, self.top_cam, pts)
+
+            def shape(piece, asm, p):  # 새 조각 자리 색 확인 (옆 · 위 카메라)
+                return (
+                    self.shape_diff(piece, asm, p, side_rgb, self.side_cam, "side"),
+                    self.shape_diff(piece, asm, p, top_rgb, self.top_cam, "top", (X, Y, Z)),
+                )
+
+            return sl, seen, color, yaw, shape
 
         with np.errstate(invalid="ignore"):
             raised = int((_inmat(X, Y) & self.layout.in_assembly(X, Y) & (h > RAISED_MM)).sum())
