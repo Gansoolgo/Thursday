@@ -28,10 +28,10 @@ def test_sets_have_expected_sizes_and_labels():
     assert sum(r["role"] == "risk" for r in p) == 20
 
 
-def test_skill_names_match_hanbang_page():
-    src = (ROOT / "app" / "ui" / "pages_think.py").read_text(encoding="utf-8")
-    for s in rg.SKILL_NAMES:
-        assert f'"{s}"' in src
+def test_skill_names_match_hanbang_brain():
+    from app.core.brain import SKILL_NAMES
+
+    assert set(rg.SKILL_NAMES) <= set(SKILL_NAMES)
 
 
 def test_system_command_skips_model():

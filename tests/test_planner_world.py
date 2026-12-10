@@ -134,34 +134,6 @@ def test_verification_is_resolved_per_clause(text, expected):
     assert _triples(checked) == _triples(result)
 
 
-@pytest.mark.parametrize(
-    ("world", "request_text", "object_id", "absent_id", "gate_verdict"),
-    [
-        ("soma", "P 조각 줘", "soma_p", "block_blue", "OK"),
-        ("color_blocks", "파랑 블록 줘", "block_blue", "soma_p", "OK"),
-    ],
-)
-def test_world_config_reaches_screen_and_gate(
-    ui, monkeypatch, world, request_text, object_id, absent_id, gate_verdict
-):
-    pytest.importorskip("streamlit")
-    from app.ui import pages_common, pages_think
-
-    class SessionState(dict):
-        __getattr__ = dict.__getitem__
-
-    monkeypatch.setattr(ui.settings, "devices_config", lambda: {"planner_world": world})
-    monkeypatch.setattr(pages_think.st, "session_state", SessionState(task="block_a"))
-    monkeypatch.setattr(pages_think.w, "td", lambda: {"manual": {}})
-    monkeypatch.setattr(pages_think.w, "cfg", lambda _: {"max_steps": 12})
-    monkeypatch.setattr(pages_think.w, "now", lambda: "지금")
-    assert object_id in {row["id"] for row in pages_common.objects_list()}
-    assert absent_id not in pages_think.plan_context()["objects"]
-    result = pages_think.run_pipeline(request_text, "CPU")
-    assert result["v"] == gate_verdict, result
-    assert result["plan"]["steps"][0]["args"]["object_id"] == object_id
-
-
 def test_gate_source_is_independent_of_planner():
     source = Path(__file__).resolve().parents[1] / "app" / "ui" / "logic.py"
     code = source.read_text(encoding="utf-8")

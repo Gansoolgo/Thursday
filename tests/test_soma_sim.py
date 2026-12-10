@@ -1,8 +1,6 @@
-"""가짜 소마 작업대 · 놓인 모양으로 다음 조각 · 시뮬레이션 화면 함수 (#16). 로봇 · 카메라 없음."""
+"""가짜 소마 작업대 · 놓인 모양으로 다음 조각 (#16). 로봇 · 카메라 없음."""
 
 from __future__ import annotations
-
-import types
 
 import pytest
 
@@ -88,78 +86,6 @@ def test_taking_a_piece_out_of_the_cube_takes_the_ones_above():
     T.human_put(order[1], "H1")
     assert list(T.assembly()) == [order[0]]
     assert T.where[order[1]] == "H1" and T.where[order[2]] is None
-
-
-# ---------------- 화면 함수 (가짜 st) ----------------
-@pytest.fixture
-def S(monkeypatch):
-    from app.ui import pages_sim as ps
-
-    fake = types.SimpleNamespace()
-    monkeypatch.setattr(ps.st, "session_state", fake)
-    ps.reset(seed=0)
-    return ps, fake.sim
-
-
-def test_hand_next_passes_gate_and_moves_to_handover(S):
-    ps, s = S
-    ps.hand_next(s)
-    p = s["last"]
-    assert p is not None and s["table"].where[p] in ("H1", "H2"), s["say"]
-
-
-LOOSE_AT = (175.0, 320.0)  # 팔 1 확인 범위(config/safety.yaml checked_area_mm) 안 매트 자리
-
-
-def test_tidy_skips_piece_in_handover(S):
-    """팀 규칙 (#210): 전달 칸에 둔 조각은 사람에게 준 것이라 정리할 때 옮기지 않는다."""
-    ps, s = S
-    s["table"].human_put("soma_l", "H1")
-    assert not ps.offer_tidy(s), s["say"]
-    assert "옮기지 않아요" in s["say"][-1]
-
-
-def test_tidy_asks_then_moves_on_yes(S):
-    ps, s = S
-    T = s["table"]
-    T.human_put("soma_l", None, at=LOOSE_AT)  # 사람이 L 을 팔 1 이 닿는 매트에 둠 → S2 가 빔
-    assert ps.offer_tidy(s), s["say"]
-    assert "옮길까요" in s["say"][-1]
-    ps.answer(s, True)
-    assert T.where["soma_l"] == "S2", s["say"]
-    assert "다 옮겼어요" in s["say"][-1]
-
-
-def test_tidy_no_cancels(S):
-    ps, s = S
-    s["table"].human_put("soma_l", None, at=LOOSE_AT)
-    ps.offer_tidy(s)
-    ps.answer(s, False)
-    assert s["table"].where["soma_l"] is None and s["pending"] is None
-
-
-def test_nudge_after_quiet_and_three_same_views(S, monkeypatch):
-    ps, s = S
-    s["table"].human_put("soma_l", None, at=LOOSE_AT)
-    s["table"].human_put("soma_v", "H2")  # 팀 규칙: 전달 칸에 조각이 남아 있을 때만 먼저 묻는다
-    s["L"]["t_active"] -= 30  # 30초 조용
-    got = [ps.nudge(s) for _ in range(3)]
-    assert got == [False, False, True], s["say"]
-    assert s["pending"] is not None
-
-
-def test_stuck_advice(S):
-    ps, s = S
-    s["table"].human_place("soma_l", "wrong")
-    a = ps.advice(s["table"], None)
-    assert a["kind"] == "stuck" and "L" in a["msg"]
-
-
-def test_advice_reminds_to_take_the_handed_piece(S):
-    ps, s = S
-    ps.hand_next(s)
-    a = ps.advice(s["table"], s["last"])
-    assert a["msg"].startswith("먼저 H") and a["piece"] != s["last"]
 
 
 def test_from_world_uses_slots_of_the_photo():

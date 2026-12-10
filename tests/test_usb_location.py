@@ -97,34 +97,31 @@ def test_linux_cameras_from_sysfs(tmp_path, monkeypatch):
     assert ul.find_index(got, "4.4") == 0
 
 
-# ---------------- 0-7 에서 쓰는 쪽 (app/ui/devices.py, #106 2단계) ----------------
-def test_pick_cam_by_hub_hole():
-    from app.ui import devices as dv
+# ---------------- 한방 v2 에서 쓰는 쪽 (app/hw/hub.py, #106 2단계) ----------------
+def test_resolve_cam_by_hub_hole():
+    from app.hw import hub as hb
 
     found = cams((4, 1), (4, 4, 4))  # 번호 0 = 허브 1번, 1 = 허브 안쪽 4-4번
-    assert dv.pick_cam("usb@4.4", found, [0, 1]) == "usb:1"
-    assert dv.pick_cam("usb@1", found, [0, 1]) == "usb:0"
-    assert dv.pick_cam("usb@4.4", found, [0]) is None  # 위치는 있는데 열리지 않는 카메라
-    assert dv.pick_cam("usb@2", found, [0, 1]) is None  # 그 구멍에 없음
-    assert dv.pick_cam("hp60c:0", found, [0, 1]) == "hp60c:0"  # 다른 형식은 그대로
-    assert dv.pick_cam("none", found, [0, 1]) is None
-    assert dv.pick_cam("", found, [0, 1]) is None
+    assert hb.resolve_cam("usb@4.4", found, [0, 1]) == "usb:1"
+    assert hb.resolve_cam("usb@1", found, [0, 1]) == "usb:0"
+    assert hb.resolve_cam("usb@4.4", found, [0]) is None  # 위치는 있는데 열리지 않는 카메라
+    assert hb.resolve_cam("usb@2", found, [0, 1]) is None  # 그 구멍에 없음
+    assert hb.resolve_cam("hp60c:0", found, [0, 1]) == "hp60c:0"  # 다른 형식은 그대로
+    assert hb.resolve_cam("none", found, [0, 1]) is None
+    assert hb.resolve_cam("", found, [0, 1]) is None
 
 
-def test_cam_pairs_saved_on_this_pc_only(tmp_path):
-    from app.ui import devices as dv
+def test_cam_pairs_saved_on_this_pc_come_first(tmp_path):
+    from app.hw import hub as hb
 
     p = tmp_path / "cam_pairs.yaml"
-    assert dv.load_cam_pairs(p) == {}
-    assert dv.cam_default("left", p) == "usb@4.4"  # 없으면 config/devices.yaml (배정표)
-    dv.save_cam_pair("left", "4.2", p)
-    dv.save_cam_pair("nowhere", "9", p)  # 모르는 자리는 저장 안 함
-    assert dv.load_cam_pairs(p) == {"left": "4.2"}
-    assert dv.cam_default("left", p) == "usb@4.2"  # 짝 맞추기가 먼저
-    dv.save_cam_pair("left", "", p)  # 비우면 config 기본값으로
-    assert dv.cam_default("left", p) == "usb@4.4"
+    assert hb.cam_default("left", p) == "usb@4.4"  # 없으면 config/devices.yaml (배정표)
+    p.write_text("left: '4.2'\nnowhere: '9'\n", encoding="utf-8")
+    assert hb.cam_default("left", p) == "usb@4.2"  # 짝 맞추기가 먼저
+    p.write_text("left: ''\n", encoding="utf-8")  # 비우면 config 기본값으로
+    assert hb.cam_default("left", p) == "usb@4.4"
     p.write_text(":: 깨진 yaml ::", encoding="utf-8")
-    assert dv.load_cam_pairs(p) == {}
+    assert hb.cam_default("left", p) == "usb@4.4"
 
 
 def test_devices_yaml_wrist_cams_match_hub_table():

@@ -6,7 +6,7 @@
 # 설치: python -m pip install -r requirements.txt
 
 # ── 공통 (System: 신재석) ─────────────────────────
-# Thursday 한방 대시보드 (app/ui/hanbang.py, #46) — Windows 11 · Python 3.12 에서 설치·실행 확인
+# Streamlit — spikes/llm_web.py · spikes/genai_chat_web.py 가 씀 (한방 v1 화면은 지움, #46) — Windows 11 · Python 3.12 에서 설치·실행 확인
 streamlit==1.67.0
 PyYAML==6.0.4
 psutil==7.2.2  # 0-6 장치 부하 (CPU · 메모리 실제 측정, #69)
