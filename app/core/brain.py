@@ -3225,13 +3225,20 @@ class Brain:
         )
         return self.assembly
 
-    def _assembly_unfold(self, r, arms, ws, cancelled):
+    def _assembly_unfold(self, r, arms, ws, cancelled, resume: str | None = None):
         """조립 집기(작업 스레드)가 팔 자세 때문에 계획에서 멈췄으면 그 팔을 대기 자세로 편다 (R3).
 
         펼 것이 아니면 False, 폈으면 True, 못 폈으면 그 결과 (observations["unfold"]).
         "조립 시작" 이 확인이다 — 따로 묻지 않는다. 길 · 손 · 정지 검사는 _unfold 와 같다.
+        resume: 펴다가 손으로 섰고 사람이 "이어 갈까요?" 에 "응" 한 팔 (B5, r 없음). 반쯤 편 자세는
+        접힌 자세도 출발 범위 밖도 아닐 수 있다 — 그 팔을 그대로 대기 자세까지 편다 (Codex B5-F3 ·
+        B5-NEW1). 길은 _unfold 가 지금 관절에서 다시 본다.
         """
-        targets = self._unfold_targets(r, arms)
+        if resume:
+            ok = resume in (arms or {}) and self.cfg.standby_mm(resume) is not None
+            targets = [resume] if ok else []
+        else:
+            targets = self._unfold_targets(r, arms)
         if not targets:
             return False
         bad = self._unfold(targets, arms, ws, cancelled)

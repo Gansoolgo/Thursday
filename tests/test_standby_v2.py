@@ -1960,3 +1960,64 @@ def test_app_standby_leaves_a_gripper_it_does_not_know_is_empty(tmp_path, clock)
         assert q[motion.GRIPPER] == pytest.approx(FOLDED_1[motion.GRIPPER], abs=0.5)
     finally:
         hub.close()
+
+
+# ---------------- B5: 취소만으로 섰는지 · 선 자리 (Codex B5-F1 · F2) ----------------
+def test_b5_cancel_during_move_marks_the_cause_and_the_stop_joints():
+    """손 정지 = hub 가 작업 취소 + arm.stop(). 취소로 섰다고 적고 선 직후 관절을 남긴다."""
+    arm = MockSO101Arm("P1", "follower", "follower_1", step_s=0.01, joints=START_OUT)
+    arm.connect()
+    cancel = {"on": False}
+    out = {}
+    th = threading.Thread(
+        target=lambda: out.update(
+            r=sb.go_standby(
+                arm,
+                "follower_1",
+                GOAL_1,
+                danger=lambda _a: lambda: "",
+                cancelled=lambda: cancel["on"],
+            )
+        )
+    )
+    th.start()
+    time.sleep(0.15)
+    cancel["on"] = True
+    arm.stop()
+    th.join(5)
+    r = out["r"]
+    assert (r.status, r.failure_code) == ("HOLD", "ESTOP")
+    assert r.observations["stop_cause"] == "cancel"
+    assert r.observations["stop_joints"] == pytest.approx(arm.read_joints(), abs=0.2)
+
+
+def test_b5_a_bare_arm_stop_or_motor_danger_is_not_a_cancel():
+    """취소 없이 팔이 섰거나(■ 아닌 다른 정지) 모터 위험이면 취소로 적지 않는다."""
+    arm = MockJointArm(START_OUT, piece_grip=None)
+    r = sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "2 shoulder 부하 90%")
+    assert "stop_cause" not in r.observations and "stop_joints" not in r.observations
+    arm2 = MockJointArm(START_OUT, piece_grip=None)
+    cancel = {"n": 0}
+
+    def danger(_a):
+        def check():
+            cancel["n"] += 1
+            return "2 shoulder 부하 90%" if cancel["n"] > 1 else ""
+
+        return check
+
+    r = sb.go_standby(arm2, "follower_1", GOAL_1, danger=danger, cancelled=lambda: cancel["n"] > 1)
+    assert "stop_cause" not in r.observations  # 위험과 취소가 같이 오면 위험이 먼저
+
+
+def test_b5_failed_stop_is_never_a_cancel():
+    arm = NoStopArm(START_OUT, piece_grip=None)
+    n = {"i": 0}
+
+    def cancelled():
+        n["i"] += 1
+        return n["i"] > 2  # go_standby · _run 의 시작 검사 뒤, 첫 걸음 전에 취소
+
+    r = sb.go_standby(arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "", cancelled=cancelled)
+    assert r.failure_code == "ESTOP" and r.observations["run_status"] == "ESTOP"
+    assert "stop_failed" in r.observations and "stop_cause" not in r.observations

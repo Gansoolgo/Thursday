@@ -96,24 +96,30 @@ def test_b5_robot_zone_hand_stops_the_near_arm_until_it_leaves():
     assert not fr.hub.estop and len(fr.table.used()) >= 2, says
 
 
-WHY_B5_UNFOLD = (
-    "표와 다름 (2.2 에서 찾음, 결정 필요): 접힌 자세에서 펴는 중에 로봇 구역 손으로 팔 1 이 멈추면 "
-    "조립 흐름이 '팔 1을 펴다가 멈췄어요 … 모든 팔을 세우고 조립을 멈출게요' 로 모든 팔을 세운다 "
-    "(assembly._finished — 펴다 멈춘 팔은 자리를 모른다고 봄, Codex R3-F5). "
-    "표의 반응은 '가까운 팔만 멈춤, 손이 빠지면 풀림'"
-)
+def _unfold_asked(fr: flow.FlowRig) -> bool:
+    q = fr.brain.question
+    return q is not None and "펴기를 이어 갈까요" in q["prompt"]
 
 
-@pytest.mark.xfail(strict=True, reason=WHY_B5_UNFOLD)
 def test_b5_hand_while_unfolding_stops_only_the_near_arm():
+    """접힌 자세에서 펴는 중 로봇 구역 손 → 그 팔만 서고, 손이 빠지면 토크 · 관절을 본 뒤
+    "팔 1 펴기를 이어 갈까요?" → "응" 이면 이어 편다 (12/10 사용자 결정, 예전에는 모든 팔을
+    세웠다 — Codex R3-F5)."""
     with sc.rig(flow.Case("fold", "asm", event="hand", at=2)) as fr:
         fr.event_arm = "follower_1"
         _start(fr)
+        fr.run_for(60.0, until=lambda: _unfold_asked(fr))
+        asked = _unfold_asked(fr)
+        fr.run_for(flow.YES_AFTER_S)
+        fr.say("응")
         fr.run_for(60.0, until=lambda: len(fr.table.used()) >= 2)
         says = sc.says(fr)
+    assert asked, says
     assert fr.event_fired is not None, says
     assert not fr.hub.estop, says
     assert {s.arm for s in fr.log.stops} == {"follower_1"}, (fr.log.stops, says)
+    assert not any("모든 팔을 세우고" in x for x in says), says
+    assert len(fr.table.used()) >= 2, says
 
 
 # ---------------------------------------------------------------- F3 사람이 첫 조각

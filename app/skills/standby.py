@@ -482,9 +482,43 @@ def _run(
     if cancelled():
         return result("HOLD", "ESTOP", reason="시작 전에 정지됨")
     d = danger(arm)
+    # 무엇이 세웠나 (B5): 부르는 쪽 취소(cancel)만으로 섰을 때만 observations["stop_cause"] =
+    # "cancel" 과 선 직후 관절(stop_joints)을 남긴다. 모터 위험 · 길 검사 · 그 밖의 정지는 남기지
+    # 않는다 — 같은 ESTOP 상태라도 이어 움직여도 되는 정지가 아니다
+    cause = {"v": ""}
 
     def check() -> str:
-        return d() or ("정지됨 (취소)" if cancelled() else "")
+        bad = d()
+        if bad:
+            cause["v"] = "danger"
+            return bad
+        if cancelled():
+            cause["v"] = cause["v"] or "cancel"
+            return "정지됨 (취소)"
+        return ""
+
+    base_guard = motion.step_guard(k.tip, area)
+
+    def guard(*a, **kw) -> str:
+        bad = base_guard(*a, **kw)
+        if bad:
+            cause["v"] = cause["v"] or "guard"
+        return bad
+
+    def mark_cancel() -> None:
+        # hub 가 팔을 세우면(arm.stop) 걸음이 check 전에 ESTOP 으로 끝날 수 있다 — 모터 위험 ·
+        # 길 검사로 선 것이 아니고 취소가 걸려 있으면 취소로 선 것이다
+        if not cause["v"] and cancelled():
+            cause["v"] = "cancel"
+        if cause["v"] != "cancel" or "stop_failed" in obs:
+            return
+        obs["stop_cause"] = "cancel"
+        try:
+            q = arm.read_joints()
+        except Exception:
+            q = None
+        if q:
+            obs["stop_joints"] = [float(v) for v in q]
 
     try:
         # 열기 · 닫기 (close · open) 걸음은 없다. 빈 집게 닫기 (shut) 는 걸음에 적힌 값을 쓴다
@@ -495,15 +529,19 @@ def _run(
             0.0,
             100.0,
             check,
-            guard=motion.step_guard(k.tip, area),
+            guard=guard,
         )
     except Exception as e:  # 통신 오류 등 — 팔을 세우고 사람 확인
         _stop(arm, obs)
         return result("HOLD", "STATE_INVALID", error=f"{type(e).__name__}: {e}")
     obs.update(run_status=r.status, run_at=r.at, run_message=r.message, notes=plan.notes)
+    if r.stop_failed:
+        # 걸음 중 세우며 보낸 첫 정지 명령이 실패했다 — 두 번째 정지가 돼도 남긴다 (Codex B5-F1)
+        obs["stop_failed"] = r.stop_failed
     if r.status != "DONE":
         _stop(arm, obs)  # 정지 결과를 남긴다 (F2)
         if r.status == "ESTOP":
+            mark_cancel()
             return result("HOLD", "ESTOP", reason=r.message or "정지")
         if r.status == "GRIP_BLOCKED":
             return result(
@@ -516,6 +554,8 @@ def _run(
             )
         return result("HOLD", "STATE_INVALID", reason=r.message or r.status)
     if cancelled():
+        cause["v"] = cause["v"] or "cancel"
+        mark_cancel()  # 명령은 다 갔지만 도착 확인 전 — 선 자리를 남긴다
         return result("HOLD", "ESTOP", reason="정지됨 (취소)")
     now = arm.read_joints()  # 명령이 끝났다 ≠ 도착했다 (F4)
     if now is None:
