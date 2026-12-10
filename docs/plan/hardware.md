@@ -141,13 +141,13 @@ COM8 = 리더암 2 (leader_2)
 COM9 = 팔로워암 2 (follower_2)
 ```
 
-4) **손목 카메라 확인**: 한방 0-7 또는 `lerobot-find-cameras opencv`로 사진을 보고 **노란 고무 집게가 보이면 팔로워암 2**. 카메라 번호(0, 1, 2…)는 노트북마다·꽂는 순서마다 달라지므로 사진으로 고릅니다. 같은 노트북에서 같은 구멍에 계속 꽂으면 그다음부터는 그대로입니다.
+4) **손목 카메라 확인**: `lerobot-find-cameras opencv`로 사진을 보고 **노란 고무 집게가 보이면 팔로워암 2**. 카메라 번호(0, 1, 2…)는 노트북마다·꽂는 순서마다 달라지므로 사진으로 고릅니다. 같은 노트북에서 같은 구멍에 계속 꽂으면 그다음부터는 그대로입니다.
 
 5) **HP60C를 쓰는 노트북이면**: `spikes/hp60c/hp60c_ports.example.txt`를 `C:\hp60c\bridge\hp60c_ports.txt`로 복사하고, bridge 창에 나오는 `port: …` 값으로 **0 = 정면, 1 = 측면**을 적습니다 (#84, `spikes/hp60c/README.md`). 포트 위치는 노트북마다 다릅니다.
 
 ### 6-5. 쓰기
 
-- **한방**: 0-7 장치 연결에서 위 표의 COM과 보정 id를 고릅니다 (리더 먼저, 팔로워는 주변을 비우고 — 연결하면 힘이 들어감). #79가 병합되면 보정 id는 기본값으로 들어갑니다.
+- **한방 v2**: 설정 탭의 [모두 연결]로 연결합니다. 포트는 `config/devices.yaml`의 시리얼로 고르고, 보정 id는 위 표의 기본값을 씁니다. 팔로워는 연결하면 힘이 들어가니 주변을 비웁니다.
 - **양팔 원격조작 (lerobot)**: 1번 쌍 = 왼쪽, 2번 쌍 = 오른쪽. 양팔 설정은 보정 파일을 `<id>_left.json`·`<id>_right.json`으로 찾으므로, 처음 한 번 `follower_1.json` → `bi_follower_left.json` 식으로 복사합니다 (실험 기록 2장).
   ```powershell
   lerobot-teleoperate --robot.type=bi_so_follower --robot.id=bi_follower --robot.left_arm_config.port=COM6 --robot.right_arm_config.port=COM9 --teleop.type=bi_so_leader --teleop.id=bi_leader --teleop.left_arm_config.port=COM7 --teleop.right_arm_config.port=COM8
@@ -161,6 +161,6 @@ COM9 = 팔로워암 2 (follower_2)
 | `Missing motor IDs: 1~6` (모터 전부 응답 없음) | 그 팔의 **어댑터 전원** |
 | 원격조작 중 `Parsing error` / `Operation timed out` 으로 멈춤 | **천천히** 움직이기. 보통 속도에서 팔로워 끊김 3/3, 천천히는 124초 정상 → 12V 2A 어댑터 용량 의심 (확인 필요) |
 | `lerobot-find-cameras` 가 `UnicodeEncodeError: 'cp949'` | 앞에 `$env:PYTHONUTF8=1` 실행 후 다시 |
-| HP60C가 검은 화면 | lerobot의 OpenCV로는 HP60C가 안 열림 → `spikes/hp60c` bridge 사용 (#37). 한방 0-7에서 `USB 카메라 N`으로 고르면 HP60C도 목록에 나오지만 **전부 검은 화면** → `HP60C 0번 · 1번`으로 고르기 (12/01) |
+| HP60C가 검은 화면 | lerobot의 OpenCV로는 HP60C가 안 열림 → `spikes/hp60c` bridge 사용 (#37). USB 카메라 번호로 열면 HP60C도 열리지만 **전부 검은 화면** → `hp60c:0`(정면) · `hp60c:1`(측면)으로 엽니다 (`config/devices.yaml`, 12/01) |
 | bridge가 HP60C를 **1대만** 엶 (`Port map` · `cam1` 줄이 없음) | 11/30 전에 빌드한 옛 `hp60c_bridge.exe` → `spikes\hp60c\build.ps1`로 다시 빌드 (12/01 신재석 노트북) |
 | HP60C가 `streaming started` 뒤 **0 fps → `stopped sending frames` → 끊김**을 반복 | **케이블부터 바꾸기.** 12/01 새로 산 케이블 2개는 허브 2개 모두에서 이 증상, 예전 케이블은 모두 정상 ([실험 기록](../records/experiments/2026-11-30_37_hp60c.md#케이블이-끊김-원인)). 안 되는 케이블에 테이프로 표시 |

@@ -22,7 +22,7 @@ git switch feature/hanbang-v2-integration
 
 - [ ] pytest 결과 원문을 적는다 (통과 · 실패 · 건너뜀 수). 맥 결과와 다르면 실패 이름을 적는다.
 - [ ] 설치된 버전 확인 → WBS 0.3: `.venv\Scripts\pip.exe show starlette uvicorn websockets opencv-python`
-- [ ] 모델 파일 확인 (없으면 한방 v1 에서 내려받기): 음성 인식 `whisper-large-v3-turbo-int8-ov` · 계획 `Phi-4-mini-instruct-int4-ov` · 손 `hand_landmarker.task` · 조각 분할 `models/soma_seg/` (저장소에 있음)
+- [ ] 모델 파일 확인 (없으면 `desktop/README.md` 1번 명령으로 내려받기): 음성 인식 `whisper-large-v3-turbo-int8-ov` · 계획 `Phi-4-mini-instruct-int4-ov` · 손 `hand_landmarker.task` · 조각 분할 `models/soma_seg/` (저장소에 있음)
 - [ ] 위 카메라(HP60C) bridge 를 켠다. 위 카메라는 보정 파일의 `front` 값을 쓴다.
 
 ## 2. 오전: 위 카메라 → World State 정확도 (팔 안 움직임)

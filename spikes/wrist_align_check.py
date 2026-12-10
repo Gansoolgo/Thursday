@@ -114,7 +114,7 @@ def open_wrist(arm: str, src: str | None):
     if s.startswith("usb@"):  # 허브 구멍 위치 → 지금 번호
         i = ul.find_index(ul.list_cameras(), s[4:])
         s = f"usb:{i}" if i is not None else "none"
-    if s == "none":
+    if s in ("", "none"):  # 설정이 비었거나 없음
         raise SystemExit(f"{slot} 손목 카메라를 못 찾았습니다 (--src usb:<번호> 로 지정)")
     cam = hb.make_camera(s)
     cam.open()
