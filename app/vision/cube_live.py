@@ -317,7 +317,8 @@ MULTI_SAME = 1.2  # 조각 여러 개: 솟은 양이 이 배 안이면 그대로
 NO_SOL_PENALTY = 3.0  # 확실하지 않을 때 해답이 0개가 되는 풀이는 이만큼 손해
 MOVE_PENALTY = 1.0  # '옮김' 은 '새 조각' 보다 이만큼 좋아야 고른다
 MULTI_MORE = 2.5  # 받은 뒤에도 이만큼(칸) 더 높으면 한꺼번에 놓은 것 → 한 번 더 읽기
-CUBE_GONE_MM = 12.0  # 9기둥이 모두 이보다 낮으면 큐브를 다 치운 것
+CUBE_GONE_MM = 12.0  # 잰 기둥이 모두 이보다 낮으면 큐브를 다 치운 것
+CLEAR_MIN_COLS = 6  # 9기둥 중 이만큼은 깊이를 재야 '다 치움' 으로 본다 (못 잰 것 ≠ 빈 것)
 RETRY = 5  # 큐브를 못 찾으면 1초 뒤 다시 (이만큼)
 
 # ---------------- 애매함 (사람에게 물을 것) — 숫자는 실물 판독기 12/10 녹화 ----------------
@@ -478,7 +479,11 @@ class CubeLive:
     def cube_gone(self, view: cr.TopView) -> bool:
         if self.pose is None:
             return False
-        return bool(np.nan_to_num(self._hts(view, self.pose), nan=0.0).max() < CUBE_GONE_MM)
+        hts = self._hts(view, self.pose)
+        ok = ~np.isnan(hts)
+        if int(ok.sum()) < CLEAR_MIN_COLS:  # 깊이가 비거나 구멍 (어두운 조각) → 모른다
+            return False
+        return bool(hts[ok].max() < CUBE_GONE_MM)
 
     # ---- 상태 바꾸기 ----
     def note(self, text: str) -> None:

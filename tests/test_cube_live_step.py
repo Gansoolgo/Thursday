@@ -186,3 +186,35 @@ def test_report_round_trip():
     d = json.loads(json.dumps(r.to_dict(), ensure_ascii=False))
     assert cl.CubeReport.from_dict(d) == r
     assert d["pieces"][ORDER[0]] and d["status"] in {"hand", "reading", "done", "dead_end"}
+
+
+@pytest.mark.parametrize(
+    "look",
+    [
+        sd.Look(holes=1.0),  # 깊이 한 장이 통째로 빔 (브리지 끊김)
+        sd.Look(holes=0.5, dark_holes=1.0),  # 어두운 조각 윗면 + 여기저기 깊이 구멍
+    ],
+    ids=["depth-empty", "dark-holes"],
+)
+def test_missing_depth_is_not_cleared(look):
+    """깊이를 못 잰 것은 '다 치움' 이 아니다 — 쌓은 조각 · 순서를 지우지 않는다 (#231 리뷰)."""
+    b = Bench()
+    asm: dict = {}
+    for p in ORDER[:4]:
+        asm = {**asm, p: SOL[p]}
+        b.place(asm)
+    before = b.live.report()
+    b.look = look
+    r = b.place(asm)
+    assert r.pieces == before.pieces and r.order == before.order
+
+
+def test_cube_gone_needs_measured_columns():
+    """다 치움은 잰 기둥이 CLEAR_MIN_COLS 개 이상이고 그 기둥이 모두 낮을 때만."""
+    b = Bench()
+    asm = {ORDER[0]: SOL[ORDER[0]]}
+    b.place(asm)
+    empty = wide(sd.render({}, sd.Look(holes=0.0), b.rng))
+    assert b.live.cube_gone(empty)
+    hollow = wide(sd.render({}, sd.Look(holes=1.0), b.rng))
+    assert not b.live.cube_gone(hollow)
