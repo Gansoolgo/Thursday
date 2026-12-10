@@ -32,7 +32,7 @@
 | 🤝 작업 중 · 보조 | "응" (이후 말 없이 진행) | 다음 조각을 집어 들고 기다렸다가 건넴 띠의 손 위나 전달 칸 H1 · H2에 건넴 |
 | 🧹 작업 후 · 정리 | "정리해 줘" | 자주 쓰는 것·다음에 쓸 것을 가까운 칸에 배치 |
 
-**범용성:** 작업 종류(소마큐브 조립, 그 뒤 손수건 개기 등)가 바뀌어도 **엔진 핵심 코드는 그대로**, 작업 설명서와 물건 목록(데이터)을 바꾸고 새 동작이 필요하면 Skill만 추가합니다.
+**범용성:** 작업 종류가 바뀌어도 **엔진 핵심 코드는 그대로**, 작업 설명서와 물건 목록(데이터)을 바꾸고 새 동작이 필요하면 Skill만 추가합니다.
 
 ## 어떻게 동작하나
 
@@ -63,7 +63,7 @@ flowchart LR
 |---|---|
 | 물체 인식 | YOLO26n-seg 분할 모델 (소마 조각) · OpenVINO Runtime (추론) · NNCF (양자화) |
 | 계획·대화 | Phi-4-mini (OpenVINO GenAI 로컬 LLM) · JSON schema 제약 출력 · 음성 인식 Whisper |
-| 로봇 제어 | SO-101 + LeRobot · 역기구학(IK) pick/place · (선택) ACT 모방학습 |
+| 로봇 제어 | SO-101 + LeRobot · 역기구학(IK) pick/place |
 | 하드웨어 | Intel Core Ultra 5 225H (CPU·iGPU·NPU) · SO-101 2대 · HP60C 깊이 카메라 2대 · 손목 카메라 2대 · Pico 비상 정지 |
 | 화면 | v2 앱 (브라우저 또는 바탕화면 앱) |
 | 환경 | Windows 11 · Python 3.12 |
@@ -130,7 +130,7 @@ flowchart LR
 
 | 역할 | 주요 담당 | 담당자 | 팀 |
 |---|---|---|---|
-| Robotics Engineer | SO-101, IK pick/place, 손수건, 안전 정지 | 구경윤 ([@praykoo-cloud](https://github.com/praykoo-cloud)) · 신재석 ([@GodOfSeok](https://github.com/GodOfSeok)) | 🔧 하드웨어 |
+| Robotics Engineer | SO-101, IK pick/place, 안전 정지 | 구경윤 ([@praykoo-cloud](https://github.com/praykoo-cloud)) · 신재석 ([@GodOfSeok](https://github.com/GodOfSeok)) | 🔧 하드웨어 |
 | Vision Engineer | 깊이 카메라, 인식 모델 학습, 추론, 좌표 보정 | 박휘성 ([@hwihwi-edu](https://github.com/hwihwi-edu)) | 💻 소프트웨어 |
 | GenAI Engineer | 음성 인식, 로컬 LLM, JSON 계획, 가드레일, 정리 최적화 | 김효신 ([@Hyoshin2](https://github.com/Hyoshin2)) | 💻 소프트웨어 |
 | System (나눠 맡음) | 준비물·장비, 공통 타입·Mock: 신재석 / 동시 실행 측정: 박휘성·김효신 / 인터페이스 합의·통합: 4명 | — | — |

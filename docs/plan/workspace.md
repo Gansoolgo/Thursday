@@ -73,7 +73,6 @@
 
 - 조각 이름과 별명은 `config/worlds/soma.yaml`에 있다.
 - 조각을 찾는 분할 모델은 `models/soma_seg/`에 있다.
-- 손수건 개기는 소마큐브 구현을 끝낸 뒤로 미뤘다. 작업 설명서 예정 이름은 `tasks/handkerchief_fold.yaml`이다.
 
 ## 5. 구역별 규칙
 

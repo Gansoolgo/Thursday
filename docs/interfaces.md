@@ -215,7 +215,7 @@ handover:             # 전달 칸 — 사람에게 건네는 칸
 
 ### `tasks/<task_id>.yaml` — 작업 설명서 (예정, D-18 · 12번)
 
-작업 설명서를 읽는 코드는 아직 없습니다. 지금 `tasks/`에는 README.md만 있습니다. 첫 파일은 손수건 개기 `tasks/handkerchief_fold.yaml`이고, 소마큐브 구현을 끝낸 뒤 만듭니다 (D-20). 아래는 합의한 형식입니다.
+작업 설명서를 읽는 코드는 아직 없습니다. 지금 `tasks/`에는 README.md만 있습니다. 어떤 작업의 설명서를 처음 만들지는 정하지 않았습니다 (D-07). 아래는 합의한 형식입니다.
 
 ```yaml
 task_id: <작업 ID>
@@ -232,7 +232,7 @@ after:                       # 선택: 선후관계. 없으면 steps 순서대�
   2: [1]                     # 2번은 1번 뒤에만
 ```
 
-순서가 고정되지 않는 작업(손수건)은 `steps` 항목에 선택 필드 `skill` · `when` · `repeat`를 씁니다.
+순서가 고정되지 않는 작업은 `steps` 항목에 선택 필드 `skill` · `when` · `repeat`를 씁니다.
 
 ```yaml
 steps:
@@ -247,7 +247,7 @@ steps:
 | `steps[].skill` · `when` · `repeat` | 선택 | 순서가 고정되지 않는 작업용 |
 | `after` | 선택 | 단계 id → 먼저 끝나야 하는 단계 id 목록 |
 
-> 손수건 단계 예시는 초안 값입니다. 작업 설명서 파일은 아직 없습니다 ([workspace.md](plan/workspace.md) 8장). `when` · `repeat`를 사람 말로 둘지 정해진 값으로 둘지는 손수건 Skill(#39) 때 정합니다.
+> 위 `skill` · `when` · `repeat` 예시는 형식을 보여 주는 초안 값입니다. 작업 설명서 파일은 아직 없습니다 ([workspace.md](plan/workspace.md) 8장). `when` · `repeat`를 사람 말로 둘지 정해진 값으로 둘지는 이 형식을 쓰는 작업을 만들 때 정합니다.
 
 **규칙:** `required_objects`의 모든 값은 물건 목록(`config/worlds/<world>.yaml`)에 있어야 합니다. `uses` · `setup.move`도 `required_objects` 안에 있어야 하고, `target_slot` · `setup.to`는 칸 설정(소마 작업대는 `config/slots_soma.yaml`)에 있어야 합니다. 읽는 코드를 만들 때 시작할 때 검사해서 없으면 실행하지 않게 합니다.
 

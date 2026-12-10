@@ -386,7 +386,7 @@ flowchart LR
     subgraph Swap["교체: 데이터만"]
         W[물건 목록<br/>config/worlds/soma.yaml]
         S[칸<br/>config/slots_soma.yaml]
-        T1[작업 설명서 · 예정<br/>tasks/handkerchief_fold.yaml]
+        T1[작업 설명서 · 예정<br/>tasks/작업이름.yaml]
     end
     W --> E
     S --> E
@@ -397,7 +397,7 @@ flowchart LR
 
 - 첫 작업은 소마큐브 조립이다. 앱이 쓰는 작업대는 `config/hanbang_v2.yaml`의 `world: soma`다.
 - 작업 설명서 형식은 [interfaces.md](interfaces.md) 2장에 있다. 지금 `tasks/`에는 README.md만 있다.
-- 두 번째 작업 손수건 개기는 소마큐브 구현을 끝낸 뒤 한다 (D-20). 설명서 이름은 `tasks/handkerchief_fold.yaml`로 정해 두었다.
+- 두 번째 작업은 정하지 않았다 (D-07).
 
 ## 8. 안전 설계
 
