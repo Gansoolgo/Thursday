@@ -17,6 +17,9 @@
 - 수납칸 밖 어디든 그 조각이 보이면(전달 칸 · 로봇이 놓은 자리 · 사람이 옮긴 자리) 가져가 쓴 것으로
   세지 않는다. 처음부터 다시 센다.
 - 칸 정보(World State `slots`)에 지켜보던 칸이 없으면 손에 가렸는지 몰라서 다시 센다.
+- 돌려놓음 (#234 E3): 부르는 쪽이 쓴 조각으로 센 것(`used`)이 수납칸에서 연속 N번 보이면
+  (그 칸 가까이 손이 없고, 같은 규칙으로 센 판단만) `came_back()` 으로 알린다. 한 번 잘못 보인
+  것으로 쓴 조각을 되돌리지 않게, 사라짐과 같은 N번을 쓴다.
 
 인터페이스 (두뇌가 쓰는 법)
     watch = UsedWatch()
@@ -25,6 +28,9 @@
     # 로봇이 그 조각을 집고 끝났다면 (쓴 조각 목록에서도 뺀다)
     watch.forget("soma_t")
     watch.used()  # ["soma_t", "soma_l"] 가져간 순서
+    # 쓴 조각(손 · 전달 칸으로 건넨 것 포함)을 넘기면 수납칸에 돌아온 것을 알려 준다 (E3)
+    watch.update(ws, hand_fresh=..., used=두뇌의 쓴 조각)
+    watch.came_back()  # ["soma_t"] 이번 판단에서 돌아왔다고 정한 조각
 
 `robot_moved` 는 로봇이 지금 집는 중이거나 쥔 조각 종류다. 그 조각은 지켜보던 것에서 빼고 이번
 판단에서 지켜보지 않는다. 팔이 집어 올리는 동안 옛 판단이 아직 수납칸에 그 조각을 보여 주어도
@@ -114,6 +120,8 @@ class UsedWatch:
         self._used: list[UsedPiece] = []
         self._last_ts: float | None = None
         self._seq = 0
+        self._back: dict[str, int] = {}  # 쓴 조각 → 수납칸에서 연속으로 보인 횟수 (E3)
+        self._came_back: list[str] = []  # 마지막 update 에서 돌아왔다고 정한 조각
 
     # ---------- 읽기 ----------
     def used(self) -> list[str]:
@@ -128,6 +136,11 @@ class UsedWatch:
         """지금 연속으로 안 보인 횟수 (지켜보지 않는 조각은 0)."""
         t = self._track.get(piece)
         return t.misses if t else 0
+
+    def came_back(self) -> list[str]:
+        """마지막 update 에서 수납칸에 돌아왔다고 정한 쓴 조각 (#234 E3). 읽으면 비운다."""
+        out, self._came_back = self._came_back, []
+        return out
 
     def watching(self) -> dict[str, str]:
         """지켜보는 조각 → 마지막으로 본 수납칸."""
@@ -147,6 +160,8 @@ class UsedWatch:
         self._used.clear()
         self._last_ts = None
         self._seq = 0
+        self._back.clear()
+        self._came_back = []
 
     def update(
         self,
@@ -154,6 +169,7 @@ class UsedWatch:
         *,
         hand_fresh: bool,
         robot_moved: Iterable[str] = (),
+        used: Collection[str] = (),
     ) -> list[UsedPiece]:
         """새 World State 판단 하나를 읽는다. 이번에 새로 쓴 조각으로 정한 것을 순서대로 돌려준다.
 
@@ -162,13 +178,16 @@ class UsedWatch:
         - hand_fresh: 손 감지가 최근에 실제로 돌았나. False 면 칸이 가려졌는지 몰라서 센 수를
           모두 0으로.
         - robot_moved: 로봇이 지금 집는 중이거나 쥔 조각 종류 (모듈 설명 참고).
+        - used: 부르는 쪽이 쓴 조각으로 센 조각 (돌려놓음 E3 를 볼 조각). 결과는 `came_back()`.
         """
+        self._came_back = []
         busy = set(robot_moved)
         for piece in busy:
             self.forget(piece)
         if not hand_fresh:
             for t in self._track.values():
                 t.misses, t.missed_at = 0, None
+            self._back.clear()
             return []
         if not ws or not ws.get("valid", True):
             return []
@@ -197,6 +216,8 @@ class UsedWatch:
             visible.add(piece)
             if o.get("slot_id") in in_store:
                 in_slot[piece] = o["slot_id"]  # 물건 목록의 칸이 칸의 occupied_by 보다 먼저다
+
+        self._count_back(set(used) - busy, in_slot, slots, ws, ts)
 
         # 수납칸에서 보임 → 지켜보기 시작 · 센 수 되돌리기 (쓴 조각이었어도 돌아왔으니 뺀다)
         for piece, sid in in_slot.items():
@@ -246,6 +267,29 @@ class UsedWatch:
             self._used.append(entry)
             newly.append(entry)
         return newly
+
+    def _count_back(self, used: set[str], in_slot: dict[str, str], slots, ws, ts) -> None:
+        """쓴 조각이 수납칸에 연속 misses 번 보이면 돌아온 것 (E3). 칸 가까이 손 · timestamp
+        없음이면 처음부터 다시 센다."""
+        for piece in list(self._back):
+            if piece not in used:
+                del self._back[piece]
+        for piece in sorted(used):
+            sid = in_slot.get(piece)
+            if (
+                sid is None
+                or ts is None
+                or slots.get(sid) is None
+                or _hand_near(ws, slots[sid], self.hand_near_mm)
+            ):
+                self._back.pop(piece, None)
+                continue
+            n = self._back.get(piece, 0) + 1
+            if n >= self.misses:
+                self._back.pop(piece, None)
+                self._came_back.append(piece)
+            else:
+                self._back[piece] = n
 
     def _renumber(self) -> None:
         self._used = [

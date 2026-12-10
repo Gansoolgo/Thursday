@@ -1940,11 +1940,29 @@ class Brain:
             ws = self.parts.world_state()
         except Exception:
             return
+        used = {u["piece"] for u in self.used}
+        placed = set(getattr(self.assembly, "placed", ()) or ())
         newly = self.used_watch.update(
-            ws, hand_fresh=self._hand_fresh(), robot_moved=self._robot_pieces()
+            ws,
+            hand_fresh=self._hand_fresh(),
+            robot_moved=self._robot_pieces(),
+            used=used | placed,  # 건넨 조각도 수납칸에 돌아오면 다시 쓸 수 있다 (E3)
         )
         for u in newly:
+            if u.piece in used:
+                continue  # 이미 쓴 조각 (한 번 잘못 보인 뒤 다시 사라짐) — 쓴 순서를 바꾸지 않는다
             self._mark_used(u.piece, None, "storage", slot=u.slot)
+        for piece in self.used_watch.came_back():
+            self._unuse(piece)
+
+    def _unuse(self, piece: str) -> None:
+        """사람이 쓴 · 받은 조각을 수납칸에 돌려놓았다 (#234 E3): 쓴 조각에서 빼고, 조립 흐름이
+        남은 조각으로 다시 계산하게 한다 (A1)."""
+        self._on_handover.pop(piece, None)
+        self.used = [u for u in self.used if u["piece"] != piece]
+        if self.assembly is not None:
+            self.assembly.returned(piece)
+        self._step("see", "OBSERVE", f"봄: {piece} 수납칸에 돌아옴 → 쓴 조각에서 뺌")
 
     def _note_moved(self, skill: str, object_id: str | None, r) -> None:
         """실행한 단계 하나: 어느 조각을 전달 칸 · 손에 놓았는지 적는다."""

@@ -243,7 +243,7 @@ def test_holds_while_the_slot_is_full_and_gives_to_a_still_band_hand(two):
     said = a.tick(True, set())
     assert "drop" not in [c[0] for c in sk.calls]
     assert said == ["기다릴게요. 전달 칸 1에 앞 조각이 아직 있어서 P 조각을 들고 있을게요. "
-                    "가져가시거나 건넴 띠에 손을 멈추면 드릴게요."]  # fmt: skip
+                    "가져가시면 놓을게요. 건넴 띠에 손을 멈추면 바로 드려요."]  # fmt: skip
     assert a.tick(True, set()) == []  # 되풀이하지 않는다
     a.seen["views"] = [dict(LEFT_HAND)]
     a.tick(True, set())

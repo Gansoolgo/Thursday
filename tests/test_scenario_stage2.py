@@ -13,6 +13,7 @@ mock 의 위 카메라는 조각 자세를 모른다 (runtime 과 같음). 그�
 
 import pytest
 
+from app.core import assembly as asm
 from tests.scenario import flow
 from tests.scenario import scenes as sc
 
@@ -230,17 +231,18 @@ def test_b12_leftover_piece_that_no_longer_fits_asks_to_tidy():
 
 
 # ---------------------------------------------------------------- B15 해답이 없음
-def test_b15_no_continuing_solution_stops_assembly():
+def test_b15_no_continuing_solution_waits_for_a_returned_piece():
     """조각 종류만 아는 지금은 어떤 순서로 써도 이어지는 해답이 있다 (7조각 순서 전부 확인) —
-    자리 · 방향(#216)을 알게 되면 생긴다. 해답 계산이 빈 답을 내면 조립을 멈추고 말한다."""
+    자리 · 방향(#216)을 알게 되면 생긴다. 해답 계산이 빈 답을 내면 조립을 멈추지 않고
+    "원래 자리로 돌려 주세요" 한 번 말한 뒤 기다린다 (#234 A4)."""
     with sc.rig(flow.Case("fold", "asm")) as fr:
         a = fr.brain.assembly
         a.bench.candidates = lambda seq: {}
         _start(fr)
         fr.run_for(10.0)
         says = sc.says(fr)
-    assert any("이어지는 조립 방법이 없어요. 조립을 멈출게요" in s for s in says), says
-    assert not a.active and fr.log.moves == [], says
+    assert sum(asm.NO_WAY in s for s in says) == 1, says
+    assert a.active and fr.log.moves == [], says
 
 
 # ---------------------------------------------------------------- B17 멈춤
