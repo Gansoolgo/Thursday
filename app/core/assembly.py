@@ -43,6 +43,8 @@ START_WORDS = frozenset(
 )
 TRIES = 2  # 한 조각을 집어 보는 횟수 (실패 1번은 다시 해 본다)
 WS_UNKNOWN = "작업대 칸 상태를 몰라 다음 조각을 집지 못해요."
+# 작업대를 모른다는 말을 다시 하기까지 (팔이 움직이면 화면이 잠깐 없다 — 그때마다 말하지 않게, I7)
+WS_UNKNOWN_AGAIN_S = 20.0
 # 계획에서 거절된 조각을 다시 집어 볼 만큼 옮겼나 (비전 흔들림보다 크게)
 MOVED_MM, MOVED_DEG = 5.0, 5.0
 # 되돌리기 직전 칸을 다시 볼 때, 작업을 시작한 뒤 찍힌 화면을 이만큼까지 기다린다 (Codex F4-1).
@@ -216,6 +218,7 @@ class Assembly:
             set()
         )  # 건네기가 안 된 팔: 띠 그쪽 손이 한 번 빠질 때까지 기다림
         self.waiting: str | None = None  # 마지막으로 말한 기다리는 이유 (같은 말 되풀이 안 함)
+        self.ws_unknown_t = float("-inf")  # 작업대를 모른다고 마지막으로 말한 시각
         self.stop_seq = self._seq()  # 시작할 때의 ■ 정지 횟수 — 그 뒤 정지가 있었으면 멈춘다
 
     # ---------- 두뇌가 보는 것 ----------
@@ -1215,6 +1218,14 @@ class Assembly:
     def _wait(self, why: str) -> list[str]:
         if why == self.waiting:
             return []
+        if why == WS_UNKNOWN:
+            # 팔이 움직이는 동안 · 막 움직인 뒤에는 작업대 화면이 잠깐 없는 것이 보통이다. 움직이는
+            # 중에는 말하지 않고, 말한 뒤 WS_UNKNOWN_AGAIN_S 안에는 다시 말하지 않는다 (1.7 I7)
+            # 말하지 않은 때는 waiting 을 적지 않는다 — 움직임이 끝난 뒤에도 모르면 그때 말하게
+            now = self.clock()
+            if self.jobs or now - self.ws_unknown_t < WS_UNKNOWN_AGAIN_S:
+                return []
+            self.ws_unknown_t = now
         self.waiting = why
         return [f"기다릴게요. {why}"]
 

@@ -129,6 +129,29 @@ def start_reply(text: str) -> str | None:
     return None
 
 
+# 실패 코드만 남았을 때 사람에게 들려줄 말 (I8 — "끝내지 못했어요. GRASP_FAILED" 를 읽지 않게)
+_CODE_WORDS = {
+    "ESTOP": "정지돼서 멈췄어요",
+    "STATE_INVALID": "팔이나 작업대 상태를 확인하지 못했어요",
+    "OBJECT_NOT_FOUND": "조각을 찾지 못했어요",
+    "AMBIGUOUS": "어느 조각인지 하나로 정하지 못했어요",
+    "SLOT_OCCUPIED": "놓을 칸이 차 있어요",
+    "OUT_OF_REACH": "팔이 닿지 않거나 확인한 범위 밖이에요",
+    "ARM_CONFLICT": "다른 팔과 길이 겹쳐요",
+    "GRASP_FAILED": "조각을 쥐지 못했어요",
+    "PLACE_MISMATCH": "놓은 자리가 맞지 않아요",
+    "TIMEOUT": "시간 안에 끝나지 않았어요",
+    "BUDGET_EXCEEDED": "한 번에 할 수 있는 동작 수를 넘었어요",
+}
+
+
+def code_words(why) -> str:
+    """이유가 실패 코드 하나뿐이면 사람 말로 바꾼다 (코드는 괄호로 남김). 아니면 그대로."""
+    text = str(why or "").strip()
+    words = _CODE_WORDS.get(text)
+    return f"{words} ({text})" if words else text
+
+
 @dataclass(frozen=True)
 class Utterance:
     """말 한 마디. 설정 탭 글자 칸도 같은 모양(source="text")으로 들어온다.
@@ -1476,7 +1499,7 @@ class Brain:
                     p["errand"].end("held")
                     self._say_errand(p["errand"])
             else:
-                self._talk(f"끝내지 못했어요. {why}")
+                self._talk(f"끝내지 못했어요. {code_words(why)}")
 
     # ---------- 손 정지 뒤 이어 가기 (12/08) ----------
     def _hand_hits(self, job: dict) -> dict[str, tuple[bool, float]]:
