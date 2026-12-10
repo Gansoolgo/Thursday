@@ -83,7 +83,7 @@
 |---|---|---|
 | 팔 4대 (리더암 1·2, 팔로워암 1·2) | **보드 시리얼 번호** (아래 표) | **아무 구멍** |
 | 손목 카메라 2대 | 시리얼 번호가 **없음**, 이름도 둘 다 `icspring camera` → **꽂은 구멍 위치**로만 구분됨 | **정한 허브 구멍** |
-| 거치 카메라(HP60C) 2대 | 1대만 시리얼 있음 (`510550000000100`), 1대는 없음 → bridge의 **포트 표**(`hp60c_ports.txt`, #84)로 번호 고정 (0번 = 정면, 1번 = 측면) | 지금은 박휘성 노트북에 따로 연결 (#37). 이 허브로 옮길 때 6-2 표에 추가 |
+| 거치 카메라(HP60C) 2대 | 1대만 시리얼 있음 (`510550000000100`), 1대는 없음 → bridge의 **포트 표**(`hp60c_ports.txt`, #84)로 번호 고정 (0번 = 위 카메라(화면 이름 '정면'), 1번 = 측면) | 지금은 박휘성 노트북에 따로 연결 (#37). 이 허브로 옮길 때 6-2 표에 추가 |
 
 | 팔 | 시리얼 번호 | 보정 id (`config/calibration/`) | 전원 | 신재석 노트북 COM |
 |---|---|---|---|---|
@@ -111,7 +111,7 @@
 | 나머지 (허브 2·3번, 안쪽 1·2·3번) | — | 팔 4대 (아무 순서), 1구멍 남음 | — |
 
 - 허브는 노트북 왼쪽·오른쪽 어느 구멍에 꽂아도 됩니다 (11/30 둘 다 확인). 다만 노트북마다 **처음 한 번은** 손목 카메라를 사진으로 확인합니다.
-- **거치 카메라(HP60C)는 아직 이 표에 없습니다.** 지금은 박휘성 노트북에 따로 연결해 시험 중입니다 (#37·#84). 한 노트북으로 합칠 때 자리를 정해 이 표에 추가합니다. 참고: 11/30 시험에서 HP60C를 허브에 같이 꽂으면 손목 카메라가 2.6 fps로 떨어졌고, HP60C를 노트북 구멍에 직접 꽂으니 24.7 fps였습니다 (실험 기록 4장) → 정면 HP60C는 노트북 구멍을 권장.
+- **거치 카메라(HP60C)는 아직 이 표에 없습니다.** 지금은 박휘성 노트북에 따로 연결해 시험 중입니다 (#37·#84). 한 노트북으로 합칠 때 자리를 정해 이 표에 추가합니다. 참고: 11/30 시험에서 HP60C를 허브에 같이 꽂으면 손목 카메라가 2.6 fps로 떨어졌고, HP60C를 노트북 구멍에 직접 꽂으니 24.7 fps였습니다 (실험 기록 4장) → 위 카메라 HP60C는 노트북 구멍을 권장.
 
 ### 6-3. 꽂는 순서
 
@@ -126,7 +126,7 @@
 python -m pip install -r requirements.txt
 
 # 2) 팀 보정 값 복사 (config/calibration/README.md)
-#    한방은 켤 때 없는 파일을 자동으로 복사함 (#91). lerobot 명령을 직접 쓸 때만 필요
+#    v2 앱이 켤 때 없는 파일을 자동으로 복사하는지는 (확인 필요). lerobot 명령을 직접 쓸 때는 필요
 Copy-Item -Recurse -Force config\calibration\* "$env:USERPROFILE\.cache\huggingface\lerobot\calibration\"
 
 # 3) 어느 COM 이 어느 팔인지 (읽기만 함, 팔 안 움직임)
@@ -141,13 +141,13 @@ COM8 = 리더암 2 (leader_2)
 COM9 = 팔로워암 2 (follower_2)
 ```
 
-4) **손목 카메라 확인**: `lerobot-find-cameras opencv`로 사진을 보고 **노란 고무 집게가 보이면 팔로워암 2**. 카메라 번호(0, 1, 2…)는 노트북마다·꽂는 순서마다 달라지므로 사진으로 고릅니다. 같은 노트북에서 같은 구멍에 계속 꽂으면 그다음부터는 그대로입니다.
+4) **손목 카메라 확인**: v2 앱의 손목 카메라 화면(화면 이름 '로봇팔 1 · 로봇팔 2') 또는 `lerobot-find-cameras opencv`로 사진을 보고 **노란 고무 집게가 보이면 팔로워암 2**. 카메라 번호(0, 1, 2…)는 노트북마다·꽂는 순서마다 달라지므로 사진으로 고릅니다. 같은 노트북에서 같은 구멍에 계속 꽂으면 그다음부터는 그대로입니다.
 
-5) **HP60C를 쓰는 노트북이면**: `spikes/hp60c/hp60c_ports.example.txt`를 `C:\hp60c\bridge\hp60c_ports.txt`로 복사하고, bridge 창에 나오는 `port: …` 값으로 **0 = 정면, 1 = 측면**을 적습니다 (#84, `spikes/hp60c/README.md`). 포트 위치는 노트북마다 다릅니다.
+5) **HP60C를 쓰는 노트북이면**: `spikes/hp60c/hp60c_ports.example.txt`를 `C:\hp60c\bridge\hp60c_ports.txt`로 복사하고, bridge 창에 나오는 `port: …` 값으로 **0 = 위 카메라(화면 이름 '정면'), 1 = 측면**을 적습니다 (#84, `spikes/hp60c/README.md`). 포트 위치는 노트북마다 다릅니다.
 
 ### 6-5. 쓰기
 
-- **한방 v2**: 설정 탭의 [모두 연결]로 연결합니다. 포트는 `config/devices.yaml`의 시리얼로 고르고, 보정 id는 위 표의 기본값을 씁니다. 팔로워는 연결하면 힘이 들어가니 주변을 비웁니다.
+- **v2 앱** (바탕화면 앱, 설치와 켜는 법은 [desktop/README.md](../../desktop/README.md)): 앱을 켜면 팔 · 카메라를 다 연결합니다 (`connect_at_start`). 꺼져 있으면 "다 연결해 줘"라고 말하거나 설정 탭의 [모두 연결]을 누릅니다. 연결하면 팔에 힘이 들어가므로 팔 주변을 비웁니다. COM과 보정 id는 `config/devices.yaml`의 시리얼과 id로 자동으로 고르고, 안 맞으면 화면에서 고릅니다.
 - **양팔 원격조작 (lerobot)**: 1번 쌍 = 왼쪽, 2번 쌍 = 오른쪽. 양팔 설정은 보정 파일을 `<id>_left.json`·`<id>_right.json`으로 찾으므로, 처음 한 번 `follower_1.json` → `bi_follower_left.json` 식으로 복사합니다 (실험 기록 2장).
   ```powershell
   lerobot-teleoperate --robot.type=bi_so_follower --robot.id=bi_follower --robot.left_arm_config.port=COM6 --robot.right_arm_config.port=COM9 --teleop.type=bi_so_leader --teleop.id=bi_leader --teleop.left_arm_config.port=COM7 --teleop.right_arm_config.port=COM8
