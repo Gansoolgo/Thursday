@@ -1,0 +1,254 @@
+"""한방 v2 화면에 소마 큐브 판독 결과 (#235, 한방 v2 연결 2단계).
+
+CubeLoop   1초마다 위 카메라(색 + 깊이) · 옆 카메라(색) 마지막 화면을 판독기(CubeLive)에 넣는다.
+           팔이 움직이는 중이거나 화면이 낡았으면 읽지 않고 이유만 남긴다.
+SampleCube 가짜 장비(--mock): 해답 하나를 정해진 간격으로 한 조각씩 놓는 가짜 보고.
+next_moves 지금 상태에서 다음에 놓을 수 있는 조각 · 자리 (이어지는 해답 수 많은 순).
+
+화면이 받는 것 (server.state_message → snapshot["cube"]):
+    {"on", "reason", "age_s", "report": CubeReport.to_dict() | None, "next": [...], "log": [...]}
+
+판독기 보정 폴더 · 색표 경로는 config/cube_live.yaml 에서 읽는다 (D-17). 비어 있으면 꺼진 채로
+이유만 화면에 보인다. 판독기 숫자는 #228 에서 녹화로 맞춘 값 그대로 쓴다 (여기서 안 바꿈).
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import yaml
+
+from app.core import soma
+from app.vision import cube_live as cl
+from app.vision import cube_reader as cr
+
+ROOT = Path(__file__).resolve().parents[3]
+CONFIG_PATH = ROOT / "config" / "cube_live.yaml"
+DEFAULTS = {"session": "", "colors": "", "period_s": 1.0, "max_age_s": 3.0}
+LOG_KEEP = 8  # 화면에 보낼 최근 판단 수
+NEXT_KEEP = 3  # 화면에 보낼 다음 후보 수
+
+
+def load_config(path: Path = CONFIG_PATH) -> dict:
+    """config/cube_live.yaml → 설정 (파일이 없거나 빈 칸이면 기본값)."""
+    conf = dict(DEFAULTS)
+    p = Path(path)
+    if p.exists():
+        got = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        conf.update({k: v for k, v in got.items() if k in DEFAULTS and v is not None})
+    conf["session"], conf["colors"] = str(conf["session"]), str(conf["colors"])
+    conf["period_s"], conf["max_age_s"] = float(conf["period_s"]), float(conf["max_age_s"])
+    return conf
+
+
+# ---------- 다음 조각 ----------
+_SOLS = soma.solutions()
+_INDEX: dict[tuple[str, frozenset], set[int]] = {}
+_NEXT: dict[frozenset, list[dict]] = {}
+
+
+def _ids(placed: dict) -> set[int]:
+    if not _INDEX:
+        for i, sol in enumerate(_SOLS):
+            for p, c in sol.items():
+                _INDEX.setdefault((p, c), set()).add(i)
+    ids = set(range(len(_SOLS)))
+    for p, c in placed.items():
+        ids &= _INDEX.get((p, frozenset(c)), set())
+        if not ids:
+            break
+    return ids
+
+
+def next_moves(state: dict[str, frozenset], keep: int = NEXT_KEEP) -> list[dict]:
+    """다음에 놓을 수 있는 조각 · 자리 [{"piece", "cells", "ways"}] (해답 수 많은 순, keep 개).
+
+    조각마다 해답이 가장 많은 자리 하나만 낸다 (같은 조각이 자리만 바꿔 줄줄이 나오지 않게).
+
+    판독기처럼 3×3 안에서 칸 단위로 옮겨 보며 지금 상태와 맞는 해답을 찾고, 그 해답에서 아직
+    안 놓은 조각 중 받침이 있는(떠 있지 않은) 자리를 센다. 칸 번호는 보고(pieces)와 같은 기준.
+    """
+    key = frozenset(state.items())
+    if key not in _NEXT:
+        filled = frozenset().union(*state.values()) if state else frozenset()
+        count: dict[tuple[str, frozenset], int] = {}
+        shifts = [(0, 0)] if not state else [(x, y) for x in range(-2, 3) for y in range(-2, 3)]
+        for dx, dy in shifts:
+            mv = {k: frozenset((x + dx, y + dy, z) for x, y, z in c) for k, c in state.items()}
+            if not all(0 <= x <= 2 and 0 <= y <= 2 for c in mv.values() for x, y, _ in c):
+                continue
+            for i in _ids(mv):
+                for p, c in _SOLS[i].items():
+                    if p in state:
+                        continue
+                    back = frozenset((x - dx, y - dy, z) for x, y, z in c)
+                    if soma.supported(back, filled):
+                        count[(p, back)] = count.get((p, back), 0) + 1
+        top: dict[str, tuple[int, frozenset]] = {}
+        for (p, c), n in sorted(count.items(), key=lambda kv: sorted(kv[0][1])):
+            if p not in top or n > top[p][0]:
+                top[p] = (n, c)
+        best = sorted(top.items(), key=lambda kv: (-kv[1][0], kv[0]))
+        _NEXT[key] = [
+            {"piece": p[5:].upper(), "cells": sorted(map(list, c)), "ways": n} for p, (n, c) in best
+        ]
+    return [dict(m) for m in _NEXT[key][:keep]]
+
+
+# ---------- 실장비: 판독 스레드 ----------
+class CubeLoop:
+    """판독 스레드. `start()` · `stop()` · `step_once()` · `status()`.
+
+    frames     () → (위 색, 위 깊이, 옆 색, 받은 시각(time.time()) | None)
+    make_live  () → CubeLive (처음 읽을 때 한 번). 보정 · 색표가 없으면 예외 → 꺼진 채 이유만
+    moving     () → 팔이 움직이는 중인가 (그동안은 읽지 않음 — 팔을 조각 · 손으로 잘못 봄)
+    period_s   읽는 주기, max_age_s 이보다 낡은 화면은 읽지 않음
+    """
+
+    def __init__(
+        self,
+        *,
+        frames: Callable[[], tuple],
+        make_live: Callable[[], object],
+        moving: Callable[[], bool] = lambda: False,
+        period_s: float = 1.0,
+        max_age_s: float = 3.0,
+        wall: Callable[[], float] = time.time,
+    ):
+        self.frames, self.make_live, self.moving = frames, make_live, moving
+        self.period_s, self.max_age_s, self.wall = period_s, max_age_s, wall
+        self.live = None
+        self.off: str | None = None  # 판독기를 못 만든 이유 (있으면 꺼짐)
+        self.reason: str | None = "아직 읽지 않았어요"
+        self.report: cl.CubeReport | None = None
+        self.read_at: float | None = None  # 마지막으로 읽은 화면 시각
+        self.running = False
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop = ev = threading.Event()
+        self.running = True
+        self._thread = threading.Thread(target=self._run, args=(ev,), name="cube", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        th, self._thread = self._thread, None
+        if th is not None:
+            th.join(timeout=5.0)
+        self.running = False
+
+    def _run(self, ev: threading.Event) -> None:
+        while not ev.is_set():
+            self.step_once()
+            if ev.wait(self.period_s):
+                break
+
+    def step_once(self) -> None:
+        """한 번 보기. 예외는 이유로 남기고 계속 돈다."""
+        if self.live is None and self.off is None:
+            try:
+                self.live = self.make_live()
+            except Exception as e:  # 보정 · 색표 · 설정 없음 → 꺼진 채 이유만
+                self.off = f"{e}"
+        if self.live is None:
+            return
+        try:
+            if self.moving():
+                self.reason = "팔이 움직이는 중이라 기다려요"
+                return
+            top, depth, side, t = self.frames()
+            if top is None or depth is None or not t:
+                self.reason = "위 카메라 화면(색 · 깊이)이 아직 안 와요"
+                return
+            if self.wall() - t > self.max_age_s:
+                self.reason = f"위 카메라 화면이 {self.wall() - t:.0f}초째 그대로예요"
+                return
+            if t == self.read_at:
+                return  # 같은 화면은 다시 읽지 않는다
+            rep = self.live.step(top, depth, side, t)
+            with self._lock:
+                self.report, self.read_at, self.reason = rep, t, None
+        except Exception as e:  # 한 번 실패해도 다음 화면에서 다시
+            self.reason = f"읽다 멈춤: {type(e).__name__}: {e}"
+
+    def status(self) -> dict:
+        with self._lock:
+            rep, read_at = self.report, self.read_at
+        log = list(getattr(self.live, "log", []) or [])[-LOG_KEEP:]
+        return {
+            "on": self.off is None,
+            "reason": self.off or self.reason,
+            "age_s": None if read_at is None else round(max(0.0, self.wall() - read_at), 1),
+            "report": None if rep is None else rep.to_dict(),
+            "next": [] if rep is None else next_moves(rep.pieces),
+            "log": [text for _, text in log],
+        }
+
+
+# ---------- 가짜 장비 ----------
+def build_order(sol: dict) -> list[str]:
+    """받침 규칙(떠 있지 않게)을 지키는 놓는 순서 (이름순으로 골라 늘 같음)."""
+    order: list[str] = []
+    filled: frozenset = frozenset()
+    while len(order) < len(sol):
+        p = next(q for q in sorted(sol) if q not in order and soma.supported(sol[q], filled))
+        order.append(p)
+        filled = filled | sol[p]
+    return order
+
+
+class SampleCube:
+    """가짜 보고: 해답 하나를 period_s 마다 한 조각씩 놓고, 다 놓으면 처음부터 (빈 큐브 포함)."""
+
+    SAMPLE_ASK = {
+        "kind": "seat",
+        "say": "방금 놓은 조각이 덜 끼워진 것 같아요. 꾹 눌러 주실래요?",
+        "options": [],
+    }
+
+    def __init__(self, period_s: float = 4.0, wall: Callable[[], float] = time.time):
+        self.period_s, self.wall = period_s, wall
+        self.t0 = wall()
+        self.sol = _SOLS[0]
+        self.order = build_order(self.sol)
+        self.running = False
+
+    def start(self) -> None:
+        self.running = True
+
+    def stop(self) -> None:
+        self.running = False
+
+    def step_once(self) -> None:
+        pass
+
+    def status(self) -> dict:
+        k = int((self.wall() - self.t0) // self.period_s) % (len(self.order) + 1)
+        placed = self.order[:k]
+        state = {p: self.sol[p] for p in placed}
+        ways = cl.ways_left(state)
+        rep = cl.CubeReport(
+            state,
+            [p[5:].upper() for p in placed],
+            cr.CubePose(0.0, 0.0, 0.0),
+            placed[-1] if placed else None,
+            ways,
+            "done" if k == len(self.order) else "reading",
+            [dict(self.SAMPLE_ASK, t=self.wall())] if k == 3 else [],
+        )
+        return {
+            "on": True,
+            "reason": "가짜 장비: 정해진 순서로 한 조각씩 놓는 보기예요",
+            "age_s": 0.0,
+            "report": rep.to_dict(),
+            "next": next_moves(state),
+            "log": [f"읽음 {p[5:].upper()}" for p in placed][-LOG_KEEP:],
+        }
