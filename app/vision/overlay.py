@@ -15,6 +15,9 @@ OpenCV 로 원본 프레임에 그린다. 이 파일은 카메라 · 모델 · �
       radius 는 화면 너비에 대한 비율.
       STATE = "stop" 작업 구역 안(팔 멈춤) · "safe" 구역 밖 · "unknown" 구역을 모름
   {"kind": "note", "shape": "text", "pos": [x, y], "text": "...", "state": "info" | "warn"}
+  {"kind": "cube", "shape": "polygon", "points": [...], "state": "next", "piece": "P",
+   "cell": [i, j, k], "label": "P"}
+      소마 큐브 다음 조각 칸 윗면. 이 파일이 아니라 app/ui/v2/cube.py next_shapes 가 만든다 (#235).
 
 칸 상태(World State, PR #195)가 없으면 칸은 모두 "unknown" 이고 "칸 상태 모름" 글이 하나 붙는다.
 카메라 보정(H)이 없으면 구역 · 칸은 그리지 않고 안내 글만 보낸다 (좌표를 모르면 그리지 않는다).

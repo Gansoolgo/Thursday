@@ -180,6 +180,36 @@
     draw($("cube-view"), faces(r.pieces, next[0] || null));
   }
 
-  window.HBCube = { render, faces, color };
+  /* ---------- 위 카메라 화면 겹침 (#235 PR-C) ----------
+     ops.js 의 drawOverlay 가 kind "cube" 도형마다 부른다. px: 0~1 비율 → 화면 픽셀.
+     다음 조각 자리 칸의 윗면: 조각 색 테두리 + 옅은 조각 색 채움 (불투명), 이름은 한 칸에만. */
+  function overlay(ctx, s, px) {
+    if (!ctx || !s || !s.points || !s.points.length) return;
+    const c = color(s.piece);
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    s.points.forEach((p, i) => {
+      const [x, y] = px(p);
+      if (i) ctx.lineTo(x, y);
+      else ctx.moveTo(x, y);
+    });
+    ctx.closePath();
+    ctx.fillStyle = mix(c, "#ffffff", 0.6);
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = c;
+    ctx.stroke();
+    if (s.label) {
+      const pts = s.points.map(px);
+      const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length;
+      const cy = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+      ctx.fillStyle = EDGE;
+      ctx.textAlign = "center";
+      ctx.fillText(String(s.label), cx, cy);
+      ctx.textAlign = "start";
+    }
+  }
+
+  window.HBCube = { render, faces, color, overlay };
   if (window.HB) window.HB.onState((s) => render(s && s.cube));
 })();
