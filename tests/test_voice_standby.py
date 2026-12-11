@@ -47,6 +47,7 @@ WORLD = planner.load_world("soma")
         ("두 팔 다 대기 자세로", "both"),
         ("팔 펴 줘", "both"),  # 접힌 팔 다시 일으키기
         ("왼팔 쭉 펴", "follower_1"),
+        ("팔 좀 펴 줄래", "both"),
     ],
 )
 def test_many_ways_to_say_standby(text, arm):
@@ -185,6 +186,8 @@ FOLD_LOW_1 = [-83.6, -98.6, 85.2, 77.4, 0.0]  # test_fold_v2 와 같은 낮게 �
         ("팔 제자리로", "both"),
         ("돌아가", "both"),
         ("팔 2 처음 자리로 가", "follower_2"),
+        ("홈으로", "both"),
+        ("작업 끝", "both"),
         ("팔 2 접어 둬", "follower_2"),
     ],
 )

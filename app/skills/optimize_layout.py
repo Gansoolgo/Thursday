@@ -200,12 +200,9 @@ def propose(world=None) -> dict:
             f"이렇게 둬요 (미리보기): {where}"
         )
     elif not steps:
-        msg = "조각이 모두 수납칸에 있어요. 옮길 조각이 없어요." + note
+        msg = "조각이 모두 수납칸에 있어요." + note
     else:
-        msg = (
-            f"가까운 빈칸으로 {len(steps)}번 옮길게요 "
-            f"(팔이 옮기는 거리 약 {travel:.0f} mm).{note} 옮길까요?"
-        )
+        msg = f"조각 {len(steps)}개를 빈 칸으로 옮길게요.{note}"
     return {
         "steps": steps,
         "moves": len(steps),

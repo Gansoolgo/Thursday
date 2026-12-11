@@ -4,6 +4,12 @@
 
 world: soma              # 작업대 종류 (config/worlds/). v1 의 planner_world 와 따로 둔다
 
+# 사람이 시킨 일("T 조각 줘" · "정리해 줘")도 "응" 을 받고 움직일지.
+# false = D-18 확인 규칙(11/30 회의)대로 사람이 시킨 일은 Gate 통과 뒤 바로 실행. 정지 · 손 검사는 그대로.
+# 로봇이 먼저 하는 일(정리 제안 · 범위 밖 팔 대기 자세 제안)과 Gate 되묻기는 계속 묻는다.
+# 말로 시킨 대기 · 접힌 자세는 이 값과 상관없이 바로 (D-18 표에 따로 적힌 일).
+confirm_commands: false
+
 voice:
   wake_words: [써스데이, 서스데이, Thursday]  # 서스데이 = Whisper 가 적는 외래어 표기
   answer_timeout_s: 8.0  # 물은 뒤 호출어 없이 대답을 받는 시간 (spikes/voice_turn.py 기본값)

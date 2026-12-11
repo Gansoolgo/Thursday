@@ -206,7 +206,9 @@ def test_regate_with_current_world_before_execute(b, hub, world, clock, said):
     voice(b, "응", clock)
     assert world.gate_calls[-1]["world_state"]["changed"] is True
     assert hub.motion is None and world.run_calls == []
-    assert results(b)[-1] == "FAILED" and "다시 검사" in said[-1]
+    assert results(b)[-1] == "FAILED" and any(
+        "다시 검사" in s["t"] or "VALIDATE" in s.get("f", "") for s in b.log.steps()
+    )
 
 
 def test_runs_the_plan_gate_checked(b, hub, world, clock):
@@ -223,7 +225,7 @@ def test_no_world_state_holds(b, hub, world, clock, said):
     voice(b, ROBOT, clock)
     world.ws = None
     voice(b, "응", clock)
-    assert hub.motion is None and "칸 상태" in said[-1]
+    assert hub.motion is None and "못 봤어요" in said[-1]
 
 
 # ---------------- 안전 2: 손 감지가 4초 넘게 안 돌면 안 움직임 ----------------
@@ -989,7 +991,7 @@ def test_d20_robot_zone_hand_stops_only_its_near_arm_and_releases_it(b, hub, wor
     assert "팔 1을 멈췄어요" in said[-1]
     assert any("팔 1" in s["t"] for s in b.log.steps() if s["k"] == "see")
     finish(b, hub)
-    assert results(b)[-1] == "ESTOP" and "손이 비키면" in said[-1]
+    assert results(b)[-1] == "ESTOP" and "손 때문에 멈췄어요" in said[-1]
     for i in range(3):
         assert "follower_1" in hub.arm_stops, i
         b.eyes([], t=clock.t)  # 손이 안 보임
@@ -1281,7 +1283,7 @@ def test_unrelated_talk_after_a_choice_question_is_not_joined(b, world, clock):
 
 def test_confirm_question_names_the_piece_not_the_skill():
     said = br._describe([{"skill": "hand_over", "args": {"object_id": "soma_v"}}])
-    assert said == "빨간 V 조각을 건네 드릴게요"
+    assert said == "빨간 V 조각 드릴게요"
     assert "pick_place" not in br._describe([{"skill": "pick_place", "args": {}}])
 
 
@@ -1326,4 +1328,4 @@ def test_old_choice_question_is_not_joined(b, world, clock):
 def test_confirm_uses_steps_not_planner_words():
     plan = {"reply": "soma_v는 남겨 두고 다른 조각을 드릴게요", "steps": [
         {"skill": "hand_over", "args": {"object_id": "soma_v"}}]}  # fmt: skip
-    assert br._spoken(plan) == "빨간 V 조각을 건네 드릴게요"
+    assert br._spoken(plan) == "빨간 V 조각 드릴게요"

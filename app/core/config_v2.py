@@ -23,6 +23,7 @@ ASR_PROMPT = "써스데이, T 조각 줘. 써스데이, L 조각 줘. 녹화 시
 
 DEFAULTS: dict = {
     "world": "soma",
+    "confirm_commands": True,
     "voice": {
         "wake_words": ["써스데이", "서스데이", "Thursday"],
         "answer_timeout_s": 8.0,
@@ -85,6 +86,8 @@ class V2Config:
     record_min_free_gb: float
     # ((팔 id, (x, y, z) mm), ...) — 값을 넣은 팔만. 비어 있으면 대기 자세 기능 꺼짐
     standby: tuple[tuple[str, tuple[float, float, float]], ...] = ()
+    # 사람이 시킨 일도 "응" 을 받고 움직일지. False = D-18 확인 규칙대로 Gate 통과 뒤 바로
+    confirm_commands: bool = True
     # ((팔 id, (관절 5개) 또는 (손끝 x, y, z)), ...) — 값을 넣은 팔만. 비어 있으면 접기 꺼짐.
     # 두뇌는 관절 5개 값으로만 접는다 (손끝 값은 가르친 모양과 달라 부딪힘, 신재석 12/09)
     fold: tuple[tuple[str, tuple[float, ...]], ...] = ()
@@ -224,6 +227,9 @@ def from_dict(data: dict | None) -> V2Config:
     mic = c["voice"]["mic_device"]
     if mic is not None and (isinstance(mic, bool) or not isinstance(mic, (int, str))):
         raise ValueError(f"voice.mic_device 는 번호 · 이름 · null 이어야 합니다: {mic!r}")
+    confirm = c["confirm_commands"]
+    if not isinstance(confirm, bool):
+        raise ValueError(f"confirm_commands 는 true 또는 false 여야 합니다: {confirm!r}")
     barge = c["voice"]["barge_in"]
     if not isinstance(barge, bool):
         raise ValueError(f"voice.barge_in 는 true 또는 false 여야 합니다: {barge!r}")
@@ -262,6 +268,7 @@ def from_dict(data: dict | None) -> V2Config:
         record_max_minutes=_num(c["record"]["max_minutes"], "record.max_minutes", 0.1, 120),
         record_min_free_gb=_num(c["record"]["min_free_gb"], "record.min_free_gb", 0, 1000),
         standby=_standby(c["standby"]),
+        confirm_commands=confirm,
         fold=_fold(c["fold"]),
         pre_roll_s=_num(c["voice"]["pre_roll_s"], "voice.pre_roll_s", 0, 1),
         tail_s=_num(c["voice"]["tail_s"], "voice.tail_s", 0, 0.48),

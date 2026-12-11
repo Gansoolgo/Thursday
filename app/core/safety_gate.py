@@ -35,16 +35,13 @@ DECISIONS = {"execute", "ask", "reject"}
 # 사용자에게 보여 줄 말. 무엇이 문제인지 + 다음에 무엇을 하면 되는지 (#89 안)
 MESSAGES = {
     "ESTOP": "비상 정지가 눌려 있어요. 해제한 뒤 다시 말씀해 주세요.",
-    "STATE_INVALID": "카메라나 로봇 보정 상태를 믿을 수 없어서 지금은 움직이지 않을게요. "
-    "상태를 확인한 뒤 다시 말씀해 주세요.",
-    "RULES_INVALID": "안전 규칙 파일이 잘못되어 있어서 지금은 움직이지 않을게요. "
-    "담당자에게 알려 주세요.",
-    "RETRIES_INVALID": "다시 시도한 횟수를 믿을 수 없어서 지금은 움직이지 않을게요. "
-    "처음부터 다시 말씀해 주세요.",
+    "STATE_INVALID": "카메라나 로봇 보정 상태를 확인해 주세요.",
+    "RULES_INVALID": "안전 규칙 파일이 잘못됐어요. 담당자에게 알려 주세요.",
+    "RETRIES_INVALID": "처음부터 다시 말씀해 주세요.",
     "DANGER": "안전 규칙에 어긋나는 요청이라 할 수 없어요.",
-    "EXCLUDED": "{obj_eun} 하지 말라고 하셨어요. 계획에 들어 있어서 하지 않을게요.",
+    "EXCLUDED": "{obj_eun} 하지 말라고 하셨어요.",
     "PLAN_SCHEMA": "계획을 제대로 만들지 못했어요. 다시 말씀해 주세요.",
-    "UNKNOWN_SKILL": "제가 할 수 없는 동작이에요. 건네기 · 옮기기 · 정리 · 확인을 할 수 있어요.",
+    "UNKNOWN_SKILL": "제가 할 수 없는 동작이에요.",
     # 4번: 등록 안 된 물건은 거절, 등록됐지만 안 보이면 되묻기 (#89 12/03 결정, GenAI #102 와 같음)
     "OBJECT_NOT_FOUND": "{obj_eun} 제가 다룰 수 있는 물건 목록에 없어요.",
     "NOT_VISIBLE": "{obj_i} 지금 안 보여요. 어디 있는지 보여 주실래요?",
@@ -53,8 +50,7 @@ MESSAGES = {
     "SLOT_OCCUPIED": "{slot} 칸이 없거나 이미 차 있어요. 다른 칸을 말씀해 주세요.",
     "OUT_OF_REACH": "{slot}에 닿는 로봇팔이 없어요. 다른 칸을 말씀해 주세요.",
     # 7번: 칸 밖에 놓인 물건이 checked_area_mm 밖 (D-01 · D-02)
-    "OUT_OF_AREA": "{obj_i} 로봇팔이 닿지 않는 곳에 있어요. "
-    "수납칸 가까이 팔이 닿는 곳에 놓아 주세요.",
+    "OUT_OF_AREA": "{obj_i} 팔이 닿지 않는 곳에 있어요. 수납칸 가까이 놓아 주세요.",
     "BUDGET_EXCEEDED": "단계나 다시 시도한 횟수가 너무 많아요. 나눠서 말씀해 주세요.",
 }
 
@@ -472,9 +468,7 @@ def validate(
                 slot = _handover_slot(
                     world,
                     occ,
-                    (lambda h, o=obj, s=src0, k=holder0: _can_reach(h, o, s, k))
-                    if reach
-                    else None,
+                    (lambda h, o=obj, s=src0, k=holder0: _can_reach(h, o, s, k)) if reach else None,
                 )
             if slot is None or slot not in occ or occ[slot] not in (None, obj):
                 return _fail("REJECT", "SLOT_OCCUPIED", _msg("SLOT_OCCUPIED", slot=slot or "전달"))
