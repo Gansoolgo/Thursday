@@ -1771,14 +1771,15 @@ def test_internal_notices_are_captions_only(b, hub, world, clock, said):
     assert "질문이 나오기 전" in shown(b)[-1] and said == [prompt]
     voice(b, "기록 보여 줘", clock)  # 제안 취소 + 앱 조작 결과
     assert any("앞의 제안" in t for t in shown(b)) and said == [prompt]
-    voice(b, "다 했어", clock)
-    assert "단계 진행" in shown(b)[-1] and said == [prompt]
+    voice(b, "다 했어", clock)  # 사람이 건 말의 대답은 소리로 (12/11 병합: main 의 시연용 대답)
+    reply = said[-1]
+    assert "수고하셨어요" in reply and said == [prompt, reply]
     b.stop()
     b.release()
-    assert "정지 풀림" in shown(b)[-1] and said == [prompt, "멈췄어요."]
+    assert "정지 풀림" in shown(b)[-1] and said == [prompt, reply, "멈췄어요."]
     # 진행 기록에는 소리를 안 낸 말도 남는다
     logged = " ".join(s["t"] for s in b.log.steps())
-    assert all(w in logged for w in ("질문이 나오기 전", "앞의 제안", "단계 진행", "정지 풀"))
+    assert all(w in logged for w in ("질문이 나오기 전", "앞의 제안", "수고하셨어요", "정지 풀"))
 
 
 def test_reject_is_spoken(b, hub, world, clock, said):
