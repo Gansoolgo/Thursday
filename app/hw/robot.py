@@ -37,6 +37,18 @@ MAX_STEP_DEG = 10.0  # 명령 한 번에 움직이는 최대 각도 (LeRobot max
 TELEOP_STEP_DEG = 6.0
 MAX_SPEED_PCT = 30  # 사람이 고를 수 있는 속도 상한 (%)
 TICK_S = 0.05  # 저속 이동 때 한 걸음 사이 시간
+# 위치 읽기 검사 (12/11 팔 튐): 버스 응답이 섞이면 위치가 0(= 약 −180°)처럼 엉뚱하게 읽힌다.
+# 그 값을 믿고 목표를 만들면 팔이 최고 속도로 끝까지 간다. 그래서
+# - 관절 범위에서 READ_MARGIN_DEG 넘게 벗어난 값은 못 믿을 값으로 버린다.
+#   보정 파일 6개의 실제 범위는 관절 범위보다 최대 11° 넓고, 0 으로 읽힌 값은 −154° 아래다.
+#   손목 회전(wrist_roll)은 실제 범위가 ±180° 라 0 을 걸러 내지 못한다
+#   → 아래 따라가기 검사가 잡는다.
+# - 움직이는 중 지금 위치가 직전 목표에서 FOLLOW_STOP_DEG 넘게 떨어지면 멈춘다
+#   (잘못 읽었거나 팔이 막혔다). 실제 팔로 잰 값이 아니다 — 거짓 정지가 나오면 다시 정한다.
+# - 정지는 두 번 읽어 STOP_AGREE_DEG 안으로 맞는 모터에만 목표를 쓴다.
+READ_MARGIN_DEG = 25.0
+FOLLOW_STOP_DEG = 15.0
+STOP_AGREE_DEG = 8.0  # 두 읽기 사이(약 16 ms) 최고 속도로 움직여도 5° 안
 # 모터 상태 읽기 (12/03): 팔 1 집게가 조각을 쥔 채 150 °C · 76 °C 로 읽혔고 같은 때 화면은 39 °C.
 # 통신이 한 번 끊기면 다시 보내고(READ_RETRY), 말이 안 되는 값은 None(못 믿을 값)으로 둔다.
 READ_RETRY = 1  # sync_read 통신 실패(응답 없음 · 체크섬) 때 한 번 더
@@ -78,6 +90,21 @@ class TempRecheck:
 def clamp(j: list[float]) -> list[float]:
     """관절 범위로 자른다."""
     return [max(lo, min(hi, float(v))) for v, lo, hi in zip(j, JMIN, JMAX, strict=True)]
+
+
+def position_ok(name: str, v) -> bool:
+    """읽은 위치가 믿을 만한가: 숫자이고 관절 범위 ± READ_MARGIN_DEG 안 (NaN 은 False)."""
+    i = JOINTS.index(name)
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return False
+    return JMIN[i] - READ_MARGIN_DEG <= f <= JMAX[i] + READ_MARGIN_DEG
+
+
+def bad_positions(pos: dict) -> list[str]:
+    """못 믿을 위치인 관절 설명 ("이름 값"). 다 괜찮으면 []."""
+    return [f"{n} {pos.get(n)}" for n in JOINTS if not position_ok(n, pos.get(n))]
 
 
 def decode_load(raw: int) -> float:
@@ -246,18 +273,23 @@ class SO101Arm:
 
     # ---------- 읽기 ----------
     def read_joints(self) -> list[float] | None:
-        """관절 6개 (도, 그리퍼 %). 못 읽으면 None."""
+        """관절 6개 (도, 그리퍼 %). 못 읽거나 못 믿을 값(범위 밖)이면 None."""
         if not self.ok:
             return None
         try:
             with self.lock:
                 pos = self.bus.sync_read("Present_Position")
-            if self.error.startswith("관절 읽기 실패"):
-                self.error = ""  # 한 번 실패한 문구가 화면에 계속 남지 않게 (다시 읽히면 지움)
-            return [round(float(pos[n]), 1) for n in JOINTS]
         except Exception as e:
             self.error = f"관절 읽기 실패: {e}"
             return None
+        bad = bad_positions(pos)
+        if bad:
+            self.error = f"관절 읽기 실패: 못 믿을 값 {', '.join(bad)}"
+            log.warning("%s 위치 읽기 버림 (범위 밖): %s", self.arm_id, bad)
+            return None
+        if self.error.startswith("관절 읽기 실패"):
+            self.error = ""  # 한 번 실패한 문구가 화면에 계속 남지 않게 (다시 읽히면 지움)
+        return [round(float(pos[n]), 1) for n in JOINTS]
 
     def read_motors(self) -> list[MotorStatus] | None:
         """모터 6개 부하 · 온도 · 전압. 통신 실패면 None.
@@ -332,7 +364,18 @@ class SO101Arm:
         speed_pct: float = 20,
         should_stop: Callable[[], bool] | None = None,
     ) -> str:
-        """목표 관절값으로 저속 이동. 결과: "SUCCESS" | "ESTOP" | "UNAVAILABLE" | "FAILED"."""
+        """목표 관절값으로 저속 이동. 결과: "SUCCESS" | "ESTOP" | "UNAVAILABLE" | "FAILED".
+
+        12/11 팔 튐 뒤 바꾼 점
+        - 목표는 **직전에 보낸 목표**에서 한 걸음씩만 옮긴다. LeRobot send_action 은 쓰지 않는다:
+          그 10° 자르기는 몰래 읽은 지금 위치 기준이라,
+          위치가 엉뚱하게 읽히면 그쪽으로 팔을 끌고 간다.
+        - 걸음마다 지금 위치를 읽어 검사한다. 범위 밖이거나 직전 목표에서 FOLLOW_STOP_DEG 넘게
+          떨어졌으면 명령을 보내지 않고 "FAILED" (모터 목표는 직전 목표 그대로 → 그 자리).
+          집게는 쥐면 목표와 위치가 크게 벌어지므로 검사하지 않고,
+          예전처럼 지금 위치 ±MAX_STEP_DEG 로 자른다.
+        - 늦게 깨어나도(CPU 밀림) 밀린 걸음을 몰아 보내지 않고 박자를 다시 잡는다.
+        """
         if self.role != "follower" or not self.ok:
             return "UNAVAILABLE"
         if self.stopped:
@@ -340,6 +383,8 @@ class SO101Arm:
         cur = self.read_joints()
         if cur is None:
             return "FAILED"
+        sent = list(cur)  # 직전 목표 (처음은 지금 위치)
+        g = JOINTS.index("gripper")
         try:
             nxt = time.perf_counter()
             for j in steps_toward(cur, clamp(target), speed_pct):
@@ -347,14 +392,42 @@ class SO101Arm:
                     self.stop()
                     return "ESTOP"
                 with self.lock:
-                    self.dev.send_action({f"{n}.pos": v for n, v in zip(JOINTS, j, strict=True)})
-                # 걸음 간격 고정: 명령 보내는 데 걸린 시간만큼 덜 쉰다 (#96 — 들쭉날쭉 방지)
+                    pos = self.bus.sync_read("Present_Position")
+                    bad = self._follow_problem(pos, sent)
+                    if bad:
+                        self.error = f"이동 멈춤: {bad}"
+                        log.warning("%s 이동 멈춤: %s", self.arm_id, bad)
+                        return "FAILED"
+                    goal = list(j)
+                    p = float(pos["gripper"])
+                    goal[g] = max(p - MAX_STEP_DEG, min(p + MAX_STEP_DEG, goal[g]))
+                    self.bus.sync_write("Goal_Position", dict(zip(JOINTS, goal, strict=True)))
+                sent = goal
+                # 걸음 간격 고정: 명령 보내는 데 걸린 시간만큼 덜 쉰다 (#96 — 들쭉날쭉 방지).
+                # 한 박자 넘게 늦었으면 따라잡지 않고 지금부터 다시 센다
+                # (12/11 — 몰아 보내면 빨라짐)
                 nxt += TICK_S
-                time.sleep(max(0.0, nxt - time.perf_counter()))
+                now = time.perf_counter()
+                if nxt < now:
+                    nxt = now + TICK_S
+                time.sleep(max(0.0, nxt - now))
             return "SUCCESS"
         except Exception as e:
             self.error = f"이동 실패: {e}"
             return "FAILED"
+
+    @staticmethod
+    def _follow_problem(pos: dict, sent: list[float]) -> str:
+        """걸음마다 읽은 위치 검사. 문제 설명, 없으면 ""."""
+        bad = bad_positions(pos)
+        if bad:
+            return f"못 믿을 위치 {', '.join(bad)}"
+        far = [
+            f"{n} 위치 {float(pos[n]):.1f} · 목표 {s:.1f}"
+            for n, s in zip(JOINTS, sent, strict=True)
+            if n != "gripper" and abs(float(pos[n]) - s) > FOLLOW_STOP_DEG
+        ]
+        return f"목표와 {FOLLOW_STOP_DEG:.0f}° 넘게 벌어짐 {', '.join(far)}" if far else ""
 
     def teleop_reset(self) -> None:
         """원격조작을 새로 시작할 때: 다음 명령은 팔로워의 지금 위치에서부터 다가간다."""
@@ -401,6 +474,10 @@ class SO101Arm:
         팔로워에 목표를 쓰지 못했으면(연결 없음 · 버스 오류) False 를 돌려주고
         error 에 이유를 남긴다.
         한방 v2 의 ■ 정지가 이 값으로 "멀티탭을 꺼 주세요" 경고를 띄운다. 리더는 늘 True.
+
+        위치를 두 번 읽어, 둘 다 범위 안이고 STOP_AGREE_DEG 안으로 맞는 모터에만 쓴다 (12/11).
+        한 번 엉뚱하게 읽힌 값(0 = 약 −180°)을 목표로 쓰면 정지가 팔을 뒤집는다.
+        못 믿을 모터는 목표를 건드리지 않는다 → 직전 목표(몇 도 앞)에 선다.
         """
         self.stopped = True
         self._teleop_goal = None
@@ -413,12 +490,23 @@ class SO101Arm:
             with self.lock:
                 tq = self.bus.sync_read("Torque_Enable", normalize=False)
                 pos = self.bus.sync_read("Present_Position")
-                hold = {n: v for n, v in pos.items() if tq.get(n)}
+                again = self.bus.sync_read("Present_Position")
+                hold, skip = {}, []
+                for n in (n for n in JOINTS if tq.get(n)):
+                    a, b = pos.get(n), again.get(n)
+                    ok = position_ok(n, a) and position_ok(n, b)
+                    if ok and abs(float(a) - float(b)) <= STOP_AGREE_DEG:
+                        hold[n] = b
+                    else:
+                        skip.append(f"{n} {a} · {b}")
                 if hold:
                     self.bus.sync_write("Goal_Position", hold)
         except Exception as e:
             self.error = f"정지 실패: {e}"
             return False
+        if skip:
+            self.error = f"정지: 위치를 못 믿어 목표를 그대로 둔 모터 {', '.join(skip)}"
+            log.warning("%s %s", self.arm_id, self.error)
         return True
 
     def release_stop(self) -> None:
