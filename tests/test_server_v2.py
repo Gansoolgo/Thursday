@@ -1177,3 +1177,19 @@ def test_model_loading_locks_are_per_model():
     assert backend._get("t-llm", slow) == "LLM" and made == ["llm"]
     backend._CACHE.pop("t-llm", None)
     backend._CACHE.pop("t-asr", None)
+
+
+def test_side_palm_view_runs_only_after_side_frames_were_sent(brain, hub):
+    """Codex R-F7 (12/11): 측면 손바닥 추론은 측면 영상을 실제로 보낸 뒤에만 부른다."""
+    hub.connect_all()
+    calls = []
+    brain.palm_side_view = lambda: calls.append(1)
+    app = server.create_app(
+        brain, CFG, snapshot_hz=50.0, tick_s=None, mjpeg_max_frames=2, mjpeg_fps=50.0
+    )
+    srv = app.state.server
+    assert srv.overlay_side_shapes() == [] and calls == []  # 아무도 측면 영상을 안 받음
+    with TestClient(app, base_url=ORIGIN) as c:
+        assert c.get("/cam/side.mjpg").status_code == 200
+    srv.overlay_side_shapes()
+    assert calls == [1]

@@ -11,8 +11,8 @@ BAND = {"x_min": 0, "x_max": 600, "y_min": 175, "y_max": 200}
 
 
 def test_repo_file_matches_meeting_decision():
-    # 12/11 부터 실물에서 넓힌 띠를 쓴다. 아래 나누기 테스트는 Z 로 로직만 본다
-    assert hz.load() == hz.Zones(band_x_mm=(0.0, 600.0), band_y_mm=(160.0, 230.0))
+    """저장소 config/zones.yaml 이 D-20 값과 같다 (12/11: y 110~230, 손 위치 재기 뒤 팀 합의)."""
+    assert hz.load() == hz.Zones(band_x_mm=(0.0, 600.0), band_y_mm=(110.0, 230.0))
 
 
 @pytest.mark.parametrize(

@@ -20,9 +20,17 @@
   const SNAPSHOT_STEPS = 30; // 서버가 스냅숏에 싣는 진행 줄 수 (이만큼 차면 앞이 잘렸을 수 있다)
   const STAGE_NO = { hear: 0, plan: 1, gate: 2, ask: 3, act: 4, say: 5 }; // 진행 줄 종류 → 단계 번호
   const IDLE_FSM = new Set(["IDLE", "DONE", "ESTOP"]);
+  const SIDE = "side"; // 작은 화면 중 손바닥 윤곽을 그리는 곳
   const LEGEND =
-    "빨간 원 = 작업 구역 안의 손(팔이 멈춰요) · 하늘색 원 = 구역 밖 손 · 채운 칸 = 물건이 있음 · " +
-    "굵은 하늘색 칸 = 목표 · 점선 칸 = 모름 또는 확실하지 않음";
+    "손 테두리 빨강 = 로봇 구역 안(가까운 팔이 멈춰요) · 하늘색 = 사람 구역 · 건넴 띠 · " +
+    "손 안쪽 색 = 파랑 왼손 손바닥 · 주황 오른손 손바닥 · 회색 손바닥 아님 · " +
+    "초록 = 손바닥 부분, + = 손바닥 중심 · 초록 영역(팔 손바닥 놓는 곳) 안에 + 가 있으면 팔이 와요 " +
+    "(놓는 자리는 + 보다 약 7cm 로봇 쪽, 12/11 실측 보정) · " +
+    "흐린 점선 = 팔이 멈추지 않는 손(손 감지가 못 봄) · " +
+    "채운 칸 = 물건이 있음 · 굵은 하늘색 칸 = 목표 · 점선 칸 = 모름 또는 확실하지 않음";
+  // 손 종류 색 (spikes/hand3/hand3_view.py 와 같은 색)
+  const HAND_COLOR = { left_palm: "#1e78ff", right_palm: "#ff8c00", hand_other: "#969696" };
+  const PALM_COLOR = "#3cc83c";
 
   const $ = (sel, root = document) => root.querySelector(sel);
 
@@ -87,7 +95,7 @@
     const empty = el("span", "preview-empty", "연결 안 됨 · 설정 탭에서 모두 연결");
     box.append(img, empty);
     let canvas = null;
-    if (big) {
+    if (big || slot === SIDE) {
       canvas = el("canvas", "overlay");
       canvas.setAttribute("aria-hidden", "true");
       box.append(canvas);
@@ -161,10 +169,33 @@
     return { x: (W - nw * k) / 2, y: (H - nh * k) / 2, w: nw * k, h: nh * k };
   }
 
-  function drawOverlay(shapes) {
-    const v = cams[BIG];
-    const cv = v.canvas;
+  /* 건넴 영역 켜고 끄기 (브라우저에 기억) */
+  const HANDOVER_KEY = "hb.showHandover";
+  function handoverShown() {
+    try {
+      return localStorage.getItem(HANDOVER_KEY) !== "0";
+    } catch {
+      return true;
+    }
+  }
+  function setHandoverShown(on) {
+    try {
+      localStorage.setItem(HANDOVER_KEY, on ? "1" : "0");
+    } catch {
+      /* 저장 못 해도 이번 화면에는 적용 */
+    }
+  }
+
+  function drawAllOverlays() {
+    drawOverlay(BIG, HB.overlay);
+    drawOverlay(SIDE, HB.overlaySide);
+  }
+
+  function drawOverlay(slot, shapes) {
+    const v = cams[slot];
+    const cv = v && v.canvas;
     if (!cv) return;
+    const big = slot === BIG;
     const dpr = window.devicePixelRatio || 1;
     const W = v.box.clientWidth;
     const H = v.box.clientHeight;
@@ -182,7 +213,10 @@
       busy: css("--busy", "#fb923c"),
       stop: css("--stop", "#ef4444"),
       muted: css("--muted", "#94a3b8"),
+      ok: css("--ok", "#34d399"),
+      think: css("--think", "#a78bfa"),
     };
+    const showHandover = handoverShown();
     const px = (p) => [r.x + p[0] * r.w, r.y + p[1] * r.h];
     const poly = (points) => {
       ctx.beginPath();
@@ -195,8 +229,89 @@
     };
     ctx.font = "13px system-ui, sans-serif";
     ctx.textBaseline = "middle";
+    const label = (text, x, y, color) => {
+      const w = ctx.measureText(text).width + 10;
+      ctx.setLineDash([]);
+      ctx.fillStyle = "rgba(5, 8, 12, 0.72)";
+      ctx.fillRect(x, y - 10, w, 20);
+      ctx.fillStyle = color;
+      ctx.fillText(text, x + 5, y);
+    };
     for (const s of shapes || []) {
-      if (s.kind === "zone") {
+      if (s.kind === "handover") {
+        if (!showHandover) continue;
+        const band = s.state === "band";
+        ctx.setLineDash(band ? [6, 5] : []);
+        ctx.lineWidth = band ? 1.5 : 2;
+        ctx.strokeStyle = band ? C.think : C.ok;
+        poly(s.points);
+        if (!band) {
+          ctx.globalAlpha = 0.14;
+          ctx.fillStyle = C.ok;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+        }
+        ctx.stroke();
+        // 이름: 띠는 왼쪽 위, 팔 네모는 왼쪽 아래 (서로 겹치지 않게)
+        const xs = s.points.map((p) => px(p)[0]);
+        const ys = s.points.map((p) => px(p)[1]);
+        const x0 = Math.min(...xs);
+        label(s.label || "", x0 + 4, band ? Math.min(...ys) + 12 : Math.max(...ys) - 12, band ? C.think : C.ok);
+      } else if (s.kind === "palm") {
+        // 손바닥 부분 (초록) + 조각 놓을 점 (+)
+        ctx.setLineDash([]);
+        if (s.points) {
+          poly(s.points);
+          ctx.globalAlpha = 0.4;
+          ctx.fillStyle = PALM_COLOR;
+          ctx.fill();
+          ctx.globalAlpha = 1;
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = PALM_COLOR;
+          ctx.stroke();
+        }
+        const [x, y] = px(s.center);
+        const k = big ? 10 : 6;
+        for (const [w, color] of [[5, "#ffffff"], [2, "#ef4444"]]) {
+          ctx.lineWidth = w;
+          ctx.strokeStyle = color;
+          ctx.beginPath();
+          ctx.moveTo(x - k, y);
+          ctx.lineTo(x + k, y);
+          ctx.moveTo(x, y - k);
+          ctx.lineTo(x, y + k);
+          ctx.stroke();
+        }
+      } else if (s.kind === "hand" && s.shape === "outline") {
+        // 손 하나에 윤곽 하나: 안쪽 옅은 색 = 손 종류, 테두리 = 멈춤 여부 (측면은 손 종류 색)
+        const kindColor = HAND_COLOR[s.hand] || C.muted;
+        const edge =
+          s.state === "stop" ? C.stop : s.state === "safe" ? C.accent : s.state === "none" ? kindColor : C.busy;
+        poly(s.points);
+        ctx.globalAlpha = 0.22;
+        ctx.fillStyle = kindColor;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.setLineDash(s.state === "unknown" ? [4, 4] : []);
+        ctx.lineWidth = big ? 3 : 2;
+        ctx.strokeStyle = edge;
+        ctx.stroke();
+        if (big && s.label) {
+          // 이름표는 손 위에. 손이 화면 위에 걸려 자리가 없으면 손 아래에 (화면 밖으로 밀리지 않게)
+          const xs = s.points.map((p) => px(p)[0]);
+          const ys = s.points.map((p) => px(p)[1]);
+          const top = Math.min(...ys) - 14;
+          const y = top >= r.y + 10 ? top : Math.min(Math.max(...ys) + 14, r.y + r.h - 10);
+          label(s.label, Math.max(Math.min(...xs), r.x), y, kindColor);
+        }
+      } else if (s.kind === "hand_extra") {
+        // 손바닥 모델만 찾은 손 — 팔은 이 손으로 멈추지 않는다
+        ctx.setLineDash([3, 5]);
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = C.muted;
+        poly(s.points);
+        ctx.stroke();
+      } else if (s.kind === "zone") {
         ctx.setLineDash([8, 6]);
         ctx.strokeStyle = C.accent;
         ctx.lineWidth = 2;
@@ -232,6 +347,10 @@
           ctx.globalAlpha = 1;
         }
         ctx.stroke();
+        if (s.label) {
+          const color = s.palm === "up" ? C.ok : s.palm === "down" ? C.stop : C.muted;
+          label(s.label, x + s.radius * r.w + 4, y - s.radius * r.w, color);
+        }
       } else if (s.kind === "cube") {
         // 소마 큐브 다음 조각 자리 (#235 PR-C). cube.js 가 없으면 그리지 않는다
         if (window.HBCube && window.HBCube.overlay) window.HBCube.overlay(ctx, s, px);
@@ -630,7 +749,7 @@
     const d = s.devices || {};
     const busy = Boolean(d.busy);
     for (const slot of [BIG, ...SMALL]) if (d.cams && d.cams[slot]) renderCam(slot, d.cams[slot]);
-    drawOverlay(HB.overlay);
+    drawAllOverlays();
     renderStageBar(s);
     renderSteps(s);
     for (const slot of FOLLOWERS) if (d.arms && d.arms[slot]) renderArm(slot, d.arms[slot], busy);
@@ -653,9 +772,17 @@
 
   document.addEventListener("DOMContentLoaded", () => {
     build();
+    const box = $("#show-handover");
+    if (box) {
+      box.checked = handoverShown();
+      box.addEventListener("change", () => {
+        setHandoverShown(box.checked);
+        drawAllOverlays();
+      });
+    }
     document.addEventListener("hb:tab", () => {
       for (const slot of [BIG, ...SMALL]) syncPreview(slot);
-      drawOverlay(HB.overlay);
+      drawAllOverlays();
     });
     HB.onState((s) => render(s));
   });

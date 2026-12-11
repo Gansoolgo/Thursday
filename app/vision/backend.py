@@ -207,3 +207,74 @@ def soma_segmentation(
             piece_id = f"soma_{'vltzabp'[classes[idx]]}_0"
             detections.append((piece_id, float(scores[idx]), np.asarray(mask_image)))
     return detections
+
+
+PALM_CLASSES = ("left_palm", "right_palm", "hand_other", "palm_area")  # hand3_v2 클래스 순서 (#38)
+
+
+def palm_segmentation(
+    model_path: Path,
+    device: str,
+    rgb: np.ndarray,
+    confidence: float = 0.5,
+    cache_tag: str = "",
+) -> list[tuple[str, float, np.ndarray]]:
+    """손바닥 4클래스 분할 (박휘성 hand3_v2, #38 · #230): (클래스, 점수, 원본 해상도 마스크).
+
+    cache_tag: 다른 스레드에서 따로 부를 때 다른 이름을 주면 모델을 따로 올린다 (한 모델을 두
+    스레드가 같이 부르지 않게 — 위 카메라 손바닥 스레드와 측면 화면 스레드).
+
+    클래스: left_palm · right_palm (손바닥이 위인 손 전체) · hand_other (손바닥 아닌 손) ·
+    palm_area (손가락을 뺀 손바닥 부분). 손 클래스(앞 셋)끼리는 같은 손이면 점수 높은 것 하나만
+    남긴다. 손 윤곽과 손바닥 부분은 겹쳐도 둘 다 남긴다 (spikes/hand3/hand3_view.py 와 같음).
+    입력은 RGB uint8 (확인 도구는 BGR 을 받아 뒤집는다 — 여기서는 뒤집지 않는다).
+    """
+    import openvino as ov
+    from PIL import Image
+
+    if rgb.ndim != 3 or rgb.shape[2] != 3 or not rgb.size or rgb.dtype != np.uint8:
+        raise ValueError("비어 있지 않은 RGB uint8 이미지가 필요합니다.")
+    height, width = rgb.shape[:2]
+    ratio = 640 / max(height, width)
+    w, h = max(1, round(width * ratio)), max(1, round(height * ratio))
+    x, y = (640 - w) // 2, (640 - h) // 2
+    padded = np.full((640, 640, 3), 114, dtype=np.uint8)
+    padded[y : y + h, x : x + w] = Image.fromarray(rgb).resize((w, h), Image.Resampling.BILINEAR)
+    batch = np.ascontiguousarray(padded.transpose(2, 0, 1)[None], dtype=np.float32) / 255
+    model = _get(
+        f"palm-seg:{Path(model_path).resolve()}:{device}:{cache_tag}",
+        lambda: ov.Core().compile_model(model_path, device),
+    )
+    rows, proto = model(batch).values()
+    nc = len(PALM_CLASSES)
+    if rows.shape != (1, 4 + nc + 32, 8400) or proto.shape != (1, 32, 160, 160):
+        raise ValueError("지원하는 손바닥 분할 출력 형식이 아닙니다.")
+    rows = rows[0].T
+    classes = rows[:, 4 : 4 + nc].argmax(axis=1)
+    scores = rows[:, 4 : 4 + nc].max(axis=1)
+    boxes = np.column_stack((rows[:, :2] - rows[:, 2:4] / 2, rows[:, :2] + rows[:, 2:4] / 2))
+    area = (boxes[:, 2:] - boxes[:, :2]).clip(0).prod(axis=1)
+    remaining = np.flatnonzero(scores >= confidence)
+    remaining = remaining[np.argsort(-scores[remaining])]
+    axis = (np.arange(160) + 0.5) * 4
+    detections = []
+    while remaining.size and len(detections) < 20:
+        idx, rest = remaining[0], remaining[1:]
+        lo = np.maximum(boxes[idx, :2], boxes[rest, :2])
+        hi = np.minimum(boxes[idx, 2:], boxes[rest, 2:])
+        intersection = (hi - lo).clip(0).prod(axis=1)
+        union = np.maximum(area[idx] + area[rest] - intersection, 1e-6)
+        same = (classes[rest] == classes[idx]) | ((classes[rest] < 3) & (classes[idx] < 3))
+        remaining = rest[~same | (intersection / union <= 0.5)]
+        left, top, right, bottom = boxes[idx]
+        mask = (rows[idx, 4 + nc :] @ proto[0].reshape(32, -1)).reshape(160, 160) > 0
+        mask &= ((axis >= top) & (axis < bottom))[:, None]
+        mask &= ((axis >= left) & (axis < right))[None, :]
+        mask_image = Image.fromarray(mask).resize((640, 640), Image.Resampling.NEAREST)
+        mask_image = mask_image.crop((x, y, x + w, y + h))
+        mask_image = mask_image.resize((width, height), Image.Resampling.NEAREST)
+        if mask_image.getbbox():
+            detections.append(
+                (PALM_CLASSES[classes[idx]], float(scores[idx]), np.asarray(mask_image))
+            )
+    return detections

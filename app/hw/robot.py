@@ -25,6 +25,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from app.hw import motion_log as mlog
+
 log = logging.getLogger(__name__)
 
 JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
@@ -186,6 +188,8 @@ class SO101Arm:
         self.torque_on: bool | None = None  # 모터에서 읽은 토크 상태 (#116 · 12/02). 일부/모름 None
         self.torque_motors: list[int] | None = None  # 모터 6개 토크 값 (1 켜짐 · 0 꺼짐)
         self.lock = threading.RLock()  # 화면 갱신 · 이동 스레드가 같은 버스를 동시에 쓰지 않게
+        # 움직임 기록기 (app/hw/motion_log.MotionLog). 허브가 붙인다. None 이면 기록 안 함
+        self.motion_log = None
 
     # ---------- 연결 ----------
     def connect(self) -> str:
@@ -340,21 +344,44 @@ class SO101Arm:
         cur = self.read_joints()
         if cur is None:
             return "FAILED"
+        t0 = time.perf_counter()
+        result = "FAILED"
         try:
+            goal = clamp(target)
+            steps = steps_toward(cur, goal, speed_pct)
+            mlog.log(self, "move", **{"from": cur, "to": goal, "speed": speed_pct}, n=len(steps))
             nxt = time.perf_counter()
-            for j in steps_toward(cur, clamp(target), speed_pct):
+            last = None
+            for i, j in enumerate(steps):
                 if self.stopped or (should_stop and should_stop()):
                     self.stop()
-                    return "ESTOP"
+                    result = "ESTOP"
+                    return result
                 with self.lock:
+                    now = (
+                        time.perf_counter()
+                    )  # 잠금을 얻은 뒤 = 버스에 실제로 보내는 때 (Codex R-F9)
                     self.dev.send_action({f"{n}.pos": v for n, v in zip(JOINTS, j, strict=True)})
+                # late_ms: 예정보다 늦게 보낸 정도 · gap_ms: 앞 걸음과 사이 (몰아친 걸음 보기)
+                mlog.log(
+                    self,
+                    "step",
+                    i=i,
+                    cmd=j,
+                    late_ms=(now - nxt) * 1000,
+                    gap_ms=None if last is None else (now - last) * 1000,
+                )
+                last = now
                 # 걸음 간격 고정: 명령 보내는 데 걸린 시간만큼 덜 쉰다 (#96 — 들쭉날쭉 방지)
                 nxt += TICK_S
                 time.sleep(max(0.0, nxt - time.perf_counter()))
-            return "SUCCESS"
+            result = "SUCCESS"
+            return result
         except Exception as e:
             self.error = f"이동 실패: {e}"
             return "FAILED"
+        finally:
+            mlog.log(self, "end", result=result, ms=(time.perf_counter() - t0) * 1000)
 
     def teleop_reset(self) -> None:
         """원격조작을 새로 시작할 때: 다음 명령은 팔로워의 지금 위치에서부터 다가간다."""
@@ -387,6 +414,7 @@ class SO101Arm:
                 ]
                 self.bus.sync_write("Goal_Position", dict(zip(JOINTS, goal, strict=True)))
                 self._teleop_goal = goal
+            mlog.log(self, "teleop", cmd=goal)
             return True
         except Exception as e:
             self.error = f"원격조작 명령 실패: {e}"
@@ -420,7 +448,9 @@ class SO101Arm:
                     self.bus.sync_write("Goal_Position", hold)
         except Exception as e:
             self.error = f"정지 실패: {e}"
+            mlog.log(self, "stop", hold=None, error=self.error)
             return False
+        mlog.log(self, "stop", hold={n: round(float(v), 1) for n, v in hold.items()})
         return True
 
     def release_stop(self) -> None:

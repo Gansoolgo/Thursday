@@ -184,3 +184,171 @@ def test_r5_hand_is_unknown_when_the_calibration_cannot_be_inverted(slots):
     assert not b.calibrated
     hands = [s for s in b.shapes(hands=[(600, 200)]) if s["kind"] == "hand"]
     assert hands and hands[0]["state"] == "unknown"
+
+
+# ---------------- 손바닥 모델 손 · 건넴 영역 (12/10) ----------------
+def test_dict_hands_from_palm_merge_are_drawn_not_an_error(builder):
+    """손바닥 모델을 이은 뒤 손은 dict (palm.merge). 예전엔 hand[0] 에서 KeyError 로
+    화면 도형이 통째로 "겹쳐 그리기 오류" 가 됐다 (12/10 실물)."""
+    shapes = builder.shapes(hands=[{"u": 320.0, "v": 240.0, "palm": None, "palm_down": False}])
+    hands = by_kind(shapes, "hand")
+    assert len(hands) == 1 and hands[0]["center"] == [0.5, 0.5]
+    assert by_kind(shapes, "slot")  # 칸도 그대로 그린다
+
+
+def test_palm_up_hand_gets_a_palm_point_and_label(builder):
+    shapes = builder.shapes(
+        hands=[{"u": 320.0, "v": 240.0, "palm": (330.0, 250.0), "palm_down": False}]
+    )
+    (hand,) = by_kind(shapes, "hand")
+    assert hand["palm"] == "up" and hand["label"] == "손바닥 위"
+    (palm,) = by_kind(shapes, "palm")
+    assert palm["center"] == [round(330 / 640, 4), round(250 / 480, 4)]
+
+
+def test_palm_down_and_hidden_hands_are_labelled_without_a_point(builder):
+    shapes = builder.shapes(
+        hands=[
+            {"u": 100.0, "v": 100.0, "palm": None, "palm_down": True},
+            {"u": 500.0, "v": 300.0, "palm": None, "palm_down": False},
+        ]
+    )
+    assert [h["label"] for h in by_kind(shapes, "hand")] == ["손등", "손바닥 모름"]
+    assert by_kind(shapes, "palm") == []
+
+
+def test_tuple_hands_stay_as_before_without_palm_label(builder):
+    (hand,) = by_kind(builder.shapes(hands=[(320.0, 240.0)]), "hand")
+    assert "palm" not in hand and "label" not in hand
+
+
+def test_handover_areas_follow_the_band_config(tmp_path, slots):
+    zones = tmp_path / "zones.yaml"
+    zones.write_text(
+        "handover_band: {x_min: 0, x_max: 600, y_min: 160, y_max: 230}\n", encoding="utf-8"
+    )
+    band = tmp_path / "band.yaml"
+    band.write_text(
+        "split_x_mm: 300\narms: {left: follower_1, right: follower_2}\npath_y_mm: [150, 270]\n",
+        encoding="utf-8",
+    )
+    areas = ov.load_handover_areas(band, zones)
+    assert [(s, label) for s, label, _ in areas] == [
+        ("band", "건넴 띠 (손 멈추는 곳)"),
+        ("area", "팔 1 손바닥 놓는 곳"),
+        ("area", "팔 2 손바닥 놓는 곳"),
+    ]
+    assert areas[2][2] == [(300.0, 150.0), (600.0, 150.0), (600.0, 270.0), (300.0, 270.0)]
+    shapes = ov.OverlayBuilder(slots, H, SIZE, handover=areas).shapes()
+    drawn = by_kind(shapes, "handover")
+    assert [s["state"] for s in drawn] == ["band", "area", "area"]
+    # 팔 2 네모: 매트 (300, 150) → 픽셀 (300·640/580, 150·480/420) 의 화면 비율
+    assert drawn[2]["points"][0] == [round(300 / 580, 4), round(150 / 420, 4)]
+
+
+def test_handover_areas_missing_config_draws_nothing(tmp_path, slots):
+    assert ov.load_handover_areas(tmp_path / "no.yaml", tmp_path / "no2.yaml") == []
+    shapes = ov.OverlayBuilder(slots, H, SIZE, handover=[]).shapes()
+    assert by_kind(shapes, "handover") == []
+
+
+def test_default_builder_reads_the_repo_handover_areas():
+    areas = ov.load_handover_areas()
+    assert [s for s, _, _ in areas] == ["band", "area", "area"]
+
+
+# ---------------- 손 하나에 표시 하나: 손바닥 모델 윤곽 (12/11, #38 · #230) ----------------
+def _box(x0, y0, x1, y1, shape=(480, 640)) -> np.ndarray:
+    m = np.zeros(shape, bool)
+    m[y0:y1, x0:x1] = True
+    return m
+
+
+def _palms():
+    from app.vision import palm
+
+    return palm.hands_from(
+        [
+            ("left_palm", 0.9, _box(100, 100, 200, 240)),  # MediaPipe 도 찾은 손
+            ("palm_area", 0.8, _box(120, 180, 180, 240)),
+            ("hand_other", 0.9, _box(500, 50, 600, 150)),  # 손바닥 모델만 찾은 손
+        ]
+    )
+
+
+def _mp(u, v, **kw):
+    return {"u": u, "v": v, "palm": None, "palm_down": False, "palm_unknown": False, **kw}
+
+
+def test_same_hand_is_one_outline_not_a_circle(builder):
+    shapes = builder.shapes(hands=[_mp(150.0, 160.0, palm=(150.0, 210.0))], palms=_palms())
+    (hand,) = by_kind(shapes, "hand")
+    assert hand["shape"] == "outline" and hand["hand"] == "left_palm"
+    assert hand["label"] == "왼손 손바닥" and hand["state"] in ("stop", "safe")
+    assert len(hand["points"]) >= 3
+    (p,) = by_kind(shapes, "palm")
+    assert p["shape"] == "polygon" and p["center"] == [round(149.5 / 640, 4), round(209.5 / 480, 4)]
+    json.dumps(shapes)
+
+
+def test_hand_only_the_palm_model_found_is_a_faint_extra_outline(builder):
+    shapes = builder.shapes(hands=[_mp(150.0, 160.0)], palms=_palms())
+    (extra,) = by_kind(shapes, "hand_extra")
+    assert extra["hand"] == "hand_other" and extra["state"] == "ignored"
+    assert len(by_kind(shapes, "hand")) == 1  # 판단에 쓰는 손 수는 MediaPipe 그대로
+
+
+def test_hand_the_palm_model_missed_stays_a_circle(builder):
+    shapes = builder.shapes(hands=[_mp(320.0, 400.0)], palms=_palms())
+    (hand,) = by_kind(shapes, "hand")
+    assert hand["shape"] == "circle" and hand["label"] == "손바닥 모름"
+    assert len(by_kind(shapes, "hand_extra")) == 2
+
+
+def test_unknown_palm_result_and_tuple_hands_are_not_paired(builder):
+    unknown = builder.shapes(hands=[_mp(150.0, 160.0, palm_unknown=True)], palms=_palms())
+    assert by_kind(unknown, "hand")[0]["shape"] == "circle"
+    tup = builder.shapes(hands=[(150.0, 160.0)], palms=_palms())
+    assert by_kind(tup, "hand")[0]["shape"] == "circle"
+
+
+def test_without_palms_hands_are_drawn_as_before(builder):
+    before = builder.shapes(hands=[_mp(150.0, 160.0, palm=(150.0, 210.0))])
+    assert by_kind(before, "hand")[0]["shape"] == "circle"
+    assert by_kind(before, "palm")[0]["shape"] == "circle"
+    assert by_kind(before, "hand_extra") == []
+
+
+def test_side_shapes_have_outlines_and_palm_without_zone_state():
+    shapes = ov.side_shapes(_palms(), (640, 480))
+    hands = by_kind(shapes, "hand")
+    assert [h["hand"] for h in hands] == ["left_palm", "hand_other"]
+    assert {h["state"] for h in hands} == {"none"} and all("label" not in h for h in hands)
+    assert len(by_kind(shapes, "palm")) == 1
+    assert ov.side_shapes(None, (640, 480)) == []
+    json.dumps(shapes)
+
+
+def test_repo_handover_areas_are_shifted_back_by_the_palm_offset_and_split():
+    """팔 손바닥 놓는 곳 = 팔이 닿는 놓을 곳을 손바닥 보정만큼 되돌린 모양, 팔마다 split 쪽 반."""
+    areas = {label: pts for st, label, pts in ov.load_handover_areas() if st == "area"}
+    a1, a2 = areas["팔 1 손바닥 놓는 곳"], areas["팔 2 손바닥 놓는 곳"]
+    assert max(x for x, _ in a1) <= 300 and min(x for x, _ in a2) >= 300
+    assert min(y for _, y in a1) < 130  # 보정(+63)만큼 사용자 쪽으로 되돌려 그림
+
+
+def test_hand_colour_follows_the_brain_zones_when_given(slots):
+    """손 색은 두뇌의 손 구역과 같게: 로봇 구역만 stop, 사람 구역 · 건넴 띠는 safe (12/11 화면)."""
+    from app.core import hand_zone as hz
+
+    zones = hz.Zones(band_x_mm=(0.0, 600.0), band_y_mm=(110.0, 230.0))
+    b = ov.OverlayBuilder(slots, H, SIZE, hand_zones=zones)
+    # 픽셀 v → 매트 y = v · 420/480: v 80 → 70mm (사람) · v 200 → 175mm (띠) · v 400 → 350mm (로봇)
+    states = [
+        by_kind(b.shapes(hands=[(320.0, v)]), "hand")[0]["state"] for v in (80.0, 200.0, 400.0)
+    ]
+    assert states == ["safe", "safe", "stop"]
+
+
+def test_default_builder_uses_the_repo_zones_for_hand_colour():
+    assert ov.default_builder().hand_zones is not None

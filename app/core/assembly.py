@@ -217,6 +217,8 @@ class Assembly:
         self.wait_clear: set[str] = (
             set()
         )  # 건네기가 안 된 팔: 띠 그쪽 손이 한 번 빠질 때까지 기다림
+        # 팔 → 놓을 손을 고를 때 잰 손 중심 → 손바닥 부분 중심 (mm, 손바닥 모델이 돌 때, #38)
+        self.palm_shift: dict[str, tuple[float, float]] = {}
         self.waiting: str | None = None  # 마지막으로 말한 기다리는 이유 (같은 말 되풀이 안 함)
         self.ws_unknown_t = float("-inf")  # 작업대를 모른다고 마지막으로 말한 시각
         self.stop_seq = self._seq()  # 시작할 때의 ■ 정지 횟수 — 그 뒤 정지가 있었으면 멈춘다
@@ -800,16 +802,68 @@ class Assembly:
         s = self.settings
         return hz.side_arm(x, s.split_x_mm, s.left_arm, s.right_arm)
 
+    def _reachable(self, arm: str, x: float, y: float) -> bool:
+        """놓을 곳 (x, y) 가 그 팔이 건넬 수 있는 네모 안인가 — y 는 path_y_mm, x 는 split 그 팔 쪽
+        (band_handover.Settings.side_box 와 같은 경계, 띠 x 범위는 손 구역에서 이미 봄)."""
+        s = self.settings
+        y0, y1 = s.path_y_mm
+        if not y0 <= y <= y1:
+            return False
+        return x <= s.split_x_mm if arm == s.left_arm else x >= s.split_x_mm
+
     def _band_hand(self, views, arm: str, still: bool, near=None) -> tuple[float, float] | None:
-        """건넴 띠 위 그 팔 쪽 손 (still=True 면 멈춘 손만, near 를 주면 그 점에서
-        release_near_mm 안의 손만). 없으면 None."""
+        """건넴 띠 위 그 팔 쪽 손이 받을 자리 (still=True 면 멈춘 손만, near 를 주면 그 점에서
+        release_near_mm 안의 손만). 없으면 None.
+
+        손바닥 모델이 돌면 (view 에 palm_mm 키, #38) 받을 자리는 손바닥 부분 중심이다.
+        - still=True (놓을 손을 고를 때): 손바닥이 위인 손(palm_mm 있음)만 고른다. 고른 손의
+          손 중심 → 손바닥 거리를 palm_shift 에 적어 둔다.
+        - 그 뒤 손바닥이 안 보이면 (팔 · 조각에 가림) 손 중심 + palm_shift 로
+          어림한다 — 손이 아직 띠에 있는지 · 놓을 곳 가까이 있는지는 손 중심으로 본다.
+        palm_mm 키가 없으면 (손바닥 모델 없음) 예전처럼 손 중심.
+        """
+        if near is not None and (
+            sum(
+                1
+                for v in views or []
+                if v.get("zone") == hz.BAND and self._side(v.get("x_mm")) == arm
+            )
+            > 1
+        ):
+            # 놓기 직전 그 팔 쪽 띠에 손이 둘 이상 — 고른 손이 바뀌었을 수 있어 열지 않는다
+            # (다른 손에 고른 손의 손바닥 보정이 붙지 않게, Codex R-F5)
+            return None
         for v in views or []:
             if v.get("zone") != hz.BAND or (still and not v.get("still")):
                 continue
             if self._side(v.get("x_mm")) != arm:
                 continue
             x, y = float(v["x_mm"]), float(v["y_mm"])
-            if near is not None and math.dist((x, y), near) > self.settings.release_near_mm:
+            palm = v.get("palm_mm")
+            if still:
+                if "palm_mm" in v and palm is None:
+                    continue  # 손바닥이 위가 아닌 손에는 놓지 않는다
+                tx, ty = (x, y) if palm is None else (float(palm[0]), float(palm[1]))
+                if not self._reachable(arm, tx, ty):
+                    # 그 팔이 건넬 수 있는 네모(side_box) 밖 — 고르면 계획에서 거절되니 고르지
+                    # 않는다. 다른 손 · 전달 칸 쪽 흐름이 이어지게 (Codex R-F6)
+                    continue
+                if "palm_mm" not in v:
+                    self.palm_shift.pop(arm, None)
+                else:
+                    self.palm_shift[arm] = (tx - x, ty - y)
+            if palm is not None:
+                x, y = float(palm[0]), float(palm[1])
+            elif arm in self.palm_shift:
+                dx, dy = self.palm_shift[arm]
+                x, y = x + dx, y + dy
+            if near is not None and (
+                v.get("palm_down")
+                or v.get("palm_unknown")
+                or math.dist((x, y), near) > self.settings.release_near_mm
+            ):
+                # 손을 뒤집었거나 (손바닥 모델이 손등으로 봄) 손바닥 결과가 없거나 낡았으면 놓지
+                # 않는다. 가려서 못 본 손만 어림한다 (Codex F2)
                 continue
             return x, y
         return None

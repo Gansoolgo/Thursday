@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
 
@@ -47,6 +47,27 @@ class Settings:
     release_near_mm: float  # 놓기 전 받을 손이 놓을 곳에서 이만큼 안에 있어야 한다
     wait_mm: Mapping[str, tuple[float, float, float]]
     path_y_mm: tuple[float, float]
+    # 위 카메라 손바닥 → 실제로 놓을 곳 (팔마다 dx, dy mm). 손이 매트에서 떠 있어 위 카메라
+    # (바닥 기준 보정)가 본 손바닥은 놓을 곳과 어긋난다 (12/11 실측). 없으면 보정 안 함.
+    palm_offset_mm: Mapping[str, tuple[float, float]] = field(default_factory=dict)
+
+    def arm_at(self, x_mm: float) -> str:
+        """띠의 x 로 고르는 팔 (split_x_mm 이하 = 왼쪽 팔, assembly 와 같은 규칙)."""
+        return self.left_arm if x_mm <= self.split_x_mm else self.right_arm
+
+    def palm_target(
+        self, x_mm: float, y_mm: float, side_x_mm: float | None = None
+    ) -> tuple[float, float]:
+        """위 카메라 손바닥 (매트 mm) → 조각을 놓을 곳 (건넬 팔의 palm_offset_mm 을 더함).
+
+        side_x_mm: 팔을 고르는 x — 조립 흐름은 손 중심 x 로 팔을 고르므로 손 중심 x 를 준다
+        (손바닥 x 와 손 중심 x 가 split 양쪽에 걸리면 다른 팔 보정이 붙지 않게, Codex R-F4).
+        없으면 손바닥 x.
+        """
+        dx, dy = self.palm_offset_mm.get(
+            self.arm_at(x_mm if side_x_mm is None else side_x_mm), (0.0, 0.0)
+        )
+        return (float(x_mm) + dx, float(y_mm) + dy)
 
     def side_box(self, arm_id: str, band_x: tuple[float, float]) -> Box:
         """그 팔이 건네러 갈 수 있는 네모: x 는 그 팔 쪽 띠, y 는 path_y_mm."""
@@ -89,6 +110,7 @@ def settings_from_dict(d) -> Settings:
                 _num(d["path_y_mm"][0], "path_y_mm"),
                 _num(d["path_y_mm"][1], "path_y_mm"),
             ),
+            palm_offset_mm=_palm_offsets(d.get("palm_offset_mm")),
         )
     except (KeyError, TypeError, IndexError) as e:
         raise ValueError(f"handover_band 설정에 없는 · 틀린 값: {e}") from e
@@ -100,7 +122,78 @@ def settings_from_dict(d) -> Settings:
         raise ValueError("path_y_mm (작은 값 < 큰 값) · release_frames (1 이상) · hand_z_mm 확인")
     if s.still_window_s <= 0 or s.still_tol_mm <= 0 or s.release_near_mm <= 0:
         raise ValueError("still.window_s · still.tol_mm · release_near_mm 은 0 보다 커야 합니다")
+    if set(s.palm_offset_mm) - {s.left_arm, s.right_arm}:
+        raise ValueError("palm_offset_mm 의 팔은 arms.left · arms.right 중 하나여야 합니다")
     return s
+
+
+PALM_OFFSET_MAX_MM = 150.0  # 손바닥 보정이 이보다 크면 설정 실수로 본다
+
+
+def _palm_offsets(v) -> dict[str, tuple[float, float]]:
+    """palm_offset_mm {팔: [dx, dy]} 읽기. 없으면 {} (보정 안 함)."""
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        raise ValueError("palm_offset_mm 은 {팔: [dx, dy]} 묶음이어야 합니다")
+    out = {}
+    for arm, d in v.items():
+        if not isinstance(d, (list, tuple)) or len(d) != 2:
+            raise ValueError(f"palm_offset_mm.{arm} 은 [dx, dy] 두 값이어야 합니다")
+        dx, dy = (_num(x, f"palm_offset_mm.{arm}") for x in d)
+        if max(abs(dx), abs(dy)) > PALM_OFFSET_MAX_MM:
+            raise ValueError(
+                f"palm_offset_mm.{arm} 이 너무 큽니다 ({PALM_OFFSET_MAX_MM:.0f}mm 넘음)"
+            )
+        out[str(arm)] = (dx, dy)
+    return out
+
+
+def reach_area(
+    arm_id: str,
+    s: Settings,
+    band_x: tuple[float, float],
+    kin=None,
+    step_mm: float = 20.0,
+) -> list[tuple[float, float]]:
+    """그 팔이 손 위 놓기로 갈 수 있는 놓을 곳(매트 mm, 높이 hand_z_mm)의 볼록 껍질 꼭짓점.
+
+    그 팔 쪽 네모(side_box)를 step_mm 격자로 보며 대기 자리 자세에서 손끝이 닿는 점만 모은다.
+    화면 안내용 계산이다 — 실제로 갈지는 놓을 때 plan_hand_over 가 다시 본다. 팔을 쓰지 않는다.
+    닿는 점이 셋보다 적으면 [].
+    """
+    kin = kin or pk.real_kinematics(arm_id)
+    (x0, x1), (y0, y1) = s.side_box(arm_id, band_x)
+    q0 = motion.reach_pose(kin.tip, (0.0, 0.0, 0.0, 0.0, 0.0), s.wait_mm[arm_id], kin.limits)
+    pts = []
+    for x in np.arange(x0, x1 + 1e-6, step_mm):
+        for y in np.arange(y0, y1 + 1e-6, step_mm):
+            try:
+                motion.reach_pose(kin.tip, q0, (float(x), float(y), s.hand_z_mm), kin.limits)
+            except ValueError:
+                continue
+            pts.append((float(x), float(y)))
+    return _hull(pts)
+
+
+def _hull(pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """볼록 껍질 (monotone chain). 점이 셋보다 적으면 []."""
+    p = sorted(set(pts))
+    if len(p) < 3:
+        return []
+
+    def cross(o, a, b) -> float:
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower: list = []
+    upper: list = []
+    for seq, out in ((p, lower), (reversed(p), upper)):
+        for q in seq:
+            while len(out) >= 2 and cross(out[-2], out[-1], q) <= 0:
+                out.pop()
+            out.append(q)
+    hull = lower[:-1] + upper[:-1]
+    return hull if len(hull) >= 3 else []
 
 
 def load_settings(path: str | Path = SETTINGS_PATH) -> Settings:

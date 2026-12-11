@@ -2498,15 +2498,18 @@ class Brain:
         (손 인식이 불안정할 때의 대비책, 사람이 화면에서 풂).
         손마다 멈춘 손(still, 0.5초 · 20mm)도 여기서 정해 구역 판단에 붙인다 (건넴 띠 건네기 신호).
         """
-        self.hand_at = self.clock() if t is None else t
+        now = self.clock() if t is None else t
         hands = list(hands or [])
         views = self._judge(hands)
         pts = [] if views is None else [(v.get("x_mm"), v.get("y_mm")) for v in views]
-        for v, still in zip(views or [], self.still.update(self.hand_at, pts), strict=False):
+        for v, still in zip(views or [], self.still.update(now, pts), strict=False):
             v["still"] = still
-        # 손을 먼저 적고 busy() 를 본다 (start_job 의 guard 와 틈 없음)
+        # 손을 먼저 적고 busy() 를 본다 (start_job 의 guard 와 틈 없음). 시각은 새 손 목록을 적은
+        # 뒤에 쓴다 — 먼저 쓰면 구역 판단 동안 옛 손 목록(· 손바닥)이 신선해 보인다 (Codex R-F2).
+        # 그 사이에는 새 목록이 옛 시각으로 보여 더 낡게 (안전한 쪽으로) 본다
         self.hand_seen = (hands, views)
         self.hands = hands
+        self.hand_at = now
         teleop = any(self.hub.teleop.values())  # 원격조작으로 움직이는 팔도 (안전 3)
         if hands and (self.hub.busy() or teleop):
             why, arms = self._hand_stop(views)

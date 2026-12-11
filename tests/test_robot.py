@@ -445,3 +445,62 @@ def test_recheck_read_failure_is_none():
     arm = connected_arm()
     arm.bus.grip_temps = [150, ConnectionError("응답 없음")]
     assert arm.recheck_temp(arm.read_motors(), 65, gap_s=0) is None
+
+
+# ---------- 움직임 기록 (12/11 팔 튐 조사) ----------
+def _read_motion(tmp_path, log=None):
+    import json
+
+    if log is not None:
+        log.flush()  # 기록 스레드를 기다리지 않고 바로 쓴다
+    (f,) = list(tmp_path.glob("motion-*.jsonl"))
+    return [json.loads(line) for line in f.read_text(encoding="utf-8").splitlines()]
+
+
+def test_move_writes_start_steps_and_end_to_the_motion_log(tmp_path):
+    from app.hw.motion_log import MotionLog
+
+    arm = connected_arm()
+    arm.motion_log = MotionLog(tmp_path)
+    assert arm.move_joints([9, 0, 0, 0, 0, 0], speed_pct=30) == "SUCCESS"
+    recs = _read_motion(tmp_path, arm.motion_log)
+    evs = [r["ev"] for r in recs]
+    assert evs[0] == "move" and evs[-1] == "end" and evs.count("step") == recs[0]["n"] > 0
+    steps = [r for r in recs if r["ev"] == "step"]
+    assert steps[-1]["cmd"][0] == 9.0 and steps[0]["gap_ms"] is None
+    assert all("late_ms" in r and r["arm"] == arm.arm_id for r in steps)
+    assert recs[-1]["result"] == "SUCCESS"
+
+
+def test_teleop_and_stop_are_logged_and_no_log_means_no_file(tmp_path, monkeypatch):
+    from app.hw import motion_log
+    from app.hw.motion_log import MotionLog
+
+    monkeypatch.setattr(motion_log, "FLUSH_S", 60.0)  # 기록 스레드가 이 시험 동안 쓰지 않게
+
+    plain = connected_arm()
+    assert plain.move_joints([3, 0, 0, 0, 0, 0]) == "SUCCESS"  # 기록기 없음 → 그대로 동작
+    arm = connected_arm()
+    arm.motion_log = MotionLog(tmp_path)
+    assert arm.send_joints([1, 0, 0, 0, 0, 0])
+    assert arm.stop()
+    assert not list(tmp_path.glob("motion-*.jsonl"))  # 정지는 디스크를 기다리지 않는다 (R-F1)
+    evs = [r["ev"] for r in _read_motion(tmp_path, arm.motion_log)]
+    assert evs == ["teleop", "stop"]
+
+
+def test_broken_motion_log_does_not_break_the_move(tmp_path):
+    from app.hw.motion_log import MotionLog
+
+    class Broken:
+        def write(self, *a, **k):
+            raise RuntimeError("디스크 없음")
+
+    arm = connected_arm()
+    arm.motion_log = Broken()
+    assert arm.move_joints([3, 0, 0, 0, 0, 0]) == "SUCCESS"
+    assert arm.stop()
+    (tmp_path / "file.txt").write_text("x")
+    arm.release_stop()
+    arm.motion_log = MotionLog(tmp_path / "file.txt")  # 폴더 자리에 파일 → 쓰기 실패
+    assert arm.move_joints([5, 0, 0, 0, 0, 0]) == "SUCCESS"
