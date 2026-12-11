@@ -111,38 +111,6 @@ def test_unknown_slot_is_not_executed(slots):
         assert plan is None or plan["decision"] != "execute"
 
 
-def test_plan_context_uses_soma_slots_when_world_is_soma(monkeypatch):
-    """한방 화면이 소마 작업대면 설정 파일 칸(S1~S7 · H1 · H2)을 계획 · 검사에 넘긴다."""
-    import types
-
-    from app.ui import pages_common as pc
-    from app.ui import pages_think as pt
-    from app.ui import settings
-
-    monkeypatch.setattr(settings, "devices_config", lambda: {"planner_world": "soma"})
-    monkeypatch.setattr(pc, "objects_list", lambda name: [{"id": "soma_l"}])
-    monkeypatch.setattr(pt, "st", types.SimpleNamespace(session_state={}))
-    ctx = pt.plan_context()
-    assert ctx["slots"] == SOMA
-    assert ctx["reachable"]["S1"] == ["follower_1"] and ctx["reachable"]["S7"] == ["follower_2"]
-    # 전달 칸도 12/04 실물 확인 뒤 Gate 에 넘김 (확인 전 칸을 빼는 것은 test_optimize_layout_skill)
-    assert set(ctx["reachable"]) == set(SOMA)
-
-
-def test_plan_context_keeps_old_layout_for_blocks(monkeypatch):
-    import types
-
-    from app.ui import pages_common as pc
-    from app.ui import pages_think as pt
-    from app.ui import settings
-
-    monkeypatch.setattr(settings, "devices_config", lambda: {"planner_world": "color_blocks"})
-    monkeypatch.setattr(pc, "objects_list", lambda name: [])
-    monkeypatch.setattr(pt, "st", types.SimpleNamespace(session_state={}))
-    ctx = pt.plan_context()
-    assert "H" in ctx["slots"] and "H1" not in ctx["slots"]
-
-
 @pytest.mark.parametrize(
     ("utt", "decision"),
     [

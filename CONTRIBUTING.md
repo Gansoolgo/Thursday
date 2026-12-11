@@ -22,7 +22,7 @@
 7. Discord에 한 줄   "#10 병합했어요: hand_over 완성"
 8. 기록              시험했으면 실험 기록, 데이터 모았으면 데이터 카드  (docs/guide/writing.md)
 +  스프린트         2~3일 묶음마다 계획 → 보여 주기 → 돌아보기  (8장)
-+  이식성            장치·경로는 config/에서, 하드웨어·추론 코드는 app/hw/·app/vision/에만  (D-17)
++  이식성            장치·경로는 config/에서, 하드웨어·추론 코드는 app/hw/·app/vision/에만  (AGENTS.md 8번 규칙)
 ```
 
 ## 1. Issue
@@ -123,11 +123,11 @@
 - **로봇은 팔 2대를 같이 씁니다** (양팔 작업도 있음). 쓰기 전에 Discord에 "로봇 사용 14:00~15:00 (#10)".
 - 로봇이 없을 때는 `MockRobotArm`([interfaces.md 5장](docs/interfaces.md#5-skill과-실행-결과))으로 개발합니다.
 - 실제 시험 순서: **mock → 저속·제한 동작 → 정상 속도.** 작동 중에는 작업 영역에 손을 넣지 않습니다.
-- 보정값·칸 좌표(`config/slots.yaml`)를 바꾸면 PR로 올리고 Discord에 알립니다.
+- 보정값·칸 좌표(`config/slots_soma.yaml`)를 바꾸면 PR로 올리고 Discord에 알립니다.
 
-### Pi로 옮길 수 있게 짜기 (D-17)
+### 노트북과 Pi에서 같이 돌게 짜기 (AGENTS.md 8번 규칙)
 
-1단계는 노트북에서 개발하지만, 2단계에서 **같은 프로그램을 Raspberry Pi로 옮깁니다.** 그때 고칠 곳이 적도록 처음부터 세 가지만 지킵니다.
+1단계는 노트북에서 개발하지만, 2단계에서 **같은 프로그램을 Raspberry Pi로 옮기는 비교 실험**을 합니다 (D-17은 검토 중입니다). 그때 고칠 곳이 적도록 처음부터 세 가지만 지킵니다.
 
 | 규칙 | 예 |
 |---|---|
@@ -140,7 +140,7 @@
 - 로봇처럼 **같이 쓰는 장비**입니다. 쓰기 전에 Discord에 `Pi 14:00~15:00 (#번호)`.
 - SSH는 **키 방식**으로, 키는 **각자 만들어 각자 등록**합니다. 키 파일을 공유하거나 저장소에 올리지 않습니다. Pi 기본 비밀번호는 바꿔 둡니다.
 - AI 도구가 Pi에 접속해 설치·이식·측정을 할 수 있습니다. **로봇을 움직이는 명령은 원격이어도 사람이 실행합니다.**
-- 설치한 것은 `docs/plan/setup-pi.md`에 명령 그대로 남깁니다.
+- 설치한 것은 `docs/plan/setup-pi.md`(2단계에서 만듦)에 명령 그대로 남깁니다.
 
 ### 폴더 주인
 
@@ -150,8 +150,8 @@
 |---|---|
 | `app/skills/`, `app/hw/` | 구경윤 · 신재석 (Robotics) |
 | `app/vision/`, `config/` | 박휘성 (Vision) |
-| `app/core/` 의 planner · safety_gate · optimizer | 김효신 (GenAI) |
-| `app/core/` 의 types · world_state · action_manager | 신재석 (System) |
+| `app/core/` 의 planner · safety_gate · layout | 김효신 (GenAI) |
+| `app/core/` 의 types · brain · assembly, `app/vision/` 의 world_state | 신재석 (System) |
 | `app/ui/`, `tasks/`, `samples/` | 4명 (M3) |
 
 **공통 파일** (바꾸기 전에 Discord에 알리고 리뷰 1명): `app/core/types.py`, `docs/interfaces.md`, `config/*.yaml`, `requirements.txt`
@@ -198,7 +198,7 @@ flowchart LR
 - 실제 로봇이 필요한 기능은 천천히, 좁은 범위로 먼저 시험했다.
 - 다른 팀원 1명이 승인했다. 공통 파일, 로봇, 언어 모델을 바꾼 PR은 5장대로 꼼꼼히 본다.
 - [주고받는 데이터 형식](docs/interfaces.md)을 지켰다. 바꿨다면 문서도 같이 고쳤다.
-- 장치 이름과 모델 경로를 코드에 직접 쓰지 않았다. `config/`에서 읽는다 (D-17).
+- 장치 이름과 모델 경로를 코드에 직접 쓰지 않았다. `config/`에서 읽는다 (AGENTS.md 8번 규칙).
 - 비밀번호, 개인정보, 큰 모델 파일이 없다.
 - 흐름이 바뀌었으면 [구조 그림](docs/architecture.md)도 고쳤다.
 - 알려진 문제를 PR 본문이나 Issue에 적었다.

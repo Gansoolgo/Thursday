@@ -111,12 +111,22 @@ class MockJointArm:
 
     piece_grip: 조각을 쥐고 있을 때 집게가 더 닫히지 못하는 값 (%). None 이면 빈 집게
         (닫기값까지 닫힘 → Skill 은 "못 쥠" 으로 본다).
+    sag: 관절마다 명령과 실제의 차이 (처짐). 예: 어깨 −2° = (0, -2, 0, 0, 0, 0).
+        주면 실제 관절 = 명령 + sag 이고, read_joints 는 실제 관절을 준다.
+        `sent` 에는 명령이 그대로 남는다.
     """
 
-    def __init__(self, joints=None, piece_grip: float | None = 15.0, connected: bool = True):
+    def __init__(
+        self,
+        joints=None,
+        piece_grip: float | None = 15.0,
+        connected: bool = True,
+        sag=None,
+    ):
         self.joints = list(joints or [0.0, 0.0, 0.0, 70.0, 0.0, 40.0])
         self.piece_grip = piece_grip
         self.connected = connected
+        self.sag = None if sag is None else [float(v) for v in sag]
         self.stopped = False
         self.error = ""
         self.sent: list[list[float]] = []
@@ -143,7 +153,10 @@ class MockJointArm:
             self.stop()
             return "ESTOP"
         self.sent.append(list(target))
-        self.joints = list(target)
+        if self.sag is None:
+            self.joints = list(target)
+        else:
+            self.joints = [float(t) + s for t, s in zip(target, self.sag, strict=True)]
         return "SUCCESS"
 
     def stop(self) -> None:

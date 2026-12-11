@@ -28,21 +28,21 @@
 
 | 단계 | 사용자가 하는 말 | 로봇이 하는 일 |
 |---|---|---|
-| 🧰 작업 전 · 준비 | "블록 작업 시작" | 블록 트레이를 작업 구역에 가져다 둠, 빠진 블록 알림 |
-| 🤝 작업 중 · 보조 | (말 없이 진행) | 블록을 순서대로 손 위나 전달 칸에 건넴, 순서가 틀리면 알아채고 물음 |
+| 🧰 작업 전 · 준비 | "써스데이, 조립 시작" | 7조각이 다 보이는지 확인, 빠진 조각 알림, "조각 전달을 시작할까요?"를 물음 |
+| 🤝 작업 중 · 보조 | "응" (이후 말 없이 진행) | 다음 조각을 집어 들고 기다렸다가 건넴 띠의 손 위나 전달 칸 H1 · H2에 건넴 |
 | 🧹 작업 후 · 정리 | "정리해 줘" | 자주 쓰는 것·다음에 쓸 것을 가까운 칸에 배치 |
 
-**범용성:** 작업 종류(블록 조립, 손수건 개기 등)가 바뀌어도 **엔진 핵심 코드는 그대로**, 작업 설명서와 물건 목록(데이터)을 바꾸고 새 동작이 필요하면 Skill만 추가합니다.
+**범용성:** 작업 종류가 바뀌어도 **엔진 핵심 코드는 그대로**, 작업 설명서와 물건 목록(데이터)을 바꾸고 새 동작이 필요하면 Skill만 추가합니다.
 
 ## 어떻게 동작하나
 
 ```mermaid
 flowchart LR
-    User([사용자]) -->|말·텍스트| Planner
-    Cam[웹캠] --> Vision[인식<br/>Geti 모델 + OpenVINO]
+    User([사용자]) -->|"말 (호출어 써스데이)"| Planner
+    Cam["위·측면 깊이 카메라 HP60C<br/>+ 손목 카메라"] --> Vision["인식 · 손 인식<br/>분할 모델 + OpenVINO"]
     Vision --> WS[(World State<br/>물건·칸·로봇 상태)]
     Manual[작업 설명서<br/>Skill 목록] --> Planner
-    WS --> Planner[GenAI Planner<br/>OpenVINO GenAI 로컬 LLM]
+    WS --> Planner["Planner<br/>로컬 LLM Phi-4-mini (OpenVINO GenAI)"]
     Planner -->|JSON 계획| Gate[검증 계층<br/>가드레일]
     Opt[배치 최적화<br/>사용 기록 기반] --> Gate
     Gate --> Arm[SO-101 로봇팔<br/>IK pick/place]
@@ -61,10 +61,11 @@ flowchart LR
 
 | 영역 | 기술 |
 |---|---|
-| 물체 인식 | Intel Geti (학습) · OpenVINO Runtime (추론) · NNCF (양자화) |
-| 계획·대화 | OpenVINO GenAI 로컬 LLM · JSON schema 제약 출력 |
-| 로봇 제어 | SO-101 + LeRobot · 역기구학(IK) pick/place · (선택) ACT 모방학습 |
-| 하드웨어 | Intel Core Ultra 5 225H (CPU·iGPU·NPU) · SO-101 · 웹캠 |
+| 물체 인식 | YOLO26n-seg 분할 모델 (소마 조각) · OpenVINO Runtime (추론) · NNCF (양자화) |
+| 계획·대화 | Phi-4-mini (OpenVINO GenAI 로컬 LLM) · JSON schema 제약 출력 · 음성 인식 Whisper |
+| 로봇 제어 | SO-101 + LeRobot · 역기구학(IK) pick/place |
+| 하드웨어 | Intel Core Ultra 5 225H (CPU·iGPU·NPU) · SO-101 2대 · HP60C 깊이 카메라 2대 · 손목 카메라 2대 · Pico 비상 정지 |
+| 화면 | v2 앱 (브라우저 또는 바탕화면 앱) |
 | 환경 | Windows 11 · Python 3.12 |
 
 ---
@@ -84,7 +85,8 @@ flowchart LR
 | [interfaces.md](docs/interfaces.md) | 모듈끼리 주고받는 데이터 형식. 코드 짜기 전 필독 |
 | [plan/vision.md](docs/plan/vision.md) | 문제, 가설, 성공 기준, 하지 않을 것 |
 | [plan/usecases.md](docs/plan/usecases.md) | 사용자가 하는 일 그림, 시나리오 5개, 유저 스토리 12개 |
-| [plan/workspace.md](docs/plan/workspace.md) | 시연 물건 · 작업대 칸 배치 · 작업 설명서 초안 |
+| [plan/workspace.md](docs/plan/workspace.md) | 작업대 구역 · 칸 · 시연 물건(소마큐브) · 구역별 규칙 |
+| [plan/slots-soma.md](docs/plan/slots-soma.md) | 소마큐브 칸 9개의 좌표와 팔이 닿는 범위 |
 | [plan/hardware.md](docs/plan/hardware.md) | 장비 사양과 팀 공용 연결 방법 |
 | [plan/evaluation.md](docs/plan/evaluation.md) | 평가 계획: 가설 H1~H5, 비교군, 시험 횟수, 기록 형식 |
 | [plan/dependencies.md](docs/plan/dependencies.md) | 의존 관계·핵심 경로, 위험과 대비책, 범위 줄이는 순서, 일정 |
@@ -118,9 +120,9 @@ flowchart LR
 |---|---|---|
 | M1 기술 검증 | 11/26 ~ 12/02 | 각 기술이 실제로 되는지 GO/NO-GO |
 | M2 핵심 모듈 | 12/03 ~ 12/09 | 인식 · pick/place · LLM 계획 각각 동작 |
-| M3 통합 | 12/10 ~ 12/14 | 말 한마디 → 결과 확인까지 종단 동작 |
-| M4 완성·측정 | 12/15 ~ 12/17 | 교육 시나리오, 반복 시험, **구현 마감** |
-| M5 발표 | 12/18 | 라이브 데모 |
+| M3 통합 | 12/10 ~ 12/14 | 말 한마디 → 결과 확인까지 종단 동작 (12/14 데모) |
+| M4 완성·측정 | 12/15 ~ 12/17 | 시나리오 1 · 2단계 완성, 반복 시험, **12/17 구현 마감** |
+| M5 발표 | 12/18 | 발표 · 라이브 데모 |
 
 진행 상황: [스프린트 보드](https://github.com/orgs/Gansoolgo/projects/1) · [Milestones](https://github.com/Gansoolgo/Thursday/milestones) · [Issues](https://github.com/Gansoolgo/Thursday/issues)
 
@@ -128,8 +130,8 @@ flowchart LR
 
 | 역할 | 주요 담당 | 담당자 | 팀 |
 |---|---|---|---|
-| Robotics Engineer | SO-101, IK pick/place, 손수건, 안전 정지 | 구경윤 ([@praykoo-cloud](https://github.com/praykoo-cloud)) · 신재석 ([@GodOfSeok](https://github.com/GodOfSeok)) | 🔧 하드웨어 |
-| Vision Engineer | 깊이 카메라, Geti 학습, 추론, 좌표 보정 | 박휘성 ([@hwihwi-edu](https://github.com/hwihwi-edu)) | 💻 소프트웨어 |
+| Robotics Engineer | SO-101, IK pick/place, 안전 정지 | 구경윤 ([@praykoo-cloud](https://github.com/praykoo-cloud)) · 신재석 ([@GodOfSeok](https://github.com/GodOfSeok)) | 🔧 하드웨어 |
+| Vision Engineer | 깊이 카메라, 인식 모델 학습, 추론, 좌표 보정 | 박휘성 ([@hwihwi-edu](https://github.com/hwihwi-edu)) | 💻 소프트웨어 |
 | GenAI Engineer | 음성 인식, 로컬 LLM, JSON 계획, 가드레일, 정리 최적화 | 김효신 ([@Hyoshin2](https://github.com/Hyoshin2)) | 💻 소프트웨어 |
 | System (나눠 맡음) | 준비물·장비, 공통 타입·Mock: 신재석 / 동시 실행 측정: 박휘성·김효신 / 인터페이스 합의·통합: 4명 | — | — |
 
