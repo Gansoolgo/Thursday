@@ -776,6 +776,10 @@ class FlowRig:
                 continue
             if self.case.cmd != "give" and self.goal():
                 self.run_for(USED_LAG_S)
+                # 그 사이 다음 조각을 건넸으면 두뇌가 결과를 거둔 뒤에 검사한다
+                while self.clock.t < end and self._activity() != act:
+                    act = self._activity()
+                    self.run_for(USED_LAG_S)
                 return
             quiet = self.clock.t - quiet_from
             if quiet >= RETRY_S and self._retry():
