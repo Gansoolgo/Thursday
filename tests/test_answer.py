@@ -743,3 +743,10 @@ def test_missing_piece_is_named():
 def test_no_hand_gets_the_place_rule(text):
     """시연 대화 12/10: Phi 가 반말로 엉뚱하게 답하던 말 → 3초 · 빈 칸 규칙."""
     assert an.reply(text, None, WORLD, lambda m: "(Phi)")["text"].startswith("쥔 지 3초가")
+
+
+def test_gesture_question_gets_the_screen_rule():
+    """손짓 질문은 화면 손 커서 규칙으로 (prd F10). 로봇 일은 손짓으로 못 시킨다."""
+    for q in ("손짓으로 어떻게 해?", "손으로 화면 누를 수 있어?", "제스처 돼?"):
+        said = an.talk_rule(q) or an.rule_answer(q, None, {}, "")
+        assert said and "엄지와 검지" in said and "정지 버튼" in said, q
