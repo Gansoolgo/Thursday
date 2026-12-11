@@ -1,5 +1,7 @@
 """칸 배치 계산 도구 (spikes/slot_layout_check.py). 계산만 — 장치를 열지 않는다."""
 
+import pytest
+
 from app.skills import grasp
 from app.skills import pick_place as pk
 from spikes import slot_layout_check as lay
@@ -7,9 +9,26 @@ from spikes import slot_layout_check as lay
 
 def test_cases_cover_every_slot_piece_and_yaw():
     got = lay.cases()
-    pieces = len(grasp.SHAPES) * len(lay.YAWS)
-    assert len(got) == 3 * pieces + 4 * pieces * 2  # 팔 1 칸 3 · 팔 2 칸 4 × 두 가정
-    assert len(set(got)) == len(got)
+    assert len(got) == 7 * len(grasp.SHAPES) * 4  # 칸 7 × 조각 7 × 90° 간격
+    assert len(set(got)) == len(got) and {c[0] for c in got} == {"now"}
+    both = lay.cases(r1r2=True)
+    assert len(both) == len(got) + 4 * len(grasp.SHAPES) * 4  # 팔 2 칸 4 가 한 번 더
+    assert {c[1] for c in both if c[0] == "r1r2"} == {"follower_2"}
+
+
+def test_yaw_step():
+    assert lay.yaws_for(90.0) == (0.0, 90.0, 180.0, 270.0)
+    assert len(lay.yaws_for(15.0)) == 24 and lay.yaws_for(15.0)[-1] == 345.0
+    with pytest.raises(ValueError):
+        lay.yaws_for(0.0)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("arm_id, slot_id", [("follower_1", "S1"), ("follower_2", "S4")])
+def test_place_is_planned_after_pick(arm_id, slot_id):
+    """집은 뒤 집게를 닫기 값 그대로 돌려주면 놓기가 늘 "쥔 조각 없음" 으로 거절됐다."""
+    got = lay.check_case(("now", arm_id, slot_id, "soma_v", 0.0))
+    assert got["pick"] and got["place"]
 
 
 def test_layout_needs_a_different_piece_in_every_slot():

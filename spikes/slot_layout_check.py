@@ -2,7 +2,7 @@
 
 팔 · 카메라를 쓰지 않는다. 계산만 한다 (실제 IK, 한 번에 몇 분).
 
-경우 하나 = 칸 하나 · 조각 하나 · 방향 (0 · 90 · 180 · 270°). 조각은 칸 가운데에 기본 자세
+경우 하나 = 칸 하나 · 조각 하나 · 방향 (--yaw-step 간격, 기본 90°). 조각은 칸 가운데에 기본 자세
 (grasp.SHAPES, 뒤집지 않음) 로 놓였다고 본다. 세 가지를 따로 본다.
 
 - 집기: 조립 흐름 `BandHandover.pick_hold` 계획이 서는가 (집어 대기 자리로).
@@ -12,11 +12,15 @@
   조각이 돈 만큼 보는 자리 · 방향을 같이 돌린다. 조각과 손끝의 관계는 12/07 팔 1 · L 값이라
   팔 2 와 다른 조각에서는 실물 확인이 필요하다.
 
-팔 2 는 두 가지를 센다: 지금 코드 값 / 12/07 실측 목록 R1 · R2 를 재면 생기는 값
-(docs/plan/proposals/2026-12-07_arm2-measure-list.md. 닫힘 보정 · 높이는 12/04 값이라 가정).
+기본은 지금 코드 값 (pick_place.DEFAULT_SETUPS) 만 센다. --r1r2 를 주면 팔 2 에 12/07 실측 목록
+R1 · R2 자리를 더한 가정도 센다 (docs/plan/proposals/2026-12-07_arm2-measure-list.md). 12/09 부터
+팔 2 는 칸별 값을 쓰지 않아 이 가정은 지금 코드와 맞지 않는다 — 예전 결과를 다시 볼 때만 쓴다.
 
 실행 (PowerShell, 레포 폴더에서):
     .venv\\Scripts\\python.exe -X utf8 spikes/slot_layout_check.py --out logs/slot_layout.json
+    # 15° 간격으로 계산하고 그림 페이지 만들기 (logs/slot_layout.html)
+    .venv\\Scripts\\python.exe -X utf8 spikes/slot_layout_check.py --yaw-step 15 --out logs/slot_layout_15.json
+    .venv\\Scripts\\python.exe -X utf8 spikes/slot_layout_page.py logs/slot_layout_15.json
     # 저장한 결과로 보기만 다시 (보는 방향 후보마다 몇 가지가 되는지)
     .venv\\Scripts\\python.exe -X utf8 spikes/slot_layout_check.py --from-json logs/slot_layout.json --scan-view
 """
@@ -26,6 +30,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import math
 import sys
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
@@ -43,7 +48,8 @@ from app.skills import pick_place as pk  # noqa: E402
 from app.vision import wrist_ref as wr  # noqa: E402
 
 ARMS = ("follower_1", "follower_2")
-YAWS = (0.0, 90.0, 180.0, 270.0)
+YAW_STEP = 90.0  # 조각 방향 간격 기본값 (°)
+GRIP_HOLD_PCT = 15.0  # 쥔 조각에 막혀 멈춘 집게 (앱 가짜 팔 MOCK_GRIP_HOLD_PCT 와 같음)
 VIEW_YAW = 90.0  # 기준 촬영 방향 기본값 (wrist_ref_capture.VIEW_YAW 와 같음)
 VIEW_YAWS = (90.0, -90.0, 0.0, 180.0)  # --scan-view 가 견줄 방향
 HAND_ID = {"follower_1": "H1", "follower_2": "H2"}
@@ -105,7 +111,12 @@ class _PlanOnly(bh.BandHandover):
     """실행 대신 계획 끝 자세만 기억한다."""
 
     def _run(self, arm_id, plan, obs, t0, box, hand_ok=None, sent=None) -> SkillResult:
-        self.arms[arm_id].q = [float(v) for v in plan.steps[-1].joints]
+        q = [float(v) for v in plan.steps[-1].joints]
+        # 집기 (obs 에 object) 는 닫기 값으로 끝나지만 실제 팔은 조각에 막혀 덜 닫힌다.
+        # 닫기 값을 그대로 돌려주면 place_held 가 늘 "쥔 조각 없음" 으로 거절한다.
+        if "object" in obs:
+            q[motion.GRIPPER] = max(q[motion.GRIPPER], GRIP_HOLD_PCT)
+        self.arms[arm_id].q = q
         return self._result("SUCCESS", None, obs, t0)
 
 
@@ -186,16 +197,24 @@ def check_case(case: tuple[str, str, str, str, float]) -> dict:
     return out
 
 
-def cases() -> list[tuple]:
+def yaws_for(step: float) -> tuple[float, ...]:
+    """0° 부터 step 간격으로 360° 앞까지."""
+    if not 0 < step <= 360:
+        raise ValueError(f"각도 간격은 0 보다 크고 360 이하여야 합니다: {step}")
+    return tuple(i * step for i in range(math.ceil(360 / step - 1e-9)))
+
+
+def cases(yaw_step: float = YAW_STEP, r1r2: bool = False) -> list[tuple]:
     storage, arm_of, _cfg = load_soma_slots()
+    yaws = yaws_for(yaw_step)
     out = []
     for s in storage:
         arm_id = arm_of[s.id]
-        scenarios = ("now",) if arm_id == "follower_1" else ("now", "r1r2")
+        scenarios = ("now", "r1r2") if r1r2 and arm_id == "follower_2" else ("now",)
         out += [
             (sc, arm_id, s.id, p, y)
             for sc in scenarios
-            for p, y in itertools.product(grasp.SHAPES, YAWS)
+            for p, y in itertools.product(grasp.SHAPES, yaws)
         ]
     return out
 
@@ -222,9 +241,13 @@ def layouts(results: list[dict], scenario: str, need: tuple[str, ...]) -> list[d
     )
 
 
+def scenarios_in(results: list[dict]) -> tuple[str, ...]:
+    return ("now", "r1r2") if any(r["scenario"] == "r1r2" for r in results) else ("now",)
+
+
 def report(results: list[dict]) -> str:
     lines = []
-    for scenario in ("now", "r1r2"):
+    for scenario in scenarios_in(results):
         lines.append(
             f"== 팔 2 {'지금 코드' if scenario == 'now' else 'R1 · R2 를 잰 뒤 (가정)'} =="
         )
@@ -260,6 +283,10 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", default=str(ROOT / "logs" / "slot_layout.json"))
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--yaw-step", type=float, default=YAW_STEP, help="조각 방향 간격 (°)")
+    ap.add_argument(
+        "--r1r2", action="store_true", help="팔 2 R1 · R2 가정도 센다 (12/09 뒤 코드와 안 맞음)"
+    )
     ap.add_argument("--from-json", help="집기 · 놓기는 저장한 결과를 쓰고 보기만 다시 계산")
     ap.add_argument(
         "--view-yaw",
@@ -271,13 +298,15 @@ def main(argv=None) -> int:
     )
     ap.add_argument("--scan-view", action="store_true", help="보는 방향 후보마다 되는 수를 센다")
     a = ap.parse_args(argv)
+    if not 0 < a.yaw_step <= 360:
+        ap.error("--yaw-step 은 0 보다 크고 360 이하여야 합니다")
     if a.from_json:
         saved = json.loads(Path(a.from_json).read_text(encoding="utf-8"))
         if a.scan_view:
             for v in VIEW_YAWS:
                 got = recheck_view(saved, {arm_id: v for arm_id in ARMS})
                 for arm_id in ARMS:
-                    sc = "now" if arm_id == "follower_1" else "r1r2"
+                    sc = scenarios_in(saved)[-1] if arm_id == "follower_2" else "now"
                     rows = [r for r in got if r["arm"] == arm_id and r["scenario"] == sc]
                     for layers in (1, 2):
                         part = [
@@ -293,7 +322,7 @@ def main(argv=None) -> int:
             return 0
         results = recheck_view(saved, dict(zip(ARMS, a.view_yaw, strict=True)))
     else:
-        todo = cases()
+        todo = cases(a.yaw_step, a.r1r2)
         results = []
         with ProcessPoolExecutor(max_workers=a.workers) as pool:
             for i, r in enumerate(pool.map(check_case, todo), 1):

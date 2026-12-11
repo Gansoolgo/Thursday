@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>칸 · 조각 · 각도별 집기 지도</title>
+<meta name="claude:search" content="로봇팔이 수납칸마다 각 조각을 어떤 각도로 놓았을 때 집을 수 있는지 계산한 지도. 칸과 조각을 고르면 각도마다 조각 그림과 성공 여부, 실패 이유가 나온다. 흰 바탕의 매트 평면도와 원형 다이얼 표가 있다.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@500;600&family=Noto+Sans+KR:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: 실험실 측정 보고서, 차분하고 정확하게
+   IDEA: 건축 도면처럼 매트를 위에서 본 평면도 + 칸마다 각도 다이얼
+   PICTURE: 매트 평면도와 7×7 다이얼 표, 고르면 각도별 조각 그림
+   COLOUR and TYPE: 흰 바탕 · 검정 · 콘크리트 회색 면, 상태는 초록(됨) · 노랑(집기만) · 회색(안 됨) / Hanken Grotesk + Noto Sans KR
+   LAYOUT: 결론 → 숫자 → 평면도 → 표 → 고른 칸의 그림 → 전제 */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#1a1a19);--ink:light-dark(#141414,#ececea);--mute:light-dark(#5d5d58,#a9a9a3);--plane:light-dark(#ecece8,#262624);--line:light-dark(#d2d2cd,#3c3c39);--ok:light-dark(#1f7a4d,#4fc28a);--half:#e8c400;--no:light-dark(#d6d6d1,#454542);--sel:light-dark(#141414,#ffe600)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans KR","Hanken Grotesk",system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:1180px;margin:0 auto;padding:clamp(20px,4vw,48px) max(5vw,16px) 64px}
+h1{font:600 clamp(26px,4.2vw,40px)/1.15 "Hanken Grotesk","Noto Sans KR",sans-serif;margin:0 0 10px;text-wrap:balance;max-width:28ch}
+h2{font:600 21px/1.3 "Hanken Grotesk","Noto Sans KR",sans-serif;margin:36px 0 10px}
+p{margin:0 0 10px;max-width:72ch}.mute{color:var(--mute);font-size:14px}
+.figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:18px 0}
+.fig1{background:var(--plane);padding:12px 14px;border-radius:6px}
+.fig1 b{display:block;font:600 clamp(22px,3vw,30px)/1.1 "Hanken Grotesk",sans-serif;font-variant-numeric:tabular-nums}
+.fig1 span{font-size:13px;color:var(--mute)}
+.top{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:24px;align-items:start}
+.map{width:100%;height:auto;display:block;background:var(--plane);border-radius:6px}
+.legend{display:flex;flex-wrap:wrap;gap:14px;font-size:14px;margin:8px 0}
+.legend i{display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:-2px;margin-right:6px}
+.scroll{overflow-x:auto}
+table.mx{border-collapse:collapse;font-size:13px}
+.mx th{font-weight:600;padding:4px 6px;text-align:center;white-space:nowrap}
+.mx th.rowh{text-align:left}
+.mx td{padding:2px;text-align:center}
+.cell{border:2px solid transparent;border-radius:8px;background:none;padding:2px;cursor:pointer;color:var(--ink);font:12px "Hanken Grotesk",sans-serif;min-width:62px;min-height:44px}
+.cell:hover{background:var(--plane)}.cell[aria-pressed=true]{border-color:var(--sel)}
+.cell:focus-visible{outline:2px solid var(--ink)}
+.chip{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:0}
+.thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:10px}
+.th{background:var(--plane);border-radius:6px;padding:6px 6px 8px;border-top:4px solid var(--no)}
+.th.ok{border-top-color:var(--ok)}.th.half{border-top-color:var(--half)}
+.th svg{width:100%;height:auto;display:block}
+.th .a{font:600 14px "Hanken Grotesk",sans-serif}.th .w{font-size:12px;color:var(--mute);line-height:1.35;overflow-wrap:anywhere}
+.reasons{font-size:14px}.reasons li{margin:3px 0}
+.note{background:var(--plane);border-radius:6px;padding:14px 16px}
+.note li{margin:4px 0}
+@media(max-width:820px){.top{grid-template-columns:1fr}.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+</head>
+<body><div class="wrap">
+<h1 id="title">칸 · 조각 · 각도별 집기 지도</h1>
+<p id="lede" class="mute">계산 결과를 불러오는 중…</p>
+<div class="figs" id="figs"></div>
+
+<div class="top">
+ <div>
+  <h2 style="margin-top:8px">매트 평면도</h2>
+  <svg class="map" id="map" viewBox="0 0 640 420" role="img" aria-label="매트 위 수납칸과 전달 칸, 팔마다 확인 범위"></svg>
+  <p class="mute">위쪽이 로봇, 아래쪽이 사람 쪽입니다. 점선 상자 = 팔이 집어도 되는 확인 범위 (<code>CHECKED_AREA</code>).</p>
+ </div>
+ <div>
+  <h2 style="margin-top:8px">읽는 법</h2>
+  <div class="legend"><span><i style="background:var(--ok)"></i>집고 전달 칸에 놓기까지 계획이 섬</span><span><i style="background:var(--half)"></i>집기만 섬 (전달 칸에 못 놓음)</span><span><i style="background:var(--no)"></i>집기 계획이 안 섬</span></div>
+  <p>아래 표의 동그라미는 조각을 칸 가운데에 놓고 <span id="stepTxt">여러 각도로</span> 돌린 경우입니다. 오른쪽(3시)이 0°, 그림과 같은 방향으로 돌아갑니다. 칸을 누르면 모든 각도를 조각 그림으로 다 보여 줍니다.</p>
+  <div class="note"><strong>12/10 실물</strong>
+   <ul>
+    <li>T(노랑) — 팔 1이 집어 전달 칸 1에 놓음</li>
+    <li>Z(파랑) — 칸 4(팔 2) 빗나감 1번, 칸 2(팔 1) 빗나감 1번. 18:37 칸 4에서 한 번 집었지만 전달 칸에 못 놓음</li>
+    <li>L(주황) — 팔 1이 칸 1~3에서 들어 올리다 관절 범위 밖으로 막힘</li>
+   </ul>
+   <span class="mute">계산은 팔이 빗나가는 것을 모릅니다. 초록이어도 실물에서 빗나갈 수 있습니다.</span></div>
+ </div>
+</div>
+
+<h2>칸 × 조각</h2>
+<div class="scroll"><table class="mx" id="mx"></table></div>
+
+<h2 id="dtitle">고른 칸</h2>
+<p id="dsub" class="mute"></p>
+<div class="thumbs" id="thumbs"></div>
+<h2 style="font-size:17px">안 되는 이유 (고른 칸)</h2>
+<ul class="reasons" id="reasons"></ul>
+
+<h2>이 계산의 전제</h2>
+<ul class="mute">
+ <li>조각은 칸 가운데에, 뒤집지 않은 기본 자세로 놓였다고 봅니다. 실물처럼 몇 mm · 몇 도 틀어진 경우는 따로 세지 않았습니다.</li>
+ <li>지금 코드의 값 그대로입니다 (팔마다 집게 · 보정 · 확인 범위, <code>pick_place.DEFAULT_SETUPS</code>).</li>
+ <li>집기 = 조립 흐름의 <code>pick_hold</code> 계획(집어서 대기 자리로), 놓기 = 이어서 그 팔 전달 칸에 <code>place_held</code> 계획. 실제 역기구학으로 계산만 했고 로봇은 움직이지 않았습니다.</li>
+ <li><span id="srcTxt"></span> (<code>spikes/slot_layout_check.py</code> 로 계산, <code>spikes/slot_layout_page.py</code> 로 그림).</li>
+</ul>
+</div>
+<script>
+{
+const D = __DATA__;
+const NAMES = {soma_v:"V",soma_l:"L",soma_t:"T",soma_z:"Z",soma_a:"A",soma_b:"B",soma_p:"P"};
+const KO = {soma_v:"빨강",soma_l:"주황",soma_t:"노랑",soma_z:"파랑",soma_a:"갈색",soma_b:"초록",soma_p:"보라"};
+const COL = {soma_v:"#d7263d",soma_l:"#f08a24",soma_t:"#f2c500",soma_z:"#1f5fbf",soma_a:"#8a5a2b",soma_b:"#2e9e4f",soma_p:"#7b4bb7"};
+const ARM = {follower_1:"팔 1",follower_2:"팔 2"};
+const PIECES = Object.keys(NAMES).filter(p => D.shapes[p]);
+const SLOTS = D.slots.map(s => s.id);
+const YAWS = [...new Set(D.rows.map(r => r.yaw))].sort((a,b)=>a-b);
+const STEP = YAWS.length>1 ? YAWS[1]-YAWS[0] : 360;
+document.getElementById("stepTxt").textContent = `${STEP}°씩 돌린 ${YAWS.length}가지`;
+document.getElementById("srcTxt").textContent = `${D.computed_on} 계산, ${STEP}° 간격`;
+const key = (s,p,y) => s+"|"+p+"|"+y;
+const R = new Map(D.rows.map(r => [key(r.slot,r.piece,r.yaw), r]));
+const st = r => !r ? "no" : r.pick && r.place ? "ok" : r.pick ? "half" : "no";
+const esc = t => String(t).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+
+/* 숫자 */
+const byArm = a => D.rows.filter(r => D.slots.find(s => s.id===r.slot).arm===a);
+const cnt = (rows,f) => rows.filter(f).length;
+const all = D.rows.length, okAll = cnt(D.rows, r=>r.pick&&r.place);
+document.getElementById("title").textContent = `지금 계산으로는 ${all}가지 중 ${okAll}가지(${Math.round(okAll/all*100)}%)에서 집어서 전달 칸에 놓기까지 됩니다`;
+document.getElementById("lede").textContent = `수납칸 ${SLOTS.length}개 × 조각 ${PIECES.length}개 × 각도 ${YAWS.length}가지 (${STEP}° 간격). 계산만 한 결과라 실물에서는 이보다 덜 됩니다.`;
+const figs = [];
+for (const a of ["follower_1","follower_2"]) {
+  const rs = byArm(a);
+  figs.push([`${cnt(rs,r=>r.pick)}/${rs.length}`, `${ARM[a]} 집기 계획이 섬`]);
+  figs.push([`${cnt(rs,r=>r.pick&&r.place)}/${rs.length}`, `${ARM[a]} 전달 칸 놓기까지`]);
+}
+document.getElementById("figs").innerHTML = figs.map(([b,s]) => `<div class="fig1"><b>${esc(b)}</b><span>${esc(s)}</span></div>`).join("");
+
+/* 평면도: 매트 x 0~640 · y 0~420, 로봇(큰 y)을 위로 */
+{
+  const W=640, H=420, Y=y=>H-y;
+  let g = `<text x="8" y="16" font-size="12" fill="${css('--mute')}">로봇 쪽</text><text x="8" y="${H-8}" font-size="12" fill="${css('--mute')}">사람 쪽</text>`;
+  for (const [a,[[x0,x1],[y0,y1]]] of Object.entries(D.area))
+    g += `<rect x="${x0}" y="${Y(y1)}" width="${x1-x0}" height="${y1-y0}" fill="none" stroke="${css('--ink')}" stroke-dasharray="5 4" stroke-width="1.2"/><text x="${x0+3}" y="${Y(y0)+14}" font-size="12" fill="${css('--ink')}">${ARM[a]} 확인 범위</text>`;
+  for (const s of D.slots) {
+    const [x,y]=s.xy, [w,h]=s.size, n=cnt(D.rows.filter(r=>r.slot===s.id), r=>r.pick&&r.place), tot=D.rows.filter(r=>r.slot===s.id).length;
+    g += `<rect x="${x-w/2}" y="${Y(y)-h/2}" width="${w}" height="${h}" rx="3" fill="${css('--bg')}" stroke="${css('--ink')}" stroke-width="1.5"/><text x="${x}" y="${Y(y)-2}" text-anchor="middle" font-size="15" font-weight="600" fill="${css('--ink')}">${s.id}</text><text x="${x}" y="${Y(y)+15}" text-anchor="middle" font-size="11" fill="${css('--mute')}">${n}/${tot}</text>`;
+  }
+  for (const [h,[x,y]] of Object.entries(D.hand))
+    g += `<rect x="${x-25}" y="${Y(y)-25}" width="50" height="50" rx="3" fill="#ffe600" stroke="#141414"/><text x="${x}" y="${Y(y)+5}" text-anchor="middle" font-size="14" font-weight="600" fill="#141414">${h}</text>`;
+  g += `<text x="320" y="${Y(130)+5}" text-anchor="middle" font-size="12" fill="${css('--mute')}">노랑 = 전달 칸 · 칸 안 숫자 = 놓기까지 되는 각도 수</text>`;
+  document.getElementById("map").innerHTML = g;
+}
+
+/* 다이얼 */
+function dial(slot, piece, size){
+  const c=size/2, r1=size/2-1, r0=size*0.2; let p="";
+  YAWS.forEach(y=>{
+    const s = st(R.get(key(slot,piece,y)));
+    const hw=Math.min(STEP/2-0.3,40), a0=-(y-hw)*Math.PI/180, a1=-(y+hw)*Math.PI/180;
+    const pt=(r,a)=>`${(c+r*Math.cos(a)).toFixed(2)},${(c+r*Math.sin(a)).toFixed(2)}`;
+    p += `<path d="M${pt(r0,a0)} L${pt(r1,a0)} A${r1},${r1} 0 0,0 ${pt(r1,a1)} L${pt(r0,a1)} A${r0},${r0} 0 0,1 ${pt(r0,a0)}Z" fill="var(--${s})"/>`;
+  });
+  return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true">${p}</svg>`;
+}
+
+/* 표 */
+let sel = (()=>{ const h=location.hash.slice(1).split("-"); return SLOTS.includes(h[0]?.toUpperCase()) && PIECES.includes("soma_"+(h[1]||"").toLowerCase()) ? [h[0].toUpperCase(),"soma_"+h[1].toLowerCase()] : ["S4","soma_z"]; })();
+function table(){
+  let h = `<tr><th class="rowh">칸</th>${PIECES.map(p=>`<th><span class="chip" style="background:${COL[p]}"></span>${NAMES[p]} <span class="mute">${KO[p]}</span></th>`).join("")}</tr>`;
+  for (const s of D.slots) {
+    h += `<tr><th class="rowh">${s.id}<br><span class="mute">${ARM[s.arm]}</span></th>` + PIECES.map(p=>{
+      const n = cnt(YAWS.map(y=>R.get(key(s.id,p,y))), r=>r&&r.pick&&r.place), m = cnt(YAWS.map(y=>R.get(key(s.id,p,y))), r=>r&&r.pick);
+      const on = sel[0]===s.id && sel[1]===p;
+      return `<td><button class="cell" data-s="${s.id}" data-p="${p}" aria-pressed="${on}" aria-label="${s.id} ${NAMES[p]} 조각: 놓기까지 ${n}, 집기만 ${m-n}">${dial(s.id,p,52)}<br>${n}<span class="mute">/${YAWS.length}</span></button></td>`;
+    }).join("") + `</tr>`;
+  }
+  const mx = document.getElementById("mx"); mx.innerHTML = h;
+  mx.querySelectorAll(".cell").forEach(b => b.addEventListener("click", () => { sel=[b.dataset.s,b.dataset.p]; history.replaceState(null,"","#"+sel[0].toLowerCase()+"-"+NAMES[sel[1]].toLowerCase()); table(); detail(); document.getElementById("dtitle").scrollIntoView({behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto":"smooth"}); }));
+}
+
+/* 조각 그림: 칸 가운데 기준 140mm 창 */
+function squares(cells, yaw, cx, cy){
+  const m = cells.reduce((a,c)=>[a[0]+c[0]+.5,a[1]+c[1]+.5],[0,0]).map(v=>v/cells.length*25);
+  const a = yaw*Math.PI/180, co=Math.cos(a), si=Math.sin(a);
+  const uniq = [...new Set(cells.map(c=>c[0]+","+c[1]))].map(k=>k.split(",").map(Number));
+  const up = new Set(cells.filter(c=>c[2]>0).map(c=>c[0]+","+c[1]));
+  return uniq.map(([x,y]) => ({up: up.has(x+","+y), pts: [[x,y],[x+1,y],[x+1,y+1],[x,y+1]].map(([u,v])=>{const px=u*25-m[0], py=v*25-m[1]; return [cx+px*co-py*si, cy+px*si+py*co];})}));
+}
+function thumb(slot, piece, yaw){
+  const s = D.slots.find(t=>t.id===slot), [cx,cy]=s.xy, V=150, S=120/V, T=([x,y])=>[60+(x-cx)*S, 60-(y-cy)*S];
+  const [[x0,x1],[y0,y1]] = D.area[s.arm];
+  const a0=T([x0,y1]), a1=T([x1,y0]);
+  let g = `<rect x="0" y="0" width="120" height="120" fill="var(--bg)"/>`;
+  g += `<rect x="${a0[0]}" y="${a0[1]}" width="${a1[0]-a0[0]}" height="${a1[1]-a0[1]}" fill="none" stroke="var(--ink)" stroke-dasharray="3 3" stroke-width=".8"/>`;
+  const q0=T([cx-s.size[0]/2,cy+s.size[1]/2]);
+  g += `<rect x="${q0[0]}" y="${q0[1]}" width="${s.size[0]*S}" height="${s.size[1]*S}" fill="none" stroke="var(--mute)" stroke-width="1"/>`;
+  for (const sq of squares(D.shapes[piece], yaw, cx, cy))
+    g += `<polygon points="${sq.pts.map(p=>T(p).map(v=>v.toFixed(1)).join(",")).join(" ")}" fill="${COL[piece]}" fill-opacity="${sq.up?1:.78}" stroke="#141414" stroke-width="${sq.up?1.6:.7}"/>`;
+  return `<svg viewBox="0 0 120 120" role="img" aria-label="${slot} ${NAMES[piece]} ${yaw}도">${g}</svg>`;
+}
+function detail(){
+  const [slot,piece]=sel, s=D.slots.find(t=>t.id===slot);
+  const rs = YAWS.map(y=>R.get(key(slot,piece,y)));
+  const n=cnt(rs,r=>r&&r.pick&&r.place), m=cnt(rs,r=>r&&r.pick);
+  document.getElementById("dtitle").textContent = `${slot} (${ARM[s.arm]}) · ${NAMES[piece]} 조각 (${KO[piece]})`;
+  document.getElementById("dsub").textContent = `${YAWS.length}가지 중 놓기까지 ${n} · 집기만 ${m-n} · 안 됨 ${YAWS.length-m}. 회색 네모 = 칸, 점선 = 확인 범위, 굵은 테두리 = 2층(위에 얹힌) 정육면체.`;
+  document.getElementById("thumbs").innerHTML = YAWS.map((y,i)=>{
+    const r=rs[i], k=st(r);
+    const w = !r ? "결과 없음" : k==="ok" ? "집기 · 놓기 계획 섬" : k==="half" ? "집기만 섬 — 전달 칸에 못 놓음" : (r.why||"집기 계획 안 섬");
+    return `<div class="th ${k}">${thumb(slot,piece,y)}<div class="a">${y}°</div><div class="w">${esc(w)}</div></div>`;
+  }).join("");
+  const why = new Map();
+  rs.forEach(r=>{ if(r && !(r.pick&&r.place)){ const t = r.pick ? "집기는 되지만 전달 칸 놓기 계획이 안 섬" : (r.why||"이유 없음").replace(/\(?-?\d+(\.\d+)?(, ?-?\d+(\.\d+)?)*\)?/g,"…").slice(0,110); why.set(t,(why.get(t)||0)+1);} });
+  document.getElementById("reasons").innerHTML = why.size ? [...why].sort((a,b)=>b[1]-a[1]).map(([t,c])=>`<li><b>${c}</b> — ${esc(t)}</li>`).join("") : "<li>모든 각도에서 됩니다.</li>";
+}
+table(); detail();
+addEventListener("hashchange", ()=>{});
+}
+</script>
+</body></html>
