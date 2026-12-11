@@ -298,3 +298,11 @@ def test_app_commands_never_touch_motion(hub, clock):
         app.confirm()
     assert set(used) <= allowed, set(used) - allowed
     assert "set_torque" in used and "teleop_set" in used
+
+
+@pytest.mark.parametrize(
+    "text", ["로그 좀 보여 줘", "설정 화면 켜 줘", "그래프 띄워 줘", "기록 좀 열어 줘"]
+)
+def test_screen_words_with_other_verbs(text):
+    """시나리오 시험 (12/10): '좀' · '켜' · '띄워' 로 말해도 화면을 바꾼다."""
+    assert ac.parse(text) is not None

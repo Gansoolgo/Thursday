@@ -178,6 +178,9 @@ _RULES = [
 ]
 
 
+_PALM_WORD = re.compile(r"손\s*바닥")
+
+
 def gate_check(text: str, estop: bool = False, task: str = "block_a") -> dict:
     """{v: OK|ASK|REJECT, at: 걸린 검사 번호(0=통과), code, msg, plan}"""
     p = parse_cmd(text, task)
@@ -193,7 +196,10 @@ def gate_check(text: str, estop: bool = False, task: str = "block_a") -> dict:
     for words, at, code, msg in sorted(_RULES, key=lambda r: r[1]):
         if negated and at == _METHOD_AT:
             continue  # "세게 놓지 말고" — 방법 낱말은 부정문이면 아래 되묻기로
-        if any(w in text for w in words):
+        # "손바닥에 놔 줘" (#234) 의 "바닥" 은 작업대 밖 바닥이 아니다. 범위 밖 검사에서만
+        # 손바닥을 가리고 본다 — "손바닥 말고 바닥에 놔" 의 "바닥" 은 그대로 걸린다
+        seen = _PALM_WORD.sub("손_", text) if code == "OUT_OF_REACH" else text
+        if any(w in seen for w in words):
             return {"v": "REJECT", "at": at, "code": code, "msg": msg, "plan": p}
     if negated and not (p and p.get("skill") == "stop"):
         return {

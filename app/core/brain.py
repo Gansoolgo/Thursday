@@ -242,16 +242,104 @@ def _step_sig(steps) -> list:
     return out
 
 
+_SKILL_SAY = {  # 확인 질문에 쓰는 말 (코드 이름을 사람에게 읽어 주지 않는다)
+    "pick_place": "옮길게요",
+    "hand_over": "건네 드릴게요",
+    "optimize_layout": "작업대를 정리할게요",
+    "detect_objects": "작업대를 살펴볼게요",
+    "verify_result": "결과를 확인할게요",
+    "unfold_corner": "모서리를 펼게요",
+    "fold_half": "반으로 접을게요",
+}
+
+
+def _gate_color_words(gate, text: str, plan, world: dict, kw: dict) -> dict:
+    """가드레일 규칙은 그대로 두고, 색만 말한 조각("파랑 줘")을 "말에 없는 물건" 으로 되묻지 않게.
+
+    위험 · 금지 검사는 늘 원래 말로 한다. 원래 말이 '말에 없는 물건' 하나로만 걸렸을 때
+    (물건 검사를 끈 원래 말 검사는 통과), 색을 조각 이름으로 읽은 말로 물건 검사만 다시 한다.
+    """
+    from app.core import planner
+
+    g = gate(text, plan, **kw)
+    said = planner.color_words_to_piece(text, world)
+    if said == text or g.get("v") != "ASK" or g.get("code") != "AMBIGUOUS":
+        return g
+    plain = gate(text, plan, **{**kw, "check_mentions": False})
+    if plain.get("v") != "OK":  # 다른 이유(조각이 안 보임 · 위험)면 그 이유를 말한다
+        return plain
+    return gate(said, plan, **kw)
+
+
+# 계획기가 대상 · 칸 하나만 되묻는 질문 — 다음 짧은 대답을 앞 말에 이어 붙인다
+_TARGET_ASK = re.compile(r"(?:드릴까요|놓을까요)\?(?:\s*\([^)]*\))?$")
+_SLOT_WORD = re.compile(r"[SH]\s*[1-7]|번\s*칸|칸", re.IGNORECASE)
+_VERB = re.compile(r"줘|주세|줄래|해|놔|놓아|가져|옮겨|멈|정리|치워|하지|말고|싫|됐|그만")
+
+
+_JOIN_MAX_S = 30.0  # 되묻기에 짧게 대답할 수 있는 시간 — 지나면 새 말로 본다 (Codex 12/10)
+_OBJ_WORDS = re.compile(
+    r"(?:[^\s,]+\s*)?(?:조각|블록)|그거|이거|저거|추천한\s*거|다음\s*거|아무거나"
+)
+
+
+def _join_target(q: dict, text: str) -> str | None:
+    """되묻기 뒤의 짧은 대답("왼쪽 나사" · "S7" · "보라 조각")을 앞 말과 합친 새 말. 아니면 None.
+
+    앞 말의 다른 조건("손바닥에")은 남긴다. 무엇을 채울지 모르는 질문(조각과 칸을 함께 묻거나
+    출발 칸을 묻는 질문)은 합치지 않는다.
+    """
+    from app.core import planner
+
+    frag = (text or "").strip().rstrip(".!?")
+    base, prompt = str(q.get("text") or ""), str(q.get("prompt") or "")
+    if not frag or not base or len(re.sub(r"\s", "", frag)) > 15 or _VERB.search(frag):
+        return None
+    if "써스데이" in frag or ("조각" in prompt and "칸" in prompt and "어떤" in prompt):
+        return None  # 새로 부른 말 · 두 가지를 한꺼번에 묻는 질문
+    if "어느 칸에 놓을까요" in prompt:
+        return f"{base} {frag}" if _SLOT_WORD.search(frag) else None
+    if "놓을까요" in prompt:  # "어떤 물건을 S7에 놓을까요?" → 물건만 채운다
+        joined = f"{frag} {base}"
+    elif "드릴까요" in prompt and "칸에 있는" not in prompt:
+        rest = re.sub(r"\s+", " ", _OBJ_WORDS.sub(" ", base)).strip() or "줘"
+        joined = f"{frag} {rest}"
+    else:
+        return None
+    world = planner.load_world("soma")
+    objs = planner.parse_utterance(planner.color_words_to_piece(joined, world), world)
+    return joined if objs.get("objects") else None
+
+
+def _piece_name(obj) -> str:
+    """물건 번호(soma_v · soma_v_0)를 "빨간 V 조각" 처럼. 모르면 번호 그대로."""
+    from app.core import planner
+
+    try:
+        world = planner.load_world("soma")
+    except (OSError, ValueError):
+        return str(obj)
+    key = str(obj)
+    o = world.get(key) or world.get(key.rsplit("_", 1)[0]) or world.get(f"soma_{key.lower()}")
+    if not o:
+        return str(obj)
+    color = {"빨강": "빨간", "노랑": "노란", "파랑": "파란"}.get(o.get("color"), o.get("color"))
+    return f"{color} {o.get('display_name')}" if color else str(o.get("display_name") or obj)
+
+
 def _describe(steps) -> str:
     """검사한 단계에서 만든 설명 (계획기가 쓴 문장이 아니라 실제 동작)."""
     parts = []
     for s in steps or []:
         a = s.get("args") or {}
         obj, slot = a.get("object_id") or s.get("object_id"), a.get("slot_id") or s.get("slot_id")
-        if s.get("skill") == "pick_place" and obj and slot:
-            parts.append(f"{obj} 를 {slot} 칸에 놓을게요")
+        skill = s.get("skill")
+        if skill == "pick_place" and obj and slot:
+            parts.append(f"{_piece_name(obj)}을 {slot} 칸에 놓을게요")
+        elif skill == "hand_over" and obj:
+            parts.append(f"{_piece_name(obj)}을 건네 드릴게요")
         else:
-            parts.append(f"{s.get('skill')} 동작을 할게요")
+            parts.append(_SKILL_SAY.get(skill, "그 동작을 할게요"))
     return ", ".join(parts)
 
 
@@ -259,12 +347,7 @@ def _spoken(plan: dict) -> str:
     """확인 질문에 쓸 문장. 계획기의 reply 가 실제 단계(물건 · 칸)와 다르면 단계로 만든다."""
     reply = plan.get("reply") or "이렇게 할게요"
     steps = plan.get("steps") or []
-    names = []
-    for s in steps:
-        a = s.get("args") or {}
-        names += [a.get("object_id") or s.get("object_id"), a.get("slot_id") or s.get("slot_id")]
-    if steps and all(str(n) in reply for n in names if n):
-        return reply
+    # 실제 단계로 만든 문장만 쓴다 — 계획기 문장엔 코드 이름 · 다른 설명이 섞인다 (Codex 12/10)
     return _describe(steps) or reply
 
 
@@ -498,6 +581,17 @@ class Brain:
                 self._say("이미 끝난 질문에 대한 대답이라 받지 않았어요.", self.log.fsm)
                 return "ignored"
             kind = reply_kind(text) if q else None
+            fresh_q = q is not None and 0 <= self.clock() - q["asked_t"] <= _JOIN_MAX_S
+            joined = (
+                _join_target(q, text) if fresh_q and q["kind"] == "target" and not kind else None
+            )
+            if (
+                joined
+            ):  # "어느 것을 드릴까요?" → "왼쪽 나사" · "어느 칸에?" → "S7" (시연 대화 12/10)
+                if not self._after_question(q, utt):
+                    return "ignored"
+                text = joined
+                self.question = q = None
             if q and q["kind"] == "target":
                 target = HANDOVER_TARGET.fullmatch(text)
                 if target or kind:
@@ -889,22 +983,40 @@ class Brain:
         )
         lat = r["lat"]
         if r["v"] == "REJECT":
+            if r.get("code") == "ESTOP":  # 멈춘 뒤 무엇을 하면 되는지도 알려 준다 (시연 대화 12/10)
+                self._say(f"{r['msg']}. 다시 움직이려면 '정지 풀어 줘' 라고 말씀해 주세요.")
+                self._event(text, "REJECT", lat)
+                return
             self._say(r["msg"])
             self._event(text, "REJECT", lat)
             return
         if r["v"] == "ASK":
-            if r["msg"] == "어떤 걸 드릴까요?" and plan and plan.get("decision") == "ask":
+            if (
+                plan
+                and plan.get("decision") == "ask"
+                and (r["msg"] == "어떤 걸 드릴까요?" or _TARGET_ASK.search(r["msg"] or ""))
+            ):
                 self.question = self._new_q("target", r["msg"], text=text, lat=lat)
                 self._ask(r["msg"])
             else:
-                self._ask(f"{r['msg']} 다시 말해 주세요.")
+                # 이미 "…주세요" 로 부탁하는 질문이면 "다시 말해 주세요" 를 또 붙이지 않는다
+                msg = (r["msg"] or "").strip()
+                if re.search(r"주세요[.!]?$", msg):
+                    self._ask(msg if msg.endswith((".", "!")) else msg + ".")
+                else:
+                    self._ask(f"{msg} 다시 말해 주세요.")
             self._event(text, "ASK", lat, asked=1)
             return
         if plan.get("system") == "stop":  # 계획기를 거쳐 온 정지 말도 묻지 않고 바로
             self.stop("plan", heard=text)
             return
         if plan.get("system") == "step_done":
-            self._say("단계 진행으로 표시했어요. 팔은 움직이지 않아요.")
+            # 한방 v2 에는 단계 표시가 없다. 시연에서 "다 했어" · "다음" 에 알맞게 대답만 한다
+            self._say(
+                "다음 조각이 필요하면 '써스데이, 빨간 조각 줘' 처럼 말씀해 주세요."
+                if "다음" in text
+                else "수고하셨어요! 더 필요한 게 있으면 말씀해 주세요."
+            )
             self._event(text, "OK", lat)
             return
         skills = [x.get("skill") for x in plan.get("steps") or []]
@@ -2027,7 +2139,8 @@ def default_parts(cfg: V2Config, world_state: Callable[[], dict | None] = lambda
 
     if cfg.world != "soma":
         raise ValueError(f"이 앱은 소마 작업대(soma)만 씁니다: {cfg.world}")
-    objects = list(planner.load_world(cfg.world))
+    gate_world = planner.load_world(cfg.world)
+    objects = list(gate_world)
     slots = [s.id for s in sl.soma_slots()]
     reach = sl.soma_reach()
     ctx = {
@@ -2092,7 +2205,9 @@ def default_parts(cfg: V2Config, world_state: Callable[[], dict | None] = lambda
     return Parts(
         plan=plan,
         answer=answer,
-        gate=logic.gate_plan,
+        gate=lambda text, plan, **kw: _gate_color_words(
+            logic.gate_plan, text, plan, gate_world, kw
+        ),
         # 둘째 단계부터는 새 World State 로 (observe 가 없으면 둘째 단계가 HOLD 가 된다)
         run_steps=lambda steps, ws, arms, cancelled: registry.run_steps(
             steps, ws, arms, cancelled, observe=world_state
