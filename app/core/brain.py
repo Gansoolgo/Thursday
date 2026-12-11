@@ -21,13 +21,12 @@ v1 파일은 고치지 않는다 (같은 로직이 두 벌, 설계 7절 위험 2
   5. 화면 소식이 heartbeat_s(3초) 넘게 끊기면 팔을 세운다 (hub.start_job 의 감시 스레드).
   6. 질문이 나오기 전에 한 대답은 대답으로 받지 않는다.
   7. 새 말이 오면 기다리던 제안은 취소한다.
-  8. 움직이기 전에는 늘 묻는다 (v2 에는 자동 모드가 없다).
-     정리 제안은 "응" 직전에 다시 계산 · 검사한다.
-     예외: "조립 시작" (D-01 · D-14) — 이 말이 확인이고, 그 뒤 조각마다 묻지 않는다
-     (app/core/assembly.py, 조각마다 Gate 는 거친다).
-     대기 자세로 옮기기(config standby)도 로봇 계획 질문과 같은 자리 · 같은 "응" 으로만 움직인다.
-     예외: 사람이 말로 시킨 "대기 자세로 가" · "팔 접어 줘" (D-18 확인 규칙: 사람이 시킨 일은
-     바로 실행) — 그 말이 확인이다. ■ 정지 · 손 정지 · 작업대 상태 검사는 그대로 거친다.
+  8. 확인은 누가 시작했나로 나눈다 (D-18 확인 규칙, docs/plan/decisions.md). 자동 모드는 없다.
+     - 사람이 시킨 일 ("T 조각 줘" · "정리해 줘" · "팔 접어 줘"): 그 말이 확인이다 — 묻지 않고
+       바로 실행 (config confirm_commands: false. 코드 기본값 true 는 예전처럼 묻기).
+     - 로봇이 먼저 하는 일 (정리 제안 · 범위 밖 팔 대기 자세 제안) · Gate 되묻기: 묻고 "응" 이면.
+     - "조립 시작" (D-01 · D-14): 그 말이 확인이고 조각마다 묻지 않는다 (Gate 는 조각마다).
+     어느 쪽이든 실행 직전 지금 작업대로 Gate 를 다시 지나고, ■ 정지 · 손 검사를 거친다.
 
 로봇 계획의 "응" 은 말(또는 설정 탭 글자 칸)로만 받는다.
 화면 버튼으로 승인하는 함수는 만들지 않는다.
@@ -222,11 +221,11 @@ def _arm_name(arm_id: str) -> str:
 _STANDBY_SAY = re.compile(
     r"대[기개게]\s*(?:자\s*[세새셰]|상태|위치)|대기\s*(?:해|하자|할래|해\s*줘|시켜)|"
     r"준비\s*자\s*[세새셰]|집기\s*전\s*(?:자\s*[세새셰]|자리|위치)|"
-    r"팔\S{0,3}\s*(?:쭉\s*)?펴|일어나"
+    r"팔\S{0,3}\s*(?:좀\s*|다\s*)?(?:쭉\s*)?펴|일어나"
 )
 _HOME_SAY = re.compile(
     r"(?:처음|원래|시작|기본|맨\s*처음)\s*(?:자\s*[세새셰]|자리|위치)|원\s*위치|"
-    r"홈\s*(?:자세|위치|포지션)|제\s*자리|"
+    r"홈\s*(?:자세|위치|포지션|으로)|제\s*자리|^\s*(?:작업|일)\s*끝(?:났어|이야|났어요)?[.!]?\s*$|"
     r"^\s*돌아\s*가(?:\s*줘|\s*주세요|자|라)?[.!]?\s*$"
 )
 # 묻는 말 · 하지 말라는 말 · 조각을 놓으라는 말은 대기 자세가 아니다
@@ -291,6 +290,11 @@ def fold_request(text: str, world: dict | None = None) -> str | None:
     return arms[0] if len(arms) == 1 else "both"
 
 
+NO_PIECES_SEEN = "위 카메라가 아직 조각을 못 봤어요."
+# 대기 · 접힌 자세로 갈 때 작업대를 모르면 이 높이의 물체가 있다고 보고 그 위로 지난다
+UNKNOWN_TOP_MM = 80.0  # 다 맞춘 소마 큐브 75mm + 여유
+
+
 def _human_todo(r) -> str:
     """팔이 움직이기 전에 막힌 이유 중 사람이 할 일이 있는 것을 말로. 없으면 ''."""
     if r.failure_code != "OUT_OF_REACH":
@@ -299,16 +303,11 @@ def _human_todo(r) -> str:
     outside = obs.get("start_outside")
     if outside:
         names = " · ".join(_arm_name(a) for a in outside)
-        tip = next(iter(outside.values())).get("tip_mm") or []
-        where = f" (지금 손끝 {tip[0]:.0f}, {tip[1]:.0f})" if len(tip) >= 2 else ""
-        return (
-            f"{names}이 매트 확인 범위 밖에 있어요{where}. "
-            "원격조작이나 손으로 팔을 매트 위로 옮긴 뒤 다시 말해 주세요. 팔은 움직이지 않았어요."
-        )
+        return f"{names}이 매트 확인 범위 밖에 있어요. 팔을 매트 위로 옮겨 주세요."
     no_area = obs.get("no_area_arms")
     if no_area:
         names = " · ".join(_arm_name(a) for a in no_area)
-        return f"{names}는 아직 확인 범위가 없어 움직이지 않아요."
+        return f"{names}는 아직 확인 범위가 없어요."
     return ""
 
 
@@ -416,7 +415,7 @@ def _describe(steps) -> str:
         if skill == "pick_place" and obj and slot:
             parts.append(f"{_piece_name(obj)}을 {slot} 칸에 놓을게요")
         elif skill == "hand_over" and obj:
-            parts.append(f"{_piece_name(obj)}을 건네 드릴게요")
+            parts.append(f"{_piece_name(obj)} 드릴게요")
         else:
             parts.append(_SKILL_SAY.get(skill, "그 동작을 할게요"))
     return ", ".join(parts)
@@ -430,12 +429,34 @@ def _spoken(plan: dict) -> str:
     return _describe(steps) or reply
 
 
+# 실패 코드 → 사람에게 할 짧은 말 (자세한 이유 · 좌표는 화면 기록에만)
+_FAIL_SAY = {
+    "OUT_OF_REACH": "팔이 닿지 않는 곳이에요.",
+    "GRASP_FAILED": "잘 집지 못했어요.",
+    "OBJECT_NOT_FOUND": "조각이 안 보여요.",
+    "SLOT_OCCUPIED": "놓을 칸이 차 있어요.",
+    "HAND_IN_ZONE": "손이 가까이 있어요.",
+    "STATE_INVALID": "팔 상태를 읽지 못했어요.",
+    "COMM_ERROR": "팔과 연결이 끊겼어요.",
+    "ESTOP": "정지됐어요.",
+}
+
+
 def _skill_why(r) -> str:
+    """기록용 자세한 이유 (실패 코드 · 사유)."""
     todo = _human_todo(r)
     if todo:
         return todo
     obs = r.observations or {}
     return " · ".join(str(x) for x in (r.failure_code, obs.get("reason"), obs.get("error")) if x)
+
+
+def _skill_say(r) -> str:
+    """사람에게 할 짧은 이유. 사람이 할 일이 있으면 그것, 아니면 실패 코드 한 마디."""
+    todo = _human_todo(r)
+    if todo:
+        return todo
+    return _FAIL_SAY.get(r.failure_code or "", "")
 
 
 def _thread(fn: Callable[[], None]) -> None:
@@ -1103,11 +1124,7 @@ class Brain:
             return
         if plan.get("system") == "step_done":
             # 한방 v2 에는 단계 표시가 없다. 시연에서 "다 했어" · "다음" 에 알맞게 대답만 한다
-            self._say(
-                "다음 조각이 필요하면 '써스데이, 빨간 조각 줘' 처럼 말씀해 주세요."
-                if "다음" in text
-                else "수고하셨어요! 더 필요한 게 있으면 말씀해 주세요."
-            )
+            self._say("어떤 조각 드릴까요?" if "다음" in text else "네.")
             self._event(text, "OK", lat)
             return
         skills = [x.get("skill") for x in plan.get("steps") or []]
@@ -1121,11 +1138,20 @@ class Brain:
         if is_layout_plan(plan):
             self._run_layout(text, lat)
             return
-        if self.parts.world_state() is None:  # 칸 상태를 모르면 묻지 않고 바로 보류를 알린다
-            self._hold({"text": text, "lat": lat}, 0, "작업대 칸 상태를 아직 몰라요.")
+        if self.parts.world_state() is None:  # 칸 상태를 모르면 바로 보류를 알린다
+            self._hold({"text": text, "lat": lat}, 0, NO_PIECES_SEEN)
+            return
+        kw = {} if seq0 is None else {"stop_seq": seq0}  # 말을 들은 뒤 정지가 있었는지 본다
+        if not self.cfg.confirm_commands:
+            # 사람이 시킨 일은 묻지 않고 바로 (D-18 확인 규칙). 실행 직전 지금 작업대로 Gate 를
+            # 한 번 더 지나고, 정지 · 손 검사도 그대로 거친다 (_start_skills)
+            p = self._new_q(
+                "plan", "", text=text, plan=plan, check=r.get("check", True), lat=lat, **kw
+            )
+            self._say(f"{_spoken(plan)}.", "EXECUTE")
+            self._start_skills(p, 0)
             return
         prompt = f"{_spoken(plan)}. 괜찮으세요?"
-        kw = {} if seq0 is None else {"stop_seq": seq0}  # 말을 들은 뒤 정지가 있었는지 본다
         self.question = self._new_q(
             "plan", prompt, text=text, plan=plan, check=r.get("check", True), lat=lat, **kw
         )
@@ -1141,7 +1167,7 @@ class Brain:
     def _hold(self, p: dict, asked: int, why: str) -> None:
         self._step("act", "HOLD", f"실행 안 함: {why}")
         self._event(p["text"], "FAILED", dict(p["lat"], motion=None), asked)
-        self._say(f"지금은 움직이지 않을게요. {why}", "HOLD")
+        self._say(why, "HOLD")
 
     def _execute(self, q: dict, asked: int) -> None:
         """'응': 정리 제안이면 다시 계산 · 검사, 그다음 실행."""
@@ -1180,12 +1206,12 @@ class Brain:
             return
         ws = self.parts.world_state()
         if ws is None:
-            self._hold(p, asked, "작업대 칸 상태를 아직 몰라요.")
+            self._hold(p, asked, NO_PIECES_SEEN)
             return
         # 확인을 기다리는 사이 작업대가 바뀌었을 수 있다 → 지금 World State 로 다시 검사 (안전 1)
         g = self._gate(p["text"], p["plan"], p.get("check", True), ws)
         if g["v"] != "OK":
-            self._hold(p, asked, f"지금 작업대로 다시 검사했더니 {g['v']}: {g.get('msg', '')}")
+            self._hold(p, asked, g.get("msg") or "지금은 할 수 없어요.")
             return
         checked = g.get("checked")
         if checked is None:  # 공통 Gate 가 World State 로 검사한 계획이 없으면 실행 안 함
@@ -1246,7 +1272,7 @@ class Brain:
         """끝난 실행의 단계별 결과를 기록하고 결과를 말한다."""
         job, self.job = self.job, None
         m, p, asked = job["m"], job["p"], job["asked"]
-        statuses, whys = [], []
+        statuses, whys, says = [], [], []
         for step, r in zip(job["steps"], m["out"] or [], strict=False):
             args = step.get("args") or {
                 k: step.get(k) for k in ("object_id", "slot_id") if step.get(k)
@@ -1256,6 +1282,7 @@ class Brain:
             statuses.append(status)
             why = _skill_why(r)
             whys.append(why)
+            says.append(_skill_say(r))
             msg = (
                 "Skill 구현 전"
                 if status == "UNAVAILABLE"
@@ -1276,6 +1303,7 @@ class Brain:
             self._step("act", "HOLD", f"실행 오류: {m['error']}")
             statuses.append("FAILED")
             whys.append(m["error"])
+            says.append("")
         if m.get("lost"):  # 화면 소식이 끊겨 감시 스레드가 팔을 세움 (안전 5)
             self._step("act", "ESTOP", "화면 연결이 끊겨 팔 정지 (사람이 확인 후 '정지 풀기')")
         # 정지 · 소식 끊김이 걸린 실행. 팔 하나 정지("arm")는 단계 결과로 본다 — 다른 팔로 끝난
@@ -1293,10 +1321,7 @@ class Brain:
         if ok:
             self._talk("다 했어요.")
         elif job.get("stopped") == "arm" and not m.get("lost") and not self.hub.estop:
-            self._talk(
-                "손 때문에 팔을 멈춰서 끝내지 못했어요. 손이 비키면 팔이 다시 풀려요. "
-                "필요하면 다시 말해 주세요."
-            )
+            self._talk("손 때문에 멈췄어요. 손을 빼고 다시 말해 주세요.")
         elif res == "ESTOP" or m.get("lost") or job.get("stopped"):
             # 화면 소식이 끊겨 감시 스레드가 세운 정지도 실패한 팔이 있으면 멀티탭 경고
             failed = self.hub.stop_failed
@@ -1310,8 +1335,8 @@ class Brain:
         elif res == "UNAVAILABLE":
             self._talk("그 동작은 아직 만들어지지 않았어요.")
         else:
-            why = next((w for w in reversed(whys) if w), res)
-            self._talk(f"끝내지 못했어요. {why}")
+            why = next((w for w in reversed(says) if w), "")
+            self._talk(f"못 했어요. {why}" if why else "못 했어요.")
 
     # ---------- 쓴 조각 (전달 칸에서 사라짐 · 손에 건넴) ----------
     def used_pieces(self) -> list[str]:
@@ -1459,7 +1484,7 @@ class Brain:
         elif status == "UNAVAILABLE":
             self._talk("이 작업대는 아직 정리할 수 없어요.")
         else:
-            self._talk("작업대 칸 상태를 몰라서 정리 계획을 세우지 못했어요.")
+            self._talk(NO_PIECES_SEEN)
 
     def _gate_layout(self, text: str, plan: dict) -> tuple[dict, float]:
         """정리 제안(pick_place 목록)을 지금 상태로 안전 검사. 칸 · 물건은 최적화가 정하므로
@@ -1478,7 +1503,7 @@ class Brain:
         return g, gate_ms
 
     def _offer_layout(self, text: str, proposal: dict, quiet: bool = False) -> None:
-        """정리 제안을 안전 검사에 넣고, 통과하면 묻는다 (안전 8).
+        """정리 제안을 안전 검사에 넣고, 통과하면 사람이 시킨 정리는 바로 · 로봇 제안은 묻는다.
 
         칸 상태를 모르는 미리보기 · 옮길 것 없음이면 말만 하고 묻지 않는다.
         quiet: 로봇이 먼저 꺼낸 제안이면 검사를 못 지났을 때 사람에게 말하지 않는다 (기록만).
@@ -1495,8 +1520,9 @@ class Brain:
         moves = ", ".join(
             f"{a['args']['object_id']} → {a['args']['slot_id']}" for a in plan["steps"]
         )
-        prompt = f"{proposal['message']} 옮길까요?"
-        self.question = self._new_q(
+        msg = re.sub(r"\s*옮길까요\?$", "", proposal["message"])
+        prompt = f"{msg} 옮길까요?"
+        q = self._new_q(
             "plan",
             prompt,
             text=f"{text} (정리 제안)",
@@ -1506,6 +1532,12 @@ class Brain:
             layout={"text": text, "steps": proposal["steps"]},
             moves=moves,
         )
+        if not quiet and not self.cfg.confirm_commands:
+            # 사람이 시킨 정리는 바로 (D-18). 실행 직전 다시 계산 · 검사한다
+            self._say(msg, "EXECUTE")
+            self._execute(q, 0)
+            return
+        self.question = q
         self._ask(prompt)
 
     def _recheck_layout(self, q: dict) -> bool:
@@ -1997,11 +2029,11 @@ class Brain:
         if arm_id not in free:
             self._hold(p, asked, f"{_arm_name(arm_id)}을 지금 쓸 수 없어요 (다른 동작 · 정지 중).")
             return
-        # 길 바닥 = 매트 위 가장 높은 물체 위 — 작업대를 모르면 움직이지 않는다 (R-standby F3)
+        # 길 바닥 = 매트 위 가장 높은 물체 위. 작업대를 모르면 다 맞춘 큐브 높이로 본다 (12/11)
         top = sb.obstacle_top(self.parts.world_state())
         if top is None:
-            self._hold(p, asked, "작업대 칸 상태를 아직 몰라요.")
-            return
+            # 작업대를 아직 못 봤으면 다 맞춘 큐브(75mm)보다 높게 지난다 — 막지 않는다 (12/11)
+            top = UNKNOWN_TOP_MM
         kin, hub = self._standby_kin, self.hub
 
         def work(cancelled, arms):
@@ -2111,7 +2143,7 @@ class Brain:
                 "정면 카메라와 손 모델을 확인해 주세요."
             )
         elif self.parts.world_state() is None:
-            why = "작업대 칸 상태를 아직 몰라서 조립을 시작하지 않았어요."
+            why = NO_PIECES_SEEN
         if why:
             self._step("act", "HOLD", f'조립 시작 안 함: "{text}"')
             self._event(text, "FAILED", dict(lat, motion=None))

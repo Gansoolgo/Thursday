@@ -642,19 +642,21 @@ def test_f3_obstacle_top_from_world_state():
     assert sb.obstacle_top(None) is None
 
 
-def test_f3_brain_needs_world_state_and_uses_its_tallest_piece(tmp_path, clock, monkeypatch):
+def test_f3_brain_uses_the_tallest_piece_or_a_full_cube_when_unknown(tmp_path, clock, monkeypatch):
+    """작업대를 모르면 막지 않고 다 맞춘 큐브(75mm) 위 80mm 로 지난다 (12/11)."""
     said: list = []
     hub = make_hub(tmp_path)
     world = World()
     world.ws = None
     try:
         b = make_brain(hub, clock, said, world=world)
-        connect(b)
-        answer(b, clock)
-        assert not hub.busy() and "작업대" in said[-1]
         seen = {}
         real = sb.go_standby
         monkeypatch.setattr(sb, "go_standby", lambda *a, **kw: seen.update(kw) or real(*a, **kw))
+        connect(b)
+        answer(b, clock)
+        finish(b, hub)
+        assert seen["obstacle_top_mm"] == br.UNKNOWN_TOP_MM == 80.0
         world.ws = {"objects": [{"id": "t", "pose_mm": [300, 400, 25.0]}], "valid": True}
         b.offer_standby("follower_1")
         answer(b, clock)

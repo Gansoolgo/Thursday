@@ -85,11 +85,9 @@ def _no_model(messages):
         ("주황 조각 있어?", "주황 L 조각은 지금 안 보여요."),
         ("S2 칸에 뭐 있어?", "S2 칸은 비어 있어요."),
         ("s1 칸에 뭐 있어?", "S1 칸에는 빨간 V 조각이 있어요."),
-        (
-            "지금 보이는 조각이 뭐야?",
-            "지금 보이는 조각은 2개예요: 빨간 V 조각(S1 칸), 노란 T 조각(H1 칸).",
-        ),
-        ("몇 개 보여?", "지금 보이는 조각은 2개예요: 빨간 V 조각(S1 칸), 노란 T 조각(H1 칸)."),
+        # 칸 위치를 늘어놓지 않고 짧게 — 빠진 조각만 (12/11)
+        ("지금 보이는 조각이 뭐야?", "조각 2개 보여요. L, Z, A, B, P 조각은 안 보여요."),
+        ("몇 개 보여?", "조각 2개 보여요. L, Z, A, B, P 조각은 안 보여요."),
     ],
 )
 def test_fact_questions_are_answered_by_rule_without_model(q, said):
@@ -105,7 +103,7 @@ def test_doing_question_says_what_robot_does():
 
 def test_fact_question_without_camera_says_so():
     r = an.reply("T 조각 어디 있어?", None, WORLD, _no_model)
-    assert r["route"] == "rule" and "아직 못 봤어요" in r["text"]
+    assert r["route"] == "rule" and "못 봤어요" in r["text"]
 
 
 def test_free_talk_uses_model_with_facts():
@@ -257,7 +255,7 @@ def test_doing_question_is_about_the_robot_only(text):
 def test_how_many_is_not_always_a_table_question():
     """'몇' 만으로 작업대 질문이 되지 않는다 ("몇 살" · "몇 시")."""
     assert an.rule_answer("너 몇 살이야?", WS, WORLD) is None
-    assert an.rule_answer("조각 몇 개 있어?", WS, WORLD).startswith("지금 보이는 조각은 2개")
+    assert an.rule_answer("조각 몇 개 있어?", WS, WORLD).startswith("조각 2개 보여요")
     assert an.reply("지금 몇 시야?", WS, WORLD, _no_model)["text"].startswith("지금은 ")
 
 
@@ -324,7 +322,7 @@ def test_fallback_differs_for_questions_and_statements():
     out = "저는 시험을 봤어."  # 반말이라 버림
     said = an.reply("나 오늘 시험 봤어", WS, WORLD, lambda m: out)["text"]
     asked = an.reply("주말에 뭐 할까?", WS, WORLD, lambda m: out)["text"]
-    assert said.startswith("그렇군요") and asked.startswith("그건 제가 잘 모르겠어요")
+    assert said.startswith("그렇군요") and asked.startswith("잘 모르겠어요")
 
 
 @pytest.mark.parametrize(

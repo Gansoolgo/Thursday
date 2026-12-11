@@ -103,7 +103,7 @@ def test_execute_with_world_keeps_good_layout():
     assert r.status == "HOLD", r.observations
     p = r.observations["proposal"]
     assert p["known"] and not p["preview"] and p["moves"] == 0
-    assert "옮길 조각이 없어요" in p["message"]
+    assert "모두 수납칸에 있어요" in p["message"]
 
 
 @pytest.mark.parametrize("h", ["H1", "H2"])
@@ -119,7 +119,7 @@ def test_loose_piece_in_arm_area_is_tidied():
     """팔 1 범위 안 칸 밖 L → 팔 1 쪽 빈칸 S2 로 (D-01 · D-02)."""
     p = ol.propose(_world(L_LOOSE))
     assert p["steps"] == [{"skill": "pick_place", "object_id": "soma_l", "slot_id": "S2"}]
-    assert p["skipped"] == [] and "옮길까요" in p["message"]
+    assert p["skipped"] == [] and "옮길게요" in p["message"]
 
 
 @pytest.fixture
@@ -468,12 +468,12 @@ def test_both_reasons_when_slot_blocked_and_one_arm_overflows():
     assert "조각 1개를 손으로 다른 팔 쪽 칸" in p["message"]
 
 
-def test_message_says_nearest_slot_and_distance():
-    """안내는 거리 하나로: 'L 을 가까운 빈칸에, 팔이 옮기는 거리 약 N mm'."""
+def test_message_is_short():
+    """안내는 짧게 — 몇 개를 옮기는지만. 거리는 기록(travel_mm)에만 (12/11)."""
     p = ol.propose(_world(L_LOOSE))
     assert p["steps"] == [{"skill": "pick_place", "object_id": "soma_l", "slot_id": "S2"}]
-    assert p["message"].startswith("가까운 빈칸으로 1번 옮길게요 (팔이 옮기는 거리 약 ")
-    assert p["travel_mm"] > 0 and "옮길까요" in p["message"]
+    assert p["message"] == "조각 1개를 빈 칸으로 옮길게요."
+    assert p["travel_mm"] > 0
 
 
 # ---------------- PR #175 리뷰: 팔이 닿는지 확인 안 한 전달 칸 ----------------
@@ -565,4 +565,4 @@ def test_skip_reason_shown_next_to_moves():
     ws = _world(dict(L_LOOSE, soma_v=None))  # V 는 팔이 닿지 않는 (300, 200)
     p = ol.propose(ws)
     assert p["skip_reasons"] == {"soma_v": "팔이 닿지 않는 곳에 있음"}
-    assert "soma_v: 팔이 닿지 않는 곳에 있음" in p["message"] and "옮길까요" in p["message"]
+    assert "soma_v: 팔이 닿지 않는 곳에 있음" in p["message"] and "옮길게요" in p["message"]

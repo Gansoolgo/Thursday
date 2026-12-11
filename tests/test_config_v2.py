@@ -14,11 +14,18 @@ def test_repo_config_loads_and_matches_defaults():
     # 대기 · 접힌 자세만 다르다: 기본값은 끔(null), 저장소 파일에는 실측 값 (12/08 · 12/09).
     assert c.standby and not d.standby
     assert c.fold and not d.fold
-    assert dataclasses.replace(c, standby=(), fold=()) == d
+    # 사람이 시킨 일 바로 실행 (D-18): 기본값은 예전대로 묻기, 저장소 파일은 바로 (12/11)
+    assert d.confirm_commands and not c.confirm_commands
+    assert dataclasses.replace(c, standby=(), fold=(), confirm_commands=True) == d
     assert c.world == "soma"
     # "서스데이" = Whisper 가 적는 외래어 표기 (작업 3.4 측정: 호출어를 거의 늘 이렇게 적음)
     assert c.wake_words == ("써스데이", "서스데이", "Thursday")
     assert c.heartbeat_s == 3.0 and c.hand_fresh_s == 4.0
+
+
+def test_confirm_commands_must_be_true_or_false():
+    with pytest.raises(ValueError):
+        cv.from_dict({"confirm_commands": "no"})
 
 
 def test_missing_file_uses_defaults(tmp_path):
