@@ -566,11 +566,8 @@ class FlowRig:
                 if held is None:
                     return
                 x, y, _z = tip(arm.arm_id, q)
-                band = [h for h in self.hands if h.get("zone") == hz.BAND]
-                if any(math.dist((x, y), (h["x_mm"], h["y_mm"])) <= HAND_NEAR_MM for h in band):
-                    self.table.where[held] = ("person", "")
-                    self.last_given = now
-                    return
+                # 칸 가운데 위에서 놓으면 칸에 떨어진다 — 손보다 먼저 본다. 건넴 띠가 y 110~230 으로
+                # 넓어져 전달 칸이 띠 손에서 HAND_NEAR_MM 안에 들어온다 (손이 받았다고 잘못 셈)
                 for sid, s in _slots().items():
                     c = s["center_mm"]
                     if math.dist((x, y), (c[0], c[1])) <= SLOT_NEAR_MM:
@@ -578,6 +575,11 @@ class FlowRig:
                         if s.get("zone") == "handover":
                             self.table.landed[held] = now
                         return
+                band = [h for h in self.hands if h.get("zone") == hz.BAND]
+                if any(math.dist((x, y), (h["x_mm"], h["y_mm"])) <= HAND_NEAR_MM for h in band):
+                    self.table.where[held] = ("person", "")
+                    self.last_given = now
+                    return
                 self.table.where[held] = ("table", f"{x:.0f},{y:.0f}")
 
     def _fire(self, arm: FlowArm, q) -> None:
