@@ -86,9 +86,7 @@
 - 작업 브랜치: `feature/grasp-rules-relax` (노트북 폴더 `Thursday-grasp`). 시작점은 `96edb01` =
   다른 세션이 main 최신(`6114ba4`)을 `feature/scenario-variables`(`b90d6db`)에 합치고 Codex 안전 수정까지 넣은
   브랜치 `merge/main-into-scenario-1211` (병합 `5d188ec` · `a50c236` · `96edb01`).
-  - 그 브랜치에 `tests/scenario/flow.py` 시험 장치 수정 커밋이 하나 더 붙을 예정이다 (12/11 저녁).
-    붙으면 이 브랜치에 merge 한다. 그 전에는 `test_scenario_flow::test_assembly_from_standby_runs_through_checks`
-    가 실패한다 (I4 쓴 조각 · 쥔 조각, 이 브랜치 변경과 상관없음 — `96edb01` 에서도 같음).
+  - 그 브랜치의 시험 장치 수정 `490489f` 도 합쳤다 (`7f17894`).
   - `Thursday-v2int` 의 커밋 안 한 변경 (손바닥 모델 `app/vision/palm.py`, `app/hw/motion_log.py`, 화면 · 설정 등) 은
     이 브랜치에 **없다** (그 세션이 `wip/1211-*` 로 따로 백업). 나중에 합칠 때 `band_handover.py` · `assembly.py` ·
     `runtime.py` 등에서 겹칠 수 있다.
@@ -98,10 +96,11 @@
     Codex high 리뷰: 막는 지적 0 (자세한 것은 커밋 메시지).
   - 발견 (계산): 진짜 모양으로 보니 초록(B)이 S3 에 있으면 쥔 L 을 S2 로 정리하는 길이 B 의 솟은 칸 위를 지나 거절되고,
     갈색(A)이 S6 에 있으면 팔 2 가 지금 규칙 (2층 높이 검사 · 확인 범위) 으로 못 집는다 → 4번 (결정 11 · 12) 에서 풂.
-- 시험: `96edb01` 위에서는 관련 시험만 돌렸다 (1번 파일 · 시나리오 2개 · brain_v2 · hand_zone · ik_pick_place,
-  409개): 1 failed (위 flow 시험) · 408 passed. 이 시작점 위 **전체 시험은 아직 안 돌렸다.**
-  (그 전 `aff43df` 위 전체 시험: 4 failed · 4235 passed. 건넴 띠 · 매트 보정 2개는 `96edb01` 이 고쳤고,
-  시나리오 stage2 1개는 이 브랜치 flow.py 순서로 고쳤다.)
+- 시험 (12/11 저녁, 노트북)
+  - 전체 (`4bfd733`): 1 failed · 4245 passed · 2 skipped · 4 xfailed · 1 xpassed (21분). 실패 1개는
+    `test_scenario_flow::test_assembly_from_standby_runs_through_checks` — `490489f` 가 고친 것.
+  - `490489f` 합친 뒤 (`7f17894`): 시나리오 3파일 34 passed · 2 xfailed · 0 failed. 합친 뒤 전체는 다시 안 돌렸다
+    (바뀐 것은 시험 장치 `tests/scenario/flow.py` 4줄뿐).
 - 다음 할 일 (순서): 4번 집기 계획 → 3번 시작 · 종료 · 자세 → 2번 카메라 판단 → 5번 건네기 → 6번 정리 → 7번 판독 연결 → 8번 손목 정답 사진 (각 번호는 위 "정한 것" 과 같은 묶음, 어림은 대화 기록).
   - 실물이 필요한 것: 4번 확인 범위 실측 (팔마다 6~9점), A · B 집기 몇 번, `soma.yaml` 왼나사 · 오른나사 설명 확인.
 - 해석적 IK 시험판: `spikes/analytic_ik.py` (14번 10° 기울이기에 쓸 후보, 앱은 아직 안 씀).
