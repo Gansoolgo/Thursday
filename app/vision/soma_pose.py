@@ -307,6 +307,33 @@ def render_mask(cam: CameraModel, cells, yaw_deg, center_xy, cube, shape):
     return img.astype(bool)
 
 
+def _local_mask(cam: CameraModel, cells, yaw_deg, center_xy, cube, shape):
+    """render_mask 와 같은 픽셀을 조각이 찍히는 작은 사각형에만 그린다 (빠르게).
+
+    (그림 uint8 0 · 1, x0, y0) — 사진 안에 찍히는 것이 없으면 None.
+    정수 픽셀만큼 옮겨 그리므로 render_mask 로 그린 사진의 [y0:, x0:] 부분과 픽셀이 같다.
+    """
+    import cv2
+
+    h, w = shape
+    hulls = [
+        cv2.convexHull(np.round(cam.project(k) * 16).astype(np.int32))
+        for k in _cube_corners(cells, yaw_deg, center_xy, cube)
+    ]
+    pts = np.concatenate(hulls).reshape(-1, 2)
+    x0 = max(0, int(pts[:, 0].min()) // 16 - 2)
+    y0 = max(0, int(pts[:, 1].min()) // 16 - 2)
+    x1 = min(w, int(pts[:, 0].max()) // 16 + 3)
+    y1 = min(h, int(pts[:, 1].max()) // 16 + 3)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    img = np.zeros((y1 - y0, x1 - x0), np.uint8)
+    off = np.array([x0 * 16, y0 * 16], np.int32)
+    for hull in hulls:
+        cv2.fillConvexPoly(img, hull - off, 1, shift=4)
+    return img, x0, y0
+
+
 def fit_piece_image(
     mask,
     piece: str,
@@ -324,6 +351,11 @@ def fit_piece_image(
     return fit_piece_views([(mask, cam)], piece, cube_mm, shapes, step_deg)
 
 
+def _area(loc) -> int:
+    """_local_mask 결과의 칠한 픽셀 수 (없으면 0)."""
+    return 0 if loc is None else int(loc[0].sum())
+
+
 class _View:
     """카메라 한 대의 마스크 + 비교할 범위 (마스크 둘레 60px)."""
 
@@ -339,14 +371,36 @@ class _View:
         self.y0, self.y1 = max(0, ys.min() - pad), min(self.mask.shape[0], ys.max() + pad + 1)
         self.x0, self.x1 = max(0, xs.min() - pad), min(self.mask.shape[1], xs.max() + pad + 1)
         self.crop = self.mask[self.y0 : self.y1, self.x0 : self.x1]
+        self.crop_sum = int(self.crop.sum())
+        self.area = int(len(xs))
 
     def render(self, cells, yaw, xy, cube):
         return render_mask(self.cam, cells, yaw, xy, cube, self.mask.shape)
+
+    def local(self, cells, yaw, xy, cube):
+        """render 의 빠른 판: 조각이 찍히는 작은 사각형만 (그림, x0, y0) 또는 None."""
+        return _local_mask(self.cam, cells, yaw, xy, cube, self.mask.shape)
 
     def iou(self, sil) -> float:
         s = sil[self.y0 : self.y1, self.x0 : self.x1]
         u = (s | self.crop).sum()
         return float((s & self.crop).sum() / u) if u else 0.0
+
+    def iou_local(self, loc) -> float:
+        """iou(render(...)) 와 같은 값을 작은 그림(local)으로 계산한다."""
+        if loc is None:
+            return 0.0
+        img, lx, ly = loc
+        ax, ay = max(lx, self.x0), max(ly, self.y0)
+        bx, by = min(lx + img.shape[1], self.x1), min(ly + img.shape[0], self.y1)
+        if ax < bx and ay < by:
+            s = img[ay - ly : by - ly, ax - lx : bx - lx].astype(bool)
+            c = self.crop[ay - self.y0 : by - self.y0, ax - self.x0 : bx - self.x0]
+            inter, s_in = int((s & c).sum()), int(s.sum())
+        else:
+            inter = s_in = 0
+        u = self.crop_sum + s_in - inter
+        return float(inter / u) if u else 0.0
 
     def align(self, p, yaw, cube) -> np.ndarray:
         """이 카메라에서 마스크 무게중심과 실루엣 무게중심이 맞는 위치 (매트 x, y)."""
@@ -354,10 +408,15 @@ class _View:
         h = p.layers * cube / 2
         for _ in range(3):
             xy = self.cam.ray_to_plane(target, h)[:2]
-            sy, sx = np.nonzero(self.render(p.cells, yaw, xy, cube))
+            loc = self.local(p.cells, yaw, xy, cube)
+            if loc is None:
+                break
+            img, lx, ly = loc
+            sy, sx = np.nonzero(img)
             if not len(sx):
                 break
-            target = target + (self.c - (sx.mean(), sy.mean()))
+            # 옮긴 뒤 평균 (평균 낸 뒤 옮기면 반올림이 달라져 위치가 0.01mm 바뀔 수 있다)
+            target = target + (self.c - ((sx + lx).mean(), (sy + ly).mean()))
         return np.asarray(xy, float)
 
 
@@ -380,11 +439,16 @@ def fit_piece_views(
     if not vs:
         return []
 
+    memo: dict = {}
+
     def place(p, yaw):
-        """(평균 겹침, 위치, 카메라별 겹침)"""
-        xy = np.mean([v.align(p, yaw, cube_mm) for v in vs], axis=0)
-        ious = [v.iou(v.render(p.cells, yaw, xy, cube_mm)) for v in vs]
-        return float(np.mean(ious)), xy, ious
+        """(평균 겹침, 위치, 카메라별 겹침) — 같은 자세 · 각도는 한 번만 계산한다."""
+        key = (p.index, float(yaw))
+        if key not in memo:
+            xy = np.mean([v.align(p, yaw, cube_mm) for v in vs], axis=0)
+            ious = [v.iou_local(v.local(p.cells, yaw, xy, cube_mm)) for v in vs]
+            memo[key] = (float(np.mean(ious)), xy, ious)
+        return memo[key]
 
     out = []
     for p in resting_postures(shapes[piece]):
@@ -399,9 +463,7 @@ def fit_piece_views(
         yaw = best[1]
         iou, xy, ious = place(p, yaw)
         yaw = (yaw + p.period_deg / 2) % p.period_deg - p.period_deg / 2
-        ratio = np.mean(
-            [v.mask.sum() / max(v.render(p.cells, yaw, xy, cube_mm).sum(), 1) for v in vs]
-        )
+        ratio = np.mean([v.area / max(_area(v.local(p.cells, yaw, xy, cube_mm)), 1) for v in vs])
         out.append(
             PieceFit(
                 piece,
