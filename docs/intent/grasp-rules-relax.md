@@ -107,3 +107,22 @@
   지금 IK 와 843개 목표 모두 1° 안, 한 번 0.6ms. 다른 계산 도구 · 결과는 노트북 git 밖
   `Thursday-v2int/logs/grasp_blockers/` 에만 있다 (집에서는 없어도 된다).
 - 시작 문장: "docs/intent/grasp-rules-relax.md 읽고 '진행' 절부터 이어서 4번(집기 계획) 해 줘"
+
+## 진행 (12/12 집)
+
+- 한 것 (push 함, `feature/grasp-rules-relax`): 손바닥 브랜치 (#38) 를 합침 (`3131ae8`, 충돌 10곳) ·
+  전달 칸 쓴 조각 판단을 손 윤곽 겹침(C) 으로, 모르면 손 거리 70mm (`6011263`, Codex R8 medium 3회 resolved) ·
+  시나리오 가짜 작업대가 놓은 곳을 칸 먼저 보게 고침 (`e87d428`, 건넴 띠가 넓어져 전달 칸 2 를 손이 받은 것으로 셌음).
+  PR #250 판독 속도 기록 초안 작성자 · 장치 칸 채움 (`7b2182d`).
+- 정한 것: 손바닥 건네기는 hand3 **v3** (5클래스, `gripper_on_palm`) 로 간다 → "두 손이면 열지 않기"(R7-F5) 는 빼고
+  "그리퍼 도착이 보여야 연다" 로. 전달 칸 손 거리 70mm (실물 확인 전).
+- 다음 할 일: v3 앱 연결 — `app/vision/backend.py` 5클래스 · `assembly.py` `hand_ok`/`_band_hand` 에
+  `palm_handover.py` 745~775줄 규칙 (도착 xy 40 · z 30mm 안에서 그리퍼 도착이 1.5초 안에 보여야 엶, 가는 중 grip 100mm) ·
+  R7-F5 뺌 · 남은 손바닥 리뷰 NEW1 (motion_log) · NEW2 (mark_joints) 와 함께 Codex high. 그다음 4번 집기 계획.
+  - 재료 (git 밖, 이 집 컴퓨터 `Downloads`): `hand3_v3.xml` · `.bin` · `palm_handover.py` (휘성 님 시험 도구, git 에 넣을지 물어볼 것).
+- 실물에서 볼 것: 합친 뒤 손 대신 전달 칸으로 가는 일이 늘었나 (가짜 장치 7번 중 3번, 합치기 전 0번) ·
+  칸 여유 10px 가 H1 · H2 구석에서 충분한가 · 사람이 전달 칸 조각을 카메라가 보기 전에 가져가면 그 칸이 다음 "조립 시작" 까지 막힘 (P2-3 설계).
+- 아직 안 정함: 12/14 데모 브랜치 · `hand_z_mm` (130 vs 70).
+- 시험 실행: venv 의 `draccus` 가 `tests` 이름을 가려서 pytest 가 `No module named 'tests.scenario'` 로 멈춘다 →
+  저장소 `tests` 를 먼저 등록하는 실행기로 돌렸다 (세션 임시 폴더라 없어짐, 다시 만들 것).
+- 시작 문장: "docs/intent/grasp-rules-relax.md 읽고 '진행 (12/12 집)' 절부터 이어서 v3 앱 연결 해 줘"
