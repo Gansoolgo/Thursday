@@ -1810,3 +1810,22 @@ def test_pipeline_error_is_spoken_short_and_guidance_is_caption_only(b, world, c
     voice(b, ROBOT, clock)
     assert said == ["명령을 처리하지 못했어요. 다시 말해 주세요."]
     assert "계획 모델을 확인" in shown(b)[-1]  # 개발자용 안내는 자막에만
+
+
+def test_hand_time_is_written_after_the_new_hand_list(hub, world, clock, said):
+    """Codex R-F2 (12/11): 구역 판단 동안에는 손 시각이 옛 값 — 옛 손 목록(· 손바닥)이 새 시각으로
+    신선해 보이지 않는다. 새 목록과 새 시각은 판단이 끝난 뒤 함께 바뀐다."""
+    b = make(hub, world, clock, said)
+    old_t, old_seen = b.hand_at, b.hand_seen
+    during = {}
+
+    def judge(hands):
+        during["at"], during["seen"] = b.hand_at, b.hand_seen
+        return [_view("human")][: len(hands)]
+
+    b.judge_hands = judge
+    b.moving_arms = lambda: set()
+    clock.t += 1.0
+    b.eyes([(1, 2)], t=clock.t)
+    assert during == {"at": old_t, "seen": old_seen}
+    assert b.hand_at == clock.t and b.hand_seen[0] == [(1, 2)]

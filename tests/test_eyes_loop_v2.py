@@ -296,8 +296,9 @@ def test_runtime_wires_the_top_camera_and_the_real_detect_uses_only_the_backend(
     assert brain.snapshot()["hand_fresh"] is True and brain.hands == []
 
     from app.ui import ai
-    from app.vision import backend
+    from app.vision import backend, palm
 
+    monkeypatch.setattr(palm, "default_palm_finder", lambda: None)  # 손바닥 모델 없음 (#38)
     real = runtime.build_eyes(CFG, hub, mock=False)(brain)
     monkeypatch.setattr(ai, "model_path", lambda key: None)
     with pytest.raises(FileNotFoundError):

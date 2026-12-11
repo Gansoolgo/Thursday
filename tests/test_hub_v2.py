@@ -636,3 +636,78 @@ def test_release_refused_whenever_a_stop_is_unfinished(hub):
     t.join(2.0)
     assert hub.stop_seq == hub.stop_done_seq and hub.estop
     assert hub.release_all().ok
+
+
+# ---------- 팔 움직임 기록 (12/11) ----------
+def test_arm_worker_logs_follower_positions_only_when_they_change(tmp_path):
+    import json
+    from types import SimpleNamespace
+
+    from app.hw.motion_log import MotionLog
+
+    ml = MotionLog(tmp_path)
+    arm = SimpleNamespace(arm_id="follower_1", role="follower", motion_log=ml)
+    w = hb.ArmWorker(arm)
+    for q in ([0, 0, 0, 0, 0, 0], [0.1, 0, 0, 0, 0, 0], [0.5, 0, 0, 0, 0, 0]):
+        w._log_pos(q)
+    leader = hb.ArmWorker(SimpleNamespace(arm_id="leader_1", role="leader", motion_log=ml))
+    leader._log_pos([9, 9, 9, 9, 9, 9])
+    ml.flush()
+    (f,) = list(tmp_path.glob("motion-*.jsonl"))
+    recs = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines()]
+    assert [r["q"][0] for r in recs] == [0.0, 0.5] and {r["arm"] for r in recs} == {"follower_1"}
+
+
+def test_runtime_turns_on_the_motion_log_only_for_real_arms(tmp_path):
+    from app.core.config_v2 import from_dict
+    from app.ui.v2 import runtime
+
+    mock = runtime.build_hub(from_dict(None), mock=True)
+    runtime.build_brain(from_dict(None), mock, log_dir=tmp_path)
+    assert mock.motion_log is None
+    real = hb.Hub()
+    runtime.build_brain(from_dict(None), real, log_dir=tmp_path)
+    assert real.motion_log is not None and real.motion_log.log_dir == tmp_path
+
+
+def test_hub_close_writes_the_last_motion_records(tmp_path, monkeypatch):
+    """Codex R-NEW (12/11): 정상 종료 때 기록 스레드를 기다리지 않고 남은 줄(정지 등)을 쓴다."""
+    from app.hw import motion_log
+
+    monkeypatch.setattr(motion_log, "FLUSH_S", 60.0)
+    h = hb.Hub()
+    h.motion_log = motion_log.MotionLog(tmp_path)
+    h.motion_log.write("follower_1", "stop", hold=None)
+    assert not list(tmp_path.glob("motion-*.jsonl"))
+    h.close()
+    assert len(list(tmp_path.glob("motion-*.jsonl"))) == 1
+
+
+def test_flush_waits_for_a_batch_another_thread_is_writing(tmp_path, monkeypatch):
+    """Codex R-NEW: 기록 스레드가 쓰는 중이면 종료 flush 는 그 쓰기가 끝날 때까지 기다린다."""
+    import threading
+
+    from app.hw import motion_log
+
+    monkeypatch.setattr(motion_log, "FLUSH_S", 60.0)
+    ml = motion_log.MotionLog(tmp_path)
+    ml.write("follower_1", "stop", hold=None)
+    started, go = threading.Event(), threading.Event()
+    orig = ml._flush_locked
+
+    def slow():
+        started.set()
+        go.wait(5)  # 버퍼를 꺼낸 뒤 파일 쓰기 직전에 막힌 기록 스레드 흉내
+        orig()
+
+    ml._flush_locked = slow
+    t = threading.Thread(target=ml.flush)
+    t.start()
+    assert started.wait(5)
+    ml._flush_locked = orig
+    done = threading.Event()
+    threading.Thread(target=lambda: (ml.flush(), done.set())).start()
+    assert not done.wait(0.3)  # 쓰는 중인 묶음이 끝나기 전에는 돌아오지 않는다
+    go.set()
+    assert done.wait(5) and t.join(5) is None
+    assert len(list(tmp_path.glob("motion-*.jsonl"))) == 1

@@ -30,6 +30,7 @@ from pathlib import Path
 
 import yaml
 
+from app.hw import motion_log
 from app.hw import robot as rb
 
 ARM_SLOTS = {
@@ -178,10 +179,13 @@ class CamWorker(threading.Thread):
 class ArmWorker(threading.Thread):
     """팔 한 대의 관절값을 hz 번/초, 토크를 1초마다, 모터 온도를 temp_s 마다 읽어 두는 일꾼."""
 
+    POS_LOG_DEG = 0.3  # 실제 관절값을 움직임 기록에 남기는 변화 (도) — 가만히 있을 때는 안 씀
+
     def __init__(self, arm, hz: float = 30.0, temp_s: float = TEMP_PERIOD_S, on_temps=None):
         super().__init__(daemon=True)
         self.arm, self.period, self.temp_s, self.on_temps = arm, 1.0 / hz, temp_s, on_temps
         self._j: list[float] | None = None
+        self._logged: list[float] | None = None  # 움직임 기록에 마지막으로 남긴 관절값
         self.t = 0.0
         self.temps: list[float | None] | None = None
         self._run = True
@@ -193,6 +197,7 @@ class ArmWorker(threading.Thread):
             j = self.arm.read_joints() if self.arm.ok else None
             if j is not None:
                 self._j, self.t = j, time.time()
+                self._log_pos(j)
             now = time.time()
             # 1초마다 모터의 실제 토크 상태 (원격조작 · 정지 · 다른 프로그램이 바꿔도 화면이 맞게)
             if self.arm.ok and now - t_tq >= 1.0:
@@ -206,6 +211,18 @@ class ArmWorker(threading.Thread):
             time.sleep(max(0.0, nxt - time.perf_counter()))
             nxt = max(nxt, time.perf_counter() - self.period)  # 밀리면 몰아치지 않음
 
+    def _log_pos(self, j: list[float]) -> None:
+        """팔로워 실제 관절값을 움직임 기록에 (POS_LOG_DEG 넘게 바뀔 때만, app/hw/motion_log)."""
+        if getattr(self.arm, "motion_log", None) is None or self.arm.role != "follower":
+            return
+        last = self._logged
+        if last is not None and max(abs(a - b) for a, b in zip(j, last, strict=False)) < (
+            self.POS_LOG_DEG
+        ):
+            return
+        self._logged = list(j)
+        motion_log.log(self.arm, "pos", q=j)
+
     def _read_temps(self) -> None:
         try:
             ms = self.arm.read_motors()
@@ -213,6 +230,10 @@ class ArmWorker(threading.Thread):
             ms = None
         if not ms:
             return
+        if self.arm.role == "follower":
+            motion_log.log(
+                self.arm, "motors", load=[m.load_pct for m in ms], temp=[m.temp_c for m in ms]
+            )
         self.temps = [m.temp_c for m in ms]
         if self.on_temps is not None:
             with contextlib.suppress(Exception):  # 기록 쪽 오류로 일꾼이 죽지 않게
@@ -343,6 +364,9 @@ class Hub:
     names_path: Path = NAMES_PATH
     pairs_path: Path = CAM_PAIRS_PATH
     on_temps: Callable | None = None  # (slot, temps) — 사건 기록으로
+    motion_log: object | None = (
+        None  # 팔 움직임 기록기 (motion_log.MotionLog). 연결하는 팔에 붙인다
+    )
     arm_hz: float = 30.0
     temp_s: float = TEMP_PERIOD_S
 
@@ -402,6 +426,8 @@ class Hub:
             self._drop_arm(slot)
             role, default_id = ARM_SLOTS[slot][1], ARM_SLOTS[slot][2]
             arm = self.arm_factory(port, role, arm_id or default_id)
+            with contextlib.suppress(Exception):  # 기록기를 못 붙여도 연결은 그대로
+                arm.motion_log = self.motion_log
             try:
                 arm.connect()
             except Exception as e:  # 연결 함수가 던져도 다른 팔은 계속
@@ -1138,3 +1164,6 @@ class Hub:
                 self._drop_arm(slot)
             for slot in list(self.cams):
                 self._drop_cam(slot)
+        if self.motion_log is not None:  # 마지막 정지 · 이동 끝 기록까지 파일로 (Codex R-NEW)
+            with contextlib.suppress(Exception):
+                self.motion_log.flush()

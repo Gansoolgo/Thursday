@@ -266,6 +266,7 @@
         HB.server = msg.server;
         HB.calib = msg.calib || null; // 카메라 보정 검사 결과
         HB.overlay = msg.overlay || []; // 위 카메라에 겹쳐 그릴 도형 (작업 2.7)
+        HB.overlaySide = msg.overlay_side || []; // 측면 카메라 손바닥 윤곽 (화면용, #38)
         render(HB.state, HB.server);
         emit();
       } else if (msg.type === "ack") {

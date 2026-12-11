@@ -498,3 +498,63 @@ def test_shut_stopping_exactly_at_the_held_boundary_is_blocked():
     r = motion.execute(arm, motion.Plan([step]), 10.0, CLOSE, OPEN, settle_s=0.0)
     assert r.status == "GRIP_BLOCKED" and arm.stopped
     assert motion.grip_state(arm) is None  # 빈 집게로 적지 않음
+
+
+# ---------------- 손바닥 → 놓을 곳 보정 · 닿는 곳 (12/11 실측) ----------------
+def _cfg(**kw):
+    d = {
+        "split_x_mm": 300,
+        "arms": {"left": "follower_1", "right": "follower_2"},
+        "still": {"window_s": 0.5, "tol_mm": 20},
+        "release_frames": 3,
+        "hand_z_mm": 70,
+        "release_near_mm": 40,
+        "wait_mm": {"follower_1": [150, 235, 150], "follower_2": [450, 235, 150]},
+        "path_y_mm": [130, 270],
+    }
+    d.update(kw)
+    return d
+
+
+def test_palm_offset_is_optional_and_per_arm_by_split():
+    assert bh.settings_from_dict(_cfg()).palm_target(100, 100) == (100.0, 100.0)
+    s = bh.settings_from_dict(_cfg(palm_offset_mm={"follower_1": [-21, 63], "follower_2": [9, 76]}))
+    assert s.palm_target(300, 100) == (279.0, 163.0)  # 300 이하 = 왼쪽 팔
+    assert s.palm_target(301, 100) == (310.0, 176.0)
+    # 팔은 손 중심 x 로 고른다: 손바닥 305 · 손 중심 295 → 왼쪽 팔 보정 (Codex R-F4)
+    assert s.palm_target(305, 100, 295) == (284.0, 163.0)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"follower_9": [0, 0]},
+        {"follower_1": [0]},
+        {"follower_1": [0, 200]},
+        {"follower_1": ["a", 0]},
+        [1, 2],
+    ],
+)
+def test_bad_palm_offset_is_refused(bad):
+    with pytest.raises(ValueError):
+        bh.settings_from_dict(_cfg(palm_offset_mm=bad))
+
+
+def test_repo_settings_have_the_measured_offset_and_height():
+    s = bh.load_settings()
+    assert s.hand_z_mm == 130 and s.path_y_mm == (130.0, 270.0)
+    assert set(s.palm_offset_mm) == {"follower_1", "follower_2"}
+
+
+def test_hull_and_reach_area_stay_inside_the_side_box():
+    assert bh._hull([(0, 0), (1, 1)]) == []
+    assert sorted(bh._hull([(0, 0), (2, 0), (2, 2), (0, 2), (1, 1)])) == [
+        (0, 0),
+        (0, 2),
+        (2, 0),
+        (2, 2),
+    ]
+    s = bh.settings_from_dict(_cfg())
+    area = bh.reach_area("follower_1", s, (0.0, 600.0))
+    assert len(area) >= 3
+    assert all(0 <= x <= 300 and 130 <= y <= 270 for x, y in area)

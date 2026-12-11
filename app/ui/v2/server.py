@@ -51,6 +51,7 @@ MAX_MESSAGE_BYTES = 8 * 1024  # 화면이 보내는 조작은 작다. 큰 것은
 MAX_MIC_BYTES = 32_000  # 화면 마이크 한 번에 1초(16 kHz · 16비트)까지 (작업 3.4)
 MAX_TEXT_CHARS = 500  # 글자 칸 한 번에
 MJPEG_BOUNDARY = "frame"
+SIDE_VIEW_S = 2.0  # 측면 영상을 이 안에 보냈으면 누가 보고 있다고 본다 (측면 손바닥 그림)
 SHUTDOWN_GRACE_S = 3.0  # Ctrl+C 뒤 열린 연결을 기다리는 최대 시간 (초)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -282,6 +283,9 @@ class ScreenServer:
         exports_dir = exports_dir or (r.root.parent / "exports" if r else rec.EXPORTS_DIR)
         self.downloads = Downloads(recordings_dir, photos_dir, exports_dir, self.overlay_builder)
         self.calib = calib  # 카메라 보정 검사 (None = 안 함)
+        # 측면 영상을 마지막으로 보낸 때 (monotonic). 측면 손바닥 추론은 누가 측면 영상을 받는
+        # 동안만 돈다 — 다른 탭이면 쉬게 (Codex R-F7)
+        self._side_streamed = float("-inf")
         if calib is not None:
             calib.on_change = self.apply_calibration
         self.pico = pico  # start() · close() · status() 가 있는 것 (Pico 비상 정지 상태, 읽기만)
@@ -446,6 +450,7 @@ class ScreenServer:
         }
         msg["calib"] = None if self.calib is None else self.calib.status()
         msg["overlay"] = self.overlay_shapes()
+        msg["overlay_side"] = self.overlay_side_shapes()
         try:
             return dumps(msg)
         except (TypeError, ValueError) as e:  # NaN 등 — 상태 소식이 끊기지 않게 이유만 보낸다
@@ -499,7 +504,12 @@ class ScreenServer:
                 world = self.brain.parts.world_state()  # World State 병합 전에는 None
             except Exception:
                 world = None
-            return builder.shapes(hands=list(self.brain.hands), world=world)
+            try:  # 손바닥 모델 윤곽 (화면용). 없거나 깨지면 예전처럼 손 원만
+                palms = self.brain.palm_view()
+                palms = palms if isinstance(palms, list) else None
+            except Exception:
+                palms = None
+            return builder.shapes(hands=list(self.brain.hands), world=world, palms=palms)
         except Exception as e:
             return [
                 {
@@ -510,6 +520,23 @@ class ScreenServer:
                     "state": "warn",
                 }
             ]
+
+    def overlay_side_shapes(self) -> list[dict]:
+        """측면 카메라에 겹쳐 그릴 손바닥 모델 손 (화면용, 판단 없음). 없거나 깨지면 [].
+
+        측면 영상을 SIDE_VIEW_S 안에 보낸 적이 없으면 (아무도 측면을 안 봄) 부르지 않는다 —
+        palm_side_view 를 부르지 않으면 측면 추론 스레드가 쉰다."""
+        if time.monotonic() - self._side_streamed > SIDE_VIEW_S:
+            return []
+        try:
+            got = self.brain.palm_side_view()
+            if not (isinstance(got, tuple) and len(got) == 2 and isinstance(got[0], list)):
+                return []
+            from app.vision import overlay
+
+            return overlay.side_shapes(got[0], got[1])
+        except Exception:
+            return []
 
     def models(self) -> dict:
         """AI 모델 준비 상태. 파일 확인이라 10초마다만 다시 본다."""
@@ -723,6 +750,8 @@ class ScreenServer:
                         + jpg
                         + b"\r\n"
                     )
+                    if slot == "side":  # 영상을 실제로 보낸 뒤에만 '보는 중' (Codex R-F7)
+                        self._side_streamed = time.monotonic()
                     sent += 1
                     if self.mjpeg_max_frames is not None and sent >= self.mjpeg_max_frames:
                         return
