@@ -464,3 +464,188 @@ def test_two_hands_on_the_arm_side_at_release_do_not_open(two):
     assert a._band_hand(one, "follower_1", still=False, near=target) == (155.0, 245.0)
     both = [dict(LEFT_HAND, palm_mm=None, palm_down=True), *one]  # A 손등 + B
     assert a._band_hand(both, "follower_1", still=False, near=target) is None
+
+
+# ------------------------------------- 전달 칸 가림 (palm.covers · runtime slot_covered, 12/12)
+def test_covers_is_true_only_when_a_hand_outline_overlaps_the_slot():
+    """손 위치(점)가 아니라 손 윤곽이 칸 사각형과 화면에서 겹치는지 본다."""
+    slot = [(150, 245), (200, 245), (200, 300), (150, 300)]  # 손 윤곽 (y 239 까지) 6px 아래
+    assert not palm.covers(PALM_UP_HAND, slot, margin_px=0)
+    assert palm.covers(PALM_UP_HAND, slot, margin_px=10)  # 칸을 10px 넓히면 손에 닿는다
+    over = [(150, 200), (200, 200), (200, 250), (150, 250)]
+    assert palm.covers(PALM_UP_HAND, over, margin_px=0)
+
+
+def test_covers_counts_the_back_of_the_hand_but_not_the_palm_part_alone():
+    back = palm.hands_from([("hand_other", 0.9, box(100, 100, 200, 240))])
+    over = [(150, 200), (200, 200), (200, 250), (150, 250)]
+    assert palm.covers(back, over, margin_px=0)  # 손등 · 쥔 손도 가린다
+    part_only = [{"kind": "palm_area", "mask": box(100, 100, 200, 240)}]
+    assert not palm.covers(part_only, over, margin_px=0)  # 손 윤곽이 아닌 것은 안 본다
+
+
+def eyes_with_brain(monkeypatch, hub, finder, mp_hands):
+    """build_eyes 를 가짜 두뇌에 붙인다 → (두뇌, 손 감지 반복, 위 카메라). 보정은 픽셀 = mm."""
+    from types import SimpleNamespace
+
+    from app.ui import ai
+    from app.vision import backend
+    from app.vision import world_state as vw
+
+    top = Top()
+    monkeypatch.setattr(hub, "frame_time", top.frame_time)
+    monkeypatch.setattr(hub, "frame", top.frame)
+    monkeypatch.setattr(ai, "model_path", lambda key: "m.task")
+    monkeypatch.setattr(backend, "hand_centers", lambda path, rgb: list(mp_hands))
+    monkeypatch.setattr(palm, "default_palm_finder", lambda: finder)
+    monkeypatch.setattr(vw, "load_top_h", lambda *a, **k: (np.eye(3), (640, 480), "시험"))
+
+    class Still:  # reload_hand_judge 가 새로 만드는 멈춘 손 기록 (모양만)
+        def __init__(self, window_s=1.0, tol_mm=10.0, gap_s=0.5):
+            self.window_s, self.tol_mm, self.gap_s = window_s, tol_mm, gap_s
+
+    brain = SimpleNamespace(hand_seen=([], None), hand_at=0.0, still=Still())
+    loop = runtime.build_eyes(CFG, hub, mock=False)(brain)
+    return brain, loop, top
+
+
+ON_HAND = {"center_mm": [150, 225, 0], "size_mm": [50, 50]}  # 손 윤곽 아래쪽과 겹침
+AWAY = {"center_mm": [450, 300, 0], "size_mm": [50, 50]}
+
+
+def test_slot_covered_reads_the_fresh_hand_outline(monkeypatch, hub):
+    brain, loop, top = eyes_with_brain(monkeypatch, hub, lambda rgb: PALM_UP_HAND, [(150, 160)])
+    assert brain.slot_covered(ON_HAND, top.t) is None  # 손바닥 모델을 아직 안 부름
+    loop.frame()
+    assert wait_until(lambda: loop.detect(RGB)[0]["palm"] is not None)
+    assert brain.slot_covered(ON_HAND, top.t) is True
+    assert brain.slot_covered(AWAY, top.t) is False
+    # World State 화면이 손바닥 결과와 너무 떨어지면 모름 (→ 두뇌가 손 거리로)
+    assert brain.slot_covered(ON_HAND, top.t + runtime.PALM_MAX_AGE_S + 0.1) is None
+    assert brain.slot_covered({"center_mm": None, "size_mm": [50, 50]}, top.t) is None
+
+
+def test_slot_covered_is_unknown_when_mediapipe_sees_a_hand_the_palm_model_missed(monkeypatch, hub):
+    """손바닥 모델이 놓친 손이 칸을 가렸을 수 있다 — 짝 없는 MediaPipe 손이 있으면 모름."""
+    brain, loop, top = eyes_with_brain(
+        monkeypatch, hub, lambda rgb: PALM_UP_HAND, [(150, 160), (460, 300)]
+    )
+    loop.frame()
+    assert wait_until(lambda: loop.detect(RGB)[0]["palm"] is not None)
+    assert brain.slot_covered(AWAY, top.t) is None
+
+
+def test_slot_covered_with_no_hands_anywhere_is_not_covered(monkeypatch, hub):
+    brain, loop, top = eyes_with_brain(monkeypatch, hub, lambda rgb: [], [])
+    loop.frame()
+    loop.detect(RGB)
+    assert wait_until(lambda: brain.slot_covered(AWAY, top.t) is not None)
+    assert brain.slot_covered(AWAY, top.t) is False
+
+
+def test_slot_covered_matches_the_world_state_frame_not_the_latest_result(monkeypatch, hub):
+    """Codex 12/12 F1: 작업대 판독은 1~2초 걸려 그 화면 시각이 최신 손바닥 결과보다 오래됐다.
+    그 화면 때의 손바닥 · MediaPipe 결과로 판단한다 (최신 것만 두면 늘 '모름')."""
+    out = {"hands": PALM_UP_HAND}
+    brain, loop, top = eyes_with_brain(monkeypatch, hub, lambda rgb: out["hands"], [(150, 160)])
+    loop.frame()
+    assert wait_until(lambda: loop.detect(RGB)[0]["palm"] is not None)
+    t_world = top.t  # 작업대 판독이 찍은 화면
+    out["hands"] = []  # 그 뒤 손을 치웠다 (MediaPipe 는 손이 남아 보이게 두어도 짝은 '모름')
+    top.t += 1.5
+    loop.frame()
+    loop.detect(RGB)
+    assert wait_until(lambda: brain.slot_covered(ON_HAND, top.t) is not True)
+    assert brain.slot_covered(ON_HAND, t_world) is True  # 1.5초 전 화면 때는 가렸다
+
+
+def test_slot_covered_needs_mediapipe_from_the_same_time(monkeypatch, hub):
+    """Codex 12/12 F1: MediaPipe 손 목록도 그 화면 때 것이어야 한다 — 손바닥 모델이 놓친 손을
+    다른 때의 MediaPipe 결과로 '없음'이라고 보지 않게."""
+    calls = []
+
+    def finder(rgb):
+        calls.append(1)
+        return PALM_UP_HAND
+
+    brain, loop, top = eyes_with_brain(monkeypatch, hub, finder, [(150, 160)])
+    loop.frame()
+    assert wait_until(lambda: loop.detect(RGB)[0]["palm"] is not None)
+    t0, n = top.t, len(calls)
+    top.t += 1.0  # 손바닥 스레드는 새 화면을 보지만 MediaPipe 는 아직 새 화면을 안 봄
+    assert wait_until(lambda: len(calls) > n)
+    time.sleep(0.05)  # 손바닥 스레드가 결과를 적을 틈
+    assert brain.slot_covered(AWAY, top.t) is None  # 새 화면 때 MediaPipe 결과가 없다
+    assert brain.slot_covered(AWAY, t0) is False  # 앞 화면은 둘 다 있다
+
+
+def test_slot_projection_is_reread_after_the_top_camera_is_recalibrated(monkeypatch, hub):
+    """Codex 12/12 F2: 위 카메라를 다시 맞추면 칸 사각형도 새 보정으로 그린다."""
+    from app.vision import world_state as vw
+
+    brain, loop, top = eyes_with_brain(monkeypatch, hub, lambda rgb: PALM_UP_HAND, [(150, 160)])
+    loop.frame()
+    assert wait_until(lambda: loop.detect(RGB)[0]["palm"] is not None)
+    assert brain.slot_covered(AWAY, top.t) is False
+    moved = np.array([[1, 0, 300.0], [0, 1, 75.0], [0, 0, 1]])  # 픽셀 (150, 225) → 매트 (450, 300)
+    monkeypatch.setattr(vw, "load_top_h", lambda *a, **k: (moved, (640, 480), "다시 맞춤"))
+    brain.reload_hand_judge()
+    loop.frame()
+    loop.detect(RGB)
+    assert wait_until(lambda: brain.slot_covered(AWAY, top.t) is True)
+
+
+def test_slot_covered_does_not_pair_results_split_around_the_world_state_frame(monkeypatch, hub):
+    """Codex 12/12 F1 재검토: 손바닥 결과는 화면보다 0.27초 앞, MediaPipe 결과는 0.23초 뒤면
+    각각은 화면에 가깝지만 서로 0.5초 떨어진 다른 순간이다 — 짝을 맞추지 않고 '모름'."""
+    gate = {"stop": False}
+    hold = threading.Event()
+
+    def finder(rgb):
+        if gate["stop"]:
+            hold.wait(5)  # t0 뒤로는 손바닥 결과를 더 내지 않는다
+        return PALM_UP_HAND
+
+    brain, loop, top = eyes_with_brain(monkeypatch, hub, finder, [(150, 160)])
+    try:
+        t0 = top.t
+        loop.frame()
+        assert wait_until(lambda: loop.detect(RGB)[0]["palm"] is not None)  # 둘 다 t0
+        gate["stop"] = True
+        top.t = t0 + 0.5
+        loop.frame()
+        loop.detect(RGB)  # MediaPipe 는 t0 + 0.5 에도 있다 (손바닥 결과는 t0 뿐)
+        # t0 + 0.27: 손바닥은 t0 (0.27 앞), MediaPipe 는 더 가까운 t0 + 0.5 (0.23 뒤) 를 고른다
+        assert brain.slot_covered(ON_HAND, t0 + 0.27) is None
+        assert brain.slot_covered(ON_HAND, t0) is True  # 같은 순간이면 판단한다
+    finally:
+        hold.set()
+
+
+def test_slot_projection_read_during_recalibration_is_not_cached(monkeypatch, hub):
+    """Codex 12/12 F2 재검토: 옛 보정을 읽는 도중 다시 맞추면, 그 옛 보정을 캐시에 넣지 않는다."""
+    from app.vision import world_state as vw
+
+    brain, loop, top = eyes_with_brain(monkeypatch, hub, lambda rgb: PALM_UP_HAND, [(150, 160)])
+    loop.frame()
+    assert wait_until(lambda: loop.detect(RGB)[0]["palm"] is not None)
+    started, release = threading.Event(), threading.Event()
+
+    def old_h(*a, **k):
+        started.set()
+        release.wait(5)
+        return np.eye(3), (640, 480), "옛 보정"
+
+    monkeypatch.setattr(vw, "load_top_h", old_h)
+    worker = threading.Thread(target=brain.slot_covered, args=(AWAY, top.t), daemon=True)
+    worker.start()
+    assert started.wait(5)  # 옛 보정을 읽는 중
+    moved = np.array([[1, 0, 300.0], [0, 1, 75.0], [0, 0, 1]])  # 픽셀 (150, 225) → 매트 (450, 300)
+    monkeypatch.setattr(vw, "load_top_h", lambda *a, **k: (moved, (640, 480), "다시 맞춤"))
+    brain.reload_hand_judge()
+    release.set()
+    worker.join(5)
+    loop.frame()
+    loop.detect(RGB)
+    assert wait_until(lambda: brain.slot_covered(AWAY, top.t) is not None)
+    assert brain.slot_covered(AWAY, top.t) is True  # 새 보정으로 칸을 그렸다

@@ -98,6 +98,11 @@ NUDGE_GAP_S = 60.0  # 먼저 물은 뒤 다음에 먼저 묻기까지 최소 간
 # 그 칸에 안 보이면 사람이 가져가 쓴 것으로 본다
 USED_MISSES = 3
 USED_HAND_NEAR_MM = 100.0  # 칸 가운데에서 이 안에 손이 있으면 손에 가린 것일 수 있어 세지 않는다
+# 전달 칸만: 손 윤곽으로 가림을 모를 때 쓰는 손 거리. 받는 손을 내미는 자리
+# (y 125~137, 12/11 재기)가 전달 칸 (y 105~155) 과 겹쳐 100mm 면 다음 조각을 받는 동안 앞 조각을
+# 세지 못한다. 옆으로 가리는 폭 = 손바닥 절반 약 40 + 칸 절반 25 = 65 → 70
+# (12/12 재석 결정, 실물 확인 전)
+HANDOVER_HAND_NEAR_MM = 70.0
 # 작업을 시작한 뒤 이만큼은 작업에 잡힌 팔이 다 움직이는 것으로 본다 — 명령한 팔이 아직
 # 관절값에 안 잡혔을 수 있다 (D-20 · Codex F3 선택 A, runtime.HAND_MOVING_S 와 같은 값)
 HAND_START_S = 1.0
@@ -238,11 +243,11 @@ def _piece(object_id: str) -> str:
     return re.sub(r"_\d+$", "", object_id)
 
 
-def _hand_over_slot(ws: dict, slot: dict) -> bool:
-    """칸 가까이에 손이 보이나. 손 · 칸 위치를 모르면 가까운 것으로 본다."""
+def _hand_over_slot(ws: dict, slot: dict, near_mm: float = HANDOVER_HAND_NEAR_MM) -> bool:
+    """칸 가까이 (가운데에서 near_mm 안) 손이 보이나. 손 · 칸 위치를 모르면 가까운 것으로 본다."""
     for h in ws.get("hands") or []:
         pose, center = h.get("pose_mm"), slot.get("center_mm")
-        if not pose or not center or math.dist(pose[:2], center[:2]) < USED_HAND_NEAR_MM:
+        if not pose or not center or math.dist(pose[:2], center[:2]) < near_mm:
             return True
     return False
 
@@ -690,6 +695,9 @@ class Brain:
         # 로봇이 전달 칸에 놓고 사라지기를 기다리는 조각: 종류 → 보는 중인 값
         self._on_handover: dict[str, dict] = {}
         self._assembly_given = 0  # 조립이 손에 건넨 조각 중 쓴 것으로 적은 개수
+        # 전달 칸이 지금 손에 가렸나 (손바닥 모델 윤곽, 실장비에서 runtime 이 붙임):
+        # (칸 dict, World State 시각) → True 가림 · False 안 가림 · None 모름 (→ 손 거리로 판단)
+        self.slot_covered: Callable[[dict, float | None], bool | None] | None = None
 
     # ---------- 기록 · 말하기 ----------
     def _step(self, k: str, f: str, t: str, ms=None, **kw) -> dict:
@@ -2273,12 +2281,25 @@ class Brain:
                 # 뒤 믿을 수 있는 빈 칸) — 여기부터 사라짐을 센다 (next-piece-flow.md 2장)
                 w["seen"] = True
 
+    def _slot_hidden(self, ws: dict, slot: dict, ts) -> bool:
+        """전달 칸이 손에 가렸을 수 있나. 손 윤곽으로 알면 그 답, 모르거나 깨지면 손 거리로."""
+        covered = None
+        if self.slot_covered is not None:
+            try:
+                covered = self.slot_covered(slot, ts)
+            except Exception:  # 손바닥 쪽 잘못은 모름으로 — 손 거리 판단은 그대로
+                covered = None
+        if covered is None:
+            return _hand_over_slot(ws, slot)
+        return bool(covered)
+
     def _watch_handover(self) -> None:
         """전달 칸에 놓은 조각이 USED_MISSES 번 연속 안 보이면 쓴 것으로 적는다.
 
-        못 믿는 World State 와 같은 판단을 다시 읽은 것은 세지 않는다. 칸 가까이 손이 보이면
-        손에 가린 것일 수 있어 처음부터 다시 센다. 손 감지가 멈췄을 때도 같다 (World State 의
-        손 목록이 옛것이라 칸이 가려졌는지 모른다).
+        못 믿는 World State 와 같은 판단을 다시 읽은 것은 세지 않는다. 칸이 손에 가렸으면 처음부터
+        다시 센다: 손바닥 모델 윤곽이 칸과 겹치는지로 보고 (slot_covered), 그걸 모르면 칸
+        가까이 (HANDOVER_HAND_NEAR_MM) 손이 보이는지로 본다. 손 감지가 멈췄을 때도 다시 센다
+        (World State 의 손 목록이 옛것이라 칸이 가려졌는지 모른다).
         """
         if not self._on_handover:
             return
@@ -2295,7 +2316,7 @@ class Brain:
             if slot is None or ts == w["ts"]:
                 continue
             w["ts"] = ts
-            if _hand_over_slot(ws, slot):
+            if self._slot_hidden(ws, slot, ts):
                 w["misses"] = 0
                 continue
             here = [slot.get("occupied_by")] + [

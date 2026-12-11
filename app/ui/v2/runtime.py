@@ -50,6 +50,42 @@ PALM_SIDE_PERIOD_S = 0.2  # 측면 손바닥은 화면용이라 천천히 (위 �
 PALM_SIDE_IDLE_S = 3.0  # 이만큼 아무도 측면 그림을 안 찾으면 측면 추론을 쉰다
 
 
+COVER_HIST_S = (
+    5.0  # 칸 가림 판단용으로 손바닥 · MediaPipe 결과를 쌓아 두는 시간 (판독 1~2초보다 길게)
+)
+
+
+def _keep(hist: list, t: float, value) -> None:
+    """(시각, 값) 을 쌓고 COVER_HIST_S 보다 오래된 것은 버린다 (손 감지 · 손바닥 스레드가 씀)."""
+    hist.append((t, value))
+    while hist and t - hist[0][0] > COVER_HIST_S:
+        hist.pop(0)
+
+
+def _nearest(hist: list, ts: float):
+    """ts 에 가장 가까운 (시각, 값). PALM_MAX_AGE_S 보다 멀면 None."""
+    best = min(list(hist), key=lambda e: abs(e[0] - ts), default=None)
+    return best if best is not None and abs(best[0] - ts) <= PALM_MAX_AGE_S else None
+
+
+def _pair_at(palm_hist: list, mp_hist: list, ts: float):
+    """World State 화면 시각 ts 에 맞는 (손바닥 결과, MediaPipe 결과) 한 쌍. 둘 다 ts 에서
+    PALM_MAX_AGE_S 안이고 서로도 PALM_MAX_AGE_S 안이어야 한다 (Codex 12/12 F1 재검토:
+    ts 앞뒤로 갈라진 두 결과는 서로 다른 순간이라 짝을 맞출 수 없다). 없으면 None."""
+    last, mp = _nearest(palm_hist, ts), _nearest(mp_hist, ts)
+    if last is None or last[1] is None or mp is None:
+        return None
+    if abs(last[0] - mp[0]) > PALM_MAX_AGE_S:
+        return None
+    return last, mp
+
+
+def _hand_uv(h) -> tuple[float, float]:
+    """MediaPipe 손 하나 → 픽셀 (u, v). (u, v) 묶음이든 dict 든 읽는다."""
+    u, v = (h["u"], h["v"]) if isinstance(h, dict) else (h[0], h[1])
+    return float(u), float(v)
+
+
 def mock_devices() -> dict:
     """가짜 장치 설정: 팔 4 (포트 이름만) · 카메라 4 (손짓 카메라는 설정값 gesture.camera)."""
     robots = {
@@ -342,6 +378,7 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
             out = find_palms(rgb)
             done = t
             palm["last"] = (t, out)
+            _keep(palm.setdefault("hist", []), t, out)  # 칸 가림 판단이 판독 화면 때 결과를 찾게
             if out is None:
                 time.sleep(0.2)  # 깨진 모델을 쉬지 않고 다시 부르지 않게
 
@@ -374,6 +411,65 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
         if last is None or last[1] is None or not t or abs(t - last[0]) > PALM_VIEW_MAX_AGE_S:
             return []
         return last[1]
+
+    # 칸 가림 판단용 위 카메라 보정 (매트 mm → 픽셀). 처음 쓸 때 읽고, 다시 맞추면 비운다
+    # gen 은 다시 맞출 때마다 늘린다 — 옛 보정을 읽던 판단이 그 결과를 캐시에 넣지 않게 (F2)
+    top_h: dict = {"gen": 0}
+    top_h_lock = threading.Lock()  # gen 비교 · 저장 · 비우기만 잡는다 (파일 읽기는 밖에서)
+
+    def slot_covered(slot: dict, ts: float | None) -> bool | None:
+        """전달 칸이 지금 손에 가렸나 (두뇌 _watch_handover 가 부름). 손바닥 모델 손 윤곽
+        (손바닥 위 · 손등 · 쥔 손)이 칸 사각형과 화면에서 겹치면 True, 안 겹치면 False.
+
+        ts 는 World State 화면 시각이다. 판독이 1~2초 걸리므로 최신 결과가 아니라 그 화면에 가장
+        가까운 손바닥 결과 · MediaPipe 결과를 쓴다 (최근 COVER_HIST_S 동안 쌓아 둠, Codex F1).
+        모르면 None (→ 두뇌가 손 거리로 판단): 손바닥 모델이 없음 · 그 화면에서 PALM_MAX_AGE_S
+        안의 손바닥 · MediaPipe 결과가 없음 · 그때 MediaPipe 가 본 손 중 손바닥 모델 손과 짝이
+        없는 손이 있음 (손바닥 모델이 놓친 손이 칸을 가렸을 수 있다) · 보정 · 칸 정보가 없음.
+        """
+        import numpy as np
+
+        from app.vision import palm as pm
+
+        if "run" not in palm or palm.get("missing"):
+            return None
+        if not ts:
+            return None
+        got = _pair_at(palm.get("hist") or [], seen.get("mp") or [], ts)
+        if got is None:
+            return None
+        last, mp = got
+        if any(i is None for i in pm.pair(mp[1], last[1])):
+            return None
+        with top_h_lock:
+            gen, inv, size = top_h["gen"], top_h.get("H"), top_h.get("size")
+            loaded = "H" in top_h
+        if not loaded:
+            try:
+                from app.vision import world_state as vw
+
+                H, size, _ = vw.load_top_h()
+                inv = None if H is None else np.linalg.inv(np.asarray(H, float))
+            except Exception:
+                inv, size = None, None
+            with top_h_lock:
+                if top_h["gen"] != gen:
+                    return None  # 읽는 동안 다시 맞췄다 — 옛 보정일 수 있어 쓰지도 넣지도 않는다
+                top_h["H"], top_h["size"] = inv, size
+        center, dims = slot.get("center_mm"), slot.get("size_mm")
+        if inv is None or not size or not center or not dims:
+            return None
+        cx, cy, w, h = float(center[0]), float(center[1]), float(dims[0]), float(dims[1])
+        corners = [(cx - w / 2, cy - h / 2), (cx + w / 2, cy - h / 2), (cx + w / 2, cy + h / 2)]
+        corners.append((cx - w / 2, cy + h / 2))
+        pts = np.column_stack([np.asarray(corners), np.ones(4)]) @ inv.T
+        px = pts[:, :2] / pts[:, 2:3]
+        hands = last[1]
+        shape = next((x["mask"].shape for x in hands if x.get("mask") is not None), None)
+        if shape is None:
+            return False  # 손바닥 모델이 이 화면에서 손을 하나도 못 봄 (MediaPipe 도 짝이 다 맞음)
+        px = px * np.array([shape[1] / size[0], shape[0] / size[1]])  # 보정 화면 → 이 화면 크기
+        return pm.covers(hands, px)
 
     def side_loop() -> None:
         """누가 측면 그림을 찾는 동안만 측면 화면에서 손바닥을 찾아 palm["side"] 에 둔다.
@@ -428,6 +524,9 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
         shape = getattr(rgb, "shape", None)  # 크기를 모르면 구역 판단이 H 를 믿지 않는다
         seen["size"] = (int(shape[1]), int(shape[0])) if shape is not None else None
         hands = backend.hand_centers(path, rgb)
+        # 칸 가림 판단(slot_covered)이 이 화면의 MediaPipe 손이 모두 손바닥 모델 손과 짝인지 본다
+        if seen.get("frame_t"):
+            _keep(seen.setdefault("mp", []), seen["frame_t"], [_hand_uv(h) for h in hands])
         # 손 정지는 MediaPipe 손으로 (예전 그대로). 손바닥 모델은 따로 도는 스레드의 마지막 결과를
         # 붙이기만 한다 (palm.merge) — 손바닥 추론을 기다리지 않는다. 붙이다 깨져도 MediaPipe 손은
         # 그대로 알린다 — 손바닥 쪽 잘못이 손 정지를 막지 않게
@@ -453,6 +552,8 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
                 # 화면 그리기용 손바닥 모델 결과 (서버 overlay 가 읽음, 판단에는 안 씀)
                 brain.palm_view = palm_view
                 brain.palm_side_view = palm_side_view
+                # 전달 칸 쓴 조각 세기: 칸이 손 윤곽에 가렸나 (모르면 두뇌가 손 거리로)
+                brain.slot_covered = slot_covered
             brain.moving_arms = lambda: motion.poll() | motion.recent(HAND_MOVING_S)
         find = (lambda _rgb: []) if mock else detect
 
@@ -478,6 +579,10 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
             멈춘 손 기록은 처음부터.
             """
             judge = new_judge()  # 파일 읽기는 잠금 밖에서 (손 감지를 오래 막지 않게)
+            with top_h_lock:  # 칸 가림 판단도 새 보정으로 칸을 그린다 (Codex F2)
+                top_h["gen"] += 1
+                top_h.pop("H", None)
+                top_h.pop("size", None)
             with loop.report_lock:
                 brain.judge_hands = judge
                 brain.hand_at = float("-inf")

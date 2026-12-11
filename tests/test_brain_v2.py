@@ -514,6 +514,45 @@ def test_hand_over_the_slot_does_not_count_as_used(b, hub, world, clock, said):
     assert b.used_pieces() == ["T"]
 
 
+def test_hand_70mm_or_more_from_the_handover_slot_does_not_block_counting(
+    b, hub, world, clock, said
+):
+    """12/12: 손 윤곽을 모를 때 전달 칸 손 거리는 70mm — 받는 손이 칸 옆에 있어도 센다."""
+    _hand_over(b, hub, world, clock)
+    beside = [{"pose_mm": [185, 100, 0], "zone": "human", "still": False}]  # 칸 가운데에서 85mm
+    _look(b, world, range(2, 2 + br.USED_MISSES), on_h1=None, hands=beside)
+    assert b.used_pieces() == ["T"]
+
+
+@pytest.mark.parametrize(
+    ("covered", "hand_x", "counts"),
+    [
+        (True, 400, False),  # 윤곽이 칸을 덮음 → 손이 멀어도(점) 세지 않는다
+        (False, 120, True),  # 윤곽이 안 덮음 → 손 중심이 가까워도 센다
+        (None, 120, False),  # 모름 → 손 거리 (20mm) 로 판단
+        (None, 400, True),
+        ("raise", 120, False),  # 깨지면 모름과 같다
+    ],
+)
+def test_hand_outline_decides_whether_the_handover_slot_is_hidden(
+    b, hub, world, clock, said, covered, hand_x, counts
+):
+    _hand_over(b, hub, world, clock)
+    seen = []
+
+    def cover(slot, ts):
+        seen.append((slot["center_mm"][:2], ts))
+        if covered == "raise":
+            raise RuntimeError("손바닥 모델 깨짐")
+        return covered
+
+    b.slot_covered = cover
+    hands = [{"pose_mm": [hand_x, 100, 0], "zone": "human", "still": False}]
+    _look(b, world, range(2, 2 + br.USED_MISSES), on_h1=None, hands=hands)
+    assert (b.used_pieces() == ["T"]) is counts
+    assert seen[0] == ([100, 100], 2)  # 그 칸과 그 World State 시각으로 묻는다
+
+
 def test_stopped_hand_detection_does_not_count_as_use(b, hub, world, clock, said):
     """손 감지가 멈추면 빈 손 목록은 근거가 아니다 — 손이 칸을 가리고 있을 수 있다."""
     _hand_over(b, hub, world, clock)  # 실행을 마친 tick 이 빈 칸을 1번 센다

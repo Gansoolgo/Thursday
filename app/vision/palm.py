@@ -164,6 +164,32 @@ def merge(
     return out
 
 
+# 칸 가림 판단에서 칸 사각형을 화면에서 이만큼(픽셀) 넓혀 본다. 칸 안 조각은 바닥보다 높아서
+# 위 카메라에서 바닥 사각형보다 조금 바깥까지 보인다 (높이만큼의 시차)
+COVER_MARGIN_PX = 10
+
+
+def covers(
+    palm_hands: Sequence[dict], poly_px: Sequence[Sequence[float]], margin_px: int = COVER_MARGIN_PX
+) -> bool:
+    """손바닥 모델 손 윤곽 (손바닥 위 · 손등 · 쥔 손 모두) 중 하나라도 칸 사각형(위 카메라 픽셀,
+    margin_px 만큼 넓힘)과 겹치면 True. 손 위치(점)가 아니라 화면에서 실제로 덮었는지를 본다."""
+    import cv2
+
+    for h in palm_hands:
+        mask = h.get("mask")
+        if h.get("kind") not in HAND_KINDS or mask is None or not mask.any():
+            continue
+        area = np.zeros(mask.shape[:2], np.uint8)
+        cv2.fillPoly(area, [np.round(np.asarray(poly_px, float)).astype(np.int32)], 1)
+        if margin_px > 0:
+            k = 2 * int(margin_px) + 1
+            area = cv2.dilate(area, np.ones((k, k), np.uint8))
+        if (area.astype(bool) & mask.astype(bool)).any():
+            return True
+    return False
+
+
 def default_palm_finder(confidence: float = 0.5, cache_tag: str = "") -> PalmFinder | None:
     """config/devices.yaml 의 models.hand3 (OpenVINO 폴더 또는 .xml) 로 손바닥을 찾는 함수.
 
