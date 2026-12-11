@@ -31,13 +31,14 @@ add_executable(pico_estop
     src/main.c
     src/feetech.c
     src/estop_logic.c
+    src/bench.c
     src/usb_descriptors.c
 )
 
 target_include_directories(pico_estop PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
 
 # 우리 코드만 경고를 모두 켠다 (SDK 코드는 그대로)
-set_source_files_properties(src/main.c src/feetech.c src/estop_logic.c src/usb_descriptors.c
+set_source_files_properties(src/main.c src/feetech.c src/estop_logic.c src/bench.c src/usb_descriptors.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
 
 target_link_libraries(pico_estop

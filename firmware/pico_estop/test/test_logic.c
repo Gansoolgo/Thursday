@@ -1,8 +1,9 @@
 // PC 에서 도는 테스트 — 패킷 해석 · 정지 상태 판단 (하드웨어 없음) (#13)
-//   cc -std=c11 -Wall -Wextra -I../src test_logic.c ../src/feetech.c ../src/estop_logic.c -o test_logic
+//   cc -std=c11 -Wall -Wextra -I../src test_logic.c ../src/feetech.c ../src/estop_logic.c ../src/bench.c -o test_logic
 #include <stdio.h>
 #include <string.h>
 
+#include "bench.h"
 #include "estop_logic.h"
 #include "feetech.h"
 
@@ -217,6 +218,124 @@ static void test_reason_text(void) {
     CHECK(strcmp(estop_reason_text(0, buf, sizeof(buf)), "NONE") == 0);
 }
 
+// ---------------- 정지 경로 비교 실험 (#194) ----------------
+static size_t make_status(uint8_t *out, uint8_t id, const uint8_t *prm, size_t np) {
+    out[0] = out[1] = FT_HEADER;
+    out[2] = id;
+    out[3] = (uint8_t)(np + 2);
+    out[4] = 0;  // ERR
+    memcpy(&out[5], prm, np);
+    out[5 + np] = ft_checksum(&out[2], 3 + np);
+    return 6 + np;
+}
+
+static void test_build_sync_read(void) {
+    uint8_t out[FT_MAX_PACKET];
+    const uint8_t ids[6] = {1, 2, 3, 4, 5, 6};
+    size_t n = ft_build_sync_read(out, FT_ADDR_PRESENT_POSITION, 2, ids, 6);
+    // FF FF FE LEN=8+2 82 38 02 01..06 CHK
+    const uint8_t want[] = {0xFF, 0xFF, 0xFE, 0x0A, 0x82, 0x38, 0x02, 1, 2, 3, 4, 5, 6};
+    CHECK(n == sizeof(want) + 1);
+    CHECK(memcmp(out, want, sizeof(want)) == 0);
+    CHECK(out[n - 1] == ft_checksum(&out[2], n - 3));
+    // 파서가 받아들이고, 읽기 명령이라 정지 중에도 넘어간다
+    ft_parser_t p;
+    ft_parser_reset(&p);
+    CHECK(feed_all(&p, out, n, NULL) == FT_PACKET);
+    CHECK(ft_is_read_only(ft_instr(p.buf)));
+    CHECK(ft_build_sync_read(out, 56, 2, ids, 0) == 0);  // 모터 0개는 만들지 않음
+}
+
+static void test_bench_cmd(void) {
+    bench_cfg_t c;
+    char r[96];
+    bench_cfg_default(&c);
+    CHECK(!c.observe && !c.sync_read && !c.hold_cached);  // 기본 = 평소 동작
+    CHECK(bench_cmd(&c, "BENCH", r, sizeof(r)));
+    CHECK(strcmp(r, "BENCH observe=0 read=SEQ hold=A\n") == 0);
+    CHECK(bench_cmd(&c, "BENCH OBSERVE 1", r, sizeof(r)) && c.observe);
+    CHECK(bench_cmd(&c, "BENCH READ SYNC", r, sizeof(r)) && c.sync_read);
+    CHECK(bench_cmd(&c, "BENCH HOLD C", r, sizeof(r)) && c.hold_cached);
+    CHECK(strcmp(r, "OK BENCH observe=1 read=SYNC hold=C\n") == 0);
+    CHECK(bench_cmd(&c, "BENCH HOLD X", r, sizeof(r)) && strncmp(r, "ERR", 3) == 0 && c.hold_cached);  // 그대로
+    CHECK(bench_cmd(&c, "BENCH DEFAULT", r, sizeof(r)) && !c.observe && !c.sync_read && !c.hold_cached);
+    CHECK(!bench_cmd(&c, "BENCHX", r, sizeof(r)));  // 다른 명령은 안 받음
+    CHECK(!bench_cmd(&c, "STOP", r, sizeof(r)));
+}
+
+static void test_goal_write_detect(void) {
+    uint8_t out[FT_MAX_PACKET];
+    const uint8_t ids[2] = {1, 2}, data[4] = {0, 8, 0, 8};
+    size_t n = ft_build_sync_write(out, FT_ADDR_GOAL_POSITION, 2, ids, data, 2);
+    CHECK(bench_is_goal_write(out, n));
+    n = ft_build_sync_write(out, FT_ADDR_TORQUE_ENABLE, 1, ids, data, 2);
+    CHECK(!bench_is_goal_write(out, n));  // 토크 쓰기는 정지 명령이 아님
+    n = ft_build_read(out, 1, FT_ADDR_GOAL_POSITION, 2);
+    CHECK(!bench_is_goal_write(out, n));
+}
+
+static void test_poscache_from_read(void) {
+    poscache_t pc;
+    poscache_reset(&pc);
+    uint8_t req[FT_MAX_PACKET], st[16], v[2];
+    uint32_t age;
+    CHECK(!poscache_get(&pc, 3, v, 0, NULL));
+    size_t n = ft_build_read(req, 3, FT_ADDR_PRESENT_POSITION, 2);
+    poscache_host(&pc, req, n);
+    CHECK(!poscache_status(&pc, req, n, 100));  // 기판이 되돌려 준 요청은 답이 아님
+    const uint8_t pos[2] = {0x34, 0x08};
+    size_t m = make_status(st, 3, pos, 2);
+    CHECK(poscache_status(&pc, st, m, 1000));
+    CHECK(poscache_get(&pc, 3, v, 1500, &age) && v[0] == 0x34 && v[1] == 0x08 && age == 500);
+    // 같은 답이 또 와도 (기다리지 않던 것) 저장하지 않음
+    const uint8_t pos2[2] = {0x00, 0x01};
+    m = make_status(st, 3, pos2, 2);
+    CHECK(!poscache_status(&pc, st, m, 2000));
+    CHECK(poscache_get(&pc, 3, v, 2000, NULL) && v[0] == 0x34);
+}
+
+static void test_poscache_ignores_other_reads(void) {
+    poscache_t pc;
+    poscache_reset(&pc);
+    uint8_t req[FT_MAX_PACKET], st[16], v[2];
+    size_t n = ft_build_read(req, 2, FT_ADDR_GOAL_POSITION, 2);  // 목표 위치 읽기 = 현재 위치 아님
+    poscache_host(&pc, req, n);
+    const uint8_t pos[2] = {1, 2};
+    size_t m = make_status(st, 2, pos, 2);
+    CHECK(!poscache_status(&pc, st, m, 10));
+    CHECK(!poscache_get(&pc, 2, v, 10, NULL));
+    n = ft_build_read(req, 2, FT_ADDR_PRESENT_POSITION, 1);  // 1 바이트 읽기도 아님
+    poscache_host(&pc, req, n);
+    CHECK(!poscache_status(&pc, st, m, 10));
+}
+
+static void test_poscache_from_sync_read(void) {
+    poscache_t pc;
+    poscache_reset(&pc);
+    uint8_t req[FT_MAX_PACKET], st[16], v[2];
+    const uint8_t ids[6] = {1, 2, 3, 4, 5, 6};
+    size_t n = ft_build_sync_read(req, FT_ADDR_PRESENT_POSITION, 2, ids, 6);
+    poscache_host(&pc, req, n);
+    for (uint8_t id = 1; id <= 6; id++) {
+        const uint8_t pos[2] = {id, (uint8_t)(id + 10)};
+        size_t m = make_status(st, id, pos, 2);
+        CHECK(poscache_status(&pc, st, m, id));
+    }
+    CHECK(poscache_get(&pc, 6, v, 6, NULL) && v[0] == 6 && v[1] == 16);
+    CHECK(!poscache_get(&pc, 7, v, 6, NULL));
+    // 다른 쓰기 명령은 기다림을 지우지 않는다 (읽기 요청만 바꿈)
+    poscache_host(&pc, req, n);
+    uint8_t w[FT_MAX_PACKET];
+    const uint8_t d[2] = {0, 8};
+    size_t k = ft_build_sync_write(w, FT_ADDR_GOAL_POSITION, 2, ids, d, 1);
+    poscache_host(&pc, w, k);
+    const uint8_t pos[2] = {9, 9};
+    size_t m = make_status(st, 4, pos, 2);
+    CHECK(poscache_status(&pc, st, m, 50));
+    poscache_set(&pc, 9, pos, 0);  // 범위 밖 ID 는 무시
+    CHECK(!poscache_get(&pc, 9, v, 0, NULL));
+}
+
 int main(void) {
     test_build_read();
     test_build_sync_write();
@@ -234,6 +353,12 @@ int main(void) {
     test_heartbeat();
     test_watchdog_boot_starts_stopped();
     test_reason_text();
+    test_build_sync_read();
+    test_bench_cmd();
+    test_goal_write_detect();
+    test_poscache_from_read();
+    test_poscache_ignores_other_reads();
+    test_poscache_from_sync_read();
     printf("%d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;
 }

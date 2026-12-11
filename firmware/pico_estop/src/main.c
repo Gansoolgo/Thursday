@@ -15,11 +15,19 @@
 //   기판 GND 와 Pico GND 를 꼭 잇는다. 기판 12V 는 Pico 에 잇지 않는다.
 //
 // 제어 포트(USB 세 번째 포트) 글줄 명령: HB · STOP [이유] · HBTIMEOUT <ms> · STATUS
+//
+// 정지 경로 비교 실험 (#194, bench.h): BENCH … · TIME · PULSE <ms>
+//   항목 1 버튼 · 항목 3 위험 신호 → Pico 가 세움. TRACE path=pico 줄에 원인 → 정지 명령 전송 끝 (µs).
+//   항목 2 (BENCH OBSERVE 1) 위험 신호 → Pico 는 세우지 않고 "DANGER t0=" 줄을 노트북에 보냄 →
+//     노트북이 보낸 목표 위치 쓰기가 선으로 다 나간 시각을 재서 TRACE path=laptop 줄.
+//   둘 다 Pico 시계로 잰다 (시작 = 핀 인터럽트, 끝 = uart_tx_wait_blocking 뒤).
+//   GP17 = 시험 펄스 출력 (PULSE). 점퍼로 GP16 에 이으면 위험 신호를 노트북 명령으로 반복해 낼 수 있다.
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "bench.h"
 #include "estop_logic.h"
 #include "feetech.h"
 #include "hardware/gpio.h"
@@ -35,6 +43,7 @@
 #define PIN_ESTOP 14
 #define PIN_RELEASE 15
 #define PIN_DANGER 16
+#define PIN_PULSE 17  // 시험 펄스 출력 (평소 1, PULSE 동안 0)
 
 #define SERVO_BAUD 1000000
 #define WATCHDOG_MS 200
@@ -46,6 +55,9 @@
 #define READ_TIMEOUT_US 3000    // 현재 위치 읽기 응답 기다림 (모터 하나)
 #define USB_WRITE_MAX_US 5000   // 노트북이 안 읽어 가면 버림
 #define RELEASE_DEBOUNCE_MS 50
+#define SYNC_READ_TIMEOUT_US 3000  // SYNC_READ 답 6개 모두 기다림
+#define OBSERVE_TIMEOUT_MS 2000    // 관찰자 모드: 노트북 정지 명령을 이만큼 기다림
+#define PULSE_MAX_MS 1000
 
 #define N_SERVO 6
 static const uint8_t SERVO_IDS[N_SERVO] = {1, 2, 3, 4, 5, 6};  // SO-101 모터 ID
@@ -85,6 +97,8 @@ typedef struct {
     uint32_t forwarded, blocked, bad, rx_overflow;
     uint8_t hold_ok;    // 마지막 정지 때 세운 모터 수
     uint32_t hold_us;   // 마지막 정지: 원인 → 정지 명령 전송 끝 (µs)
+    ft_parser_t dev;    // 서보 → 노트북 패킷 나누기 (위치 저장용)
+    poscache_t cache;   // 마지막으로 본 현재 위치 (정지 방식 C)
 } chan_t;
 
 static chan_t chans[2] = {
@@ -111,10 +125,25 @@ static volatile bool g_stopped;          // true 면 쓰기 명령을 막는다 
 static volatile uint32_t isr_reasons;    // 인터럽트가 알아챈 원인
 static volatile uint32_t isr_t_us;       // 그 시각
 
+// 실험 (#194)
+static bench_cfg_t bench;
+static volatile bool obs_edge;           // 관찰자 모드: 위험 신호가 들어옴 (인터럽트 → 메인 루프)
+static volatile uint32_t obs_edge_us;
+static bool obs_wait;                    // 노트북 정지 명령을 기다리는 중
+static uint32_t obs_t0_us, obs_t0_ms;
+static uint8_t obs_seen;                 // 정지 명령이 나간 팔 (비트)
+
 static void gpio_cb(uint gpio, uint32_t events) {
     uint32_t r = 0;
     if (gpio == PIN_ESTOP && (events & GPIO_IRQ_EDGE_RISE)) r = REASON_BUTTON;
-    if (gpio == PIN_DANGER && (events & GPIO_IRQ_EDGE_FALL)) r = REASON_DANGER;
+    if (gpio == PIN_DANGER && (events & GPIO_IRQ_EDGE_FALL)) {
+        if (bench.observe) {  // 항목 2: 세우지 않고 시각만 남김 (노트북이 세움)
+            if (!obs_edge) obs_edge_us = now_us();
+            obs_edge = true;
+            return;
+        }
+        r = REASON_DANGER;
+    }
     if (!r) return;
     if (!isr_reasons) isr_t_us = now_us();
     isr_reasons |= r;
@@ -137,7 +166,7 @@ static void usb_write(uint8_t itf, const uint8_t *buf, uint32_t n) {
 }
 
 static void ctrl_printf(const char *fmt, ...) {
-    char buf[192];
+    char buf[256];
     va_list ap;
     va_start(ap, fmt);
     int n = vsnprintf(buf, sizeof(buf), fmt, ap);
@@ -161,6 +190,7 @@ static void pump_servo_to_usb(chan_t *c) {
     uint32_t n = 0;
     int b;
     while ((b = ring_get(&c->rx)) >= 0) {
+        if (ft_feed(&c->dev, (uint8_t)b) == FT_PACKET) poscache_status(&c->cache, c->dev.buf, c->dev.len, now_us());
         tmp[n++] = (uint8_t)b;
         if (n == sizeof(tmp)) {
             usb_write(c->itf, tmp, n);
@@ -173,6 +203,17 @@ static void pump_servo_to_usb(chan_t *c) {
 static void servo_send(chan_t *c, const uint8_t *buf, size_t n) {
     uart_write_blocking(c->uart, buf, n);
     c->last_tx_us = now_us();
+}
+
+// 관찰자 모드: 노트북 정지 명령이 선으로 다 나간 시각 (팔마다 첫 번째)
+static void obs_goal_sent(chan_t *c) {
+    uint8_t bit = (uint8_t)(1u << (c - chans));
+    if (obs_seen & bit) return;
+    uart_tx_wait_blocking(c->uart);
+    uint32_t t1 = now_us();
+    obs_seen |= bit;
+    ctrl_printf("TRACE src=DANGER path=laptop arm=%s t0=%lu t1=%lu dt_us=%lu\n", c->name, (unsigned long)obs_t0_us,
+                (unsigned long)t1, (unsigned long)(t1 - obs_t0_us));
 }
 
 static void pump_usb_to_servo(chan_t *c) {
@@ -188,8 +229,10 @@ static void pump_usb_to_servo(chan_t *c) {
                 c->bad++;
                 if (!g_stopped) servo_send(c, pkt, len);  // 평소엔 그대로 (투명하게)
             } else if (!g_stopped || ft_is_read_only(ft_instr(pkt))) {
+                poscache_host(&c->cache, pkt, len);
                 servo_send(c, pkt, len);
                 c->forwarded++;
+                if (obs_wait && bench_is_goal_write(pkt, len)) obs_goal_sent(c);
             } else {
                 c->blocked++;  // 정지 중 쓰기 명령 — 응답도 없음 (노트북은 실패로 앎)
             }
@@ -229,41 +272,122 @@ static bool read_position(chan_t *c, uint8_t id, uint8_t out[2]) {
         if (ft_parse_status(p.buf, p.len, &rid, &err, &prm, &np) && rid == id && np == 2) {
             out[0] = prm[0];
             out[1] = prm[1];
+            poscache_set(&c->cache, id, out, now_us());
             return true;
         }
     }
     return false;
 }
 
-static void hold_arm(chan_t *c, uint32_t t_trigger_us) {
-    wait_bus_idle(c);
-    uint8_t ids[N_SERVO], pos[N_SERVO * 2];
-    size_t k = 0;
-    for (size_t i = 0; i < N_SERVO; i++) {
-        watchdog_update();
-        if (read_position(c, SERVO_IDS[i], &pos[k * 2])) ids[k++] = SERVO_IDS[i];
+// SYNC_READ 한 번으로 6개 읽기. 답이 온 모터만 ids/pos 에 채우고 그 수를 돌려준다.
+static size_t sync_read_positions(chan_t *c, uint8_t *ids, uint8_t *pos) {
+    uint8_t req[FT_MAX_PACKET];
+    size_t n = ft_build_sync_read(req, FT_ADDR_PRESENT_POSITION, 2, SERVO_IDS, N_SERVO);
+    while (ring_get(&c->rx) >= 0) {
     }
+    servo_send(c, req, n);
+    ft_parser_t p;
+    ft_parser_reset(&p);
+    bool got[N_SERVO] = {false};
+    uint8_t val[N_SERVO][2] = {{0}};
+    size_t k = 0;
+    uint32_t t0 = now_us();
+    while (k < N_SERVO && now_us() - t0 < SYNC_READ_TIMEOUT_US) {
+        int b = ring_get(&c->rx);
+        if (b < 0) continue;
+        if (ft_feed(&p, (uint8_t)b) != FT_PACKET) continue;
+        if (p.len == n && memcmp(p.buf, req, n) == 0) continue;  // 되돌아온 요청
+        uint8_t rid, err;
+        const uint8_t *prm;
+        size_t np;
+        if (!ft_parse_status(p.buf, p.len, &rid, &err, &prm, &np) || np != 2) continue;
+        for (size_t i = 0; i < N_SERVO; i++) {
+            if (SERVO_IDS[i] == rid && !got[i]) {
+                got[i] = true;
+                val[i][0] = prm[0];
+                val[i][1] = prm[1];
+                poscache_set(&c->cache, rid, prm, now_us());
+                k++;
+            }
+        }
+    }
+    size_t m = 0;
+    for (size_t i = 0; i < N_SERVO; i++) {
+        if (!got[i]) continue;
+        ids[m] = SERVO_IDS[i];
+        pos[m * 2] = val[i][0];
+        pos[m * 2 + 1] = val[i][1];
+        m++;
+    }
+    return m;
+}
+
+static void hold_arm(chan_t *c, uint32_t t_trigger_us, const char *src) {
+    wait_bus_idle(c);
+    uint32_t t_idle = now_us();
+    uint8_t ids[N_SERVO], pos[N_SERVO * 2];
+    size_t k = 0, cached = 0;
+    uint32_t age_max = 0;
+    if (bench.hold_cached) {
+        // 정지 방식 C: 저장해 둔 위치로 바로. 하나라도 없으면 그 팔은 읽어서 세운다 (A 로 물러남)
+        for (size_t i = 0; i < N_SERVO; i++) {
+            uint32_t age;
+            if (!poscache_get(&c->cache, SERVO_IDS[i], &pos[k * 2], t_idle, &age)) break;
+            if (age > age_max) age_max = age;
+            ids[k++] = SERVO_IDS[i];
+        }
+        if (k == N_SERVO) {
+            cached = k;
+        } else {
+            k = 0;
+            age_max = 0;
+        }
+    }
+    if (!cached) {
+        if (bench.sync_read) {
+            watchdog_update();
+            k = sync_read_positions(c, ids, pos);
+        } else {
+            for (size_t i = 0; i < N_SERVO; i++) {
+                watchdog_update();
+                if (read_position(c, SERVO_IDS[i], &pos[k * 2])) ids[k++] = SERVO_IDS[i];
+            }
+        }
+    }
+    uint32_t t_read = now_us();
     if (k) {
         uint8_t pkt[FT_MAX_PACKET];
         size_t n = ft_build_sync_write(pkt, FT_ADDR_GOAL_POSITION, 2, ids, pos, k);
         servo_send(c, pkt, n);
         uart_tx_wait_blocking(c->uart);
     }
+    uint32_t t1 = now_us();
     c->hold_ok = (uint8_t)k;
-    c->hold_us = now_us() - t_trigger_us;
+    c->hold_us = t1 - t_trigger_us;
     ctrl_printf("HOLD arm=%s ok=%u/%u us=%lu\n", c->name, (unsigned)k, (unsigned)N_SERVO,
                 (unsigned long)c->hold_us);
+    // 실험 기록 줄: 기다림(버스 빔) · 읽기 · 쓰기 를 나눠서. C 로 세웠으면 read=CACHE, age = 저장값 나이 최대
+    ctrl_printf("TRACE src=%s path=pico arm=%s read=%s hold=%s t0=%lu t1=%lu dt_us=%lu idle_us=%lu read_us=%lu "
+                "write_us=%lu ok=%u/%u age_us=%lu\n",
+                src, c->name, cached ? "CACHE" : (bench.sync_read ? "SYNC" : "SEQ"), bench.hold_cached ? "C" : "A",
+                (unsigned long)t_trigger_us, (unsigned long)t1, (unsigned long)(t1 - t_trigger_us),
+                (unsigned long)(t_idle - t_trigger_us), (unsigned long)(t_read - t_idle), (unsigned long)(t1 - t_read),
+                (unsigned)k, (unsigned)N_SERVO, (unsigned long)age_max);
     // 모터를 하나도 못 세움 = 기판 전원 · 선 문제일 수 있음 → 노트북이 사람에게 전원을 끄라고 알림
 }
 
 static void on_new_stop(uint32_t t_trigger_us) {
     g_stopped = true;
     report_state();
-    for (size_t i = 0; i < 2; i++) hold_arm(&chans[i], t_trigger_us);
+    char why[64];
+    estop_reason_text(es.reasons, why, sizeof(why));
+    for (size_t i = 0; i < 2; i++) hold_arm(&chans[i], t_trigger_us, why);
 }
 
 // ---------------- 제어 포트 ----------------
 static char ctrl_line[64];
+static uint32_t pulse_end_ms;
+static bool pulse_on;
 static uint32_t ctrl_len;
 
 static void report_status(void) {
@@ -304,6 +428,29 @@ static bool handle_ctrl_line(const char *line) {
             reset_usb_boot(0, 0);
         }
         ctrl_printf("ERR BOOTSEL 은 정지 상태에서만\n");
+    } else if (strcmp(line, "TIME") == 0) {
+        // 시계 맞추기: 노트북이 보낸 때 · 받은 때 사이에 이 값이 찍힘 (왕복이 가장 짧은 것을 씀)
+        ctrl_printf("TIME us=%lu\n", (unsigned long)now_us());
+    } else if (strncmp(line, "PULSE ", 6) == 0) {
+        // 시험 펄스: GP17 을 ms 동안 0 으로 (점퍼 GP17→GP16 이면 위험 신호)
+        unsigned long ms = strtoul(line + 6, NULL, 10);
+        if (ms == 0 || ms > PULSE_MAX_MS) {
+            ctrl_printf("ERR PULSE 1~%d ms\n", PULSE_MAX_MS);
+        } else {
+            gpio_put(PIN_PULSE, 0);
+            pulse_on = true;
+            pulse_end_ms = t + (uint32_t)ms;
+            ctrl_printf("OK PULSE %lu\n", ms);
+        }
+    } else if (strncmp(line, "BENCH", 5) == 0 && (line[5] == '\0' || line[5] == ' ')) {
+        // 실험 설정 바꾸기는 정지 상태(팔이 세워져 있을 때)에서만. 보기는 언제나
+        char reply[96];
+        if (line[5] == ' ' && es.state != ESTOP_STOP) {
+            ctrl_printf("ERR BENCH 설정은 정지 상태에서만 (STOP 뒤 바꾸고 풀기 버튼)\n");
+        } else {
+            bench_cmd(&bench, line, reply, sizeof(reply));
+            ctrl_printf("%s", reply);
+        }
     } else if (strncmp(line, "RELEASE", 7) == 0) {
         ctrl_printf("ERR 풀기는 Pico 의 실물 버튼으로만\n");
     } else if (line[0]) {
@@ -353,7 +500,7 @@ static void init_uart(chan_t *c, uint irq_num, irq_handler_t handler) {
 static estop_inputs_t read_inputs(void) {
     estop_inputs_t in = {
         .button_open = gpio_get(PIN_ESTOP),  // 풀업: NC 가 닫혀 있으면 0, 열리면 1
-        .danger = !gpio_get(PIN_DANGER),     // 풀업: GND 에 닿으면 위험
+        .danger = !bench.observe && !gpio_get(PIN_DANGER),  // 풀업: GND 에 닿으면 위험 (관찰자 모드는 노트북 몫)
         .now_ms = now_ms(),
     };
     return in;
@@ -367,6 +514,14 @@ int main(void) {
     init_input(PIN_ESTOP);
     init_input(PIN_RELEASE);
     init_input(PIN_DANGER);
+    gpio_init(PIN_PULSE);
+    gpio_set_dir(PIN_PULSE, GPIO_OUT);
+    gpio_put(PIN_PULSE, 1);
+    bench_cfg_default(&bench);
+    for (size_t i = 0; i < 2; i++) {
+        ft_parser_reset(&chans[i].dev);
+        poscache_reset(&chans[i].cache);
+    }
     gpio_set_irq_enabled_with_callback(PIN_ESTOP, GPIO_IRQ_EDGE_RISE, true, &gpio_cb);
     gpio_set_irq_enabled(PIN_DANGER, GPIO_IRQ_EDGE_FALL, true);
 
@@ -418,6 +573,29 @@ int main(void) {
         if (stop_pending) {
             stop_pending = false;
             on_new_stop(stop_t_us);
+        }
+
+        // 관찰자 모드: 위험 신호를 노트북에 알리고, 노트북 정지 명령을 기다림
+        if (obs_edge) {
+            irq = save_and_disable_interrupts();
+            uint32_t t0 = obs_edge_us;
+            obs_edge = false;
+            restore_interrupts(irq);
+            if (!obs_wait) {
+                obs_wait = true;
+                obs_seen = 0;
+                obs_t0_us = t0;
+                obs_t0_ms = in.now_ms;
+                ctrl_printf("DANGER t0=%lu\n", (unsigned long)t0);
+            }
+        }
+        if (obs_wait && (obs_seen == 3 || in.now_ms - obs_t0_ms > OBSERVE_TIMEOUT_MS)) {
+            if (obs_seen == 0) ctrl_printf("TRACE src=DANGER path=laptop timeout\n");  // 노트북이 안 세움
+            obs_wait = false;
+        }
+        if (pulse_on && (int32_t)(in.now_ms - pulse_end_ms) >= 0) {
+            gpio_put(PIN_PULSE, 1);
+            pulse_on = false;
         }
 
         // 풀기 버튼: 눌린 순간 한 번 (흔들림 거름)

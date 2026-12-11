@@ -79,6 +79,24 @@ Pico 펌웨어는 목표 위치(42번지)만 쓰고 토크는 쓰지 않는다. 
 
 Pico가 보내는 줄: `STATE RUN` · `STATE STOP reasons=BUTTON since_ms=…` · `HOLD arm=follower_1 ok=6/6 us=1234` (원인 → 정지 명령 전송 끝까지 µs) · `RELEASE_BLOCKED BUTTON`.
 
+### 정지 경로 비교 실험용 명령 (#194)
+
+| 보냄 | 뜻 |
+|---|---|
+| `BENCH` | 지금 실험 설정 보기 → `BENCH observe=0 read=SEQ hold=A` |
+| `BENCH OBSERVE 0\|1` | 1 = 관찰자 모드: 위험 신호(GP16)는 **세우지 않고** `DANGER t0=…` 줄만 보냄 (노트북이 세움). 비상 정지 버튼 · heartbeat · 워치독은 그대로 Pico 가 세운다 |
+| `BENCH READ SEQ\|SYNC` | Pico 가 세울 때 위치 읽기: 하나씩 READ ×6 / SYNC_READ 한 번 |
+| `BENCH HOLD A\|C` | A = 신호 뒤 읽어서 목표 = 현재 / C = 지나가던 읽기 답에서 저장해 둔 위치로 바로 (6개가 다 없으면 A 로) |
+| `BENCH DEFAULT` | 평소 동작으로 (관찰자 끔 · SEQ · A). 켤 때마다 이 값 |
+| `TIME` | 시계 맞추기 → `TIME us=…` (Pico 시계) |
+| `PULSE 50` | GP17 을 50ms 동안 0 으로 (1~1000). **GP17 ↔ GP16 점퍼**면 위험 신호를 명령으로 낼 수 있음 |
+
+설정 바꾸기(`BENCH …`)는 **정지 상태에서만** 받는다 (팔이 서 있을 때 바꾸고 풀기 버튼으로 시작).
+실험 줄 (시작 = 핀 인터럽트, 끝 = 정지 명령이 서보 선으로 다 나간 때, 둘 다 Pico 시계):
+
+- Pico 가 세움: `TRACE src=BUTTON path=pico arm=… read=SEQ|SYNC|CACHE hold=A|C t0 t1 dt_us idle_us read_us write_us ok age_us`
+- 노트북이 세움 (관찰자): `DANGER t0=…` → 노트북의 목표 위치 쓰기가 나가면 `TRACE src=DANGER path=laptop arm=… t0 t1 dt_us` (2초 안에 없으면 `… timeout`)
+
 ## 실제 기기 시험
 
 | 날짜 | 확인한 것 | 기록 |
@@ -98,6 +116,7 @@ pyserial 이 있는 Python 으로 저장소 맨 위에서 실행한다. **팔을
 | `pico_link.py` | Pico 포트를 USB 인터페이스 번호로 찾기, 제어 줄 해석, heartbeat, 정지 시각 |
 | `read_positions.py` | Pico 를 거쳐 모터 1~6 위치만 읽기 (쓰기 없음): `python firmware/pico_estop/tools/read_positions.py COM11` |
 | `plot_brake.py` | 위치 기록 CSV 로 Pico 정지 vs 노트북 정지 비교 그래프 (명령은 시험 기록에) |
+| `stop_bench.py` | 정지 경로 비교 실험 (#194): 시계 맞추기 · 읽기 시간(READ×6 vs SYNC_READ, 쓰기 없음) · 항목 1~3 × 읽기 × 정지 방식 시행. 결과 `~/Thursday_logs/stop_bench/*.csv` |
 | `helmet.ico` | 패널 · exe 아이콘 |
 
 ```powershell
@@ -116,6 +135,19 @@ python firmware/pico_estop/tools/estop_panel.py   # Pico 제어 포트는 알아
 | 서보 경로: 직접 | 비교 시험: Pico 를 빼고 기판 점퍼 B · USB-C 로 바로 연결, [노트북에서 정지] 를 누르면 이 프로그램이 위치를 읽어 세움. 기판은 `config/devices.yaml` 팔로워 시리얼로 찾음. **막아 줄 Pico 가 없으니 12V 가까이에서**, 계속 보내기는 꺼짐 |
 
 쓰는 서보 값은 목표 위치 · 속도와 토크 0/1 뿐이다 (속도 0 · 토크 128 은 쓸 수 없게 막음).
+
+**정지 경로 비교 실험** (`stop_bench.py`, #194). 자세 두 개는 패널에서 가르친 것을 쓴다.
+
+```powershell
+python firmware/pico_estop/tools/stop_bench.py sync                # 시계 차이 · 가장 짧은 왕복
+python firmware/pico_estop/tools/stop_bench.py read-timing --n 100 # 읽기만 (토크 꺼진 팔로 해도 됨)
+# 아래는 팔이 움직인다 — 사람이 실행. 항목 2 · 3 은 GP17 ↔ GP16 점퍼 필요
+python firmware/pico_estop/tools/stop_bench.py run --item 3 --read sync --hold a --speed 200 --trials 10
+```
+
+- 항목 1 (버튼) · 3 (위험 신호 → Pico): Pico 가 세우므로 시행마다 풀기 버튼을 눌러야 다음으로 간다.
+- 항목 2 (위험 신호 → 노트북): 프로그램이 `DANGER` 줄을 받으면 A = 읽어서 / C = 50Hz 로 읽어 두던 값으로 세운다.
+- 위치는 50Hz 로 읽는다 (원격조작처럼 사이가 빈다 → Pico 가 버스가 빈 때를 찾을 수 있음).
 
 **exe 로 만들기** (Python 없는 PC 용, git 에는 안 올림): PyInstaller 로 한 파일. Git Bash 에서는 경로 변환을 꺼야 한다.
 
@@ -141,11 +173,11 @@ MSYS2_ARG_CONV_EXCL='*' python -m PyInstaller --noconfirm --onefile --windowed -
 
 ## 테스트 (PC, 하드웨어 없이)
 
-패킷 해석 · 정지 상태 판단만 따로 빌드한다 (C 컴파일러 필요: gcc · clang).
+패킷 해석 · 정지 상태 판단 · 실험 설정 · 위치 저장만 따로 빌드한다 (C 컴파일러 필요: gcc · clang).
 
 ```sh
 cd firmware/pico_estop/test
-cc -std=c11 -Wall -Wextra -I../src test_logic.c ../src/feetech.c ../src/estop_logic.c -o test_logic && ./test_logic
+cc -std=c11 -Wall -Wextra -I../src test_logic.c ../src/feetech.c ../src/estop_logic.c ../src/bench.c -o test_logic && ./test_logic
 ```
 
 ## 안전
