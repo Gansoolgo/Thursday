@@ -53,7 +53,7 @@ def test_blue_z_middle_two_at_center_of_mass():
 
 
 def test_3d_pieces_grab_the_raised_cell():
-    for shape, raised in [("soma_p", (0, 0, 1)), ("soma_a", (0, 1, 1)), ("soma_b", (1, 0, 1))]:
+    for shape, raised in [("soma_p", (0, 0, 1)), ("soma_a", (1, 0, 1)), ("soma_b", (0, 1, 1))]:
         g = best(shape, NARROW)
         assert g.cells == (raised,), shape
         assert g.center_mm[2] == pytest.approx(1.5 * CUBE)  # 2층 가운데 높이

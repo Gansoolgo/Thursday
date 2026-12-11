@@ -251,7 +251,9 @@ def test_proposal_matches_real_pick_place_planner_for_both_arms():
     from app.core.types import PlanStep, WorldState
     from app.skills import ik
 
-    ws = _world(dict(NOW, soma_l=(175.0, 325.0), soma_v=(430.0, 330.0)))
+    # A · B 자리를 맞바꾼다: 12/11 A · B 모양을 실물에 맞게 바꾸기 전과 같은 장면이 되게.
+    # 바꾸지 않으면 S3 의 B (솟은 칸이 S2 쪽) 위로 쥔 L 이 지나가 실제 계획기가 길을 거절한다.
+    ws = _world(dict(NOW, soma_a="S3", soma_b="S7", soma_l=(175.0, 325.0), soma_v=(430.0, 330.0)))
     _on_mat(ws, "soma_l")
     _on_mat(ws, "soma_v")
     _real_heights(ws)  # 옆 조각 칸 모양을 알게 (#16 부딪힘 검사)
