@@ -867,3 +867,53 @@ def test_attempt_ended_by_hand_is_not_counted_as_retry():
     r = al.run(piece(158.0, 330.0), grasp=g)
     assert (r.status, r.code) == ("FAILED", "ARM_CONFLICT")
     assert r.attempts == 2 and r.retries == 0
+
+
+# ---------------- #243 칸의 조각 종류 확인 ----------------
+def _slot_piece(slot="S3"):
+    return replace(piece(150.0, 330.0), slot_id=slot)
+
+
+def test_other_piece_in_slot_holds_and_names_it():
+    """찾는 조각(L) 대신 다른 조각(T)이 보이면 집지 않고, 이유에 칸 · 본 조각을 적는다."""
+    sc = Scene()
+    sc.empty = True  # 찾는 조각 마스크 없음
+    al, arm, _, _ = make(sc, pieces=lambda img: ["soma_t"])
+    r = al.run(_slot_piece(), grasp=lambda o: pytest.fail("집으면 안 됨"))
+    assert (r.status, r.code) == ("HOLD", "STATE_INVALID")
+    assert arm.calls == 1  # 보는 자세로 한 번 간 뒤 더 움직이지 않음
+    assert "S3" in r.reason and "soma_t" in r.reason and "soma_l" in r.reason
+    assert r.steps[-1]["seen"] == ["soma_t"]
+
+
+def test_empty_slot_holds_and_says_empty():
+    """아무 조각도 안 보이면 '빈 칸' 으로 멈춘다."""
+    sc = Scene()
+    sc.empty = True
+    al, arm, _, _ = make(sc, pieces=lambda img: [])
+    r = al.run(_slot_piece(), grasp=lambda o: pytest.fail("집으면 안 됨"))
+    assert (r.status, r.code) == ("HOLD", "STATE_INVALID")
+    assert arm.calls == 1
+    assert "S3" in r.reason and "빈 칸" in r.reason
+    assert r.steps[-1]["seen"] == []
+
+
+def test_right_piece_does_not_look_at_other_pieces():
+    """찾는 조각이 보이면 지금과 같게 맞추고, 다른 조각 목록은 부르지 않는다."""
+    sc = Scene()
+    al, _, _, _ = make(sc, pieces=lambda img: pytest.fail("부르면 안 됨"))
+    r = al.run(_slot_piece(), grasp=None)
+    assert r.status == "SUCCESS"
+
+
+def test_seen_pieces_unique_biggest_first():
+    """손목 사진 마스크들 → 조각 이름 (같은 조각은 하나, 큰 것부터)."""
+
+    def m(n):
+        a = np.zeros((10, 10), bool)
+        a.flat[:n] = True
+        return a
+
+    hits = [("soma_t_0", 0.9, m(5)), ("soma_l_0", 0.8, m(30)), ("soma_t_1", 0.7, m(10))]
+    assert wr.seen_pieces(hits) == ["soma_l", "soma_t"]
+    assert wr.seen_pieces([]) == []
