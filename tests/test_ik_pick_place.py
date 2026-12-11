@@ -624,12 +624,13 @@ def test_default_correction_reproduces_12_03_measurements():
     # 실제 팔 1 자세로: 쥐어 보기 4값 (A 12.75 · -8.75, B 10.25 · 5.75) 에서 닫힘 방향만 7mm
     # 고정 손가락 쪽으로 덜 뺀다 (20회의 틈) → A (12.75, -1.75), B (3.25, 5.75)
     # 그 뒤 4회에서 옆 방향 차이 10mm 를 반씩 → A x 7.75, B y 10.75
+    # 12/08 매트 보정 y 를 5mm 옮김 (MAT_BIAS_MM) → A y -6.75, B y 5.75
     solve = pp.mat_solver("follower_1")
     axes = lambda q: pp.grip_axes("follower_1", q)  # noqa: E731
     ga = pp.aim_grasp(solve, axes, pp.Spot(150, 330, 90), 50, None, bias=pp.MAT_BIAS_MM)
     gb = pp.aim_grasp(solve, axes, pp.Spot(220, 360, 0), 50, ga.seed, bias=pp.MAT_BIAS_MM)
-    assert abs(150 - ga.tip.x - 7.75) < 0.5 and abs(330 - ga.tip.y + 1.75) < 0.5
-    assert abs(220 - gb.tip.x - 3.25) < 0.5 and abs(360 - gb.tip.y - 10.75) < 0.5
+    assert abs(150 - ga.tip.x - 7.75) < 0.5 and abs(330 - ga.tip.y + 6.75) < 0.5
+    assert abs(220 - gb.tip.x - 3.25) < 0.5 and abs(360 - gb.tip.y - 5.75) < 0.5
 
 
 def test_place_error():
