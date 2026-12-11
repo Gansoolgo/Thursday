@@ -1,4 +1,4 @@
-"""손 3클래스 + 손바닥 부분 실시간 확인 도구 (hand3_v2, 위 카메라).
+"""손 3클래스 + 손바닥 부분 실시간 확인 도구 (hand3_v2, 위 · 측면 카메라를 한 창에).
 
 화면에 그리는 것
   - 왼손 손바닥(파랑) · 오른손 손바닥(주황) · 손바닥 아닌 손(회색): 손 전체 윤곽
@@ -11,7 +11,7 @@
 
 실행 (Thursday 폴더에서, 카메라 bridge 를 먼저 켠다):
   .venv\\Scripts\\python.exe spikes\\hand3\\hand3_view.py
-  옵션: --cam 0 (0 = 위) · --device GPU|NPU|CPU · --conf 0.5 · --images <폴더> (카메라 없이 사진으로)
+  옵션: --cam 0 1 (0 = 위, 1 = 측면, 기본 둘 다 나란히 · --cam 0 이면 위만) · --device GPU|NPU|CPU · --conf 0.5 · --images <폴더> (카메라 없이 사진으로)
 키: q 끝내기 · s 화면 저장 (logs/hand3_view/) · d 장치 바꾸기 (GPU → NPU → CPU)
 
 로봇은 움직이지 않는다 (카메라 읽기만).
@@ -175,7 +175,7 @@ def frames_from_images(folder: Path):
         sys.exit(f"사진이 없습니다: {folder}")
     i = 0
     while True:
-        yield cv2.imread(str(files[i % len(files)])), None, files[i % len(files)].name
+        yield [(cv2.imread(str(files[i % len(files)])), None, files[i % len(files)].name)]
         i += 1
 
 
@@ -199,11 +199,59 @@ def frames_from_camera(index: int):
         cam.close()
 
 
+def frames_from_cameras(indices: list[int]):
+    """→ [(bgr, depth, "camN")] 카메라마다 가장 최근 프레임 (모두 한 번씩 들어온 뒤부터)."""
+    sys.path.insert(0, str(REPO))
+    try:
+        from app.hw.camera import HP60CCamera
+    except ImportError:
+        sys.exit("Thursday 폴더에서 실행하세요 (app.hw.camera 를 찾지 못함).")
+    cams = []
+    for i in indices:
+        cam = HP60CCamera(i)
+        if cam.open(wait_s=2.0) != "연결됨":
+            for c in cams:
+                c.close()
+            sys.exit(f"카메라 {i} 연결 실패: {cam.error}")
+        cams.append(cam)
+    last: list = [None] * len(cams)
+    try:
+        while True:
+            fresh = False
+            for k, (i, cam) in enumerate(zip(indices, cams, strict=True)):
+                rgb, depth = cam.read()
+                if rgb is not None:
+                    last[k] = (rgb[:, :, ::-1].copy(), depth, f"cam{i}")
+                    fresh = True
+            if not fresh or any(x is None for x in last):
+                time.sleep(0.01)
+                continue
+            yield list(last)
+    finally:
+        for c in cams:
+            c.close()
+
+
+def side_by_side(views: list[np.ndarray]) -> np.ndarray:
+    """화면 여러 개를 같은 높이로 맞춰 가로로 붙인다."""
+    h = min(v.shape[0] for v in views)
+    views = [
+        v if v.shape[0] == h else cv2.resize(v, (round(v.shape[1] * h / v.shape[0]), h))
+        for v in views
+    ]
+    out = [views[0]]
+    for v in views[1:]:
+        out += [np.full((h, 6, 3), 40, np.uint8), v]
+    return np.hstack(out)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("--cam", type=int, default=0, help="bridge 카메라 번호 (0 = 위)")
+    ap.add_argument(
+        "--cam", type=int, nargs="+", default=[0, 1], help="bridge 카메라 번호들 (0 = 위, 1 = 측면)"
+    )
     ap.add_argument("--device", default="GPU", choices=DEVICES)
     ap.add_argument("--conf", type=float, default=0.5)
     ap.add_argument("--model", type=Path, default=MODEL)
@@ -220,20 +268,24 @@ def main() -> None:
             f"모델이 없습니다: {a.model}\n드라이브 hand_detection 폴더의 hand3_v2.xml · .bin 을 models/hand3/ 에 넣으세요."
         )
     model = Model(a.model, a.device)
-    src = frames_from_images(a.images) if a.images else frames_from_camera(a.cam)
+    src = frames_from_images(a.images) if a.images else frames_from_cameras(a.cam)
     snap_dir = Path.cwd() / "logs" / "hand3_view"
-    win = "hand3 - 손바닥 확인 (q 끝 / s 저장 / d 장치)"
+    win = "hand3 palm view (q quit / s save / d device)"  # OpenCV 창 제목은 한글이 깨짐 (Windows)
     fps, last, n_img = 0.0, time.perf_counter(), 0
-    for bgr, depth, tag in src:
-        dets, ms = model(bgr, a.conf)
-        img, lines = draw(bgr, dets, depth)
+    for frames in src:
         now = time.perf_counter()
         fps = 0.9 * fps + 0.1 / max(now - last, 1e-6)
         last = now
-        rows = [f"{model.device} 추론 {ms:.1f}ms · {fps:.1f} FPS · {tag}"] + (
-            lines or ["손바닥이 위인 손 없음"]
-        )
-        img = hud(img, rows)
+        views, dets = [], []
+        for bgr, depth, tag in frames:  # 카메라마다 추론 · 그리기 → 가로로 붙임
+            d, ms = model(bgr, a.conf)
+            v, lines = draw(bgr, d, depth)
+            rows = [f"{tag} · {model.device} 추론 {ms:.1f}ms · {fps:.1f} FPS"] + (
+                lines or ["손바닥이 위인 손 없음"]
+            )
+            views.append(hud(v, rows))
+            dets += d
+        img = side_by_side(views)
         if a.save_all:
             a.save_all.mkdir(parents=True, exist_ok=True)
             cv2.imwrite(str(a.save_all / tag), img)
