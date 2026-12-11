@@ -484,10 +484,10 @@ class WorldLoop:
             return self.reason or "작업대 결과가 없어요"
         t = float(ws.get("timestamp") or 0.0)
         if t <= self._changed_at:
-            return "Gate 가 작업대를 본 뒤 카메라 보정이 바뀌었어요. 다시 말해 주세요"
+            return "가드레일이 작업대를 본 뒤 카메라 보정이 바뀌었어요. 다시 말해 주세요"
         age = self.wall() - t
         if age > self.max_age_s:
-            return f"Gate 가 본 작업대 화면이 {age:.1f}초 지나 낡았어요"
+            return f"가드레일이 본 작업대 화면이 {age:.1f}초 지나 낡았어요"
         return self._unusable(t, r["src"])
 
     # ---------- 화면 ----------
@@ -551,7 +551,7 @@ class SampleWorld:
 
     def check(self, ws: dict) -> str | None:
         age = self.wall() - float(ws.get("timestamp") or 0.0)
-        return f"Gate 가 본 샘플이 {age:.1f}초 지나 낡았어요" if age > self.max_age_s else None
+        return f"가드레일이 본 샘플이 {age:.1f}초 지나 낡았어요" if age > self.max_age_s else None
 
     def status(self) -> dict:
         return {

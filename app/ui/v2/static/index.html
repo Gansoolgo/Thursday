@@ -101,6 +101,25 @@
             <p id="doing" class="doing">아직 아무것도 안 했어요.</p>
             <p id="said" class="hint"></p>
           </div>
+          <!-- 소마 큐브 판독 결과 (#235). 글 · 그림은 cube.js 가 채운다 -->
+          <div id="cube-card" class="card cube-card">
+            <h2>소마 큐브</h2>
+            <p id="cube-status" class="doing">판독기를 기다리는 중이에요.</p>
+            <canvas id="cube-view" class="cube-view" aria-label="쌓인 소마 큐브 그림 (다음 조각 자리는 옅은 색)"></canvas>
+            <p id="cube-order" class="cube-line"></p>
+            <p id="cube-ways" class="cube-line"></p>
+            <h3 class="cube-sub">다음에 놓으면 좋은 조각</h3>
+            <ol id="cube-next" class="plain-list cube-next"></ol>
+            <div id="cube-ask" class="cube-ask" hidden>
+              <p class="cube-sub">판독기가 묻고 싶은 것</p>
+              <p id="cube-ask-text"></p>
+            </div>
+            <p id="cube-reason" class="hint" hidden></p>
+            <details class="cube-more">
+              <summary>최근 판단</summary>
+              <ol id="cube-log" class="cube-log"></ol>
+            </details>
+          </div>
           <div id="ops-ask" class="card card-ask" hidden>
             <h2>로봇이 묻고 있어요</h2>
             <p id="ops-ask-text"></p>
@@ -299,6 +318,7 @@
   <script src="/static/settings.js" defer></script>
   <script src="/static/standby.js" defer></script>
   <script src="/static/ops.js" defer></script>
+  <script src="/static/cube.js" defer></script>
   <script src="/static/confirm.js" defer></script>
   <script src="/static/log.js" defer></script>
   <script src="/static/calib.js" defer></script>

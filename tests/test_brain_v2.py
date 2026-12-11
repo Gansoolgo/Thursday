@@ -676,6 +676,18 @@ def test_stop_word_works_in_every_state(hub, world, clock, said, state):
         finish(b, hub)
 
 
+@pytest.mark.parametrize("text", ["정지 풀어", "비상 정지 해제해 주세요", "정지 해지해줘"])
+def test_voice_release_request_waits_for_confirmation(b, hub, world, clock, said, text):
+    assert voice(b, "멈춰", clock) == "stop"
+    stop_seq = hub.stop_seq
+    assert voice(b, text, clock) == "app"
+    assert hub.estop and hub.stop_seq == stop_seq
+    assert not world.plan_calls
+    assert "정지를 풀까요" in said[-1]
+    assert voice(b, "응", clock) == "answer"
+    assert not hub.estop and not world.plan_calls
+
+
 def test_app_commands_skip_planner_and_gate(b, world, clock):
     for text in ("다 연결해 줘", "그래프 보여 줘", "원격조작 1 켜 줘", "녹화 끝"):
         assert voice(b, text, clock) == "app"
@@ -743,7 +755,7 @@ def test_estop_blocks_execution_until_release(b, hub, world, clock, said):
 def test_snapshot_is_json_and_shows_stage(b, clock):
     s = b.snapshot()
     json.dumps(s, ensure_ascii=False)
-    assert s["stages"] == ["듣기", "계획", "안전", "확인", "실행", "결과"]
+    assert s["stages"] == ["듣기", "계획", "가드레일", "확인", "실행", "결과"]
     voice(b, ROBOT, clock)
     s = b.snapshot()
     assert s["stage"] == 3 and s["question"]["prompt"].endswith("괜찮으세요?")
@@ -1810,3 +1822,157 @@ def test_pipeline_error_is_spoken_short_and_guidance_is_caption_only(b, world, c
     voice(b, ROBOT, clock)
     assert said == ["명령을 처리하지 못했어요. 다시 말해 주세요."]
     assert "계획 모델을 확인" in shown(b)[-1]  # 개발자용 안내는 자막에만
+
+
+def test_handover_clarification_replans_and_requires_confirmation(b, world, clock):
+    b._after_plan(
+        "줘",
+        {
+            "plan": {"decision": "ask"},
+            "v": "ASK",
+            "at": 2,
+            "code": "AMBIGUOUS",
+            "msg": "어떤 걸 드릴까요?",
+            "lat": {"asr": None, "plan": 0, "gate": 0},
+        },
+    )
+    assert b.question["kind"] == "target"
+    qid = b.question["qid"]
+    assert b.hear(br.Utterance("노란색", "text", seen_q=qid - 1)) == "ignored"
+    assert voice(b, "응", clock) == "answer"
+    assert b.question["kind"] == "target"
+    assert voice(b, "아니, 노란색으로", clock) == "robot"
+    assert world.gate_calls[-1]["text"] == "노란색 줘"
+    assert b.question["kind"] == "plan"
+    assert not world.run_calls
+
+
+def _ask_back(b, text, msg):
+    b._after_plan(
+        text,
+        {
+            "plan": {"decision": "ask"},
+            "v": "ASK",
+            "at": 2,
+            "code": "AMBIGUOUS",
+            "msg": msg,
+            "lat": {"asr": None, "plan": 0, "gate": 0},
+        },
+    )
+
+
+def test_choice_question_takes_a_short_answer(b, world, clock):
+    """시연 대화 12/10: "어느 것을 드릴까요? (A, B)" → "왼쪽 나사" 를 앞 말에 이어 다시 계획한다."""
+    _ask_back(b, "나사 조각 줘", "어느 것을 드릴까요? (A 조각, B 조각)")
+    assert b.question["kind"] == "target"
+    assert voice(b, "왼쪽 나사", clock) == "robot"
+    assert world.gate_calls[-1]["text"] == "왼쪽 나사 줘"
+    assert not world.run_calls
+
+
+def test_slot_question_takes_a_slot_answer(b, world, clock):
+    _ask_back(b, "보라 조각 놔 줘", "어느 칸에 놓을까요?")
+    assert voice(b, "S4", clock) == "robot"
+    assert world.gate_calls[-1]["text"] == "보라 조각 놔 줘 S4"
+
+
+def test_unrelated_talk_after_a_choice_question_is_not_joined(b, world, clock):
+    _ask_back(b, "나사 조각 줘", "어느 것을 드릴까요? (A 조각, B 조각)")
+    voice(b, "고마워", clock)
+    assert not any(c["text"].endswith("고마워 줘") for c in world.gate_calls)
+
+
+def test_confirm_question_names_the_piece_not_the_skill():
+    said = br._describe([{"skill": "hand_over", "args": {"object_id": "soma_v"}}])
+    assert said == "빨간 V 조각을 건네 드릴게요"
+    assert "pick_place" not in br._describe([{"skill": "pick_place", "args": {}}])
+
+
+def test_color_gate_tells_the_real_reason():
+    """색만 말했는데 조각이 안 보이면 '한 번 더 말해 주세요' 가 아니라 실제 이유를 말한다."""
+    calls = []
+
+    def gate(text, plan, **kw):
+        calls.append((text, kw.get("check_mentions")))
+        if kw.get("check_mentions"):
+            return {"v": "ASK", "code": "AMBIGUOUS", "msg": "한 번 더"}
+        return {"v": "ASK", "code": "OBJECT_NOT_VISIBLE", "msg": "T 조각이 지금 안 보여요"}
+
+    world = {"soma_t": {"color": "노랑"}}
+    g = br._gate_color_words(gate, "노랑 줘", {}, world, {"check_mentions": True})
+    assert g["msg"] == "T 조각이 지금 안 보여요"
+    assert all(t == "노랑 줘" for t, _ in calls)  # 바꾼 말로는 검사하지 않음
+
+
+@pytest.mark.parametrize(
+    ("base", "prompt", "frag", "want"),
+    [
+        ("손바닥에 줘", "어떤 걸 드릴까요?", "왼쪽 나사", "왼쪽 나사 손바닥에 줘"),  # 조건 남김
+        ("놓아 주세요", "어떤 조각을 어느 칸에 놓을까요?", "보라 조각", None),  # 두 가지 질문
+        ("T 조각 줘", "어느 칸에 있는 것을 드릴까요?", "S4", None),  # 출발 칸 질문
+        ("조각 줘", "어떤 걸 드릴까요?", "써스데이 노란 거", None),  # 새로 부른 말
+        ("S7에 놔 줘", "어떤 물건을 S7에 놓을까요?", "보라 조각", "보라 조각 S7에 놔 줘"),
+    ],
+)
+def test_join_target_keeps_conditions_and_skips_unclear_questions(base, prompt, frag, want):
+    """Codex 12/10: 앞 말의 조건을 버리거나 질문의 종류를 바꾸지 않는다."""
+    assert br._join_target({"text": base, "prompt": prompt}, frag) == want
+
+
+def test_old_choice_question_is_not_joined(b, world, clock):
+    _ask_back(b, "나사 조각 줘", "어느 것을 드릴까요? (A 조각, B 조각)")
+    clock.t += 40  # 되묻기 30초가 지난 뒤
+    voice(b, "왼쪽 나사", clock)
+    assert not any(c["text"] == "왼쪽 나사 줘" for c in world.gate_calls)
+
+
+def test_confirm_uses_steps_not_planner_words():
+    plan = {"reply": "soma_v는 남겨 두고 다른 조각을 드릴게요", "steps": [
+        {"skill": "hand_over", "args": {"object_id": "soma_v"}}]}  # fmt: skip
+    assert br._spoken(plan) == "빨간 V 조각을 건네 드릴게요"
+
+
+# ---------------- 12/11 main 병합 Codex 리뷰 ----------------
+def test_slot_question_color_answer_is_not_turned_into_handover(b, world, clock):
+    """ "어느 칸에 놓을까요?" 에 색만 대답하면 '노란색 줘' (건네기) 로 바꾸지 않는다 (F1)."""
+    _ask_back(b, "보라 조각 놔 줘", "어느 칸에 놓을까요?")
+    voice(b, "노란색", clock)
+    assert not any(c["text"] == "노란색 줘" for c in world.gate_calls)
+
+
+@pytest.mark.parametrize("words", ["지금 정지 상태야?", "조립 몇 단계야?"])
+def test_status_question_drops_pending_motion(b, clock, words):
+    """상태를 묻는 말도 새 말이다 — 기다리던 질문 · 이어 가기 · 다시 집기는 버린다 (F2)."""
+    voice(b, ROBOT, clock)
+    assert b.question["kind"] == "plan"
+    b.resume = {"arm": "follower_1"}
+    b.regrasp = {"arm": "follower_1"}
+    assert voice(b, words, clock) == "app"
+    assert b.question is None and b.resume is None and b.regrasp is None
+
+
+def test_voice_release_result_is_spoken(b, hub, clock, said):
+    """말로 정지를 풀면 결과도 소리로 알린다 — 화면을 안 보고 있을 수 있다 (F4)."""
+    voice(b, "멈춰", clock)
+    voice(b, "정지 풀어", clock)
+    before = len(said)
+    voice(b, "응", clock)
+    assert not hub.estop and len(said) > before
+
+
+@pytest.mark.parametrize("words", ["지금 정지 상태야?", "조립 몇 단계야?"])
+def test_status_question_before_the_result_is_recorded_cancels(b, hub, world, clock, words):
+    """손 정지로 끝난 작업의 결과 기록(tick) 전에 상태를 물어도 이어 가지 않는다 (재검토 F2)."""
+    _hand_stop_worker_done(b, hub, world, clock)
+    voice(b, words, clock)
+    b.tick()
+    assert b.resume is None
+    _clear(b, clock, world=world)
+    assert len(world.run_calls) == 1
+
+
+def test_source_slot_question_color_answer_is_not_turned_into_handover(b, world, clock):
+    """ "어느 칸에 있는 것을 드릴까요?" 에 색만 대답해도 건네기로 바꾸지 않는다 (재검토 F1)."""
+    _ask_back(b, "T 조각 줘", "어느 칸에 있는 것을 드릴까요?")
+    voice(b, "노란색", clock)
+    assert not any(c["text"] == "노란색 줘" for c in world.gate_calls)

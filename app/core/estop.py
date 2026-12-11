@@ -8,7 +8,7 @@
 약속 (12/01 상황별 결정, 팀 확인 전):
 - 정지하면 그 자리에 세우고 힘은 유지한다. 쥔 조각도 놓지 않는다.
 - 자동으로 제자리에 돌아가지 않는다.
-- 풀기는 사람이 화면에서만 한다. 풀어도 바로 움직이지 않고, 하던 일은 다시 묻는다.
+- 풀기는 사람이 화면 또는 한방 v2 음성 확인으로 한다. 풀어도 바로 움직이지 않는다.
   사람이 "응" 하면 카메라로 작업대를 다시 본 뒤 첫 동작만 느리게 이어 한다.
 - 정지 중에 할 수 있는 동작은 사람이 확인한 "집게만 열기" 하나 (조각을 손에 내려주기).
 
@@ -35,12 +35,18 @@ def _squash(text: str) -> str:
     return re.sub(r"[\s\W_]+", "", text)
 
 
-def is_stop_command(text: str) -> bool:
-    """음성 인식 결과에 정지 말이 있으면 True.
+def is_release_request(text: str) -> bool:
+    """정지 해제만 요청했는지 확인한다. 해제에는 별도 확인이 필요하다."""
+    return re.fullmatch(
+        r"(?:(?:비상)?정지|멈춤)(?:를)?(?:풀어|해제해?|해지해?)(?:줘요?|주세요|요)?",
+        _squash(text),
+    ) is not None
 
-    잘못 멈추는 것은 허용한다 (안전한 쪽). "정지 풀어"처럼 정지를 푸는 말도 멈춤으로 본다 —
-    정지는 말로 풀 수 없다.
-    """
+
+def is_stop_command(text: str) -> bool:
+    """단독 해제 요청을 제외하고 정지 말이 있으면 True."""
+    if is_release_request(text):
+        return False
     squashed = _squash(text)
     return any(word in squashed for word in STOP_WORDS)
 

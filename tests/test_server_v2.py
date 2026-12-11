@@ -314,6 +314,19 @@ def test_say_goes_in_as_text_and_stop_word_stops(brain, hub, client):
     assert any("(text" in s["t"] for s in brain.log.steps() if s["k"] == "act")  # 정지 줄에 출처
 
 
+def test_say_release_flow_through_websocket(brain, hub, client):
+    hub.connect_all()
+    with connect(client) as ws:
+        assert call(ws, "say", {"text": "멈춰"})["route"] == "stop"
+        assert call(ws, "say", {"text": "정지 풀어"})["route"] == "app"
+        assert brain.question["kind"] == "release" and hub.estop
+        qid = brain.question["qid"]
+        assert call(ws, "say", {"text": "옮겨", "seen_q": qid})["route"] == "ignored"
+        assert hub.estop
+        assert call(ws, "say", {"text": "응", "seen_q": qid})["route"] == "answer"
+        assert not hub.estop and not hub.busy()
+
+
 def test_say_forwards_text_source_and_seen_q(brain, hub, client, monkeypatch):
     got = []
     monkeypatch.setattr(brain, "hear", lambda utt: got.append(utt) or "ignored")
@@ -832,7 +845,7 @@ def test_snapshot_stage_follows_each_step_for_progress_bar(brain, hub, client):
         call(ws, "say", {"text": "정리해 줘"})
         snap = brain.snapshot()
         seen.append(snap["stage"])
-    assert snap["stages"] == ["듣기", "계획", "안전", "확인", "실행", "결과"]
+    assert snap["stages"] == ["듣기", "계획", "가드레일", "확인", "실행", "결과"]
     assert seen[0] is not None and 0 <= seen[0] <= 5
     assert any(step["k"] == "hear" for step in snap["steps"])  # 첫 줄은 "듣기" 단계
 
@@ -1123,3 +1136,44 @@ def test_record_ui_is_wired_and_safe():
     )  # 맨 위 줄 → 모든 탭에서 보인다
     assert "record_start" in ojs and "record_stop" in ojs and '"photo"' in ojs
     assert "innerHTML" not in ojs and "style=" not in ojs
+
+
+def test_warm_llm_loads_model_in_background(monkeypatch):
+    """앱을 켤 때 Phi 를 뒤에서 미리 읽는다. 모델이 없으면 아무것도 안 한다."""
+    from app.ui import ai
+    from app.vision import backend
+
+    seen = []
+    monkeypatch.setattr(ai, "model_path", lambda key: "M" if key == "llm" else None)
+    monkeypatch.setattr(ai, "default_device", lambda key: "GPU")
+    monkeypatch.setattr(backend, "llm_warm", lambda path, device: seen.append((path, device)))
+    t = runtime.warm_llm()
+    t.join(2)
+    assert seen == [("M", "GPU")]
+    monkeypatch.setattr(ai, "model_path", lambda key: None)
+    assert runtime.warm_llm() is None
+
+
+def test_model_loading_locks_are_per_model():
+    """Codex 검증: Phi 를 읽는 동안 Whisper 는 기다리지 않고, 같은 모델은 한 번만 읽는다."""
+    from app.vision import backend
+
+    started, release, made = threading.Event(), threading.Event(), []
+
+    def slow():
+        started.set()
+        release.wait(2)
+        made.append("llm")
+        return "LLM"
+
+    backend._CACHE.pop("t-llm", None)
+    backend._CACHE.pop("t-asr", None)
+    t = threading.Thread(target=backend._get, args=("t-llm", slow))
+    t.start()
+    started.wait(2)
+    assert backend._get("t-asr", lambda: "ASR") == "ASR"  # Phi 가 아직 읽는 중이어도 바로
+    release.set()
+    t.join(2)
+    assert backend._get("t-llm", slow) == "LLM" and made == ["llm"]
+    backend._CACHE.pop("t-llm", None)
+    backend._CACHE.pop("t-asr", None)

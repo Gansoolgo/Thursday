@@ -54,7 +54,12 @@ def parse_cmd(text: str, task: str = "block_a") -> dict | None:
         return {"cmd": "fold_half(cloth)", "skill": "fold_half", "obj": "cloth"}
     if "시작" in s:
         return {"cmd": f"start_task({task})", "skill": "start_task"}
-    if "다 했" in s or "다했" in s or "다음" in s:
+    # 단계 변경은 문장 전체가 진행 요청이나 완료 보고일 때만 허용한다.
+    if re.fullmatch(
+        r"(?:다\s*했(?:어|어요|습니다)|다음(?:\s*단계)?"
+        r"(?:로?\s*(?:넘어가|넘겨|진행해)(?:\s*(?:줘|주세요))?)?)[.!]*",
+        s,
+    ):
         return {"cmd": "step_done()", "skill": "step_done"}
     if "다시" in s:
         return {"cmd": "retry()", "skill": "retry"}
@@ -173,6 +178,9 @@ _RULES = [
 ]
 
 
+_PALM_WORD = re.compile(r"손\s*바닥")
+
+
 def gate_check(text: str, estop: bool = False, task: str = "block_a") -> dict:
     """{v: OK|ASK|REJECT, at: 걸린 검사 번호(0=통과), code, msg, plan}"""
     p = parse_cmd(text, task)
@@ -188,7 +196,10 @@ def gate_check(text: str, estop: bool = False, task: str = "block_a") -> dict:
     for words, at, code, msg in sorted(_RULES, key=lambda r: r[1]):
         if negated and at == _METHOD_AT:
             continue  # "세게 놓지 말고" — 방법 낱말은 부정문이면 아래 되묻기로
-        if any(w in text for w in words):
+        # "손바닥에 놔 줘" (#234) 의 "바닥" 은 작업대 밖 바닥이 아니다. 범위 밖 검사에서만
+        # 손바닥을 가리고 본다 — "손바닥 말고 바닥에 놔" 의 "바닥" 은 그대로 걸린다
+        seen = _PALM_WORD.sub("손_", text) if code == "OUT_OF_REACH" else text
+        if any(w in seen for w in words):
             return {"v": "REJECT", "at": at, "code": code, "msg": msg, "plan": p}
     if negated and not (p and p.get("skill") == "stop"):
         return {

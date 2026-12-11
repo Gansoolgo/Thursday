@@ -1,28 +1,29 @@
 # 12/07(월) 첫 통합 시험 체크리스트
 
-결론: 오전에 **위 카메라 → World State가 맞는지**만 보고, 맞으면 오후에 **말 → GenAI 계획 → Gate → 팔 1 → H1**을 카메라 결과로 돌린다.
+결론: 오전에 **위 카메라 → World State가 맞는지**만 보고, 맞으면 오후에 **말 → GenAI 계획 → 가드레일 → 팔 1 → H1**을 카메라 결과로 돌린다.
 
 - 노트북: Windows 11, PowerShell. 아래 명령은 Thursday 저장소 폴더에서 친다.
 - 팔을 움직이는 명령은 **사람이 직접** 실행한다 (AGENTS.md 4번). 실행할 때 옆 사람이 ■ 정지 · 멀티탭을 맡는다.
 
 ## 0. 출근 전 (전날 밤 · 맥)
 
-- [ ] 하위 작업을 합친 브랜치를 push 해 둔다 → 받을 브랜치: `feature/hanbang-v2-integration`
-  - 안에 든 것: 한방 v2 · #182 pick_place · hand_over · #195 카메라 → World State · 작업대 보는 스레드(4.4) · 카메라 시험 도구 · 시작 자세 안내 · 화면 · 서버 · 녹화 리뷰 수정
-- [ ] Discord 에 #195 · #182 리뷰 부탁 글을 올린다
+- [ ] 노트북에서 받을 브랜치: `main` (통합 브랜치는 main에 병합됐다, #210)
+  - main에 든 것: 한방 v2 · #182 pick_place · hand_over · #195 카메라 → World State · 작업대 보는 스레드(4.4) · 카메라 시험 도구 · 시작 자세 안내 · 화면 · 서버 · 녹화 리뷰 수정
+- [ ] #195 · #182는 병합됐다. 남은 후속 작업이 있는지 Discord 에서 확인한다
 
 ## 1. 노트북 준비 (9:00 ~ 9:30, 팔 안 움직임)
 
 ```powershell
 git fetch origin
-git switch feature/hanbang-v2-integration
+git switch main
+git pull
 .venv\Scripts\pip.exe install -r requirements.txt -r requirements-dev.txt
 .venv\Scripts\python.exe -m pytest -q
 ```
 
 - [ ] pytest 결과 원문을 적는다 (통과 · 실패 · 건너뜀 수). 맥 결과와 다르면 실패 이름을 적는다.
 - [ ] 설치된 버전 확인 → WBS 0.3: `.venv\Scripts\pip.exe show starlette uvicorn websockets opencv-python`
-- [ ] 모델 파일 확인 (없으면 한방 v1 에서 내려받기): 음성 인식 `whisper-large-v3-turbo-int8-ov` · 계획 `Phi-4-mini-instruct-int4-ov` · 손 `hand_landmarker.task` · 조각 분할 `models/soma_seg/` (저장소에 있음)
+- [ ] 모델 파일 확인 (없으면 `desktop/README.md` 1번 명령으로 내려받기): 음성 인식 `whisper-large-v3-turbo-int8-ov` · 계획 `Phi-4-mini-instruct-int4-ov` · 손 `hand_landmarker.task` · 조각 분할 `models/soma_seg/` (저장소에 있음)
 - [ ] 위 카메라(HP60C) bridge 를 켠다. 위 카메라는 보정 파일의 `front` 값을 쓴다.
 
 ## 2. 오전: 위 카메라 → World State 정확도 (팔 안 움직임)
@@ -60,13 +61,13 @@ git switch feature/hanbang-v2-integration
 
 준비:
 - [ ] 팔 1 을 매트 확인 범위 위로 옮겨 둔다 (원격조작 또는 손). 범위 밖이면 Skill 이 `OUT_OF_REACH` 로 멈춘다.
-- [ ] 팔 2 는 쓰지 않는다 (Skill 확인 범위 없음). H2 · 칸 S4~S7 명령은 하지 않는다.
+- [ ] 팔 2 는 확인 범위(x 380~480, y 280~375, `app/skills/motion.py` `CHECKED_AREA`) 안에서만 쓴다. 범위 밖이면 대기 자세로 옮길지 묻는다. 이 체크리스트의 시험은 팔 1 로 한다.
 - [ ] T 조각을 칸 S3 에 놓고 2번 도구로 `valid=True` 를 한 번 더 본다.
 
 실행 (v2 화면):
-1. [ ] 운영 탭 글자 칸에 `T 조각 줘` → 로봇이 "… 괜찮으세요?" 라고 물으면 → 말로 "응" (화면 버튼으로는 승인 못 함)
+1. [ ] 운영 탭 글자 칸에 `T 조각 줘` → 가드레일을 통과하면 바로 실행된다 (`confirm_commands: false`). 로봇이 되물으면 말로 "응" (화면 버튼으로는 승인 못 함)
 2. [ ] 결과: H1 칸 안에 놓였는가 (눈으로) · 놓은 뒤 카메라 확인이 `verified` 로 나오는가 · 걸린 시간
-3. [ ] 되면 음성으로: "써스데이, T 조각 줘" → "응"
+3. [ ] 되면 음성으로: "써스데이, T 조각 줘"
 4. [ ] 같은 조건 3번 반복해 성공 수를 적는다.
 
 막히면 (대체 경로, #182 시험 도구 — 사람이 계획을 보고 확인한 뒤 움직임):
@@ -82,7 +83,7 @@ git switch feature/hanbang-v2-integration
 - [ ] 실험 기록 초안: 카메라(2번) · 통합(4번)은 `docs/records/experiments/2026-12-07_…` (AGENTS.md 기록 규칙, 숫자는 실제 값만)
 - [ ] 17:00 현황 갱신 (`status-update` 스킬, status.md 가 12/03 기준이라 많이 늦음)
 - [ ] 18:00 팀 대화에서 정할 것
-  - 손이 위 카메라에 보이면 팔이 선다. 사람이 전달 칸에서 조각을 받을 때도 서도 되나?
-  - S1(작업 준비) · S4(손수건)를 이번 범위에 남기나?
-  - #195 이어받을 사람 (PR 에는 휘성 님)
+  - 손이 위 카메라에 보이면 팔이 선다. 사람이 전달 칸에서 조각을 받을 때도 서도 되나? → 정했다 (D-20): 로봇 구역 손만 가까운 팔을 세운다. 전달 칸은 사람 구역이라 서지 않는다.
+  - S1(작업 준비) · S4(손수건)를 이번 범위에 남기나? → 정했다: S1은 준비 상태까지만(D-21), S4의 손수건 개기는 하지 않는다 (D-07).
+  - #195 이어받을 사람 → #182 · #195는 병합됐다. 후속 작업이 남았는지는 휘성 · 재석이 확인한다.
   - S2 조립 진행 설계 초안 (`docs/plan/proposals/s2-assembly-flow.md`) 검토

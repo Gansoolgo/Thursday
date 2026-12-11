@@ -14,7 +14,7 @@ from collections import deque
 from dataclasses import dataclass
 from enum import Enum
 
-from app.core.estop import STOP_WORDS
+from app.core.estop import STOP_WORDS, is_stop_command
 
 SAMPLE_RATE = 16_000
 BLOCK_SIZE = 320
@@ -98,6 +98,69 @@ def asr_diff(a: str, b: str) -> float:
 def pick_prompted(plain: str, prompted: str, max_diff: float = PROMPT_MAX_DIFF) -> str:
     """예문 쪽 결과가 예문 없는 결과와 가까우면 예문 쪽, 멀면(지어낸 말) 예문 없는 쪽."""
     return prompted if asr_diff(plain, prompted) <= max_diff else plain
+
+
+# Whisper 가 잡음 · 조용한 소리에서 지어내는 말 (방송 자막 말투). 작업 3.4 에서 잡음을
+# "감사합니다." 로 적었다. 호출어 없이 들어오면(이어 말하기 · 대답 창) 사람 말로 보지 않는다.
+_NOISE_EXACT = {
+    "감사합니다", "고맙습니다", "thankyou", "thanks", "you", "the", "becausethe", "bye", "cd",
+    "아", "음", "으", "흠", "하", "오",
+}  # fmt: skip
+_NOISE_PART = (
+    "시청해주셔서", "시청감사", "구독", "좋아요와", "알림설정", "자막", "mbc", "kbs", "sbs",
+    "thanksforwatching", "다음영상", "다음시간에",
+)  # fmt: skip
+
+
+# Whisper 가 우리 말을 자주 틀리게 적는 꼴 → 바른 글자 (실험 기록 2026-12-08 voice-v2 (4)(6)).
+# 계획기 · 대답 길에 넘기기 전에 고친다. 뜻이 하나로 정해지는 꼴만 넣는다.
+_NUM_KO = {"일": "1", "이": "2", "삼": "3", "사": "4", "오": "5", "육": "6", "칠": "7"}
+_H_NUM = {"원": "1", "일": "1", "투": "2", "이": "2"}
+_FIXES: list[tuple[re.Pattern, object]] = [
+    (re.compile(r"쪼각|(?<![가-힣])(?:쪼가|조가)(?=[\s을를은는이도만에]|$)"), "조각"),
+    # 조각 뒤 "줘" 를 "조" · "초" · "쭤" · "져" · "쥐" 로 (띄어 쓰거나 붙여서)
+    (re.compile(r"조각\s?(?:조|초|쭤|져|쥐)(?=[\s.!?~]*$)"), "조각 줘"),
+    (re.compile(r"쭤(?=[\s.!?~]*$)"), "줘"),
+    (re.compile(r"(?<![가-힣A-Za-z])에스\s?([일이삼사오육칠1-7])(?=\s|칸|에|$|[.!?])"),
+     lambda m: "S" + _NUM_KO.get(m.group(1), m.group(1))),
+    (re.compile(r"(?<![가-힣A-Za-z])에이치\s?(원|투|일|이|[12])(?=\s|칸|에|$|[.!?])"),
+     lambda m: "H" + _H_NUM.get(m.group(1), m.group(1))),
+    (re.compile(r"있써"), "있어"),
+    # "그이 조각" → 브이 · "디 조각" → 티 · "S1에 나 줘" → "놔 줘" 처럼 조각 · 칸 · 동작은
+    # 짐작해 바꾸지 않는다
+    # (틀리면 엉뚱한 조각을 건넨다 · 1000문장 2차)
+]  # fmt: skip
+
+
+_LEAD_WAKE = re.compile(
+    r"^\s*(?:써\s?스\s?데\s?이|서\s?스\s?데\s?이|thursday)(?:\s*[,!.~]\s*|\s+|$)", re.I
+)
+
+
+def strip_wake(text: str) -> str:
+    """말 맨 앞의 호출어를 뗀다 ("써스데이, T 조각 줘" → "T 조각 줘"). 호출어만이면 ""."""
+    return _LEAD_WAKE.sub("", text, count=1)
+
+
+def fix_heard(text: str) -> str:
+    """Whisper 가 자주 틀리게 적는 꼴을 바로잡는다 ("빨간 쪼각 조" → "빨간 조각 줘")."""
+    for pat, rep in _FIXES:
+        text = pat.sub(rep, text)
+    return text
+
+
+def is_noise_text(text: str, strict: bool = False) -> bool:
+    """잡음에서 Whisper 가 지어내는 말인가 (띄어쓰기 · 문장부호 · 대소문자 무시).
+
+    strict: 방송 자막 말투("시청해 주셔서" · "구독" …)만 본다. 호출어 뒤 말에 쓴다 —
+    "써스데이, 감사합니다" 는 진짜 고맙다는 말일 수 있어 남긴다.
+    """
+    flat = re.sub(r"[\s,.!?~'\"]+", "", (text or "").lower())
+    if not flat:
+        return True
+    if any(p in flat for p in _NOISE_PART):
+        return True
+    return not strict and flat in _NOISE_EXACT
 
 
 class VoiceTurn:
@@ -204,6 +267,10 @@ class VoiceTurn:
             return None
         text = text.strip()
         wake, addressed = self._split(text)
+        # 잡음으로 보더라도 멈추라는 말이 섞였으면 버리지 않는다 ("구독 … 멈춰")
+        stopping = bool(addressed) and is_stop_command(addressed)
+        if wake and addressed and not stopping and is_noise_text(addressed, strict=True):
+            addressed = ""  # "써스데이, 시청해 주셔서 감사합니다" — 호출어만 부른 것으로 본다
         if addressed.lower().rstrip(".!?").strip() in STOP:
             self.reset()
             return VoiceInput(addressed, stop=True)
@@ -223,6 +290,8 @@ class VoiceTurn:
         if self.state in (Listening.ANSWER, Listening.COMMAND):
             if not addressed:
                 return None  # 호출어만 또 불렀다 — 창은 그대로 두고 다음 말을 기다린다
+            if not wake and not stopping and is_noise_text(addressed):
+                return None  # 잡음을 "감사합니다." 로 적은 것 — 창은 그대로 둔다
             question_id = self._question_id if self.state is Listening.ANSWER else None
             self.reset()
             return VoiceInput(addressed, question_id)  # 호출어는 떼고 넘긴다

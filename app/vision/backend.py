@@ -9,11 +9,16 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 from pathlib import Path
 
 import numpy as np
 
 _CACHE: dict[str, object] = {}
+# 모델마다 잠금 하나: 미리 읽기 스레드와 첫 요청이 같은 모델을 두 번 읽지 않게.
+# 다른 모델(Whisper 등)은 Phi 를 읽는 동안 기다리지 않는다
+_LOAD_LOCKS: dict[str, threading.Lock] = {}
+_LOCKS_LOCK = threading.Lock()
 
 
 def available_devices() -> list[str]:
@@ -24,7 +29,11 @@ def available_devices() -> list[str]:
 
 def _get(name: str, make):
     if name not in _CACHE:
-        _CACHE[name] = make()
+        with _LOCKS_LOCK:
+            lock = _LOAD_LOCKS.setdefault(name, threading.Lock())
+        with lock:
+            if name not in _CACHE:
+                _CACHE[name] = make()
     return _CACHE[name]
 
 
@@ -44,6 +53,13 @@ def whisper_transcribe(
         kw["initial_prompt"] = initial_prompt
     r = pipe.generate(audio_16k.tolist(), **kw)
     return r.texts[0].strip()
+
+
+def llm_warm(model_dir: Path, device: str) -> None:
+    """언어 모델을 미리 읽어 둔다 (첫 대답이 모델 읽기 8~10초 때문에 늦지 않게)."""
+    import openvino_genai as og
+
+    _get(f"llm:{model_dir}:{device}", lambda: og.LLMPipeline(str(model_dir), device))
 
 
 def llm_generate_json(

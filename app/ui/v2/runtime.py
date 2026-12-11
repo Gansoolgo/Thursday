@@ -97,6 +97,7 @@ def build_brain(
     gesture: Callable | None = None,
     eyes: Callable | None = None,
     world: Callable | None = None,
+    cube: Callable | None = None,
 ) -> br.Brain:
     """두뇌. 부품은 실제(계획기 · Gate · Skill). World State 는 world 가 주는 작업대 보기 결과다.
 
@@ -110,6 +111,7 @@ def build_brain(
         → 로봇 명령은 "작업대 칸 상태를 아직 몰라요" 로 멈춘다. Skill 실행은 첫 Skill 직전에
         Gate 가 본 World State 를 world.check 로 다시 확인하고 (R6-F5), 놓은 뒤 확인 · 다음 단계는
         world.observe 로 팔이 멈춘 뒤 찍힌 새 화면을 기다린다 (R6-F1).
+    cube: (두뇌) → 소마 큐브 판독(CubeLoop · SampleCube, #235). 화면에 판독 결과를 보이기만 한다.
     스레드는 화면 서버가 켜질 때 시작한다.
     """
     log = EventLog(log_dir=log_dir)
@@ -187,7 +189,33 @@ def build_brain(
         brain.eyes_loop = eyes(brain)
     if world is not None:
         brain.world_loop = holder["world"] = world(brain)
+    if cube is not None:
+        brain.cube_loop = cube(brain)
     return brain
+
+
+def warm_llm() -> threading.Thread | None:
+    """언어 모델(Phi)을 뒤에서 미리 읽는다. 첫 대답 · 계획이 모델 읽기(8~10초)로 늦지 않게.
+
+    모델이 없으면 None. 읽다 실패해도 조용히 넘어간다 (처음 쓸 때 다시 읽고, 그때 이유가 남는다).
+    """
+    from app.ui import ai
+
+    path = ai.model_path("llm")
+    if path is None:
+        return None
+
+    def work() -> None:
+        try:
+            from app.vision import backend
+
+            backend.llm_warm(path, ai.default_device("llm"))
+        except Exception:  # 미리 읽기는 덤 — 실패해도 앱은 그대로 켠다
+            pass
+
+    t = threading.Thread(target=work, name="llm-warm", daemon=True)
+    t.start()
+    return t
 
 
 def build_voice(cfg: V2Config, *, mock: bool) -> Callable:
@@ -764,6 +792,53 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
 
             loop.reload_side = reload_side
         return loop
+
+    return make
+
+
+def build_cube(
+    cfg: V2Config, hub: hb.Hub, *, mock: bool, config_path: Path | None = None
+) -> Callable:
+    """소마 큐브 판독을 만드는 함수 (두뇌를 받아 CubeLoop · SampleCube 를 돌려준다, #235).
+
+    실장비: 위 카메라("top") 색 + 깊이 · 옆 카메라("side") 색 → app/vision/cube_live.CubeLive.
+        보정 세션 · 색표 경로는 config/cube_live.yaml. 비어 있거나 없으면 꺼진 채 이유만 보인다.
+        팔이 움직이는 동안은 읽지 않는다 (ArmMotion — 작업대 보기와 같은 판단).
+    --mock: 해답 하나를 4초마다 한 조각씩 놓는 가짜 보고 (SampleCube).
+    """
+    from app.ui.v2 import cube as cb
+
+    if mock:
+        return lambda brain: cb.SampleCube()
+
+    conf = cb.load_config(config_path or cb.CONFIG_PATH)
+
+    def make_live():
+        if not conf["session"] or not conf["colors"]:
+            raise FileNotFoundError(
+                "config/cube_live.yaml 에 session(위 카메라 보정 폴더) · colors(색표) "
+                "경로를 넣어 주세요"
+            )
+        from app.vision import cube_live as cl
+        from app.vision import cube_live_cam as cc
+
+        cams = cc.CubeCameras.from_session(Path(conf["session"]), Path(conf["colors"]))
+        return cl.CubeLive(cams=cams)
+
+    def frames() -> tuple:
+        rgb, depth = hub.frame("top")
+        side, _ = hub.frame("side")
+        return rgb, depth, side, hub.frame_time("top") or None
+
+    def make(brain) -> cb.CubeLoop:
+        motion = ArmMotion(hub)
+        return cb.CubeLoop(
+            frames=frames,
+            make_live=make_live,
+            moving=lambda: bool(motion.poll()),
+            period_s=conf["period_s"],
+            max_age_s=conf["max_age_s"],
+        )
 
     return make
 

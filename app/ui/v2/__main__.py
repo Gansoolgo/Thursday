@@ -64,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
         gesture=runtime.build_gesture(cfg, mock=args.mock, mock_hand=mock_hand, hub=hub),
         eyes=runtime.build_eyes(cfg, hub, mock=args.mock),
         world=runtime.build_world(cfg, hub, mock=args.mock),
+        cube=runtime.build_cube(cfg, hub, mock=args.mock),
     )
     # 가짜 장비로는 이 PC 의 진짜 보정값 · 보정 기록을 읽지도 쓰지도 않는다
     calib_dir = mock_dir if args.mock else tc.LOCAL_PATH.parent
@@ -72,6 +73,7 @@ def main(argv: list[str] | None = None) -> int:
         local=calib_dir / tc.LOCAL_PATH.name,
         history=calib_dir / calib.HISTORY_NAME,
     )
+    runtime.warm_llm()  # Phi 를 뒤에서 미리 읽는다 (첫 대답이 8~10초 걸리지 않게)
     kind = "가짜 장비" if args.mock else "실장비"
     print(f"Thursday ({kind}) http://{cfg.host}:{cfg.port} — 끄려면 Ctrl+C", flush=True)
     try:

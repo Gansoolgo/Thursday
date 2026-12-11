@@ -1,0 +1,215 @@
+/* 한방 v2 운영 탭 — 「소마 큐브」 카드 (#235 PR-B).
+   상태 소식 snapshot.cube (app/ui/v2/cube.py) 를 받아 보인다:
+     상태 · 놓은 순서 · 이어지는 해답 수 · 다음 조각 후보 · 물을 것 · 최근 판단 · 3D 큐브 그림.
+   - 그림은 canvas 2D. 투명은 쓰지 않는다 (뒤 칸부터 앞 칸 순서로 칠해 앞 칸이 덮는다).
+     다음 조각 자리는 그 조각 색을 흰색 쪽으로 섞은 옅은 색 (불투명).
+   - 조각 색 = 실물 색 (config/worlds/soma.yaml): V 빨강 · L 주황 · T 노랑 · Z 파랑 · A 갈색 · B 초록 · P 보라
+   - 글자는 모두 textContent 로만 넣는다. 대답 버튼은 없다 (말 · 글자 칸으로 대답, 3단계에서). */
+(() => {
+  "use strict";
+
+  const PIECE_COLOR = {
+    V: "#e5484d",
+    L: "#f76b15",
+    T: "#f5d90a",
+    Z: "#3e63dd",
+    A: "#8d5a3b",
+    B: "#30a46c",
+    P: "#8e4ec6",
+  };
+  const OTHER = "#94a3b8";
+  const EDGE = "#0b0f14";
+  const STATUS = {
+    hand: "손이 보여요 — 손이 빠지면 읽어요 (기다리는 중)",
+    reading: "읽는 중이에요",
+    done: "다 맞췄어요!",
+    dead_end: "이대로는 해답이 없어요 — 마지막 조각을 다시 봐 주세요",
+  };
+  const $ = (id) => document.getElementById(id);
+
+  /* ---------- 색 ---------- */
+  function hex(rgb) {
+    return "#" + rgb.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("");
+  }
+  function rgb(h) {
+    return [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  }
+  function mix(h, to, t) {
+    const a = rgb(h);
+    const b = rgb(to);
+    return hex(a.map((v, i) => v + (b[i] - v) * t));
+  }
+  function color(letter) {
+    return PIECE_COLOR[String(letter || "").toUpperCase()] || OTHER;
+  }
+  function letterOf(piece) {
+    return String(piece).replace(/^soma_/, "").toUpperCase();
+  }
+
+  /* ---------- 3D 면 (뒤 → 앞) ----------
+     칸 (x, y, z): x 는 오른쪽 아래, y 는 왼쪽 아래, z 는 위. x + y 가 클수록 보는 사람 쪽.
+     보이는 면은 윗면(top) · +x 면(right) · +y 면(left). */
+  function faces(pieces, next) {
+    const cubes = [];
+    for (const [p, cells] of Object.entries(pieces || {})) {
+      for (const c of cells) cubes.push({ piece: letterOf(p), cell: c.map(Number), next: false });
+    }
+    if (next && next.cells) {
+      for (const c of next.cells) cubes.push({ piece: letterOf(next.piece), cell: c.map(Number), next: true });
+    }
+    cubes.sort((a, b) => a.cell[0] + a.cell[1] - (b.cell[0] + b.cell[1]) || a.cell[2] - b.cell[2]);
+    const out = [];
+    for (const q of cubes) {
+      const base = q.next ? mix(color(q.piece), "#ffffff", 0.6) : color(q.piece);
+      const [x, y, z] = q.cell;
+      const f = (face, pts, c) => out.push({ piece: q.piece, cell: q.cell, face, next: q.next, color: c, pts });
+      f("left", [[x, y + 1, z], [x + 1, y + 1, z], [x + 1, y + 1, z + 1], [x, y + 1, z + 1]], mix(base, "#000000", 0.4));
+      f("right", [[x + 1, y, z], [x + 1, y + 1, z], [x + 1, y + 1, z + 1], [x + 1, y, z + 1]], mix(base, "#000000", 0.25));
+      f("top", [[x, y, z + 1], [x + 1, y, z + 1], [x + 1, y + 1, z + 1], [x, y + 1, z + 1]], base);
+    }
+    return out;
+  }
+
+  /* ---------- 그리기 ---------- */
+  function prepare(canvas) {
+    if (!canvas || !canvas.getContext) return null;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    const dpr = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth || 300;
+    const h = canvas.clientHeight || 220;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    return { ctx, w, h };
+  }
+
+  function draw(canvas, list) {
+    const got = prepare(canvas);
+    if (!got || !list) return;
+    const { ctx, w, h } = got;
+    const u = Math.min(w / 5.6, h / 6.4);
+    const a = u * 0.866;
+    const b = u * 0.5;
+    const ox = w / 2;
+    const oy = (h - 6 * b - 3 * u) / 2 + 3 * u;
+    const at = ([x, y, z]) => [ox + (x - y) * a, oy + (x + y) * b - z * u];
+    // 바닥 3×3 테두리 (빈 큐브에서도 자리가 보이게)
+    ctx.strokeStyle = "#263142";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    [[0, 0, 0], [3, 0, 0], [3, 3, 0], [0, 3, 0]].forEach((p, i) => {
+      const [sx, sy] = at(p);
+      if (i) ctx.lineTo(sx, sy);
+      else ctx.moveTo(sx, sy);
+    });
+    ctx.closePath();
+    ctx.stroke();
+    ctx.strokeStyle = EDGE;
+    for (const f of list) {
+      ctx.beginPath();
+      f.pts.forEach((p, i) => {
+        const [sx, sy] = at(p);
+        if (i) ctx.lineTo(sx, sy);
+        else ctx.moveTo(sx, sy);
+      });
+      ctx.closePath();
+      ctx.fillStyle = f.color;
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  /* ---------- 글 ---------- */
+  function setList(el, items) {
+    if (!el) return;
+    el.replaceChildren(
+      ...items.map((t) => {
+        const li = document.createElement("li");
+        li.textContent = t;
+        return li;
+      }),
+    );
+  }
+  function setText(id, text) {
+    const el = $(id);
+    if (el) el.textContent = text;
+  }
+  function setHidden(id, hide) {
+    const el = $(id);
+    if (el) el.hidden = hide;
+  }
+
+  function clear(status, reason) {
+    setText("cube-status", status);
+    setText("cube-order", "");
+    setText("cube-ways", "");
+    setList($("cube-next"), []);
+    setList($("cube-log"), []);
+    setHidden("cube-ask", true);
+    setText("cube-reason", reason || "");
+    setHidden("cube-reason", !reason);
+    prepare($("cube-view"));
+  }
+
+  function render(c) {
+    if (!c) return clear("판독기가 이 앱에 연결되지 않았어요", "");
+    if (!c.on) return clear("판독 꺼짐", c.reason || "");
+    const r = c.report;
+    if (!r) return clear("아직 읽지 않았어요", c.reason || "");
+
+    setText("cube-status", STATUS[r.status] || r.status);
+    setText("cube-order", r.order.length ? `놓은 순서: ${r.order.join(" → ")}` : "아직 놓은 조각이 없어요");
+    setText("cube-ways", `이어지는 해답 ${r.ways_left}가지`);
+    const next = r.status === "done" ? [] : c.next || [];
+    setList($("cube-next"), next.map((m) => `${m.piece} — 이 자리에 놓으면 해답 ${m.ways}가지`));
+    setList($("cube-log"), c.log || []);
+
+    const asks = r.ambiguous || [];
+    setHidden("cube-ask", !asks.length);
+    setText("cube-ask-text", asks.length ? asks[asks.length - 1].say : "");
+
+    let reason = c.reason || "";
+    if (c.age_s != null && c.age_s > 5) reason = `${reason}${reason ? " · " : ""}마지막으로 읽은 지 ${Math.round(c.age_s)}초`;
+    setText("cube-reason", reason);
+    setHidden("cube-reason", !reason);
+
+    draw($("cube-view"), faces(r.pieces, next[0] || null));
+  }
+
+  /* ---------- 위 카메라 화면 겹침 (#235 PR-C) ----------
+     ops.js 의 drawOverlay 가 kind "cube" 도형마다 부른다. px: 0~1 비율 → 화면 픽셀.
+     다음 조각 자리 칸의 윗면: 조각 색 테두리 + 옅은 조각 색 채움 (불투명), 이름은 한 칸에만. */
+  function overlay(ctx, s, px) {
+    if (!ctx || !s || !s.points || !s.points.length) return;
+    const c = color(s.piece);
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    s.points.forEach((p, i) => {
+      const [x, y] = px(p);
+      if (i) ctx.lineTo(x, y);
+      else ctx.moveTo(x, y);
+    });
+    ctx.closePath();
+    ctx.fillStyle = mix(c, "#ffffff", 0.6);
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = c;
+    ctx.stroke();
+    if (s.label) {
+      const pts = s.points.map(px);
+      const cx = pts.reduce((a, p) => a + p[0], 0) / pts.length;
+      const cy = pts.reduce((a, p) => a + p[1], 0) / pts.length;
+      ctx.fillStyle = EDGE;
+      ctx.textAlign = "center";
+      ctx.fillText(String(s.label), cx, cy);
+      ctx.textAlign = "start";
+    }
+  }
+
+  window.HBCube = { render, faces, color, overlay };
+  if (window.HB) window.HB.onState((s) => render(s && s.cube));
+})();

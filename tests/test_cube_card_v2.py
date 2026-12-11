@@ -1,0 +1,173 @@
+"""한방 v2 화면 「소마 큐브」 카드 — PR-B (#235).
+
+상태 소식 snapshot["cube"] (app/ui/v2/cube.py 가 만든 것) 을 받아 운영 탭 카드에 보인다:
+상태 · 놓은 순서 · 이어지는 해답 수 · 다음 조각 후보 · 물을 것 · 최근 판단, 그리고 3D 큐브 그림.
+그림은 canvas 2D 로 그리고 투명은 쓰지 않는다 (다음 자리는 옅은 색 불투명).
+
+node 와 DOM 대역(tests/js/dom_stub.cjs)으로 cube.js 를 그대로 돌린다. node 가 없으면 건너뛴다.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+
+import pytest
+from test_ui_js_v2 import NODE, ROOT, STATIC, run_js
+
+from app.core import soma
+from app.ui.v2 import cube
+
+needs_node = pytest.mark.skipif(NODE is None, reason="node 가 없어 화면 JS 동작 시험을 건너뜀")
+HEX = re.compile(r"^#[0-9a-f]{6}$")
+
+
+def sample(k: int, **over) -> dict:
+    """가짜 장비 보고에서 k 조각 놓인 때의 snapshot["cube"]."""
+    clock = [0.0]
+    s = cube.SampleCube(period_s=1.0, wall=lambda: clock[0])
+    clock[0] = k + 0.5
+    st = s.status()
+    st.update(over)
+    return st
+
+
+PAGE = """
+const { doc, win } = S.makeDom();
+const subs = [];
+const HB = { onState: (fn) => subs.push(fn) };
+const card = S.el(doc, "div", { id: "cube-card", class: "card" });
+const canvas = S.el(doc, "canvas", { id: "cube-view" }, card);
+const fills = [];
+const ctx = new Proxy({}, {
+  get: (t, k) => (k in t ? t[k] : () => {}),
+  set: (t, k, v) => { t[k] = v; if (k === "fillStyle") fills.push(v); return true; },
+});
+canvas.getContext = () => ctx;
+canvas.clientWidth = 300; canvas.clientHeight = 220;
+const ids = ["cube-status", "cube-order", "cube-ways", "cube-next", "cube-ask", "cube-ask-text",
+  "cube-reason", "cube-log"];
+const E = {};
+for (const id of ids) E[id] = S.el(doc, id.endsWith("next") || id.endsWith("log") ? "ol" : "p",
+  { id }, card);
+S.load(`${STATIC}/cube.js`, { doc, win }, { HB });
+const push = (c) => subs.forEach((fn) => fn({ cube: c }));
+const texts = (e) => e.children.map((c) => c.textContent);
+const view = () => ({
+  status: E["cube-status"].textContent, order: E["cube-order"].textContent,
+  ways: E["cube-ways"].textContent, next: texts(E["cube-next"]),
+  ask: E["cube-ask"].hidden ? null : E["cube-ask-text"].textContent,
+  reason: E["cube-reason"].hidden ? null : E["cube-reason"].textContent,
+  log: texts(E["cube-log"]), fills, alpha: "globalAlpha" in ctx ? ctx.globalAlpha : null,
+});
+"""
+
+
+def show(c) -> dict:
+    return run_js(PAGE + f"push({json.dumps(c)}); out(view());")
+
+
+@needs_node
+def test_card_shows_order_ways_and_next():
+    """놓은 순서 · 해답 수 · 다음 후보 (조각 · 해답 수) 를 글로 보인다."""
+    c = sample(2)
+    v = show(c)
+    letters = c["report"]["order"]
+    assert all(p in v["order"] for p in letters)
+    assert str(c["report"]["ways_left"]) in v["ways"]
+    assert len(v["next"]) == len(c["next"]) and c["next"][0]["piece"] in v["next"][0]
+    assert str(c["next"][0]["ways"]) in v["next"][0]
+    assert v["log"] and v["ask"] is None
+
+
+@needs_node
+@pytest.mark.parametrize(
+    "status, word", [("hand", "기다"), ("reading", "읽"), ("done", "다 맞"), ("dead_end", "해답")]
+)
+def test_status_words(status, word):
+    c = sample(2)
+    c["report"]["status"] = status
+    assert word in show(c)["status"]
+
+
+@needs_node
+def test_question_is_shown_only_when_asked():
+    """판독기가 물을 것(ambiguous)이 있으면 그 말을 보이고, 없으면 숨긴다."""
+    c = sample(3)
+    assert c["report"]["ambiguous"], "가짜 보고 3조각째에는 질문이 하나 있다"
+    assert show(c)["ask"] == c["report"]["ambiguous"][-1]["say"]
+    assert show(sample(4))["ask"] is None
+
+
+@needs_node
+def test_off_shows_reason():
+    """판독이 꺼졌으면(보정 없음) 이유를 보이고 큐브 글은 비운다."""
+    v = show(
+        {
+            "on": False,
+            "reason": "config/cube_live.yaml 에 경로를 넣어 주세요",
+            "age_s": None,
+            "report": None,
+            "next": [],
+            "log": [],
+        }
+    )
+    assert "꺼" in v["status"] and "cube_live.yaml" in v["reason"]
+    assert v["next"] == [] and v["fills"] == []
+
+
+@needs_node
+def test_not_connected():
+    """두뇌에 판독기가 없으면(cube None) 연결 안 됨이라고만."""
+    assert "연결" in show(None)["status"]
+
+
+@needs_node
+def test_drawing_is_opaque_and_marks_next_lighter():
+    """그림은 불투명 색만 쓰고, 다음 자리는 같은 조각 색보다 밝게(옅게) 칠한다."""
+    c = sample(2)
+    r = run_js(
+        PAGE
+        + f"const c = {json.dumps(c)};"
+        + "push(c); const f = win.HBCube.faces(c.report.pieces, c.next[0]);"
+        + "out({ view: view(), faces: f, base: win.HBCube.color(c.next[0].piece) });"
+    )
+    v, faces = r["view"], r["faces"]
+    assert v["fills"] and all(HEX.match(x) for x in v["fills"])
+    assert v["alpha"] in (None, 1)
+    nxt = [f for f in faces if f["next"]]
+    placed = [f for f in faces if not f["next"]]
+    n_cells = sum(len(cs) for cs in c["report"]["pieces"].values())
+    assert len({tuple(f["cell"]) for f in placed}) == n_cells
+    assert len({tuple(f["cell"]) for f in nxt}) == len(c["next"][0]["cells"])
+
+    def lum(h):
+        return sum(int(h[i : i + 2], 16) for i in (1, 3, 5))
+
+    top = [f["color"] for f in nxt if f["face"] == "top"]
+    assert top and all(lum(x) > lum(r["base"]) for x in top)
+
+
+@needs_node
+def test_faces_are_drawn_back_to_front():
+    """뒤(먼) 칸부터 앞 칸 순서로 그린다 (투명 없이 가려진 면이 덮이도록)."""
+    sol = soma.solutions()[0]
+    pieces = {p: sorted(map(list, c)) for p, c in sol.items()}
+    r = run_js(PAGE + f"out(win.HBCube.faces({json.dumps(pieces)}, null));")
+    keys = [(x + y, z) for x, y, z in (f["cell"] for f in r)]
+    assert keys == sorted(keys) and len({tuple(f["cell"]) for f in r}) == 27
+
+
+def test_page_has_card_and_script():
+    """운영 탭 「지금 하는 일」 바로 아래에 카드, cube.js 를 불러온다. 글은 textContent 로만."""
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    right = html[html.index('class="ops-right"') :]
+    assert right.index('id="doing"') < right.index('id="cube-card"') < right.index('id="ops-ask"')
+    for i in ("cube-view", "cube-status", "cube-order", "cube-ways", "cube-next", "cube-ask"):
+        assert f'id="{i}"' in html
+    assert '<script src="/static/cube.js" defer></script>' in html
+    src = (STATIC / "cube.js").read_text(encoding="utf-8")
+    assert "innerHTML" not in src and "rgba(" not in src and "globalAlpha" not in src
+    assert (ROOT / "app" / "ui" / "v2" / "static" / "style.css").read_text(encoding="utf-8").count(
+        "#cube-"
+    ) >= 1

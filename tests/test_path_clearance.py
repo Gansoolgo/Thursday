@@ -233,3 +233,46 @@ def test_shapes_problem_uses_real_cells_not_circle():
     assert motion.shapes_problem(qs, lambda q: [(cell_far, 30.0)], tall) == ""
     assert "세운 조각" in motion.shapes_problem(qs, lambda q: [(cell_on, 30.0)], tall)
     assert motion.shapes_problem(qs, lambda q: [(cell_on, 53.0)], tall) == ""
+
+
+# ---------------- 다시 잰 위치로 재검사 (손목 카메라 맞춤 뒤) ----------------
+def test_recheck_same_pose_passes():
+    sk = skill()
+    w = world(objs=[piece(), block(156.0, 270.0)])
+    obj = w.objects[0]
+    choice, why = sk.choose(PICK, w, obj)
+    assert choice is not None, why
+    assert sk.recheck(choice, w, obj, obj.pose_mm[:2], obj.yaw_deg) == ""
+
+
+def test_recheck_after_align_catches_finger_on_neighbor():
+    """위 카메라 값으로는 손가락이 블록과 10mm 넘게 떨어진다.
+    손목이 잰 실제 자리가 9mm 블록 쪽이면 닿는다."""
+    sk = skill()
+    w = world(objs=[piece(), block(156.0, 270.0)])
+    obj = w.objects[0]
+    choice, why = sk.choose(PICK, w, obj)
+    assert choice is not None, why
+    assert choice.grasp.cells == ((1, 0, 0),)  # 손가락이 y 쪽 (블록 쪽) 으로 벌어지는 자리
+    x, y, z = obj.pose_mm
+    bad = sk.recheck(choice, w, obj, (x, y - 9.0), obj.yaw_deg)
+    assert "B1" in bad and "손가락" in bad
+
+
+def test_recheck_without_neighbors_is_empty():
+    sk = skill()
+    w = world()
+    obj = w.objects[0]
+    choice, _ = sk.choose(PICK, w, obj)
+    assert sk.recheck(choice, w, obj, (obj.pose_mm[0] + 20.0, obj.pose_mm[1]), obj.yaw_deg) == ""
+
+
+def test_recheck_refuses_height():
+    """잡는 높이는 칸의 층으로 정한다 — 높이까지 다시 쟀다면 재검사가 아니라 choose 를 다시."""
+    sk = skill()
+    w = world(objs=[piece(), block(156.0, 270.0)])
+    obj = w.objects[0]
+    choice, why = sk.choose(PICK, w, obj)
+    assert choice is not None, why
+    with pytest.raises(ValueError, match="choose"):
+        sk.recheck(choice, w, obj, (obj.pose_mm[0], obj.pose_mm[1], 37.5), obj.yaw_deg)

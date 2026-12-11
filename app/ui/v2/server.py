@@ -115,6 +115,11 @@ def dumps(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, default=_json_default, allow_nan=False)
 
 
+def _warn_note(text: str, y: float) -> dict:
+    """위 카메라 화면 왼쪽 위 안내 글 (겹쳐 그리기 실패 때)."""
+    return {"kind": "note", "shape": "text", "pos": [0.02, y], "text": text, "state": "warn"}
+
+
 def run_op(brain: Brain, op: str, args: dict, *, stop_seen: int | None = None, calib=None) -> dict:
     """조작 하나를 두뇌 · 장치 모음에 넘긴다 (동기 — 서버가 스레드에서 부른다).
 
@@ -333,6 +338,9 @@ class ScreenServer:
         world = getattr(self.brain, "world_loop", None)
         if world is not None:
             world.start()  # 위 카메라 → World State. 못 하면 World State 없음 → 로봇 명령 보류
+        cube = getattr(self.brain, "cube_loop", None)
+        if cube is not None:
+            cube.start()  # 소마 큐브 판독 (#235). 보정이 없으면 status 에 이유만 남는다
         gesture = getattr(self.brain, "gesture", None)
         if gesture is not None:
             gesture.start()  # 손짓 스레드. 카메라 · 모델이 없으면 status 에 이유만 남는다
@@ -410,6 +418,9 @@ class ScreenServer:
         world = getattr(self.brain, "world_loop", None)
         if world is not None:
             world.stop()
+        cube = getattr(self.brain, "cube_loop", None)
+        if cube is not None:
+            cube.stop()
         gesture = getattr(self.brain, "gesture", None)
         if gesture is not None:
             gesture.stop()
@@ -435,6 +446,8 @@ class ScreenServer:
             snap = self.brain.snapshot()
             world = getattr(self.brain, "world_loop", None)  # 작업대 보기: 왜 모르는지 (작업 4.4)
             snap["world"] = None if world is None else world.status()
+            cube = getattr(self.brain, "cube_loop", None)  # 소마 큐브 판독 (#235)
+            snap["cube"] = None if cube is None else cube.status()
             msg = {"type": "state", "snapshot": snap}
         except Exception as e:
             msg = {"type": "state_error", "error": f"{type(e).__name__}: {e}"}
@@ -492,24 +505,28 @@ class ScreenServer:
         return self._overlay
 
     def overlay_shapes(self) -> list[dict]:
-        """위 카메라 화면에 겹쳐 그릴 도형 (손 · 구역 · 칸). 실패해도 상태 소식은 계속 간다."""
+        """위 카메라 화면에 겹쳐 그릴 도형 (손 · 구역 · 칸 + 다음 큐브 조각 자리).
+        실패해도 상태 소식은 계속 간다."""
         try:
             builder = self.overlay_builder()
             try:
                 world = self.brain.parts.world_state()  # World State 병합 전에는 None
             except Exception:
                 world = None
-            return builder.shapes(hands=list(self.brain.hands), world=world)
+            shapes = builder.shapes(hands=list(self.brain.hands), world=world)
         except Exception as e:
-            return [
-                {
-                    "kind": "note",
-                    "shape": "text",
-                    "pos": [0.02, 0.05],
-                    "text": f"겹쳐 그리기 오류: {type(e).__name__}",
-                    "state": "warn",
-                }
-            ]
+            shapes = [_warn_note(f"겹쳐 그리기 오류: {type(e).__name__}", 0.05)]
+        return shapes + self.cube_shapes()
+
+    def cube_shapes(self) -> list[dict]:
+        """소마 큐브 다음 조각 자리 (#235 PR-C). 실패하면 안내 글 하나만 (다른 도형은 그대로)."""
+        overlay = getattr(getattr(self.brain, "cube_loop", None), "overlay", None)
+        if not callable(overlay):
+            return []
+        try:
+            return list(overlay())
+        except Exception as e:
+            return [_warn_note(f"큐브 자리 그리기 오류: {type(e).__name__}", 0.12)]
 
     def models(self) -> dict:
         """AI 모델 준비 상태. 파일 확인이라 10초마다만 다시 본다."""

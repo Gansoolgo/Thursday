@@ -121,14 +121,13 @@ def see(rgb: np.ndarray, arms: list[str]):
 def think(text: str, world: dict) -> tuple[dict, dict]:
     """말 → 팀 계획기 (소마 세계 + 보이는 물건 요약) → 팀 Gate."""
     from app.core import planner
+    from app.core.brain import SKILL_NAMES
     from app.ui import ai
     from app.ui import logic as lg
-    from app.ui import pages_common as pc
-    from app.ui import pages_think as pt
     from app.ui import slots as sl
     from app.vision import backend
 
-    objects = [o["id"] for o in pc.objects_list("soma")]
+    objects = list(planner.load_world("soma"))
     slots = sl.soma_slots()
     slot_ids = [s.id for s in slots]
     reach_of = sl.soma_reach()
@@ -143,13 +142,13 @@ def think(text: str, world: dict) -> tuple[dict, dict]:
         return backend.llm_generate_json(path, ai.default_device("llm"), messages, schema)
 
     t0 = time.perf_counter()
-    pj, _raw, route = planner.plan_hybrid(text, "soma", catalog, pt.SKILL_NAMES, slot_ids, generate)
+    pj, _raw, route = planner.plan_hybrid(text, "soma", catalog, SKILL_NAMES, slot_ids, generate)
     plan = lg.from_plan_json(pj)
     print(f"[계획] {route} · {int((time.perf_counter() - t0) * 1000)} ms · {pj}")
     gate = lg.gate_plan(
         text,
         plan,
-        skills=pt.SKILL_NAMES,
+        skills=SKILL_NAMES,
         objects=objects,
         slots=slot_ids,
         reachable=reachable,
@@ -252,7 +251,7 @@ def main(argv=None) -> int:
     if not a.text:
         return 0
     plan, gate = think(a.text, w)
-    print(f"[Gate] {gate['v']} ({gate.get('code')}) {gate.get('msg', '')}")
+    print(f"[가드레일] {gate['v']} ({gate.get('code')}) {gate.get('msg', '')}")
     if gate["v"] == "OK":
         start = {}
         for item in a.start:

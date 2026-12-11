@@ -157,3 +157,10 @@ All checks passed!
 147 passed in 0.16s
 89 failed, 58 passed in 0.67s
 ```
+# 2026-12-08 추가 시험
+
+`rule_plan`에 문장 7개를 넣었다. `줘`와 `주세요`는 대상 확인, `전달해줘`와 `전달해 줘`는 건네기, `전달하지 마`와 `안 전달해줘`는 실행 단계 없는 질문, 오른쪽 전달 칸에 놓으라는 요청은 H2 놓기 계획을 반환했다.
+
+- `python -m ruff check app/core/planner.py` → `All checks passed!`
+- `python -m pytest -q tests/test_planner_ambiguity.py tests/test_planner_soma_slots.py` → `176 passed in 1.59s`
+- 마이크, 실제 로봇, 정지 해제 흐름은 시험 범위에 포함하지 않았다.

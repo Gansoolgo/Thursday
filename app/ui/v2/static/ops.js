@@ -7,8 +7,8 @@
 (() => {
   "use strict";
 
-  const STAGES = ["듣기", "계획", "안전", "확인", "실행", "결과"];
-  const STAGE_OF_KIND = { hear: "듣기", plan: "계획", gate: "안전", ask: "확인", act: "실행", say: "결과" };
+  const STAGES = ["듣기", "계획", "가드레일", "확인", "실행", "결과"];
+  const STAGE_OF_KIND = { hear: "듣기", plan: "계획", gate: "가드레일", ask: "확인", act: "실행", say: "결과" };
   const FOLLOWERS = ["follower_a", "follower_b"];
   const PAIRS = [
     ["a", "원격조작 1", "leader_a", "follower_a"],
@@ -232,6 +232,9 @@
           ctx.globalAlpha = 1;
         }
         ctx.stroke();
+      } else if (s.kind === "cube") {
+        // 소마 큐브 다음 조각 자리 (#235 PR-C). cube.js 가 없으면 그리지 않는다
+        if (window.HBCube && window.HBCube.overlay) window.HBCube.overlay(ctx, s, px);
       } else if (s.kind === "note") {
         const [x, y] = px(s.pos);
         const w = ctx.measureText(s.text).width + 12;

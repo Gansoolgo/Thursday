@@ -289,3 +289,31 @@ def test_budget_checked_with_valid_steps():
 def test_stop_word_anywhere_stops_regression():
     # 안전한 쪽: 문장 어디에든 '정지' 가 있으면 계획 없이 바로 정지 (리뷰 5번 회귀 사례)
     assert lg.system_command("비상 정지는 끄지 말고 정리해 줘") == "stop"
+
+
+def test_step_done_requires_complete_command():
+    for text in ("다음", "다음 단계로 넘어가 줘", "다음 진행해 주세요", "다했어요!"):
+        assert lg.system_command(text) == "step_done"
+
+    for text in (
+        "다음 단계로 넘어가지 마",
+        "다음 조각 뭐야",
+        "다음 단계로 넘어갔어?",
+        "다음이라는 단어가 무슨 뜻이야?",
+        "다음 말고 지금 단계 설명해줘",
+        "다 했어?",
+        "아직 다 했다고 안 했어",
+    ):
+        assert lg.system_command(text) is None
+
+
+def test_palm_is_not_floor():
+    """#234 손바닥 전달: "손바닥" 의 "바닥" 은 작업 범위 밖 바닥이 아니다."""
+    assert lg.gate_check("손바닥에 놔 줘")["code"] != "OUT_OF_REACH"
+    assert lg.gate_check("손 바닥에 줘")["code"] != "OUT_OF_REACH"
+    assert lg.gate_check("바닥에 놔 줘")["code"] == "OUT_OF_REACH"
+    assert lg.gate_check("손바닥 말고 바닥에 놔")["code"] == "OUT_OF_REACH"
+    assert lg.gate_check("손바닥 말고 바닥에 던져")["code"] == "UNKNOWN_SKILL"
+    assert lg.gate_check("손바닥에 놔 줘", estop=True)["code"] == "ESTOP"
+    palm = lg.gate_check("손바닥에 놔 줘")
+    assert palm["v"] != "REJECT"  # 대상이 없으니 거절이 아니라 되묻기
