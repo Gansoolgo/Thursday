@@ -51,17 +51,18 @@ def piece(x=150.0, y=330.0, yaw=0.0, cls="soma_t"):
     return ObjectInfo("T0", cls, 0.9, (x, y, 12.5), yaw, "S1")
 
 
-def skill(arms=None, setups=None):
+def skill(arms=None, setups=None, **kw):
     arms = arms or {"follower_1": MockJointArm(START), "follower_2": MockJointArm(START)}
     setups = setups or {"follower_1": setup(), "follower_2": setup(None)}
     return bh.BandHandover(
         arms,
-        settings(),
+        kw.pop("settings", None) or settings(),
         BAND_X,
         setups=setups,
         kinematics=fake_kin,
         danger=lambda _a: lambda: "",
         posture=pk.canonical_posture,
+        **kw,
     )
 
 
@@ -361,3 +362,118 @@ def test_pick_hold_arm2_refuses_s4_center_away_from_the_measured_spot():
     r = sk.pick_hold("follower_2", piece(x=385.0, y=365.0, yaw=90.0))
     assert r.status == "FAILED" and sk.arms["follower_2"].sent == []
     assert any("집어 본 자리" in m for m in r.observations["reasons"])
+
+
+# ---------------- #245 손목 카메라로 손바닥 확인 뒤 집게 열기 ----------------
+class Clock:
+    """가짜 시계: sleep 하면 시간만 간다 (기다리지 않음)."""
+
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, dt):
+        self.t += float(dt)
+
+
+def palm_skill(a, **kw):
+    c = Clock()
+    sk = skill(arms={"follower_1": a, "follower_2": MockJointArm(START)}, clock=c, sleep=c.sleep)
+    return sk, c
+
+
+def test_palm_settings_default_and_bad_values():
+    """wrist_palm 묶음이 없으면 기본값, 있으면 숫자 확인."""
+    s = settings()
+    assert s.palm_wait_s == 2.0 and s.palm_poll_s == 0.2 and s.palm_center_tol_px == 60.0
+    s = settings(wrist_palm={"wait_s": 3, "poll_s": 0.5, "center_tol_px": 40})
+    assert (s.palm_wait_s, s.palm_poll_s, s.palm_center_tol_px) == (3.0, 0.5, 40.0)
+    with pytest.raises(ValueError):
+        settings(wrist_palm={"wait_s": 0, "poll_s": 0.5, "center_tol_px": 40})
+    with pytest.raises(ValueError):
+        settings(wrist_palm={"wait_s": 2})  # 빠진 값
+
+
+def test_palm_confirmed_opens_after_the_arm_arrives():
+    """손바닥이 확인되면 연다. 확인은 손 위에 도착한 뒤 (그 시각 이후 사진) 한다."""
+    a = holding()
+    sk, c = palm_skill(a)
+    asked = []
+
+    def palm(after):
+        asked.append((after, len(a.sent)))
+        return ""
+
+    r = sk.hand_over("follower_1", (120.0, 187.0), palm=palm)
+    assert r.status == "SUCCESS", r.observations
+    assert asked and asked[0][1] == 1  # 손 위로 간 명령 하나만 보낸 뒤 확인
+    assert a.sent[1][motion.GRIPPER] == OPEN
+    assert r.observations["palm"] == ""
+
+
+@pytest.mark.parametrize("why", ["손바닥 안 보임", "손등 · 옆으로 세운 손", "집게 중심에서 80px"])
+def test_palm_not_confirmed_never_opens_and_backs_off_holding(why):
+    """손이 없거나 · 손등이거나 · 중심에서 벗어나면 열지 않고, 쥔 채 대기 자리로 물러난다."""
+    a = holding()
+    sk, c = palm_skill(a)
+    r = sk.hand_over("follower_1", (120.0, 187.0), palm=lambda after: why)
+    assert r.status == "FAILED" and r.failure_code == "OBJECT_NOT_FOUND"
+    assert all(q[motion.GRIPPER] < OPEN for q in a.sent)  # 열기 명령은 한 번도 안 나감
+    assert a.sent[-1][:3] == pytest.approx([150.0, 235.0, 150.0], abs=1.0)  # 대기 자리
+    assert a.sent[-1][motion.GRIPPER] == 15.0  # 쥔 채
+    assert r.observations["palm"] == why and why in r.observations["reason"]
+    assert "released" not in r.observations
+
+
+def test_palm_waits_up_to_wait_s_then_gives_up():
+    """기다리는 동안 다시 보고, palm_wait_s 가 지나면 그만둔다."""
+    a = holding()
+    sk, c = palm_skill(a)
+    times = []
+
+    def palm(after):
+        times.append(c())
+        return "손바닥 안 보임"
+
+    sk.hand_over("follower_1", (120.0, 187.0), palm=palm)
+    assert len(times) >= 2
+    assert times[-1] - times[0] <= 2.0 + 1e-9  # 기본 palm_wait_s
+
+
+def test_palm_shown_late_but_within_wait_opens():
+    """처음엔 안 보여도 기다리는 사이 손바닥을 펴면 연다."""
+    a = holding()
+    sk, c = palm_skill(a)
+    n = {"k": 0}
+
+    def palm(after):
+        n["k"] += 1
+        return "" if n["k"] >= 3 else "손등 · 옆으로 세운 손"
+
+    r = sk.hand_over("follower_1", (120.0, 187.0), palm=palm)
+    assert r.status == "SUCCESS" and a.sent[1][motion.GRIPPER] == OPEN
+
+
+def test_palm_check_stops_when_the_hand_leaves_while_waiting():
+    """손바닥을 기다리는 동안 받을 손이 빠지면 지금처럼 그 자리에 선다 (hand_gone)."""
+    a = holding()
+    sk, c = palm_skill(a)
+    r = sk.hand_over(
+        "follower_1",
+        (120.0, 187.0),
+        hand_ok=lambda: "받을 손이 빠짐" if c() > 1000.5 else "",
+        palm=lambda after: "손바닥 안 보임",
+    )
+    assert r.failure_code == "ESTOP" and r.observations["hand_gone"] == "받을 손이 빠짐"
+    assert all(q[motion.GRIPPER] < OPEN for q in a.sent)
+
+
+def test_without_palm_check_it_is_the_same_as_before():
+    """palm 을 안 넘기면 예전과 같다 (도착하면 바로 열기)."""
+    a = holding()
+    sk, c = palm_skill(a)
+    r = sk.hand_over("follower_1", (120.0, 187.0))
+    assert r.status == "SUCCESS" and len(a.sent) == 3
+    assert a.sent[1][motion.GRIPPER] == OPEN and "palm" not in r.observations
