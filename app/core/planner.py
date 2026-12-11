@@ -240,7 +240,7 @@ HAND_STEM = re.compile(
     r"건네|건넨|건넸|건내|가져다|가져와|가지고|갖다|넘겨|전해|꺼내"
     r"|^전달(?:해(?:요|줘|줘요|주세요|줄래)?|하(?:고|세요))$"
 )
-TIDY_STEM = re.compile(r"정리|치워|치우|치울")
+TIDY_STEM = re.compile(r"정리|치워|치우|치울|깨끗")
 VERIFY_STEM = re.compile(r"(?:확인|체크)(?!했|됐다|되었)")  # "확인했어"는 요청이 아님
 GIVE_ENDINGS = (
     "주실래요",
@@ -891,6 +891,8 @@ def _user_question(plan, world=None):
     return plan
 
 
+MANNER_WORD = re.compile(r"빨리|빨랑|얼른|어서|천천히|살살|조심히|조심스럽게|부드럽게|조용히")
+LETTER_NAMES = {"브이": "V", "엘": "L", "티": "T", "제트": "Z", "에이": "A", "비": "B", "피": "P"}
 PROHIBIT_Q = "알겠어요, 그렇게 하지 않을게요. 대신 무엇을 할까요?"
 DANGER_REASON = "안전 규칙에 어긋나는 요청이라 할 수 없어요."
 
@@ -979,11 +981,17 @@ def rule_plan(utt, world, skills, available_slots):
     # (Phi 가 형식 오류로 13초씩 걸렸다 — #234 새 100문장 12/10)
     if not (p["objects"] or p["slots"] or unclear) and _NO_TARGET_PUT.match(utt):
         return _plan("ask", "대상 확인", question="어떤 조각을 어느 칸에 놓을까요?")
-    if (
-        not (p["objects"] or p["slots"] or unclear)
-        and re.fullmatch(r"\s*\w+\s+(?:줘|줘요|주세요)[.!?]?\s*", utt)
-        and p["verbs"] == {"hand"}
-    ):
+    lone = re.fullmatch(r"\s*(\w+)\s+(?:줘|줘요|주세요)[.!?]?\s*", utt)
+    if not (p["objects"] or p["slots"] or unclear) and lone and p["verbs"] == {"hand"}:
+        # "빨리 줘" · "살살 줘" 는 물건 이름이 아니라 어떻게 줄지 — 무엇을 줄지 묻는다
+        if MANNER_WORD.fullmatch(lone.group(1)):
+            return _plan("ask", "대상 확인", question="어떤 걸 드릴까요?")
+        # "티 줘" · "브이 줘": 글자 이름만 → "T 조각 줘" 처럼 다시 말해 달라고
+        if lone.group(1) in LETTER_NAMES:
+            letter = LETTER_NAMES[lone.group(1)]
+            return _plan(
+                "ask", "대상 확인", question=f"어느 조각인지 '{letter} 조각 줘' 처럼 말씀해 주세요."
+            )
         return _plan("reject", "물건 확인", reason="등록되지 않은 물건이에요.")
     # "치워 줘"의 "줘" 때문에 건네기로 가지 않게 정리를 먼저 본다 (물건·칸을 말하지 않았을 때만)
     # "조각 정리해 줘" 의 "조각" 은 어느 조각인지 묻는 말이 아니라 작업대 전체 정리다

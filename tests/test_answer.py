@@ -750,3 +750,79 @@ def test_gesture_question_gets_the_screen_rule():
     for q in ("손짓으로 어떻게 해?", "손으로 화면 누를 수 있어?", "제스처 돼?"):
         said = an.talk_rule(q) or an.rule_answer(q, None, {}, "")
         assert said and "엄지와 검지" in said and "말로만" in said, q
+
+
+# 생활 말 90문장 (12/11): 엉뚱한 대답 · 빈 대답이던 것
+@pytest.mark.parametrize(
+    ("text", "word"),
+    [
+        ("다시 말해 줘", "대답 칸"),
+        ("천천히 말해 줘", "대답 칸"),
+        ("목소리 좀 크게", "음량"),
+        ("힌트 줘", "'조립 시작'"),
+        ("답 알려 줘", "'조립 시작'"),
+        ("이거 어떻게 맞춰?", "'조립 시작'"),
+        ("조각 떨어뜨렸어", "수납칸"),
+        ("조각 잃어버렸어", "작업대에 뭐 있어"),
+        ("왼팔 오른팔 뭐가 달라?", "S1~S3"),
+        ("칸 어디 있어?", "전달 칸"),
+        ("원격조작이 뭐야?", "리더 팔"),
+        ("녹화한 거 어디 있어?", "recordings"),
+        ("내 손 보여?", "멈춰요"),
+        ("불 꺼도 돼?", "켜 두세요"),
+        ("조심해", "'멈춰'"),
+        ("틀렸잖아", "다시 말씀"),
+        ("취소", "'멈춰'"),
+        ("오늘은 여기까지", "다시 불러"),
+        ("얼마나 걸려?", "정해진 시간"),
+        ("이거 뭐 만드는 거야?", "정육면체"),
+    ],
+)
+def test_everyday_talk_gets_a_clean_rule_answer(text, word):
+    assert an.is_question(text, WORLD), text
+    said = an.reply(text, None, WORLD, lambda m: "")
+    assert said["route"] == "rule" and word in said["text"], (text, said)
+
+
+@pytest.mark.parametrize("text", ["조각 떨어뜨려 줘", "조각 떨어뜨렸어 던져", "팔로 조각 떨어뜨려"])
+def test_drop_requests_still_go_to_planner_and_gate(text):
+    """'떨어뜨렸어' 는 알림이지만 '떨어뜨려 줘' 는 위험한 부탁 → 계획기 · 가드레일로."""
+    assert not an.is_question(text, WORLD)
+
+
+# 부탁하는 말 80문장 (12/11)
+@pytest.mark.parametrize(
+    ("text", "word"),
+    [
+        ("시작하자", "'조립 시작'"),
+        ("퍼즐 하자", "'조립 시작'"),
+        ("같이 맞춰 보자", "'조립 시작'"),
+        ("다음 조각", "'조립 시작'"),
+        ("대기 자세", "[대기 자세로]"),
+        ("팔 올려", "[대기 자세로]"),
+        ("돌아가", "[대기 자세로]"),
+        ("해 줘", "무엇을 할까요"),
+        ("움직이지 마", "'멈춰'"),
+    ],
+)
+def test_requests_without_a_robot_job_get_guidance(text, word):
+    assert an.is_question(text, WORLD), text
+    said = an.reply(text, None, WORLD, lambda m: "")
+    assert said["route"] == "rule" and word in said["text"], (text, said)
+
+
+@pytest.mark.parametrize(
+    ("text", "question"),
+    [
+        ("빨리 줘", "어떤 걸 드릴까요?"),
+        ("살살 줘", "어떤 걸 드릴까요?"),
+        ("티 줘", "'T 조각 줘'"),
+        ("브이 줘", "'V 조각 줘'"),
+    ],
+)
+def test_manner_or_letter_alone_asks_which_piece(text, question):
+    from app.core.brain import SKILL_NAMES
+    from app.ui import slots as sl
+
+    plan = planner.rule_plan(text, WORLD, SKILL_NAMES, {x.id for x in sl.soma_slots()})
+    assert plan and plan["decision"] == "ask" and question in plan["question"], (text, plan)

@@ -999,7 +999,12 @@ class Brain:
                 self.question = self._new_q("target", r["msg"], text=text, lat=lat)
                 self._ask(r["msg"])
             else:
-                self._ask(f"{r['msg']} 다시 말해 주세요.")
+                # 이미 "…주세요" 로 부탁하는 질문이면 "다시 말해 주세요" 를 또 붙이지 않는다
+                msg = (r["msg"] or "").strip()
+                if re.search(r"주세요[.!]?$", msg):
+                    self._ask(msg if msg.endswith((".", "!")) else msg + ".")
+                else:
+                    self._ask(f"{msg} 다시 말해 주세요.")
             self._event(text, "ASK", lat, asked=1)
             return
         if plan.get("system") == "stop":  # 계획기를 거쳐 온 정지 말도 묻지 않고 바로
