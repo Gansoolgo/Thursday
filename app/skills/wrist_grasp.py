@@ -219,6 +219,8 @@ class WristAligner:
     relocate() → 위 카메라로 다시 본 조각 (놓친 뒤 손목 사진에 조각이 없을 때 한 번).
     danger() → 모터 위험 이유 또는 "" (motion.danger_check).
     cancelled() → 작업 취소인가 (hub cancel).
+    pieces(사진) → 손목 사진에 보인 조각 이름 (wrist_ref.seen_pieces, #243). 찾는 조각이
+        안 보일 때만 불러 "다른 조각이 있음" · "빈 칸" 을 이유에 적는다. None 이면 예전 이유 그대로.
     """
 
     def __init__(
@@ -239,6 +241,7 @@ class WristAligner:
         relocate: Callable[[], ObjectInfo | None] | None = None,
         danger: Callable[[], str] | None = None,
         cancelled: Callable[[], bool] | None = None,
+        pieces: Callable[[np.ndarray], list[str]] | None = None,
         config: AlignConfig | None = None,
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], None] = time.sleep,
@@ -259,6 +262,7 @@ class WristAligner:
         # 모터 부하 · 온도 검사는 늘 켠다. 따로 안 주면 이 팔의 danger_check (12/07 Codex)
         self.danger = danger if danger is not None else motion.danger_check(arm)
         self.cancelled = cancelled
+        self.pieces = pieces
         self.config = config or AlignConfig()
         self.clock = clock
         self.sleep = sleep
@@ -299,6 +303,7 @@ class WristAligner:
         self._move_timeout = ""  # 움직이는 중 시간 초과 이유
         self._may_relocate = False
         self._relocated = False
+        self._img: np.ndarray | None = None  # 마지막 손목 사진 (#243 다른 조각 보기)
 
     def _run(self, obj, grasp, retry_budget) -> AlignResult:
         self._check()
@@ -381,7 +386,7 @@ class WristAligner:
                     track = self._relocate_track()
                     fixes = 0
                     continue
-                raise _Halt("STATE_INVALID", "손목 사진에 조각이 없음")
+                raise _Halt("STATE_INVALID", self._not_found_reason(track, rec))
             if off.status == "TOO_FAR":
                 raise _Halt(
                     "STATE_INVALID",
@@ -580,9 +585,25 @@ class WristAligner:
         if img is None:
             raise _Halt("STATE_INVALID", "멈춘 뒤 찍힌 손목 사진이 없음")
         self._hand(img)
+        self._img = img
         mask = self.segment(img)
         self._check()
         return mask, q
+
+    def _not_found_reason(self, track: _Track, rec: dict) -> str:
+        """찾는 조각이 안 보일 때 이유: 다른 조각이 있음 · 빈 칸 (#243).
+
+        pieces 가 없으면 예전 글 그대로.
+        """
+        if self.pieces is None or self._img is None:
+            return "손목 사진에 조각이 없음"
+        want = track.obj.cls
+        seen = [n for n in self.pieces(self._img) if n != want]
+        rec["seen"] = seen
+        slot = track.obj.slot_id or "칸 밖"
+        if seen:
+            return f"{slot}: {want} 대신 {', '.join(seen)} 이 보임 — 집지 않음"
+        return f"{slot}: 빈 칸 — 손목 사진에 조각이 없음 ({want} 을 찾음)"
 
     def _settle(self) -> tuple[list[float], float]:
         """move_joints 가 끝난 뒤 관절이 멈출 때까지 기다림 → (실제 관절, 멈춘 시각)."""

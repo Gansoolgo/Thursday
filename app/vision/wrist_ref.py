@@ -328,6 +328,18 @@ def pick_mask(hits: Sequence, piece: str | None) -> np.ndarray | None:
     return largest_blob(max(ms, key=lambda m: m.sum())) if ms else None
 
 
+def seen_pieces(hits: Sequence) -> list[str]:
+    """손목 사진 마스크들 → 보인 조각 이름 (같은 조각은 하나, 큰 것부터) (#243).
+
+    찾는 조각이 안 보일 때 "다른 조각이 있음" · "빈 칸" 을 가르는 데 쓴다.
+    """
+    best: dict[str, int] = {}
+    for pid, _, m in hits:
+        name = pid[:-2]
+        best[name] = max(best.get(name, 0), int(np.count_nonzero(m)))
+    return sorted(best, key=lambda n: -best[n])
+
+
 def wrist_mask(
     rgb: np.ndarray, piece: str | None, model: tuple[Path, str] | None = None
 ) -> np.ndarray | None:
