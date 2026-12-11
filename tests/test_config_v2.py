@@ -1,5 +1,7 @@
 """한방 v2 설정 읽기 (app/core/config_v2.py, WBS 1.1)."""
 
+import dataclasses
+
 import pytest
 
 from app.core import config_v2 as cv
@@ -8,7 +10,11 @@ from app.core import config_v2 as cv
 def test_repo_config_loads_and_matches_defaults():
     c = cv.load()
     d = cv.from_dict(None)
-    assert c == d  # 저장소 설정 파일 값 = 코드 기본값 (주석과 코드가 어긋나지 않게)
+    # 저장소 설정 파일 값 = 코드 기본값 (주석과 코드가 어긋나지 않게).
+    # 대기 · 접힌 자세만 다르다: 기본값은 끔(null), 저장소 파일에는 실측 값 (12/08 · 12/09).
+    assert c.standby and not d.standby
+    assert c.fold and not d.fold
+    assert dataclasses.replace(c, standby=(), fold=()) == d
     assert c.world == "soma"
     # "서스데이" = Whisper 가 적는 외래어 표기 (작업 3.4 측정: 호출어를 거의 늘 이렇게 적음)
     assert c.wake_words == ("써스데이", "서스데이", "Thursday")

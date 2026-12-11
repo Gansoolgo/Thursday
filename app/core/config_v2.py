@@ -55,6 +55,7 @@ DEFAULTS: dict = {
     "record": {"fps": 15, "max_minutes": 10, "min_free_gb": 2.0},
     # 팔마다 대기 자세 = 손끝 매트 좌표 [x, y, z] mm (작업대 좌표 table). null = 끔 (예전 동작)
     "standby": {"follower_1": None, "follower_2": None},
+    "fold": {"follower_1": None, "follower_2": None},
 }
 # 대기 자세 손끝 높이 범위 (mm). 아래: 세운 조각(50mm) + 여유 2.5mm 위 — 가는 길의 바닥 기준
 # (app/skills/standby.path_floor) 보다 높아야 세운 조각이 있어도 갈 수 있다.
@@ -84,6 +85,9 @@ class V2Config:
     record_min_free_gb: float
     # ((팔 id, (x, y, z) mm), ...) — 값을 넣은 팔만. 비어 있으면 대기 자세 기능 꺼짐
     standby: tuple[tuple[str, tuple[float, float, float]], ...] = ()
+    # ((팔 id, (관절 5개) 또는 (손끝 x, y, z)), ...) — 값을 넣은 팔만. 비어 있으면 접기 꺼짐.
+    # 두뇌는 관절 5개 값으로만 접는다 (손끝 값은 가르친 모양과 달라 부딪힘, 신재석 12/09)
+    fold: tuple[tuple[str, tuple[float, ...]], ...] = ()
     # 작업 3.4 — 말 앞뒤 여유 · 이어 말하기 · 끼어들기 · 마이크 출처
     pre_roll_s: float = 0.3
     tail_s: float = 0.2
@@ -94,6 +98,10 @@ class V2Config:
     gain_to_dbfs: float | None = -24.0
     asr_prompt: str | None = ASR_PROMPT
     asr_prompt_max_diff: float = 0.45
+
+    def fold_joints(self, arm_id: str) -> tuple[float, ...] | None:
+        """그 팔의 접힌 자세 (관절 5개 또는 손끝 3개). 설정하지 않았으면 None."""
+        return dict(self.fold).get(arm_id)
 
     def standby_mm(self, arm_id: str) -> tuple[float, float, float] | None:
         """그 팔의 대기 자세 손끝 (x, y, z) mm. 설정하지 않았으면 None."""
@@ -147,8 +155,10 @@ def _source(value, name: str) -> str:
 def _standby(table: dict) -> tuple[tuple[str, tuple[float, float, float]], ...]:
     """standby 묶음 → ((팔 id, (x, y, z)), ...). 손끝이 그 팔의 확인 범위 밖이면 멈춘다.
 
-    확인 범위 = 집어 옮기기를 실제 팔로 확인한 매트 네모 (motion.CHECKED_AREA, 여유 없이).
-    그 밖에 쉬면 다음 명령의 출발 검사(OUT_OF_REACH)에 걸린다.
+    확인 범위 = 집어 옮기기를 실제 팔로 확인한 매트 네모 (motion.CHECKED_AREA) ± AREA_MARGIN_MM.
+    Skill 출발 검사(motion._start_area_problem)와 같은 기준이다. 그 밖에 쉬면 다음 명령의
+    출발 검사(OUT_OF_REACH)에 걸린다. 여유를 주는 까닭: 칸 바로 옆(칸 밖)에 쉬어 위 카메라에서
+    칸을 가리지 않게 (신재석 12/08 실물 시험, wip/1210-home 에서 가져옴).
     """
     out = []
     for arm_id, v in table.items():
@@ -162,13 +172,36 @@ def _standby(table: dict) -> tuple[tuple[str, tuple[float, float, float]], ...]:
         from app.skills import motion  # 확인 범위는 motion 에 한 벌만 둔다
 
         area = motion.CHECKED_AREA.get(arm_id)
-        if area is None or not motion.inside(area, x, y):
+        m = motion.AREA_MARGIN_MM
+        if area is None or not motion.inside(area, x, y, m):
             (x0, x1), (y0, y1) = area or ((0, 0), (0, 0))
             raise ValueError(
                 f"{name} 손끝 ({x:g}, {y:g}) 가 {arm_id} 확인 범위 밖입니다 "
-                f"(x {x0:g}~{x1:g}, y {y0:g}~{y1:g}) — 범위 안 값으로 고치거나 null 로 두세요"
+                f"(x {x0 - m:g}~{x1 + m:g}, y {y0 - m:g}~{y1 + m:g})"
+                " — 범위 안 값으로 고치거나 null 로 두세요"
             )
         out.append((arm_id, (x, y, z)))
+    return tuple(out)
+
+
+def _fold(table: dict) -> tuple[tuple[str, tuple[float, ...]], ...]:
+    """fold 묶음 → ((팔 id, (손끝 3개 또는 관절 5개)), ...). 숫자 · 개수만 본다.
+
+    받침 가까이인지 · 관절 범위 안인지는 움직이기 전에 Skill(standby.plan_fold) 이 그 팔의
+    기구학으로 본다 (설정을 읽을 때는 팔 보정값을 모른다).
+    """
+    out = []
+    for arm_id, v in table.items():
+        if v is None:
+            continue
+        name = f"fold.{arm_id}"
+        if not isinstance(v, list) or len(v) not in (3, 5):
+            raise ValueError(
+                f"{name} 는 손끝 [x, y, z] (mm) · 관절 5개 [j1, j2, j3, j4, j5] (도) 또는 "
+                f"null 이어야 합니다: {v!r}"
+            )
+        lim = 1000 if len(v) == 3 else 180
+        out.append((arm_id, tuple(_num(n, name, -lim, lim) for n in v)))
     return tuple(out)
 
 
@@ -229,6 +262,7 @@ def from_dict(data: dict | None) -> V2Config:
         record_max_minutes=_num(c["record"]["max_minutes"], "record.max_minutes", 0.1, 120),
         record_min_free_gb=_num(c["record"]["min_free_gb"], "record.min_free_gb", 0, 1000),
         standby=_standby(c["standby"]),
+        fold=_fold(c["fold"]),
         pre_roll_s=_num(c["voice"]["pre_roll_s"], "voice.pre_roll_s", 0, 1),
         tail_s=_num(c["voice"]["tail_s"], "voice.tail_s", 0, 0.48),
         follow_up_s=_num(c["voice"]["follow_up_s"], "voice.follow_up_s", 0, 60),

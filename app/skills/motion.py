@@ -50,6 +50,9 @@ HOLD_LIMIT_S = (
 )
 HOLD_MARGIN_PCT = 3.0  # 닫은 뒤 집게가 닫기값보다 이만큼 덜, 열기값보다 이만큼 더 닫혔으면 "쥐었다"
 AREA_MARGIN_MM = 20.0  # 지나는 길은 확인한 범위에서 이만큼까지 벗어나도 된다
+# 빈 집게 닫기 걸음(shut) 도착 기준 — standby.py 가 기본값으로 읽는다. 닫기 걸음 자체(shut_step)는
+# 아직 main 에 없어 두뇌는 close_pct 를 주지 않는다 (12/11, 신재석 브랜치에서 접기만 가져옴)
+SHUT_ARRIVE_MM = 15.0
 CORRIDOR_MM = (
     MAX_DESCENT_DRIFT_MM + 10
 )  # 낮은 자리로 들어가고 나오는 길이 그 자리 위에서 벗어나도 되는 거리
