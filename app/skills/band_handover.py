@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -45,6 +45,10 @@ class Settings:
     release_near_mm: float  # 놓기 전 받을 손이 놓을 곳에서 이만큼 안에 있어야 한다
     wait_mm: Mapping[str, tuple[float, float, float]]
     path_y_mm: tuple[float, float]
+    # 손목 카메라 손바닥 확인 (#245, 선택 묶음 wrist_palm): 최대 기다림 · 다시 보는 간격 · 중심 허용
+    palm_wait_s: float = 2.0
+    palm_poll_s: float = 0.2
+    palm_center_tol_px: float = 60.0
 
     def side_box(self, arm_id: str, band_x: tuple[float, float]) -> Box:
         """그 팔이 건네러 갈 수 있는 네모: x 는 그 팔 쪽 띠, y 는 path_y_mm."""
@@ -61,6 +65,22 @@ def _num(v, name: str) -> float:
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
         raise ValueError(f"{name} 는 숫자여야 합니다: {v!r}")
     return float(v)
+
+
+def _palm_settings(p) -> dict:
+    """wrist_palm 묶음 → Settings 값. 없으면 기본값, 있으면 세 값 모두 0 보다 큰 숫자."""
+    if p is None:
+        return {}
+    if not isinstance(p, dict):
+        raise ValueError("wrist_palm 은 묶음이어야 합니다")
+    v = {
+        "palm_wait_s": _num(p["wait_s"], "wrist_palm.wait_s"),
+        "palm_poll_s": _num(p["poll_s"], "wrist_palm.poll_s"),
+        "palm_center_tol_px": _num(p["center_tol_px"], "wrist_palm.center_tol_px"),
+    }
+    if any(x <= 0 for x in v.values()):
+        raise ValueError("wrist_palm 값은 모두 0 보다 커야 합니다")
+    return v
 
 
 def settings_from_dict(d) -> Settings:
@@ -87,6 +107,7 @@ def settings_from_dict(d) -> Settings:
                 _num(d["path_y_mm"][0], "path_y_mm"),
                 _num(d["path_y_mm"][1], "path_y_mm"),
             ),
+            **_palm_settings(d.get("wrist_palm")),
         )
     except (KeyError, TypeError, IndexError) as e:
         raise ValueError(f"handover_band 설정에 없는 · 틀린 값: {e}") from e
@@ -533,6 +554,7 @@ class BandHandover:
         slots: Mapping[str, Slot] | None = None,
         handover_slots: Mapping[str, Slot] | None = None,
         handover_poses: Mapping[str, Mapping[str, motion.TaughtPlace]] | None = None,
+        sleep: Callable[[float], None] = time.sleep,
     ):
         self.arms = dict(arms)
         # 전달 칸 {칸 ID: Slot} · 칸 → 팔 → 가르친 놓는 자세 (place_held, 없으면 전달 칸에 안 놓음)
@@ -544,6 +566,7 @@ class BandHandover:
         self.kinematics = kinematics or pk.real_kinematics
         self.danger = danger
         self.clock = clock
+        self.sleep = sleep
         self.posture = posture
         self.slots = dict(slots or {})
 
@@ -723,6 +746,7 @@ class BandHandover:
         arm_id: str,
         hand_xy: Sequence[float],
         hand_ok: Callable[[], str] | None = None,
+        palm: Callable[[float], str] | None = None,
     ) -> SkillResult:
         """쥔 조각을 손 위 (hand_xy, 정한 높이) 에 놓고 대기 자리로 물러난다.
 
@@ -731,6 +755,10 @@ class BandHandover:
         observations["hand_gone"] 에 이유가 남는다 (ESTOP).
         집게를 연 뒤에는 observations["released"] = True — 물러나기가 멈춰도 조각은 건넨 것이다
         (물러날 때는 손을 보지 않는다. 로봇 구역 손 정지는 두뇌가 맡는다).
+
+        palm(after): 손목 사진 손바닥 확인 (#245, wrist_palm.PalmWatch.check). 주면 손 위에 도착한
+        뒤 palm_wait_s 동안 palm_poll_s 마다 보고, 확인될 때만 연다. 끝내 확인 못 하면 열지 않고
+        쥔 채 대기 자리로 물러나 FAILED · OBJECT_NOT_FOUND (observations["palm"] = 이유).
         """
         t0 = self.clock()
         obs: dict = {"arm": arm_id, "hand_mm": [float(hand_xy[0]), float(hand_xy[1])]}
@@ -759,6 +787,11 @@ class BandHandover:
         obs["notes"] = plan.notes
         give = motion.Plan(plan.steps[:2], plan.notes)  # 손 위로 · 집게 열기
         back = motion.Plan(plan.steps[2:], [])  # 대기 자리로 물러나기
+        if palm is not None:
+            r = self._give_on_palm(arm_id, plan, start, obs, t0, box, hand_ok, palm)
+            if r is not None:
+                return r
+            give = motion.Plan(plan.steps[1:2], [])  # 이미 손 위 — 집게 열기만
         r = self._run(arm_id, give, obs, t0, box, hand_ok)
         if r.status != "SUCCESS":
             if obs.get("run_at") == give.steps[1].name and self._opened(arm_id, start):
@@ -766,6 +799,35 @@ class BandHandover:
             return r
         obs["released"] = True
         return self._run(arm_id, back, obs, t0, box)
+
+    def _give_on_palm(self, arm_id, plan, start, obs, t0, box, hand_ok, palm):
+        """손 위로 가서 손바닥을 확인한다. 열어도 되면 None, 아니면 끝난 결과."""
+        r = self._run(arm_id, motion.Plan(plan.steps[:1], plan.notes), obs, t0, box, hand_ok)
+        if r.status != "SUCCESS":
+            return r
+        after = self.clock()  # 이 시각 이후 찍힌 사진만 쓴다
+        st = self.settings
+        while True:
+            why = palm(after)
+            if not why:
+                obs["palm"] = ""
+                return None
+            if self.clock() - after + st.palm_poll_s > st.palm_wait_s:
+                break
+            self.sleep(st.palm_poll_s)
+            gone = hand_ok() if hand_ok is not None else ""
+            if gone:  # 기다리는 사이 손이 빠짐 — 그 자리에 선다 (열지 않음)
+                obs["hand_gone"] = gone
+                return self._result("HOLD", "ESTOP", obs, t0)
+        obs["palm"] = why
+        grip = float(start[motion.GRIPPER])
+        step = plan.steps[2]
+        back = motion.Plan([replace(step, joints=(*step.joints[:5], grip))], [])
+        r = self._run(arm_id, back, obs, t0, box)  # 쥔 채 물러나기
+        obs["reason"] = f"손바닥 확인 못 함 ({why}) — 열지 않고 쥔 채 물러남"
+        if r.status != "SUCCESS":
+            return r
+        return self._result("FAILED", "OBJECT_NOT_FOUND", obs, t0)
 
     # ---------- 전달 칸에 놓기 · 대기 자리로 돌아가기 (next-piece-flow.md 2-1) ----------
     def _wide(self, arm_id: str) -> Box | None:
