@@ -80,6 +80,74 @@ def test_a2_full_slot_says_take_it_then_i_place_it(two):
     assert a.tick(True, set()) == []  # 한 번만
 
 
+def test_e4_slot_emptied_waits_the_hand_check_again_before_placing(two):
+    """#234 E4: 차 있던 전달 칸이 비면 바로 놓지 않고 3초 손 확인부터 다시 한다 (Codex)."""
+    clock = Clock()
+    sk = DropSkills(ok_arms=("follower_1",))
+    a = holding_left(two, sk, clock)
+    a.seen["ws"] = wsh(("soma_t", "S2"), h1="soma_v_0")
+    clock.t += 10
+    a.tick(True, set())
+    a.seen["ws"] = wsh(("soma_t", "S2"))  # 사람이 앞 조각을 가져감
+    a.tick(True, set())
+    assert "drop" not in [c[0] for c in sk.calls]
+    clock.t += asm.DROP_WAIT_S - 0.5
+    a.tick(True, set())
+    assert "drop" not in [c[0] for c in sk.calls]
+    clock.t += 1
+    a.tick(True, set())
+    assert sk.calls[-1][0] == "drop"
+
+
+def test_e4_slot_first_empty_at_three_seconds_waits_three_more(two):
+    """#234 E4 (Codex F4): 쥔 지 3초째 칸이 차 있어 기다리다 그 직후 처음 비면, 바로 놓지 않고
+    빈 것을 본 때부터 3초 손 확인을 다시 한다. 그 사이 칸을 모르는 화면은 다시 세지 않는다."""
+    clock = Clock()
+    sk = DropSkills(ok_arms=("follower_1",))
+    a = holding_left(two, sk, clock)
+    a.seen["ws"] = wsh(("soma_t", "S2"), h1="soma_v_0")
+    clock.t += asm.DROP_WAIT_S
+    said = a.tick(True, set())
+    assert len(said) == 1 and "가져가시면 놓을게요" in said[0]
+    assert a.drop_blocked == {"follower_1": True}
+    clock.t += 0.1
+    a.seen["ws"] = None  # 팔 · 손에 가려 칸을 모름 — 빈 것을 본 것이 아니다
+    a.tick(True, set())
+    assert a.drop_blocked == {"follower_1": True}
+    a.seen["ws"] = wsh(("soma_t", "S2"))  # 처음 빈 것을 봄 (쥔 지 3.1초)
+    a.tick(True, set())
+    assert a.drop_blocked == {"follower_1": False} and "drop" not in [c[0] for c in sk.calls]
+    clock.t += asm.DROP_WAIT_S - 0.1
+    a.tick(True, set())
+    assert "drop" not in [c[0] for c in sk.calls]  # 빈 지 2.9초 — 아직 손을 기다린다
+    clock.t += 0.2
+    a.tick(True, set())
+    assert sk.calls[-1][:3] == ("drop", "follower_1", "H1")
+
+
+def test_e4_slot_full_again_during_the_recheck_restarts_the_three_seconds(two):
+    """Codex F4 (재검토 1): 3초 다시 세는 동안에도 칸을 본다. 3.0초 참 → 3.1초 빔 → 4.5초 다시 참
+    → 5.9초 다시 빔이면, 6.2초가 아니라 마지막으로 빈 것을 본 5.9초부터 3초 뒤에 놓는다."""
+    clock = Clock()
+    sk = DropSkills(ok_arms=("follower_1",))
+    a = holding_left(two, sk, clock)
+    t0 = clock.t
+    full, empty = wsh(("soma_t", "S2"), h1="soma_v_0"), wsh(("soma_t", "S2"))
+
+    def at(s, w):
+        clock.t, a.seen["ws"] = t0 + s, w
+        a.tick(True, set())
+        return [c[0] for c in sk.calls].count("drop")
+
+    assert at(3.0, full) == 0
+    assert at(3.1, empty) == 0
+    assert at(4.5, full) == 0 and a.drop_blocked == {"follower_1": True}
+    assert at(5.9, empty) == 0
+    assert at(6.2, empty) == 0  # 예전: 3.1초부터 3초가 지났다고 여기서 놓았다
+    assert at(8.8, empty) == 0
+    assert at(9.0, empty) == 1 and a.drop_blocked == {}
+
+
 # ---------------------------------------------------------------- E6 손바닥 전달 중 손을 뺌
 def _hand_gone(two, clock):
     sk = DropSkills(ok_arms=("follower_1",))
@@ -131,14 +199,37 @@ def test_e6_no_drops_in_the_empty_handover_slot(two):
     assert sk.calls[-1][:3] == ("drop", "follower_1", "H1")
 
 
-def test_e6_no_with_a_full_slot_holds_and_says_take_it(two):
+def test_e6_no_with_a_full_slot_goes_back_to_the_wait_pose_and_holds(two):
+    """#234 E6 "아니오" + 전달 칸이 참: 손바닥 쪽에 선 자리가 아니라 전달 대기 자세에서 기다린다."""
     clock = Clock()
     a, sk = _hand_gone(two, clock)
     a.seen["ws"] = wsh(("soma_t", "S2"), h1="soma_v_0")
-    a.answer("soma_p", False)
+    said = a.answer("soma_p", False)
+    assert "대기 자리로 돌아가" in said and "가져가시면 놓을게요" in said
+    assert a.astray == {"follower_1"} and a.keep == {}
+    a.tick(True, set())
+    assert sk.calls[-1][:2] == ("back", "follower_1")
+    settle(a, two)
     said = a.tick(True, set())
+    assert a.astray == set() and a.holding["follower_1"][0] == "soma_p"
     assert "drop" not in [c[0] for c in sk.calls]
-    assert len(said) == 1 and "가져가시면 놓을게요" in said[0]
+    assert not any("가져가시면 놓을게요" in w for w in said)  # 대답에서 한 번 말했다 (Codex)
+    a.seen["ws"] = wsh(("soma_t", "S2"))  # 칸이 빔 — 3초 손 확인부터 다시 (E4, Codex)
+    a.tick(True, set())
+    assert "drop" not in [c[0] for c in sk.calls]
+    clock.t += asm.DROP_WAIT_S + 0.5
+    a.tick(True, set())
+    assert sk.calls[-1][0] == "drop"
+
+
+def test_e6_no_with_an_unknown_slot_also_goes_back(two):
+    """전달 칸 상태를 모르면(화면 없음) 놓지 않고 대기 자세로 돌아간다."""
+    clock = Clock()
+    a, sk = _hand_gone(two, clock)
+    a.seen["ws"] = None
+    said = a.answer("soma_p", False)
+    assert "대기 자리로 돌아가" in said and "상태를 몰라서" in said
+    assert a.astray == {"follower_1"}
 
 
 def test_e6_dropped_question_goes_back_to_the_normal_drop(two):

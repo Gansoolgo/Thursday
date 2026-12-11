@@ -43,6 +43,8 @@ def test_i7_table_unknown_is_said_at_most_once_in_the_window(two):
     seen = {"ws": None}
     a = flow(two, Skills(ok_arms=("follower_1",)), lambda: seen["ws"], clock=clock)
     a.start()
+    assert a._pick_next(set()) == []  # 막 모르기 시작했다 — 잠깐은 말하지 않는다 (I8)
+    clock.t += asm.WS_UNKNOWN_GRACE_S
     first = a._pick_next(set())
     assert first == [f"기다릴게요. {asm.WS_UNKNOWN}"]
     a.waiting = None  # 그사이 다른 일이 기다리는 말을 지웠다 (집기 시작 등)
@@ -61,8 +63,28 @@ def test_i7_table_unknown_is_said_after_the_move_if_it_stays_unknown(two):
     a.start()
     a.jobs["follower_2"] = object()  # 다른 팔이 움직이는 중
     assert a._pick_next(set()) == []
+    clock.t += asm.WS_UNKNOWN_GRACE_S + 1
     a.jobs.clear()
+    assert a._pick_next(set()) == []  # 움직임이 끝난 뒤부터 잠깐은 기다린다
+    clock.t += asm.WS_UNKNOWN_GRACE_S
     assert a._pick_next(set()) == [f"기다릴게요. {asm.WS_UNKNOWN}"]
+
+
+def test_i8_table_unknown_right_after_a_move_is_not_said(two):
+    """I8: 팔이 막 움직인 뒤 1초쯤 작업대 화면이 없다가 다시 보이면 "작업대를 몰라" 를 말하지
+    않는다 (12/10 흐름 탐색 — "응" 뒤 대기 자세로 옮긴 직후 30조합)."""
+    clock = _Clock()
+    seen = {"ws": None}
+    a = flow(two, Skills(ok_arms=()), lambda: seen["ws"], clock=clock)
+    a.start()
+    assert a._pick_next(set()) == []
+    clock.t += 1.0
+    assert a._pick_next(set()) == []
+    seen["ws"] = ws(("soma_p", "S1"))
+    a._pick_next(set())  # 다시 보인다 — 모르기 시작한 시각을 잊는다
+    seen["ws"] = None
+    clock.t += asm.WS_UNKNOWN_GRACE_S - 0.5
+    assert a._pick_next(set()) == []
 
 
 def test_i8_failure_code_alone_is_said_in_words():
@@ -75,3 +97,17 @@ def test_i8_failure_code_alone_is_said_in_words():
         assert said != code and said.endswith(f"({code})")
     assert code_words("집는 곳이 확인한 범위 밖이에요") == "집는 곳이 확인한 범위 밖이에요"
     assert code_words(None) == ""
+
+
+def test_i8_restart_does_not_count_the_stopped_time_as_grace(two):
+    """다시 "조립 시작" 하면 멈춘 사이 쌓인 빈 화면 시간을 유예에 넣지 않는다 (Codex)."""
+    clock = _Clock()
+    seen = {"ws": None}
+    a = flow(two, Skills(ok_arms=()), lambda: seen["ws"], clock=clock)
+    a.start()
+    assert a._pick_next(set()) == []  # 모르기 시작
+    clock.t += 60  # 멈춘 채 오래 지남
+    seen["ws"] = ws(("soma_p", "S1"))
+    a.start()
+    seen["ws"] = None
+    assert a._pick_next(set()) == []  # 새 빈 화면 — 잠깐은 말하지 않는다
