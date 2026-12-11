@@ -40,10 +40,21 @@ def tip1(q):
 
 
 # ---------------- 설정 ----------------
-def test_repo_config_has_standby_empty_so_feature_is_off():
+def test_repo_config_has_measured_standby_inside_area_with_margin():
+    """12/08 신재석 실측 값 (칸을 가리지 않게 칸 바로 옆) — 확인 범위 ± AREA_MARGIN_MM 안."""
     c = cv.load()
-    assert c.standby == ()
-    assert c.standby_mm("follower_1") is None and c.standby_mm("follower_2") is None
+    assert c.standby_mm("follower_1") == (107.2, 313.8, 83.8)
+    assert c.standby_mm("follower_2") == (497.3, 305.7, 82.6)
+    for arm_id, (x, y, _z) in c.standby:
+        area = motion.CHECKED_AREA[arm_id]
+        assert motion.inside(area, x, y, motion.AREA_MARGIN_MM)
+
+
+def test_standby_just_outside_margin_is_refused():
+    (x0, x1), (y0, y1) = motion.CHECKED_AREA["follower_2"]
+    x = x1 + motion.AREA_MARGIN_MM + 1
+    with pytest.raises(ValueError, match="확인 범위 밖"):
+        cv.from_dict({"standby": {"follower_2": [x, (y0 + y1) / 2, 120]}})
 
 
 def test_standby_value_loads():
