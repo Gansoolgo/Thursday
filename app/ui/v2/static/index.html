@@ -27,8 +27,8 @@
 
     <div class="topbar-right">
       <span id="rec-chip" class="chip" data-state="stop" role="status" hidden>녹화 중</span>
-      <!-- 하드웨어 비상 정지 장치(Pico)가 설정돼 있는데 끊겼을 때만 보인다 -->
-      <span id="pico-chip" class="chip" data-state="off" hidden>Pico 끊김</span>
+      <!-- 하드웨어 비상 정지 장치(Pico)가 설정돼 있는데 화면이 상태를 못 읽을 때만 보인다 (장치 버튼 자체는 되는지 모른다) -->
+      <span id="pico-chip" class="chip" data-state="off" hidden>Pico 확인 불가</span>
       <span id="link-chip" class="chip" data-state="connecting">서버 연결 중</span>
       <!-- Esc 키도 정지다 (한글 입력 조합 중의 Esc 는 제외). 정지 중이면 글자가 '■ 정지됨' 으로 바뀐다 -->
       <button id="stop-btn" class="btn btn-stop" type="button" aria-keyshortcuts="Escape"
@@ -45,7 +45,7 @@
       <button id="stopsend-retry" class="btn" type="button">다시 보내기</button>
     </div>
     <div id="banner-pico" class="banner banner-warn" hidden>
-      하드웨어 비상 정지 장치(Pico)가 연결돼 있지 않아요. 화면의 ■ 정지만 쓸 수 있어요.
+      하드웨어 비상 정지 장치(Pico) 상태를 화면에서 확인할 수 없어요. 장치의 정지 버튼이 되는지 직접 확인해 주세요. 화면의 ■ 정지는 쓸 수 있어요.
     </div>
     <div id="banner-link" class="banner banner-warn" hidden>
       화면 서버와 연결이 끊겼어요. 다시 잇는 중이에요. 팔이 움직이는 중이었다면 3초 뒤 저절로 멈춰요.
