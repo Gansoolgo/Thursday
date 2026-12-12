@@ -158,7 +158,8 @@ def build_brain(
         → 로봇 명령은 "작업대 칸 상태를 아직 몰라요" 로 멈춘다. Skill 실행은 첫 Skill 직전에
         Gate 가 본 World State 를 world.check 로 다시 확인하고 (R6-F5), 놓은 뒤 확인 · 다음 단계는
         world.observe 로 팔이 멈춘 뒤 찍힌 새 화면을 기다린다 (R6-F1).
-    cube: (두뇌) → 소마 큐브 판독(CubeLoop · SampleCube, #235). 화면에 판독 결과를 보이기만 한다.
+    cube: (두뇌) → 소마 큐브 판독(CubeLoop · SampleCube, #235). 화면에 판독 결과를 보이고,
+        실장비 판독은 조립 흐름에도 잇는다 (attach_cube).
     스레드는 화면 서버가 켜질 때 시작한다.
     """
     log = EventLog(log_dir=log_dir)
@@ -244,7 +245,20 @@ def build_brain(
         brain.world_loop = holder["world"] = world(brain)
     if cube is not None:
         brain.cube_loop = cube(brain)
+        attach_cube(brain)
     return brain
+
+
+def attach_cube(brain) -> None:
+    """큐브 판독 스레드의 마지막 판독을 조립 흐름에 잇는다 (grasp-rules-relax 결정 6).
+
+    실장비 판독(CubeLoop.latest)만 잇는다. 가짜 장비(SampleCube)는 조립과 상관없는 순서로 놓는
+    흉내라 잇지 않는다 — 조립은 예전처럼 조각 종류만으로 고른다.
+    """
+    asm_ = getattr(brain, "assembly", None)
+    latest = getattr(getattr(brain, "cube_loop", None), "latest", None)
+    if asm_ is not None and callable(latest):
+        asm_.cube = latest
 
 
 def warm_llm() -> threading.Thread | None:

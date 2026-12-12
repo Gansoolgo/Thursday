@@ -17,6 +17,12 @@ D-14 1단계 · D-20 1-3 (12/07 회의 C · D):
 - 막히면 (쥔 조각이 모두 지금 순서에 안 맞고 쉬는 팔이 집을 것도 없음) 새 후보가 있는 수납칸
   쪽 팔의 쥔 조각을 집은 자리에 되돌리고 새 후보를 집는다 (F4, place_back). 그 칸이 믿을 수
   있는 World State 로 비어 있어야 하고, 아니면 쥔 채 이유를 말한다.
+- 큐브 판독(app/ui/v2/cube.CubeLoop, #228 · #236)이 확실히 읽은 조각을 받는다
+  (grasp-rules-relax 결정 6, 12/12 "조건 붙인 2안"). 판독기는 손이 빠진 뒤 한 번만 읽고 그 결과를
+  되풀이해 내보내므로 "두 번 연달아" 확인은 두지 않는다 (12/12 사용자 결정, Codex R1-F2).
+  받은 칸과 맞는 해답으로 다음 조각을 고르고 (B7 · B14), 위 카메라가 그 조각을 수납칸 · 전달
+  칸에서 지금 보지 않으면 쓴 조각으로 센다 (조립 끝은 판독으로 정하지 않는다).
+  애매한 판독은 쓰지 않고 예전처럼 조각 종류만으로 고른다.
 
 두뇌가 잠금 안에서 tick() 으로 부른다. 팔은 hub 작업 스레드에서만 움직인다 (이 파일은 계획만).
 각 집기 전에 공통 Gate 로 그 조각 건네기를 검사한다 (gate).
@@ -152,6 +158,7 @@ class Assembly:
         drop_wait_s: float = DROP_WAIT_S,
         unfold: Callable[[SkillResult, Mapping, dict, Callable], bool | SkillResult] | None = None,
         palm_look: Callable[[], PalmLook | None] = lambda: None,
+        cube: Callable[[], tuple[dict | None, float | None] | None] | None = None,
     ):
         from app.core import soma
 
@@ -164,6 +171,22 @@ class Assembly:
         self.guard = guard
         self.hands = hands
         self.palm_look = palm_look
+        # 큐브 판독 마지막 보고: () → (CubeReport.to_dict(), 읽은 화면 시각) 또는 None.
+        # 두뇌가 만든 뒤 runtime 이 판독 스레드(CubeLoop.latest)를 끼운다. None 이면 판독 없이
+        self.cube = cube
+        self.cube_at: float | None = None  # 마지막으로 본 판독 화면 시각 (같은 보고를 다시 안 봄)
+        self.cube_ok: dict[str, frozenset] = {}  # 받은 판독: 확실히 읽은 조각 → 칸 (읽은 순서)
+        self.cube_used: list[str] = []  # 판독으로 센 쓴 조각 (칸에서 안 보일 때만)
+        # 지난 조립 때 큐브에 있던 조각 — 판독이 큐브에서 한 번 빠진 것으로 볼 때까지 안 받는다.
+        # None = 조립을 시작할 때 판독이 아직 없었다 → 처음 오는 판독의 조각으로 정한다 (R1-F5)
+        self.cube_stale: set[str] | None = set()
+        # 수납칸에 돌아온 조각 → 그때 판독이 말한 옛 칸. 판독이 그 조각을 빼거나 다른 칸으로 읽을
+        # 때까지 옛 칸을 다시 받지 않는다 (R1-F4)
+        self.cube_block: dict[str, frozenset] = {}
+        # 마지막 판독이 애매하다 (판독기는 다음 읽기까지 애매함을 달아 둔다) — 그동안은 판독을 쓰지
+        # 않고 조각 종류만으로 (결정 6, R1-F3). 받은 것(cube_ok)은 두고, 애매함이 풀리면 다시 쓴다
+        self.cube_unsure = False
+        self.cube_said: dict[str, frozenset] = {}  # 마지막으로 알림을 판단한 큐브 모습
         self.clock = clock
         self.heartbeat_s = heartbeat_s
         self.next_pieces = next_pieces or soma.next_pieces
@@ -287,6 +310,7 @@ class Assembly:
             "excluded": sorted(self.excluded),
             "given": [{"piece": p, "to": w} for p, w, _ in self.given],
             "used": self._used(),
+            "cube_used": list(self.cube_used),
             "astray": sorted(self.astray),
             "tidy": list(self.tidy),
         }
@@ -305,11 +329,21 @@ class Assembly:
         person_first: 사람이 첫 조각을 직접 가져가 놓는다 ("내가 할게", F3). 이미 쓴 조각이
         있으면 첫 조각은 끝났으니 무시한다.
         """
+        new = self.is_new()
         if self._all_given():
             self.placed, self.order, self.given, self.told = [], [], [], set()
             self.aside = set()
             getattr(self.bench, "seen", {}).clear()  # 새 큐브 (F6)
             self.stale = set(self._used_list() or ())
+        if new:
+            # 지난 큐브가 아직 판독에 남아 있을 수 있다 (앱을 새로 켠 때 포함) — 그 조각은 판독에서
+            # 한 번 빠질 때까지 안 받는다. 판독은 조립 중에만 받으므로 지금 보고에서 바로 정한다
+            got = self._cube_report()
+            self.cube_stale = set((got[0] or {}).get("pieces") or {}) if got else None
+            self.cube_ok, self.cube_used = {}, []
+            self.cube_block, self.cube_said, self.cube_unsure = {}, {}, False
+            if self.cube is not None:
+                getattr(self.bench, "seen", {}).clear()
         self.fails, self.excluded = {}, set()  # 사람이 조각을 다시 놓았을 수 있다
         self.unpickable = {}
         self.unfold_failed = {}  # 사람이 팔을 옮겼을 수 있다
@@ -402,6 +436,7 @@ class Assembly:
             return say  # 손을 모르면 새로 움직이지 않는다
         stopped = set(self.hub.arm_stops)
         ws = self.world_state()
+        say += self._cube_sync(ws)
         self._note_slots(ws)
         for arm in sorted(self.astray):  # 전달 칸 쪽에 선 팔은 먼저 대기 자리로
             if arm in self.jobs or arm in danger or arm in stopped or self.slot_ok(arm):
@@ -499,23 +534,30 @@ class Assembly:
             return None
         return None if got is None else list(got)
 
-    def _used(self) -> list[str]:
+    def _used(self, cube: bool = True) -> list[str]:
         """사람이 쓴 조각 순서. 모르면 건넨 순서 (12/07 동작: 건넨 것 = 쓴 것).
 
         지난 조립에서 쓴 조각(stale)은 목록에서 한 번 빠진 뒤 다시 들어와야 센다.
+        cube: 판독으로 센 조각(cube_used)도 뒤에 붙인다. 조립 끝 판단(_all_given)은 붙이지 않는다
+        — 판독으로 조립 끝 · 쉬는 자세를 정하지 않는다 (결정 6 "2안", Codex R1-F1).
         """
         got = self._used_list()
         if got is None:
-            return list(self.placed)
-        self.stale &= set(got)
-        return [p for p in dict.fromkeys(got) if p in self.pieces and p not in self.stale]
+            base = list(self.placed)
+        else:
+            self.stale &= set(got)
+            base = [p for p in dict.fromkeys(got) if p in self.pieces and p not in self.stale]
+        if not cube:
+            return base
+        # 판독으로 센 조각 (큐브에 놓였고 칸에서 안 보임) 을 뒤에 붙인다
+        return base + [p for p in self.cube_used if p not in base]
 
     def _all_given(self) -> bool:
         """조각을 다 건넸거나 사람이 썼나 ("정리할까요?" 에 "응" 한 조각은 안 건넨 것으로 센다).
 
         사람이 수납칸에서 직접 가져다 쓴 조각(used 에만 있음)도 센다 (P2-7).
         """
-        done = (set(self.placed) - self.aside) | set(self._used())
+        done = (set(self.placed) - self.aside) | set(self._used(cube=False))
         return len(done) >= len(self.pieces)
 
     def _picking(self) -> bool:
@@ -693,39 +735,179 @@ class Assembly:
         self.unpickable.pop(piece, None)
         self.told = {k for k in self.told if k[0] != piece}
         getattr(self.bench, "seen", {}).pop(piece, None)  # 큐브에서 빠졌다 (F6)
+        self._cube_forget(piece)
         if self.waiting == NO_WAY:
             self.waiting = None  # 다시 계산한 결과가 또 0 이면 다시 말한다
 
-    # ---------- 큐브 판독 자리 (F6 · B7 · B14, #216 이 들어오면 두뇌가 부른다) ----------
-    def cube_read(self, piece: str | None, cells=None) -> list[str]:
-        """큐브 판독 결과 하나를 받는다. 할 말을 돌려준다 (팔은 움직이지 않는다).
+    def _cube_forget(self, piece: str) -> None:
+        """판독이 말한 그 조각의 칸을 버리고, 판독이 그 조각을 빼거나 다른 칸으로 읽을 때까지 같은
+        칸은 다시 받지 않는다 (돌려놓은 조각을 옛 판독이 되살리지 않게, R1-F4)."""
+        old = self.cube_ok.pop(piece, None)
+        if old is not None:
+            self.cube_block[piece] = old
 
-        piece · cells: 판독이 본 조각과 그 조각이 차지한 칸 (soma 큐브 좌표). 모르면 None — 그때는
-        지금처럼 조각 종류만으로 고른다. 받은 칸과 맞는 해답만 남겨 다음 조각을 고른다 (B7).
-        그 때문에 준비해 둔 조각(건넨 · 쥔 · 집는 조각)이 이제 이어지지 않으면 "다르게 놓음" 으로
-        알린다 (B14). 맞는 해답이 하나도 없으면 원래 자리로 돌려 달라고 한다 (#234 A4).
-        이어지지 않게 된 쥔 조각은 막혔을 때 되돌리기(F4)가 처리한다.
+    # ---------- 큐브 판독 (F6 · B7 · B14, 결정 6 "조건 붙인 2안") ----------
+    def _cube_report(self) -> tuple[dict, float] | None:
+        """판독 스레드의 마지막 보고 (보고 dict, 읽은 화면 시각). 없거나 깨지면 None."""
+        if self.cube is None:
+            return None
+        try:
+            got = self.cube()
+        except Exception:  # 판독 쪽 잘못으로 조립이 멈추지 않게 — 판독 없이 (조각 종류만)
+            return None
+        if not got or got[0] is None or got[1] is None:
+            return None
+        return got[0], got[1]
+
+    def _cube_sure(self, rep: dict) -> dict[str, frozenset] | None:
+        """판독 보고 → 확실히 읽은 조각 → 칸. 보고 전체가 애매하면 None.
+
+        애매함: 사람에게 물을 것(ambiguous) 있음 · 형식이 틀림. 손이 보여 기다리는 중(status "hand")
+        은 _cube_sync 가 먼저 거른다 (앞 판독 그대로).
+        조각마다 놓은 순서(order)의 마지막 표시가 'P' 인 것만 확실 — 'P?' (확실하지 않음) ·
+        'P~' (확실하지 않아 옮김으로 봄) · 표시 없음은 빼고, 그 조각은 조각 종류만으로 본다.
+        """
+        try:
+            if rep.get("ambiguous"):
+                return None
+            marks: dict[str, bool] = {}
+            for name in rep.get("order") or []:
+                n = str(name)
+                base = n.lstrip("-").rstrip("?~").lower()
+                marks[f"soma_{base}"] = not n.startswith("-") and n[-1:] not in ("?", "~")
+            out: dict[str, frozenset] = {}
+            for piece, cells in (rep.get("pieces") or {}).items():
+                if piece not in self.pieces or not marks.get(piece):
+                    continue
+                got = frozenset(tuple(int(v) for v in c) for c in cells)
+                if not got or any(len(c) != 3 for c in got):
+                    return None
+                out[piece] = got
+            return out
+        except (AttributeError, TypeError, ValueError):
+            return None  # 형식이 틀린 보고는 애매함으로 본다
+
+    def _in_slot(self, piece: str, ws) -> bool:
+        """위 카메라가 그 조각을 수납칸이나 전달 칸에서 지금 보는가."""
+        slots = set(self.storage_arm) | set(self.handover_slot.values())
+        return any(
+            o.get("cls") == piece and o.get("slot_id") in slots for o in ws.get("objects") or []
+        )
+
+    def _cube_sync(self, ws) -> list[str]:
+        """새 판독을 받고, 믿을 수 있는 화면으로 쓴 조각을 다시 센다.
+
+        - 받은 조각이라도 위 카메라가 수납칸 · 전달 칸에서 보거나 로봇이 쥐었거나 집는 중이면 큐브에
+          없는 것으로 본다 (판독이 틀렸거나 사람이 꺼냈다).
+        - 판독으로 센 조각이 수납칸에 다시 보이면 돌려놓은 것으로 처리한다 (returned).
+        - 믿을 수 없는 World State 로는 세지 않는다 (받은 것은 두고 다음 화면에서).
+        """
+        if self.cube is None:
+            return []  # 판독이 안 붙었다 (가짜 장비 · 시험) — 조각 종류만으로
+        got = self._cube_report()
+        if got is not None and got[1] != self.cube_at:
+            rep, self.cube_at = got
+            waiting = self._cube_waiting(rep)
+            if self.cube_stale is None and not waiting:
+                # 시작 뒤 첫 실제 판독 — 지금 큐브에 있는 것은 지난 것으로. 판독기는 켤 때 손이
+                # 보인 것처럼(hand) 기다린 뒤 이미 놓인 조각을 읽으므로 그 빈 보고로는 정하지 않는다
+                # (R1-F5)
+                self.cube_stale = set(rep.get("pieces") or {}) if isinstance(rep, dict) else set()
+            self._cube_unblock(rep)
+            now = self._cube_sure(rep)
+            if now is None:
+                # 애매한 판독 — 손이 보여 기다리는 중이어도 (한꺼번에 놓아 다시 읽을 때 'multi')
+                self.cube_unsure = True
+            elif waiting:
+                pass  # 손이 보여 기다리는 중 — 큐브는 앞 판독 그대로
+            else:
+                self.cube_unsure = False
+                self.cube_stale &= set(now)  # 확실히 다시 읽은 것만 남긴다
+                now = {
+                    p: c
+                    for p, c in now.items()
+                    if p not in self.cube_stale and self.cube_block.get(p) != c
+                }
+                self.cube_ok = now
+        if not _valid(ws):
+            return []
+        busy = set(self._busy())
+        storage = set(self.storage_arm)
+        for p in list(self.cube_ok):
+            if any(
+                o.get("cls") == p and o.get("slot_id") in storage for o in ws.get("objects") or []
+            ):
+                if p in self.cube_used:
+                    self.returned(p)  # 판독으로 센 조각을 수납칸에 돌려놓았다 (E3)
+                # 다시 놓으면 새 판독으로 — 애매해 세지 않던 때 돌려놓아도 옛 칸은 막는다 (R1-F4)
+                self._cube_forget(p)
+        if self.cube_unsure:
+            self.cube_used = []
+            return self._apply_seen({}, quiet=True)  # 애매한 동안은 조각 종류만으로 (말 없이)
+        seen = {p: c for p, c in self.cube_ok.items() if p not in busy and not self._in_slot(p, ws)}
+        self.cube_used = list(seen)
+        return self._apply_seen(seen)
+
+    @staticmethod
+    def _cube_waiting(rep) -> bool:
+        """판독기가 손이 보여 기다리는 중인가 (그동안 보고는 앞 판독 그대로다)."""
+        return isinstance(rep, dict) and rep.get("status") == "hand"
+
+    def _cube_unblock(self, rep) -> None:
+        """판독이 돌아온 조각을 큐브에서 뺐거나 다른 칸으로 읽었으면 막아 둔 옛 칸을 푼다."""
+        try:
+            pieces = rep.get("pieces") or {}
+            for p, old in list(self.cube_block.items()):
+                cells = pieces.get(p)
+                if cells is None or frozenset(tuple(int(v) for v in c) for c in cells) != old:
+                    del self.cube_block[p]
+        except (AttributeError, TypeError, ValueError):
+            return  # 형식이 틀린 보고 — 막은 것은 그대로
+
+    def _apply_seen(self, new: dict[str, frozenset], quiet: bool = False) -> list[str]:
+        """판독으로 본 큐브 모습을 바꾼다. 할 말을 돌려준다 (팔은 움직이지 않는다).
+
+        받은 칸과 맞는 해답만 남겨 다음 조각을 고른다 (B7). 그 때문에 준비해 둔 조각(건넨 · 쥔 ·
+        집는 조각)이 이제 이어지지 않으면 "다르게 놓음" 으로 알린다 (B14). 맞는 해답이 하나도
+        없으면 원래 자리로 돌려 달라고 말한다 (#234 A4) — 판독이 틀렸을 수 있어 건네기는 조각
+        종류만으로 이어 간다 (workbench.SomaBench.candidates). 이어지지 않게 된 쥔 조각은 막혔을 때
+        되돌리기(F4)가 처리한다.
+
+        quiet: 말 없이 바꾸기만 한다 (애매한 동안 판독을 끌 때). 알림은 마지막으로 알림을 판단한
+        모습(cube_said)과 비교한다 — 애매함이 풀려 같은 모습을 다시 쓸 때 같은 말을 되풀이하지 않게.
         """
         seen = getattr(self.bench, "seen", None)
-        if seen is None or not piece or cells is None or piece not in self.pieces:
+        if seen is None:
             return []
-        try:
-            got = frozenset(tuple(int(v) for v in c) for c in cells)
-        except (TypeError, ValueError):
-            return []  # 형식이 틀린 판독은 모름으로 본다
-        if not got or seen.get(piece) == got:
+        if quiet:
+            seen.clear()
+            seen.update(new)
             return []
+        said = self.cube_said
+        if seen == new and said == new:
+            return []
+        changed = [p for p in new if said.get(p) != new[p]]
+        seen.clear()
+        seen.update(said)
         _, before, _ = self._line()
-        seen[piece] = got
+        seen.clear()
+        seen.update(new)
+        self.cube_said = dict(new)
         used, after, _ = self._line()
-        name = piece_name(piece)
-        done = set(used) | {piece}
-        if len(done) < len(self.pieces) and not self._cand(used):
+        if not changed:  # 빠지기만 했다 — 다시 계산한 결과로 기다리는 말을 새로
+            if self.waiting == NO_WAY:
+                self.waiting = None
+            return []
+        name = " · ".join(piece_name(p) for p in changed)
+        strict = getattr(self.bench, "strict", self.bench.candidates)
+        if len(set(used) | set(new)) < len(self.pieces) and not strict(tuple(used)):
             self.waiting = NO_WAY
             return [
                 f"{name}을 놓은 모습으로는 완성할 수 있는 경우가 없어요. 원래 자리로 돌려 주세요."
             ]
-        dropped = [p for p in before if p not in after and p != piece]
+        if self.waiting == NO_WAY:
+            self.waiting = None
+        dropped = [p for p in before if p not in after and p not in changed]
         if not dropped:
             return []
         names = " · ".join(piece_name(p) for p in dropped)
@@ -734,6 +916,23 @@ class Assembly:
             f"{name}을 안내와 다르게 놓으셨네요. 그 모습으로는 {names}이 다음에 맞지 않아서, "
             "놓은 모습에 맞춰 다음 조각을 다시 고를게요."
         ]
+
+    def cube_read(self, piece: str | None, cells=None) -> list[str]:
+        """판독 결과 하나(조각 · 그 조각이 차지한 칸, soma 큐브 좌표)를 바로 받는다 (시험용 자리).
+
+        실제 앱은 판독 스레드 보고를 tick 이 받는다 (_cube_sync, 애매함 · 칸 확인).
+        모르면(None · 형식 틀림 · 모르는 조각) 아무것도 바꾸지 않는다 — 조각 종류만으로 고른다.
+        """
+        seen = getattr(self.bench, "seen", None)
+        if seen is None or not piece or cells is None or piece not in self.pieces:
+            return []
+        try:
+            got = frozenset(tuple(int(v) for v in c) for c in cells)
+        except (TypeError, ValueError):
+            return []  # 형식이 틀린 판독은 모름으로 본다
+        if not got:
+            return []
+        return self._apply_seen({**seen, piece: got})
 
     # ---------- 전달 칸 (next-piece-flow.md 2장) ----------
     def _note_slots(self, ws) -> None:
@@ -752,6 +951,13 @@ class Assembly:
                 self.slot_wait[sid] = "seen"
             elif st == "seen":
                 del self.slot_wait[sid]
+            elif self._last_given(sid) in self.cube_used:
+                # 카메라가 칸에서 보기 전에 가져갔다 — 큐브에서 그 조각을 읽었고 칸은 비었다 (P2-3)
+                del self.slot_wait[sid]
+
+    def _last_given(self, slot: str) -> str | None:
+        """그 전달 칸에 마지막으로 놓은 조각."""
+        return next((p for p, w, _ in reversed(self.given) if w == slot), None)
 
     def slot_ok(self, arm: str) -> str:
         """그 팔이 전달 칸 쪽으로 움직여도 되면 "", 아니면 이유.
@@ -1322,6 +1528,8 @@ class Assembly:
         _, line, _ = self._line()
         seq = tuple(line)
         cand = self._cand(seq)
+        if not cand and not busy and set(self.pieces) <= set(seq):
+            return []  # 판독으로는 큐브가 다 찼다 — 끝은 건넨 · 쓴 조각으로만 정한다 (R1-F1)
         if not cand and not busy:
             # 경우의 수 0 (#234 A4): 멈추지 않고 한 번 말한 뒤 기다린다. 사람이 조각을 수납칸에
             # 돌려놓으면(E3, 두뇌가 returned() 로 알림) 다시 계산해 이어 간다
