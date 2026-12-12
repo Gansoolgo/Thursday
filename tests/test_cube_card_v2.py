@@ -159,10 +159,13 @@ def test_faces_are_drawn_back_to_front():
 
 
 def test_page_has_card_and_script():
-    """운영 탭 「지금 하는 일」 바로 아래에 카드, cube.js 를 불러온다. 글은 textContent 로만."""
+    """운영 탭 「지금 하는 일」 바로 아래에 카드, cube.js 를 불러온다. 글은 textContent 로만.
+
+    「로봇이 묻고 있어요」 카드는 맨 위다 (말로만 대답하는 질문이라 화면 밖에 있으면 놓친다).
+    """
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     right = html[html.index('class="ops-right"') :]
-    assert right.index('id="doing"') < right.index('id="cube-card"') < right.index('id="ops-ask"')
+    assert right.index('id="ops-ask"') < right.index('id="doing"') < right.index('id="cube-card"')
     for i in ("cube-view", "cube-status", "cube-order", "cube-ways", "cube-next", "cube-ask"):
         assert f'id="{i}"' in html
     assert '<script src="/static/cube.js" defer></script>' in html

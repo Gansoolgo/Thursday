@@ -196,3 +196,267 @@ def test_pico_disconnected_shows_cut_even_if_last_state_was_stop():
     assert any("마지막" in t for t in r["cut"][2])  # 마지막으로 본 상태는 참고로만
     assert r["live"][:2] == ["정지 중", "stop"] and "이유: button" in r["live"][2]
     assert r["ok"][:2] == ["연결됨", "on"]
+
+
+# ---------------- 정지 화면 안전 (UI 점검 A, 12/12) ----------------
+# 가짜 시계: 1초 누르기를 실제로 기다리지 않고 밀어서 확인한다.
+SAFE_PAGE = """
+const { doc, win } = S.makeDom();
+const stopBtn = S.el(doc, "button", { id: "stop-btn" });
+S.el(doc, "span", { id: "stop-label" }, stopBtn);
+const sendFail = S.el(doc, "div", { id: "banner-stopsend", hidden: true });
+S.el(doc, "span", { id: "stopsend-why" }, sendFail);
+const estop = S.el(doc, "div", { id: "banner-estop", hidden: false });
+const rel = S.el(doc, "button", { id: "release-btn" }, estop);
+const noteBox = S.el(doc, "div", { id: "banner-note", hidden: true });
+class WS { constructor() { this.readyState = 0; } send() {} close() {} }
+WS.OPEN = 1;
+let now = 0;
+const timers = [];
+const fakeSet = (fn, ms) => { timers.push({ fn, at: now + ms }); return timers.length; };
+const fakeClear = (id) => { if (timers[id - 1]) timers[id - 1].dead = true; };
+const tick = (ms) => {
+  now += ms;
+  for (const t of timers) if (!t.dead && !t.done && t.at <= now) { t.done = true; t.fn(); }
+};
+let posted = 0;
+let FAIL = false;
+const fetch = async () => {
+  posted += 1;
+  if (FAIL) throw new Error("끊김");
+  return { json: async () => ({ ok: true, failed: {} }) };
+};
+const ctx = S.load(`${STATIC}/app.js`, { doc, win }, {
+  WebSocket: WS, fetch, setTimeout: fakeSet, clearTimeout: fakeClear,
+  performance: { now: () => now },
+  location: { hash: "", protocol: "http:", host: "127.0.0.1:8502" },
+  history: { replaceState() {} },
+});
+const HB = ctx.window.HB;
+const sent = [];
+const sentArgs = [];
+HB.send = async (op, args) => { sent.push(op); sentArgs.push(args); return { ok: true }; };
+const flush = () => new Promise((r) => setImmediate(r));
+const press = (key, extra = {}) => doc.dispatchEvent({ type: "keydown", key, ...extra });
+"""
+
+
+def test_stop_send_failure_stays_on_screen_until_a_stop_gets_through():
+    """S1: 정지 명령이 서버에 안 갔으면 빨간 줄이 자동으로 사라지지 않는다."""
+    r = run_js(
+        SAFE_PAGE
+        + "FAIL = true; await HB.stop();"
+        + "const shown = !sendFail.hidden;"
+        + "tick(60000); const after60s = !sendFail.hidden;"  # 한참 뒤에도 그대로
+        + "FAIL = false; await HB.stop();"
+        + "out({ shown, after60s, goneAfterSuccess: sendFail.hidden, noteShown: !noteBox.hidden });"
+    )
+    assert r["shown"] is True and r["after60s"] is True
+    assert r["goneAfterSuccess"] is True
+    assert r["noteShown"] is False  # 파란 정보 줄(자동으로 사라짐)로 알리지 않는다
+
+
+def test_esc_stops_except_while_composing_hangul():
+    """S4: Esc 는 정지다. 한글 조합 중 Esc(조합 취소)와 키 반복은 정지로 보내지 않는다."""
+    r = run_js(
+        SAFE_PAGE
+        + "press('Escape', { isComposing: true }); await flush(); const composing = posted;"
+        + "press('Escape', { keyCode: 229 }); await flush(); const ime = posted;"
+        + "press('Escape', { repeat: true }); await flush(); const repeat = posted;"
+        + "press('a'); await flush(); const other = posted;"
+        + "press('Escape'); await flush();"
+        + "out({ composing, ime, repeat, other, plain: posted });"
+    )
+    assert r == {"composing": 0, "ime": 0, "repeat": 0, "other": 0, "plain": 1}
+
+
+def test_release_needs_a_one_second_hold():
+    """S2: 정지 풀기는 1초 누르고 있어야 보내진다. 톡 누르거나 중간에 떼면 풀리지 않는다."""
+    r = run_js(
+        SAFE_PAGE
+        # 톡 (눌렀다 바로 뗌) + 뒤따르는 click
+        + "rel.dispatch('pointerdown', { button: 0 }); tick(200);"
+        + "rel.dispatch('pointerup'); rel.dispatch('click', { detail: 1 }); tick(2000);"
+        + "const tap = sent.length;"
+        # 0.5초에서 뗌
+        + "rel.dispatch('pointerdown', { button: 0 }); tick(500);"
+        + "rel.dispatch('pointerup'); rel.dispatch('click', { detail: 1 }); tick(2000);"
+        + "const early = sent.length;"
+        # 끝까지 누름
+        + "rel.dispatch('pointerdown', { button: 0 }); tick(999); const justBefore = sent.length;"
+        + "tick(2); rel.dispatch('pointerup'); rel.dispatch('click', { detail: 1 }); tick(2000);"
+        + "out({ tap, early, justBefore, held: sent.slice() });"
+    )
+    assert r["tap"] == 0 and r["early"] == 0 and r["justBefore"] == 0
+    assert r["held"] == ["release"]  # 누르고 있은 한 번만, click 이 또 보내지 않는다
+
+
+def test_release_by_keyboard_hold_and_not_when_already_released():
+    r = run_js(
+        SAFE_PAGE
+        + "rel.dispatch('keydown', { key: ' ' }); tick(400);"
+        + "rel.dispatch('keyup', { key: ' ' }); tick(2000);"
+        + "const early = sent.length;"
+        + "rel.dispatch('keydown', { key: 'Enter' }); tick(1001);"
+        + "rel.dispatch('keyup', { key: 'Enter' });"
+        + "const held = sent.length;"
+        # 누르는 사이 정지가 이미 풀렸으면(줄이 숨음) 보내지 않는다
+        + "rel.dispatch('pointerdown', { button: 0 }); estop.hidden = true; tick(1500);"
+        + "out({ early, held, afterGone: sent.length });"
+    )
+    assert r == {"early": 0, "held": 1, "afterGone": 1}
+
+
+def test_release_click_without_press_needs_two_clicks():
+    """보조기기가 누르기 없이 보내는 click(detail 0)은 5초 안에 두 번 와야 푼다."""
+    r = run_js(
+        SAFE_PAGE
+        + "rel.click(); const first = sent.length;"
+        + "tick(6000); rel.click(); const late = sent.length;"  # 너무 늦은 두 번째 = 새 첫 번째
+        + "tick(1000); rel.click(); const second = sent.length;"
+        + "out({ first, late, second });"
+    )
+    assert r == {"first": 0, "late": 0, "second": 1}
+
+
+def test_stop_button_text_follows_estop_and_pico_cut_is_shown():
+    """S3 · S7: 정지 중이면 '■ 정지됨', Pico 가 끊기면 맨 위 줄 칩과 알림 줄이 보인다."""
+    r = run_js(
+        SAFE_PAGE
+        + "const ws = HB._ws; ws.onmessage({ data: JSON.stringify({ type: 'state',"
+        + "  snapshot: { estop: true, fsm: 'ESTOP', steps: [] },"
+        + "  server: { pico: { connected: false } } }) });"
+        + "const q = (id) => doc.querySelector('#' + id);"
+        + "const cut = { chip: !q('pico-chip').hidden, banner: !q('banner-pico').hidden,"
+        + "  label: q('stop-label').textContent, estop: stopBtn.dataset.estop };"
+        + "ws.onmessage({ data: JSON.stringify({ type: 'state',"
+        + "  snapshot: { estop: false, fsm: 'IDLE', steps: [] },"
+        + "  server: { pico: { connected: true } } }) });"
+        + "out({ cut, ok: { chip: !q('pico-chip').hidden, label: q('stop-label').textContent,"
+        + "  estop: stopBtn.dataset.estop || null } });"
+    )
+    assert r["cut"] == {"chip": True, "banner": True, "label": "■ 정지됨", "estop": "1"}
+    assert r["ok"] == {"chip": False, "label": "■ 정지", "estop": None}
+
+
+# ---------------- Codex 리뷰(d73d920) 지적 재현 ----------------
+def test_short_taps_never_count_as_assistive_clicks():
+    """F2(P1): 100ms 톡을 250ms 간격으로 세 번 해도 풀리지 않는다 (옛 코드는 세 번째에 풀렸다)."""
+    r = run_js(
+        SAFE_PAGE
+        + "for (let i = 0; i < 3; i++) {"
+        + "  rel.dispatch('pointerdown', { button: 0 }); tick(100);"
+        + "  rel.dispatch('pointerup'); rel.dispatch('click', { detail: 1 }); tick(250);"
+        + "}"
+        + "tick(6000); out({ sent: sent.length });"
+    )
+    assert r == {"sent": 0}
+
+
+def test_release_is_dropped_when_a_new_stop_was_pressed_during_the_hold():
+    """F1(P1, 화면 쪽): 누르는 사이 이 화면에서 ■ 정지(Esc 포함)가 다시 눌렸으면 풀지 않는다."""
+    r = run_js(
+        SAFE_PAGE
+        + "rel.dispatch('pointerdown', { button: 0 }); tick(500);"
+        + "press('Escape'); await flush(); tick(600); rel.dispatch('pointerup');"
+        + "const held = sent.length;"
+        # 보조기기 두 번 클릭 사이에 정지가 눌린 경우
+        + "rel.click(); await HB.stop(); tick(100); rel.click();"
+        + "out({ held, at: sent.length, noteShown: !noteBox.hidden });"
+    )
+    assert r["held"] == 0 and r["at"] == 0
+    assert r["noteShown"] is True  # 왜 안 풀렸는지 알린다
+
+
+def test_touch_slide_off_the_button_cancels_the_hold():
+    """F5(P2): 손가락이 버튼 밖으로 나가면(pointerleave 없이 pointermove 만 옴) 풀리지 않는다."""
+    r = run_js(
+        SAFE_PAGE
+        + "rel.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 50 });"
+        + "rel.dispatch('pointerdown', { button: 0 }); tick(300);"
+        + "rel.dispatch('pointermove', { clientX: 50, clientY: 25 }); tick(100);"  # 안쪽: 계속
+        + "rel.dispatch('pointermove', { clientX: 250, clientY: 25 }); tick(2000);"  # 밖: 취소
+        + "out({ sent: sent.length });"
+    )
+    assert r == {"sent": 0}
+
+
+def test_send_failed_banner_is_not_cleared_by_an_unchanged_estop_latch():
+    """F3(P2): 이미 정지 중일 때 다시 보낸 정지가 실패하면, 같은 정지 상태가 그 줄을 안 지운다."""
+    state = (
+        "const push = (estop) => HB._ws.onmessage({ data: JSON.stringify({ type: 'state',"
+        "  snapshot: { estop, fsm: estop ? 'ESTOP' : 'IDLE', steps: [] }, server: {} }) });"
+    )
+    r = run_js(
+        SAFE_PAGE
+        + state
+        + "push(true); FAIL = true; await HB.stop();"  # 정지 중에 재시도 실패
+        + "const shown = !sendFail.hidden;"
+        + "push(true); const afterSame = !sendFail.hidden;"  # 같은 정지 상태: 그대로
+        + "FAIL = false; await HB.stop(); const afterAck = !sendFail.hidden;"  # 서버가 받았다: 지움
+        # 정지 아닐 때 실패 → 서버가 정지를 받으면(정지로 바뀜) 지움
+        + "push(false); FAIL = true; await HB.stop(); const shown2 = !sendFail.hidden;"
+        + "push(false); const still = !sendFail.hidden; push(true); const gone = !sendFail.hidden;"
+        # 정지 중 실패 → 정지가 풀리면 지움
+        + "FAIL = true; await HB.stop(); const shown3 = !sendFail.hidden;"
+        + "push(false); const released = !sendFail.hidden;"
+        + "out({ shown, afterSame, afterAck, shown2, still, gone, shown3, released });"
+    )
+    assert r == {
+        "shown": True, "afterSame": True, "afterAck": False,
+        "shown2": True, "still": True, "gone": False,
+        "shown3": True, "released": False,
+    }  # fmt: skip
+
+
+def test_stop_button_label_does_not_claim_all_arms_stopped():
+    """F4(P2): 정지 걸림 글에 '모든 팔이 멈췄다' 는 말이 없고, 실패한 팔이 있으면 그것을 알린다."""
+    r = run_js(
+        SAFE_PAGE
+        + "const push = (snap) => HB._ws.onmessage({ data: JSON.stringify({ type: 'state',"
+        + "  snapshot: { fsm: 'ESTOP', steps: [], ...snap }, server: {} }) });"
+        + "const label = () => stopBtn.getAttribute('aria-label');"
+        + "push({ estop: true, stop_failed: {} }); const plain = label();"
+        + "push({ estop: true, stop_failed: { follower_a: 'x' } }); const failed = label();"
+        + "out({ plain, failed });"
+    )
+    assert "모든 팔이 멈춰" not in r["plain"] and "정지가 걸려" in r["plain"]
+    assert "실패" not in r["plain"] and "실패했어요" in r["failed"]
+
+
+def test_pico_banner_does_not_rule_out_the_hardware_stop():
+    """F6(P2): Pico 를 못 읽는 것과 장치 버튼이 안 되는 것은 다르다 — 단정하지 않는다."""
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    banner = html[html.index('id="banner-pico"') :].split("</div>", 1)[0]
+    assert "확인할 수 없어요" in banner and "직접 확인" in banner
+    assert "만 쓸 수" not in banner
+
+
+def test_release_carries_the_stop_number_seen_when_the_press_started():
+    """F1(P1): 풀기는 누르기 시작 때 서버가 알려 준 정지 번호를 싣는다 (서버가 어긋나면 거절)."""
+    push = (
+        "const push = (n) => HB._ws.onmessage({ data: JSON.stringify({ type: 'state',"
+        "  snapshot: { estop: true, fsm: 'ESTOP', steps: [] }, server: { stop_seq: n } }) });"
+    )
+    r = run_js(
+        SAFE_PAGE
+        + push
+        # 길게 누르기: 누르는 사이 다른 창의 정지로 번호가 7 → 8 이 돼도 보내는 것은 시작 때의 7
+        + "push(7); rel.dispatch('pointerdown', { button: 0 }); tick(300); push(8); tick(800);"
+        + "const held = sentArgs.slice();"
+        # 보조기기 두 번 클릭: 첫 클릭 때의 번호 8
+        + "rel.click(); push(9); tick(100); rel.click();"
+        + "out({ held, at: sentArgs.slice(1) });"
+    )
+    assert r["held"] == [{"stop_seq": 7}]
+    assert r["at"] == [{"stop_seq": 8}]
+
+
+def test_release_without_a_stop_number_sends_no_number():
+    """서버가 번호를 안 주는 때(옛 서버)는 번호 없이 보낸다 — 예전 동작 그대로."""
+    r = run_js(
+        SAFE_PAGE
+        + "rel.dispatch('pointerdown', { button: 0 }); tick(1001);"
+        + "out({ args: sentArgs.slice() });"
+    )
+    assert r["args"] == [{}]

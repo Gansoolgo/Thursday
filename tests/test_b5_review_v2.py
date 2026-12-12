@@ -87,15 +87,17 @@ def call(ws, op, args=None, op_id="1"):
 def test_release_has_its_own_worker_so_a_slow_release_cannot_starve_stop(brain, hub):
     """F1: 정지 · 풀기가 같은 스레드 2개를 쓰면 느린 풀기 2개가 ■ 정지를 줄 세운다."""
     hub.connect_all()
-    gate = threading.Event()
+    gate, entered = threading.Event(), threading.Event()
     real = hub.release_all
-    hub.release_all = lambda *a, **k: (gate.wait(5), real(*a, **k))[1]
+    hub.release_all = lambda *a, **k: (entered.set(), gate.wait(5), real(*a, **k))[2]
     fol = hub.arm("follower_a")
     try:
         with make_client(brain) as c, connect(c) as ws:
             for i in range(3):
-                ws.send_json({"op": "release", "args": {}, "id": f"r{i}"})
+                args = {"stop_seq": hub.stop_seq}
+                ws.send_json({"op": "release", "args": args, "id": f"r{i}"})
             time.sleep(0.2)
+            assert entered.is_set()  # 풀기가 거절되지 않고 정말 일꾼을 붙잡고 있다
             t0 = time.time()
             ack = call(ws, "stop", op_id="s")
             assert ack["ok"] is True and fol.stopped
@@ -144,8 +146,9 @@ def test_release_accepted_before_a_new_stop_does_not_undo_that_stop(brain, hub):
 
         async def scenario():
             loop = asyncio.get_running_loop()
-            rel = asyncio.create_task(srv.run_op("release", {}))
+            rel = asyncio.create_task(srv.run_op("release", {"stop_seq": hub.stop_seq}))
             await asyncio.sleep(0.1)  # 풀기가 받아들여졌다
+            assert not rel.done()  # 번호 때문에 바로 거절된 것이 아니다
             stop = await srv.run_op("stop", {})  # 그 뒤 새 정지가 끝난다
             loop.call_later(0.05, gate.set)
             return stop, await rel
@@ -167,7 +170,7 @@ def test_release_accepted_while_a_stop_is_being_sent_is_refused(brain, hub):
         async def scenario():
             hub.stop_seq += 1  # ■ 정지를 보내는 중이다 (끝낸 횟수와 다르다)
             hub.estop = True
-            rel = asyncio.create_task(srv.run_op("release", {}))
+            rel = asyncio.create_task(srv.run_op("release", {"stop_seq": hub.stop_seq}))
             await asyncio.sleep(0.1)  # 풀기가 받아들여졌다
             hub.stop_done_seq = hub.stop_seq  # 그 정지가 끝났다
             asyncio.get_running_loop().call_later(0.05, gate.set)
