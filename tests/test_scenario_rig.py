@@ -61,11 +61,14 @@ def test_sweep_chain_runs_without_rig_error(chain):
     assert "# " in axes.report([out])
 
 
-def test_pick_hold_from_folded_pose_is_refused_as_start_outside():
-    """전제 (R.3): Skill 은 접힌 자세 출발을 출발 범위 밖으로 거절한다. 그래서 두뇌 · 조립 흐름이
-    먼저 펴야 한다 (계획 1-3 R3). 이 시험이 깨지면 R3 설계를 다시 본다."""
+def test_pick_hold_from_folded_pose_goes_straight_without_unfolding():
+    """전제 (결정 4, 12/12): 접힌 자세에서 집기를 시키면 Skill 이 움직이기 전에 접힌 자리 → A 위 →
+    집기 길 전체를 계획하고 바로 간다 (대기 자세로 펴지 않음). 예전 (R.3) 에는 출발 범위 밖으로
+    거절하고 두뇌가 먼저 폈다 — 그 길은 접힌 자리에서 A 위로 못 갈 때만 남는다
+    (test_scenario_flow · test_scenario_stage2 B5 가 그 길을 본다)."""
     r = rg.Rig()
     res = r.pick_hold("follower_1", rg.storage_piece("S1", "soma_t"))
-    assert res.status == "FAILED" and res.failure_code == "OUT_OF_REACH"
-    assert "follower_1" in (res.observations.get("start_outside") or {})
-    assert r.log.moves == []  # 팔은 움직이지 않았다
+    assert "start_outside" not in res.observations, res.observations
+    assert res.status == "SUCCESS", (res.failure_code, res.observations.get("reason"))
+    assert r.log.moves  # 펴지 않고 그대로 움직였다
+    assert r.check_basic() == []  # I2 바닥 · 상자, I3 관절 범위

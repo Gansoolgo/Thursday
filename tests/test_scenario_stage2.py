@@ -14,6 +14,9 @@ mock 의 위 카메라는 조각 자세를 모른다 (runtime 과 같음). 그�
 import pytest
 
 from app.core import assembly as asm
+from app.skills import motion
+from app.skills import pick_place as pk
+from app.skills import standby as sb
 from tests.scenario import flow
 from tests.scenario import scenes as sc
 
@@ -101,10 +104,21 @@ def _unfold_asked(fr: flow.FlowRig) -> bool:
     return q is not None and "펴기를 이어 갈까요" in q["prompt"]
 
 
-def test_b5_hand_while_unfolding_stops_only_the_near_arm():
+def test_b5_hand_while_unfolding_stops_only_the_near_arm(monkeypatch):
     """접힌 자세에서 펴는 중 로봇 구역 손 → 그 팔만 서고, 손이 빠지면 토크 · 관절을 본 뒤
     "팔 1 펴기를 이어 갈까요?" → "응" 이면 이어 편다 (12/10 사용자 결정, 예전에는 모든 팔을
-    세웠다 — Codex R3-F5)."""
+    세웠다 — Codex R3-F5).
+
+    결정 4 (12/12) 부터 접힌 자세 집기는 보통 펴지 않고 바로 간다. 펴기는 접힌 자리에서 A 위로
+    바로 못 갈 때만 하므로 그 경우를 만든다."""
+
+    def refuse(kin, arm_id, start, top, start_area=None):
+        if sb.folded(kin[2], start, arm_id):
+            p0 = [float(v) for v in kin[2](start)[:3]]
+            raise motion.StartOutsideArea("시험: 접힌 자리에서 A 위로 가는 길 없음", p0, p0)
+        return None
+
+    monkeypatch.setattr(pk, "fold_approach", refuse)
     with sc.rig(flow.Case("fold", "asm", event="hand", at=2)) as fr:
         fr.event_arm = "follower_1"
         _start(fr)

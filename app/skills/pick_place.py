@@ -282,6 +282,29 @@ def _dist(a, b) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
+def fold_approach(
+    kin, arm_id: str, start: Sequence[float], obstacle_top_mm: float, start_area=None
+):
+    """지금 팔이 접힌 자세 (또는 출발 범위 밖 · 받침 둘레 안) 면 준비 자세를 거치지 않고 바로
+    A 위로 가는 앞부분 (결정 4), 아니면 None.
+
+    standby.fold_approach 를 부른다 (standby 가 이 모듈을 쓰므로 여기서 불러온다). 접힌 자리에서
+    들 수 없으면 motion.StartOutsideArea — 두뇌가 예전처럼 대기 자세로 편 뒤 다시 한다.
+    """
+    from app.skills import standby as sb
+
+    tip = kin[2]
+    limits = kin[3] if len(kin) > 3 and kin[3] is not None else motion.JOINT_LIMITS
+    frame = kin[4] if len(kin) > 4 else None
+    try:
+        return sb.fold_approach(
+            tip, start, arm_id, obstacle_top_mm, limits, frame=frame, start_area=start_area
+        )
+    except ValueError as e:
+        p0 = [float(v) for v in tip(start)[:3]]
+        raise motion.StartOutsideArea(str(e), p0, p0) from None
+
+
 def slot_box(slot: Slot):
     """칸의 네모 ((x0, x1), (y0, y1))."""
     (cx, cy), (w, h) = slot.center_mm[:2], slot.size_mm[:2]
@@ -833,6 +856,8 @@ class _MoveSkill:
         start = self.arms[arm_id].read_joints()
         if start is None:
             raise ValueError("관절 읽기 실패")
+        # 접힌 자세면 앞부분 (그 자리 들기) 뒤 A 위부터 계획한다 — 출발 길은 join_approach 가 본다
+        ap = fold_approach(kin, arm_id, start, top, s.area)
         # A 는 시작값 없이 푼다: 지금 팔 자세에 따라 손목 해(고정 손가락 쪽)가 바뀌지 않게.
         # B 는 A 의 해에서 푼다: 옮기는 동안 조각이 180° 돌지 않게 (12/04 팔 2).
         ga = motion.aim_grasp(solve, axes, a, s.above_mm, None, shift_a, s.mat_bias)
@@ -840,7 +865,7 @@ class _MoveSkill:
         plan = motion.plan_pick_place(
             solve,
             tip,
-            start,
+            start if ap is None else None,
             ga.tip,
             gb.tip,
             s.open_pct,
@@ -857,7 +882,7 @@ class _MoveSkill:
         )
         if bad:
             raise ValueError(bad)
-        return plan
+        return plan if ap is None else motion.join_approach(tip, plan, ap)
 
     def _plan_taught(
         self,
@@ -882,6 +907,7 @@ class _MoveSkill:
         start = self.arms[arm_id].read_joints()
         if start is None:
             raise ValueError("관절 읽기 실패")
+        ap = fold_approach(self.kinematics(arm_id), arm_id, start, top, s.area)  # 결정 4
         ga = motion.aim_grasp(solve, axes, a, s.above_mm, None, shift, s.mat_bias)
         cells = self._cells(obj)
         assert cells is not None and obj.yaw_deg is not None  # choose 가 먼저 확인
@@ -899,7 +925,7 @@ class _MoveSkill:
         plan = motion.plan_pick_taught(
             solve,
             tip,
-            start,
+            start if ap is None else None,
             ga.tip,
             taught,
             slot_box(dest),
@@ -920,7 +946,7 @@ class _MoveSkill:
         bad = motion.jaw_problem(axes, plan.steps[1].joints, ga)
         if bad:
             raise ValueError(bad)
-        return plan
+        return plan if ap is None else motion.join_approach(tip, plan, ap)
 
     # ---------- 도우미 ----------
     def _taught(self, slot_id: str, arm_id: str) -> motion.TaughtPlace | None:

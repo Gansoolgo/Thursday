@@ -1077,8 +1077,22 @@ class BandHandover:
             return True
         return float(now[motion.GRIPPER]) >= float(start[motion.GRIPPER]) + motion.HOLD_MARGIN_PCT
 
-    def pick_hold(self, arm_id: str, obj: ObjectInfo, obstacle_top_mm: float = 25.0) -> SkillResult:
-        """obj 를 집어 쥔 채 그 팔 대기 자리로 간다. 성공이면 조각을 쥔 채 멈춰 있다."""
+    def pick_hold(
+        self,
+        arm_id: str,
+        obj: ObjectInfo,
+        obstacle_top_mm: float = 25.0,
+        seen_top_mm: float | None = None,
+        others: Sequence[ObjectInfo] | None = None,
+    ) -> SkillResult:
+        """obj 를 집어 쥔 채 그 팔 대기 자리로 간다. 성공이면 조각을 쥔 채 멈춰 있다.
+
+        seen_top_mm: 카메라가 본 매트 위 가장 높은 물체 꼭대기 (standby.obstacle_top). 접힌 자세 등
+        에서 바로 출발할 때 높이 지나는 바닥에만 쓴다 (Codex 12/13 F1). obstacle_top_mm 은 예전
+        그대로 집기 계획 전체의 기준이다.
+        others: 카메라가 본 매트 위 다른 물체. 주면 바로 출발할 때 A 위 통로로 내려오는 길에서
+        손가락이 옆 물체에 닿는지 본다 (Codex 12/13 F1 재검토). 안 주면 예전 그대로.
+        """
         t0 = self.clock()
         obs: dict = {"arm": arm_id, "object": obj.id, "stage": "plan"}
         why = self.usable(arm_id)
@@ -1099,7 +1113,9 @@ class BandHandover:
         if start is None:
             return self._result("HOLD", "STATE_INVALID", {**obs, "reason": "관절 읽기 실패"}, t0)
         try:
-            found, reasons, grasps = self._plan_hold(arm_id, obj, cells, start, obstacle_top_mm)
+            found, reasons, grasps = self._plan_hold(
+                arm_id, obj, cells, start, obstacle_top_mm, seen_top_mm, others
+            )
         except motion.StartOutsideArea as e:
             obs.update(reason=str(e), start_outside={arm_id: {"tip_mm": list(e.tip_mm)}})
             return self._result("FAILED", "OUT_OF_REACH", obs, t0)
@@ -1133,6 +1149,8 @@ class BandHandover:
         cells,
         start: Sequence[float],
         obstacle_top_mm: float,
+        seen_top_mm: float | None = None,
+        others: Sequence[ObjectInfo] | None = None,
     ) -> tuple[_Planned | None, list[str], list]:
         """잡는 법을 차례로 풀어 처음 되는 계획. → (계획 | None, 거절 이유들, 잡는 법 후보).
 
@@ -1145,6 +1163,15 @@ class BandHandover:
         corners = grasp.piece_corners(cells, obj.pose_mm[:2], obj.yaw_deg, pk.CUBE_MM)
         reasons: list[str] = []
         grasps = grasp.plan_grasps(cells, obj.pose_mm[:2], obj.yaw_deg, pk.CUBE_MM, s.max_open_mm)
+        # 접힌 자세면 준비 자세를 거치지 않고 그 자리에서 든 뒤 바로 A 위로 (결정 4, 12/12)
+        pass_top = max(obstacle_top_mm, seen_top_mm or 0.0)
+        ap = pk.fold_approach(kin, arm_id, start, pass_top, s.area)
+        # 바로 출발할 때 A 위 통로로 내려오는 길: 빈 집게 손가락이 옆 물체에 닿지 않게 (F1)
+        clear = None
+        if ap is not None and others:
+            reach = motion.OPEN_GAP_MM / 2 + motion.FINGER_THICK_MM
+            clear = (tuple(self._obstacles(others)), reach, None, True, None)
+        cut: motion.StartOutsideArea | None = None  # 접힌 자리에서 A 위로 가는 길이 안 선 잡는 법
         for g in grasps:
             gz = float(g.center_mm[2])
             if s.min_grasp_z is not None and gz < s.min_grasp_z:
@@ -1164,7 +1191,7 @@ class BandHandover:
                 plan = plan_pick_hold(
                     kin.solve,
                     kin.tip,
-                    start,
+                    start if ap is None else None,
                     ga.tip,
                     wait,
                     wait_box,
@@ -1182,12 +1209,24 @@ class BandHandover:
                 bad = motion.jaw_problem(kin.axes, down.joints, ga)
                 if bad:
                     raise ValueError(bad)
+                if ap is not None:
+                    if clear is not None:
+                        first = replace(plan.steps[0], guard_clear=clear)
+                        plan = motion.Plan([first, *plan.steps[1:]], plan.notes)
+                    try:
+                        plan = motion.join_approach(kin.tip, plan, ap)
+                    except motion.StartOutsideArea as e:  # 다른 잡는 법은 A 위가 달라 될 수 있다
+                        cut = e
+                        reasons.append(f"{g.cells}: {e}")
+                        continue
             except motion.StartOutsideArea:
                 raise
             except Exception as e:  # IK 못 풂 · 범위 밖 → 다음 잡는 법
                 reasons.append(f"{g.cells}: {e}")
                 continue
             return _Planned(plan, g, down, corners), reasons, grasps
+        if cut is not None:  # 접힌 자리에서 바로 못 감 — 두뇌가 대기 자세로 편 뒤 다시 한다
+            raise cut
         return None, reasons, grasps
 
     def _hold_box(self, arm_id: str):
@@ -1265,6 +1304,7 @@ class BandHandover:
             if now is None:
                 return wg.GraspRun("FAILED", message="관절 읽기 실패")
             try:
+                # 이미 A 위에 있다 (접힌 자세가 아님) — 높이 지나기를 쓰지 않으니 본 높이는 안 넘김
                 got, reasons, _ = self._plan_hold(arm_id, obj_c, cells, now, obstacle_top_mm)
             except motion.StartOutsideArea as e:
                 return wg.GraspRun("OUT_OF_REACH", message=str(e))
