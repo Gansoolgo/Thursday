@@ -515,6 +515,28 @@ def tip_mat(arm_id: str, q5: Sequence[float]) -> np.ndarray:
     return np.array([b[0] * ca - b[1] * sa + m.x_mm, b[0] * sa + b[1] * ca + m.y_mm, b[2] + m.z_mm])
 
 
+def finger_low_tip(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    frame: Callable[[Sequence[float]], np.ndarray],
+    gap_mm: float = OPEN_GAP_MM,
+) -> Callable[[Sequence[float]], np.ndarray]:
+    """손끝 함수: 손가락 끝 사이 점 대신 가장 낮은 손가락 끝 (x · y 는 가운데 그대로).
+
+    집게가 기울면 닫히는 축 (집게 y 축, IK_YAW_OFFSET_DEG 참고) 을 따라 한쪽 손가락이 가운데보다
+    낮아진다. 집게 값을 mm 로 바꾸지 못하므로 다 벌렸다고 (gap_mm) 보고 손가락 바깥 끝까지
+    (+ FINGER_THICK_MM) 본다 (Codex 12/13 F2: 높이 지나는 길).
+    """
+    reach = gap_mm / 2 + FINGER_THICK_MM
+
+    def f(q):
+        p = np.array(tip(q), dtype=float)
+        ax = np.asarray(frame(q), float)[:, 1]  # 닫히는 축 = 집게 y
+        p[2] -= abs(float(ax[2])) * reach
+        return p
+
+    return f
+
+
 def path_tips(tip: Callable, q_from, q_to, n: int = 12) -> list[np.ndarray]:
     """관절 공간에서 똑바로 갈 때 (move_joints 와 같은 방식) 지나는 손가락 끝 위치."""
     a, b = np.asarray(q_from[:5], float), np.asarray(q_to[:5], float)
@@ -1398,6 +1420,105 @@ def try_taught(
             except ValueError as e:
                 errors.append(f"{label}: {e}" if label else str(e))
     raise ValueError(" / ".join(errors))
+
+
+@dataclass(frozen=True)
+class Approach:
+    """확인 범위 밖 (접힌 자세) 에서 바로 A 위로 출발하는 앞부분 (결정 4, 12/12).
+
+    준비 자세를 거치지 않고, 움직이기 전에 집기 계획 전체 (앞부분 + A 위부터) 를 한 번에 세운다.
+    길 모양 (사람처럼): 그 자리에서 펴며 높이 들기 → 높은 곳으로 A 바로 위까지 → A 위 통로
+    안에서만 A 위 높이로 내려오기. 높이 지나는 동안은 집게가 수직이 아니어도 된다.
+    만드는 곳: standby.fold_approach (접힌 자세일 때만). 붙이는 곳: join_approach.
+    steps: 지금 자세 → from_q (그 자리에서 높이 들기). 이미 높으면 빈 튜플.
+    from_q: 앞부분이 끝난 자세 (관절 5개) — 여기서 높은 곳으로 A 위까지 간다.
+    area: 지나도 되는 범위 (확인 범위 + 받침 둘레, 사람 쪽은 넓히지 않음).
+    floor_mm: 높이 지나는 길의 가장 낮은 높이 (standby.PASS_OVER_MM 이상).
+    start_tip: 지금 손끝 (x, y, z) — 못 가면 StartOutsideArea 에 담는다.
+    grip: 높이 지나는 동안의 집게 값 (지금 값 그대로). limits: 관절 범위.
+    low_tip: 높이 지나는 길을 볼 손끝 함수 — 집게를 다 벌렸다고 보고 가장 낮은 손가락 끝
+        (finger_low_tip). 집게 축을 모르면 None (손가락 끝 사이 점만 봄).
+    """
+
+    steps: tuple
+    from_q: tuple[float, ...]
+    area: object
+    floor_mm: float
+    start_tip: tuple[float, float, float]
+    grip: float | None = None
+    limits: object = JOINT_LIMITS
+    low_tip: Callable | None = None
+
+
+APPROACH_STEP_NAME = "그 자리에서 높이 들기"
+APPROACH_HIGH_NAME = "높은 곳으로 A 위까지"
+# A 바로 위 높은 점: 지나는 길 바닥 + 이 값 (처짐 여유). 큰 값부터 해 보고 관절이 안 닿으면 줄인다.
+APPROACH_HIGH_MARGINS_MM = (20.0, 10.0, 5.0)
+
+
+def join_approach(tip: Callable[[Sequence[float]], np.ndarray], plan: Plan, ap: Approach) -> Plan:
+    """ap 의 앞부분 뒤에 plan 을 잇는다. plan 은 start=None 으로 세운 계획 (출발 길 검사 없음).
+
+    plan 첫 걸음 (A 위, 집게 수직) 바로 위 높은 점 (손끝 x · y 그대로, 관절 2 · 3 · 4 만
+    바꿈 = lift_pose) 을 넣는다.
+    - from_q → 높은 점: ap.area 안 · 모든 점이 ap.floor_mm 이상 (매트 위 무엇보다 높이).
+    - 높은 점 → A 위: A 위 수직 통로 (CORRIDOR_MM) 안에서만 내려온다. 첫 걸음에 옆 물체 검사
+      (guard_clear) 가 있으면 그것도 본다.
+    계획 검사와 실제로 움직이기 직전 검사 (step_guard) 가 같은 기준이다. 못 가면
+    StartOutsideArea — 부르는 쪽 (두뇌) 은 예전처럼 대기 자세로 편 뒤 다시 한다.
+    """
+    first = plan.steps[0]
+    q1 = tuple(float(v) for v in first.joints[:5])
+    p1 = np.asarray(tip(q1), float)
+    spot = (float(p1[0]), float(p1[1]))
+    guard = step_guard(tip, ap.area)
+    why: list[str] = []
+    low_tip = ap.low_tip or tip  # 높이는 가장 낮은 손가락 끝으로 잰다 (F2)
+    for margin in APPROACH_HIGH_MARGINS_MM:
+        dz = ap.floor_mm + margin - float(np.asarray(low_tip(q1), float)[2])
+        try:
+            hi = lift_pose(low_tip, q1, dz, ap.limits) if dz > 0 else q1
+        except ValueError as e:
+            why.append(f"A 위 {ap.floor_mm + margin:.0f}mm: {e}")
+            continue
+        bad = guard(ap.from_q, hi, None, ap.area, ap.floor_mm, ap.low_tip)
+        if bad:
+            why.append(f"높이 지나기: {bad}")
+            continue
+        bad = guard(hi, q1, spot, ap.area, None, None, False, first.guard_clear)
+        if bad:
+            why.append(f"A 위로 내려오기: {bad}")
+            continue
+        break
+    else:
+        raise StartOutsideArea(
+            "접힌 자세에서 바로 A 위로: " + " / ".join(why[-2:]), ap.start_tip, ap.start_tip
+        )
+    grip = float(first.joints[GRIPPER]) if ap.grip is None else float(ap.grip)
+    high = Step(
+        APPROACH_HIGH_NAME,
+        (*hi, grip),
+        guard_area=ap.area,
+        guard_floor_mm=ap.floor_mm,
+        guard_tip=ap.low_tip,
+    )
+    # 내려오는 걸음: 바닥 대신 A 위 수직 통로로 본다 (guard_floor_mm 이 있으면 통로를 안 봄)
+    lead = replace(
+        first,
+        guard_area=ap.area,
+        guard_floor_mm=None,
+        guard_floor_rel=False,
+        guard_tip=None,
+        spot_xy=spot,
+    )
+    low = min(float(p[2]) for p in path_tips(low_tip, ap.from_q, hi))
+    hz = float(np.asarray(tip(hi), float)[2])
+    notes = [
+        f"준비 자세 안 거치고 바로 출발 · 높이 지나기 가장 낮은 손가락 끝 {low:.0f}mm "
+        f"(기준 {ap.floor_mm:.1f}mm) · A 바로 위 {hz:.0f}mm → A 위 {float(p1[2]):.0f}mm",
+        *plan.notes,
+    ]
+    return Plan([*ap.steps, high, lead, *plan.steps[1:]], notes)
 
 
 class StartOutsideArea(ValueError):

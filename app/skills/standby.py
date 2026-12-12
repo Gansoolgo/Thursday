@@ -48,6 +48,10 @@ from app.skills import pick_place as pk
 STANDBY_SPEED_PCT = motion.SPEED_PCT  # 저속 (Skill 기본과 같은 10%)
 FLOOR_MM = motion.CARRY_CLEAR_MM  # 27.5mm: 빈 집게라도 바닥 조각(25mm) 위로만 지난다
 STANDING_TOP_MM = 50.0  # 높이를 모르는 물체는 세운 조각(두 칸)으로 본다
+# 접힌 자세에서 바로 집으러 갈 때 높이 지나는 길의 바닥 (결정 4, 12/12): 가장 높은 조각 = 세운 L
+# (세 칸 75mm) + 여유. 카메라가 높이를 틀려도 (모르면 STANDING_TOP_MM 50 으로 봄) 닿지 않게
+# 본 높이와 상관없이 이만큼은 높게 지난다.
+PASS_OVER_MM = 75.0 + motion.CARRY_MARGIN_MM
 ENVELOPE_MARGIN_MM = 40.0  # 복귀 범위 = 확인 범위 둘레 이만큼 (area_problem 이 20mm 더 준다)
 ARM_SPLIT_X_MM = 300.0  # 팔 1 · 팔 2 경계 (D-20 건넴 띠 손 나누기와 같은 x)
 BAND_GAP_MM = 10.0  # 복귀 범위(여유 포함)를 건넴 띠에서 이만큼 더 떨어뜨린다
@@ -772,6 +776,72 @@ def at_fold(
         return at_joints(q, fold)
     near = math.dist([float(v) for v in tip(q)[:3]], [float(v) for v in fold])
     return near <= FOLD_ARRIVE_TOL_MM and not roll_off(q, roll)
+
+
+def fold_approach(
+    tip: Callable,
+    start: Sequence[float],
+    arm_id: str,
+    obstacle_top_mm: float,
+    limits=motion.JOINT_LIMITS,
+    zones: hz.Zones | None = None,
+    frame: Callable | None = None,
+    start_area=None,
+) -> motion.Approach | None:
+    """접힌 자세에서 준비 자세를 거치지 않고 바로 집으러 갈 때의 앞부분 (결정 4, 12/12).
+
+    쓰는 때: 지금 팔이 접힌 자세 (folded) 이거나, 출발 범위 (start_area ± AREA_MARGIN_MM) 밖이면서
+    받침 둘레 범위 (fold_envelope) 안일 때 — 높이 지나다 손 때문에 선 자리에서 이어 갈 때
+    (Codex 12/13 F3, "어디에 있든 그 자리에서 들기 → 높은 곳에서 이동"). 그 밖이면 None —
+    집기 계획은 예전 그대로 출발한다 (범위 안이면 그냥 출발, 범위 밖이면 StartOutsideArea).
+    길 모양 (사람처럼): 그 자리에서 펴며 높이 들기 → 높은 곳으로 A 바로 위까지 → A 위 통로에서만
+    내려오기 (뒤의 둘은 motion.join_approach). 높이 지나는 길의 바닥 = PASS_OVER_MM (세운 L 위)
+    과 path_floor (본 것 중 가장 높은 물체 위) 중 높은 쪽.
+    들기: plan_standby 의 첫 걸음과 같은 기준으로 그 자리에서 수직으로, 바닥 + FOLD_LIFT_MM 까지,
+    옆으로 벗어나지 않게 (corridor_tip), 바닥 = 지금 높이 − LIFT_SAG_MM. 이미 그만큼 높으면 드는
+    걸음 없음. 지나도 되는 범위 = fold_envelope (받침 둘레 + 복귀 범위, 사람 쪽은 넓히지 않음).
+    obstacle_top_mm: 매트 위 가장 높은 물체 꼭대기 (모르면 부르는 쪽이 세운 조각 높이로).
+    들 수 없으면 ValueError.
+    """
+    env = envelope(arm_id, zones)
+    if env is None:
+        return None
+    wide = fold_envelope(arm_id, env)
+    p0 = [float(v) for v in tip(start)[:3]]
+    if not folded(tip, start, arm_id, zones):
+        if start_area is None or motion.inside(start_area, p0[0], p0[1], motion.AREA_MARGIN_MM):
+            return None
+        # 지나는 길 검사 (area_problem · step_guard) 와 같은 여유 (Codex 12/13 F3)
+        if not motion.inside(wide, p0[0], p0[1], motion.AREA_MARGIN_MM):
+            return None
+    need = max(PASS_OVER_MM, path_floor(obstacle_top_mm))
+    grip = float(start[motion.GRIPPER]) if len(start) > motion.GRIPPER else None
+    # 높이는 가장 낮은 손가락 끝으로 잰다 (집게가 기울면 가운데보다 낮다, Codex 12/13 F2)
+    low = None if frame is None else motion.finger_low_tip(tip, frame)
+    up = fold_up(low or tip, start, need, limits)
+    steps: list[motion.Step] = []
+    if up is not None:
+        if grip is None:
+            raise ValueError("접힌 자세에서 들기: 집게 값을 모릅니다")
+        lift_tip = corridor_tip(tip, p0[:2])
+        floor = min(need, p0[2] - LIFT_SAG_MM)
+        pts = motion.path_tips(lift_tip, start, up)
+        bad = motion.area_problem(pts, wide) or motion.floor_problem(pts, floor)
+        if bad:
+            raise ValueError(f"접힌 자세에서 들기: {bad}")
+        steps.append(
+            motion.Step(
+                motion.APPROACH_STEP_NAME,
+                (*[float(v) for v in up[:5]], grip),
+                guard_area=wide,
+                guard_floor_mm=floor,
+                guard_tip=lift_tip,
+            )
+        )
+    from_q = tuple(float(v) for v in (start if up is None else up)[:5])
+    return motion.Approach(
+        tuple(steps), from_q, wide, need, (p0[0], p0[1], p0[2]), grip, limits, low
+    )
 
 
 def plan_fold(

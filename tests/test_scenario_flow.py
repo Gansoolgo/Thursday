@@ -11,6 +11,9 @@ import pytest
 
 from app.core import assembly as asm
 from app.core.types import ObjectInfo
+from app.skills import motion
+from app.skills import pick_place as pk
+from app.skills import standby as sb
 from tests.scenario import flow
 
 pytestmark = pytest.mark.slow  # 실제 IK 를 푼다
@@ -55,10 +58,26 @@ def test_voice_give_from_full_storage_starts():
     assert first.outcome == "started", first.reason
 
 
-def test_folded_pick_hold_result_has_no_piece_or_run_marks():
-    """의심 버그의 전제 (band_handover.pick_hold 779줄): 접힌 자세에서 집기를 시키면 팔은 안
+def _no_straight_path(monkeypatch):
+    """접힌 자리에서 바로 A 위로 가는 길이 안 서는 경우 (결정 4 의 대비 길) 를 만든다.
+
+    결정 4 (12/12) 부터 접힌 자세 집기는 보통 바로 간다. 거절 (start_outside) → 대기 자세로 펴기는
+    그 길이 안 설 때만 남아서, 이 파일의 접힌 자세 거절 시험은 그 경우를 만들어 본다."""
+
+    def refuse(kin, arm_id, start, top, start_area=None):
+        if sb.folded(kin[2], start, arm_id):
+            p0 = [float(v) for v in kin[2](start)[:3]]
+            raise motion.StartOutsideArea("시험: 접힌 자리에서 A 위로 가는 길 없음", p0, p0)
+        return None
+
+    monkeypatch.setattr(pk, "fold_approach", refuse)
+
+
+def test_folded_pick_hold_result_has_no_piece_or_run_marks(monkeypatch):
+    """의심 버그의 전제 (band_handover.pick_hold): 접힌 자리에서 바로 못 가는 집기를 시키면 팔은 안
     움직이고 OUT_OF_REACH + start_outside 만 돌려준다. 조립 흐름이 '조각 자세 때문' 으로 보는
     piece_pose_refused 도, '움직이다 멈춤' 으로 보는 run_status 도 없다."""
+    _no_straight_path(monkeypatch)
     with flow.memo_ik():
         fr = flow.FlowRig(flow.Case("fold", "asm"))
         try:
@@ -73,7 +92,8 @@ def test_folded_pick_hold_result_has_no_piece_or_run_marks():
 
 
 @pytest.mark.xfail(strict=True, reason=WHY_COUNTED)
-def test_folded_start_is_not_counted_as_a_failed_pick():
+def test_folded_start_is_not_counted_as_a_failed_pick(monkeypatch):
+    _no_straight_path(monkeypatch)
     with flow.memo_ik():
         fr = flow.FlowRig(flow.Case("fold", "asm"))
         try:
