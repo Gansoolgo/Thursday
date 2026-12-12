@@ -24,7 +24,9 @@
 
 * { box-sizing: border-box; }
 
-html, body { height: 100%; }
+/* body 는 내용만큼 자란다. height: 100% 로 두면 sticky 인 맨 위 줄이 한 화면만큼 스크롤하면 같이 올라가 버린다. */
+html { height: 100%; }
+body { min-height: 100%; }
 
 body {
   margin: 0;
@@ -113,17 +115,41 @@ h2 { font-size: 0.95rem; color: var(--muted); letter-spacing: 0.02em; }
   min-height: 52px;
   min-width: 132px;
   padding: 0 24px;
-  background: var(--stop);
-  border-color: var(--stop);
+  background: #dc2626; /* 흰 글자 대비 4.8:1 (#ef4444 는 3.8:1 이라 AA 미달) */
+  border-color: #dc2626;
   color: var(--stop-ink);
   font-size: 1.15rem;
   letter-spacing: 0.04em;
 }
-.btn-stop:hover { background: #dc2626; border-color: #fecaca; }
+.btn-stop:hover { background: #b91c1c; border-color: #fecaca; }
 .btn-stop:active { transform: translateY(1px); }
-.btn-stop[data-sent] { background: #b91c1c; }
+.btn-stop[data-sent] { background: #991b1b; }
+/* 정지 중: 같은 자리에서 '■ 정지됨' 으로 바뀌고 흰 테두리가 생긴다 (눌러도 정지를 한 번 더 보낼 뿐이다) */
+.btn-stop[data-estop] { background: #7f1d1d; border-color: #fecaca; }
+.btn-stop .kbd {
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 4px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0;
+}
 
-.btn-release { background: var(--panel-2); border-color: var(--stop-ink); color: var(--stop-ink); }
+/* 정지 풀기: 1초 동안 누르고 있어야 풀린다. 누르는 동안 안쪽이 차오른다. */
+.btn-release {
+  position: relative;
+  overflow: hidden;
+  background: var(--panel-2);
+  border-color: var(--stop-ink);
+  color: var(--stop-ink);
+  user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+}
+.btn-release .hold-fill { position: absolute; inset: 0; width: 0; background: rgba(255, 255, 255, 0.28); pointer-events: none; }
+.btn-release[data-holding] .hold-fill { width: 100%; transition: width 1s linear; }
+.btn-release .hold-text { position: relative; }
 
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 .btn-stop:focus-visible { outline-color: #fff; }
@@ -169,6 +195,10 @@ h2 { font-size: 0.95rem; color: var(--muted); letter-spacing: 0.02em; }
   border-bottom: 1px solid var(--line);
 }
 .banner[hidden] { display: none; }
+/* 알림 줄은 맨 위 줄 바로 아래에 붙어 따라온다 (아래로 내려가도 '정지 중' 이 보이게).
+   확인 창(z-index 5)보다 아래 층이라 창이 뜨면 창 뒤로 간다. 높이는 app.js 가 잰 --topbar-h. */
+.banners { position: sticky; top: var(--topbar-h, 68px); z-index: 4; max-height: 40vh; overflow-y: auto; }
+.banner-stop-strong { background: #7f1d1d; border-bottom: 3px solid #fecaca; color: #fff; font-weight: 650; }
 .banner-stop { background: #3b1218; border-bottom-color: var(--stop); color: #fee2e2; }
 .banner-warn { background: #3a2410; border-bottom-color: var(--busy); color: #ffedd5; }
 .banner-info { background: #0c2433; border-bottom-color: var(--accent); color: #e0f2fe; }

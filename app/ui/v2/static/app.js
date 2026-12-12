@@ -106,10 +106,14 @@
   };
 
   function showStopResult(res) {
+    const sendFail = $("#banner-stopsend");
     if (!res || res.ok === false) {
-      note((res && res.error) || "정지 명령을 보내지 못했어요. 멀티탭을 꺼 주세요.", 8000);
+      // 정지 명령 자체가 안 갔다: 사라지지 않는 빨간 줄. 정지가 한 번 전달되면(아래 · render) 사라진다.
+      $("#stopsend-why").textContent = res && res.error ? `(${res.error})` : "";
+      sendFail.hidden = false;
       return;
     }
+    sendFail.hidden = true;
     // 정지 명령이 실패한 팔은 다음 상태를 기다리지 않고 바로 알린다 — WebSocket 이 끊겨
     // HTTP 로 보낸 경우 다음 상태가 안 올 수 있다. 연결이 돌아오면 상태(stop_failed)가 이어서 그린다.
     const f = res.failed || {};
@@ -132,6 +136,64 @@
   async function release() {
     const res = await HB.send("release");
     if (!res.ok) note(res.msg || res.error || "정지를 풀지 못했어요", 6000);
+  }
+
+  // 풀기는 1초 누르고 있어야 한다 (마우스 · 터치 · 키보드 Space/Enter). 중간에 떼면 취소.
+  // 보조기기가 입력 없이 보내는 클릭은 5초 안에 두 번 와야 푼다 (한 번 톡으로는 풀리지 않게).
+  const HOLD_MS = 1000;
+  const AT_CONFIRM_MS = 5000;
+
+  function wireRelease() {
+    const btn = $("#release-btn");
+    let timer = null;
+    let inputSeen = false; // 누르기(포인터 · 키)가 있었다 — 뒤따르는 click 은 무시한다
+    let atFirst = 0; // 입력 없는 클릭의 첫 시각
+    const endInput = () => setTimeout(() => (inputSeen = false), 300);
+    const start = () => {
+      if (timer !== null) return;
+      inputSeen = true;
+      btn.dataset.holding = "1";
+      timer = setTimeout(() => {
+        timer = null;
+        delete btn.dataset.holding;
+        if (!$("#banner-estop").hidden) release(); // 그사이 정지가 이미 풀렸으면 보내지 않는다
+        endInput();
+      }, HOLD_MS);
+    };
+    const cancel = () => {
+      if (timer === null) return;
+      clearTimeout(timer);
+      timer = null;
+      delete btn.dataset.holding;
+      note("정지 풀기는 1초 동안 누르고 있어야 해요. 풀리지 않았어요.", 3000);
+      endInput();
+    };
+    btn.addEventListener("pointerdown", (e) => {
+      if (e.button === undefined || e.button === 0) start();
+    });
+    for (const t of ["pointerup", "pointerleave", "pointercancel", "blur"]) btn.addEventListener(t, cancel);
+    btn.addEventListener("contextmenu", (e) => e.preventDefault()); // 길게 누르면 뜨는 메뉴가 누르기를 끊지 않게
+    btn.addEventListener("keydown", (e) => {
+      if (e.key !== " " && e.key !== "Enter") return;
+      e.preventDefault();
+      if (!e.repeat) start();
+    });
+    btn.addEventListener("keyup", (e) => {
+      if (e.key !== " " && e.key !== "Enter") return;
+      e.preventDefault();
+      cancel();
+    });
+    btn.addEventListener("click", () => {
+      if (inputSeen) return; // 누르기에서 이미 처리했다
+      const now = performance.now();
+      if (atFirst && now - atFirst <= AT_CONFIRM_MS) {
+        atFirst = 0;
+        if (!$("#banner-estop").hidden) release();
+      } else {
+        atFirst = now;
+        note("정지를 풀려면 5초 안에 한 번 더 누르세요.", AT_CONFIRM_MS);
+      }
+    });
   }
 
   /* ---------- 알림 ---------- */
@@ -211,6 +273,25 @@
   function render(s, server) {
     // 정지 중이면 안내 줄과 정지 풀기 버튼
     $("#banner-estop").hidden = !s.estop;
+    if (s.estop) $("#banner-stopsend").hidden = true; // 서버가 정지를 받았다 — '보내지 못했어요' 줄은 이제 맞지 않는다
+    // ■ 정지 버튼은 정지 중에도 같은 자리에서 '정지됨' 으로 바뀐다
+    const stopBtn = $("#stop-btn");
+    if (s.estop) stopBtn.dataset.estop = "1";
+    else delete stopBtn.dataset.estop;
+    const stopText = s.estop ? "■ 정지됨" : "■ 정지";
+    const stopLabel = $("#stop-label");
+    if (stopLabel.textContent !== stopText) stopLabel.textContent = stopText;
+    stopBtn.setAttribute(
+      "aria-label",
+      s.estop
+        ? "정지됨: 모든 팔이 멈춰 있어요. 다시 누르면 정지를 한 번 더 보내요. 단축키 Esc"
+        : "정지: 모든 팔을 바로 세웁니다. 단축키 Esc",
+    );
+    // 하드웨어 비상 정지 장치(Pico)가 설정돼 있는데 끊겼으면 맨 위 줄에서도 알린다 (설정 탭까지 안 가도 보이게)
+    const pico = server && server.pico;
+    const picoCut = Boolean(pico) && pico.connected === false;
+    $("#pico-chip").hidden = !picoCut;
+    $("#banner-pico").hidden = !picoCut;
     // 정지 명령이 실패한 팔 (멀티탭 경고)
     const failed = Object.keys(s.stop_failed || {});
     $("#banner-stopfail").hidden = failed.length === 0;
@@ -290,13 +371,27 @@
   }
 
   /* ---------- 시작 ---------- */
+  // 맨 위 줄 높이를 --topbar-h 로 알려 준다 (알림 줄이 그 바로 아래에 붙게). 줄이 바뀌면 다시 잰다.
+  function trackTopbar() {
+    const bar = $(".topbar");
+    const root = document.documentElement;
+    if (!bar || !root) return;
+    const set = () => root.style.setProperty("--topbar-h", `${bar.offsetHeight}px`);
+    set();
+    if (typeof ResizeObserver === "function") new ResizeObserver(set).observe(bar);
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     wireTabs();
+    trackTopbar();
     $("#stop-btn").addEventListener("click", () => HB.stop());
-    $("#release-btn").addEventListener("click", release);
-    // Esc 키도 ■ 정지다 (손이 마우스에서 멀 때)
+    $("#stopsend-retry").addEventListener("click", () => HB.stop());
+    wireRelease();
+    // Esc 키도 ■ 정지다 (손이 마우스에서 멀 때).
+    // 한글 입력 조합 중의 Esc(조합 취소)는 정지로 보내지 않는다. 글자 칸 안의 Esc 는 그대로 정지다
+    // (글자를 보낸 뒤 포커스가 칸에 남아 있는 일이 흔해서, 칸 안에서 막으면 Esc 가 안 먹는 때가 생긴다).
     document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !e.repeat) HB.stop();
+      if (e.key === "Escape" && !e.repeat && !e.isComposing && e.keyCode !== 229) HB.stop();
     });
     renderLink();
     connect();
