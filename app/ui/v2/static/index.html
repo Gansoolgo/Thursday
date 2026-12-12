@@ -65,72 +65,83 @@
   </div>
 
   <main class="stage">
-    <!-- 운영: 카메라 · 6단계 진행 막대 · 단계 목록 · 팔 카드 · 원격조작 (작업 2.6, F3) -->
+    <!-- 운영: 지금 하는 일(맨 위) · 카메라 · 소마 큐브 · 글자 넣기 · 접어 둔 것들 (docs/intent/ui-ops-redesign.md) -->
     <section class="panel" role="tabpanel" id="tab-main" aria-labelledby="tab-btn-main">
-      <div class="panel-head">
-        <h1>운영</h1>
-        <div class="actions">
-          <span id="ear-chip" class="chip" data-state="idle">귀: 대기</span>
-          <span id="fsm-chip" class="chip" data-state="idle">대기</span>
-        </div>
-      </div>
-      <p id="ops-msg" class="result-msg" role="status" hidden></p>
-      <!-- 카메라 보정 경고: 알림만 (작업을 막지 않는다) -->
-      <ul id="calib-warn-main" class="calib-warn" role="status" hidden></ul>
+      <h1 class="sr-only">운영</h1>
+      <!-- 카메라 보정 경고: 알림만 (작업을 막지 않는다). 한 줄로 접어 두고 누르면 펼친다. 줄은 calib.js 가 채운다 -->
+      <details id="calib-fold" class="warn-fold" hidden>
+        <summary><span id="calib-fold-text" class="warn-fold-text" role="status"></span></summary>
+        <ul id="calib-warn-main" class="calib-warn" hidden></ul>
+      </details>
 
-      <!-- 호출 장면 (작업 4.6, F11): 귀 상태를 링 · 색 · 글자로 보여 준다. 읽기 전용 — 누르는 곳이 없다. -->
-      <div id="call-scene" class="scene" data-scene="대기" role="group" aria-label="호출 장면" hidden>
-        <div class="scene-ring" aria-hidden="true">
-          <!-- 일렁이는 원: 모양(d)은 ops.js 가 마이크 소리 크기로 바꾼다 -->
-          <svg class="orb" viewBox="-100 -100 200 200" focusable="false">
-            <defs>
-              <pattern id="orb-dots" width="5" height="5" patternUnits="userSpaceOnUse">
-                <circle class="orb-dot" cx="2.5" cy="2.5" r="0.9"></circle>
-              </pattern>
-            </defs>
-            <circle class="orb-halo" r="90"></circle>
-            <g class="orb-spin orb-spin-a"><path id="orb-p0" class="orb-line orb-line-outer"></path></g>
-            <g class="orb-spin orb-spin-b"><path id="orb-p1" class="orb-line orb-line-inner"></path></g>
-            <g class="orb-spin orb-spin-a"><path id="orb-p2" class="orb-line orb-line-mid"></path></g>
-            <path id="orb-p3" class="orb-core" fill="url(#orb-dots)"></path>
-          </svg>
+      <!-- 지금 하는 일: 화면의 주인공. data-now(idle · work · ask · stop)는 ops.js 가 바꾼다 -->
+      <section id="now-card" class="now" data-now="idle" aria-labelledby="now-state">
+        <!-- 호출 장면 (작업 4.6, F11): 귀 상태를 링 · 색 · 글자로 보여 준다. 읽기 전용 — 누르는 곳이 없다. -->
+        <div id="call-scene" class="scene" data-scene="대기" role="group" aria-label="호출 장면" hidden>
+          <div class="scene-ring" aria-hidden="true">
+            <!-- 일렁이는 원: 모양(d)은 ops.js 가 마이크 소리 크기로 바꾼다 -->
+            <svg class="orb" viewBox="-100 -100 200 200" focusable="false">
+              <defs>
+                <pattern id="orb-dots" width="5" height="5" patternUnits="userSpaceOnUse">
+                  <circle class="orb-dot" cx="2.5" cy="2.5" r="0.9"></circle>
+                </pattern>
+              </defs>
+              <circle class="orb-halo" r="90"></circle>
+              <g class="orb-spin orb-spin-a"><path id="orb-p0" class="orb-line orb-line-outer"></path></g>
+              <g class="orb-spin orb-spin-b"><path id="orb-p1" class="orb-line orb-line-inner"></path></g>
+              <g class="orb-spin orb-spin-a"><path id="orb-p2" class="orb-line orb-line-mid"></path></g>
+              <path id="orb-p3" class="orb-core" fill="url(#orb-dots)"></path>
+            </svg>
+          </div>
+          <div class="scene-body">
+            <p id="scene-name" class="scene-name"></p>
+            <p id="scene-text" class="scene-text" aria-live="polite"></p>
+            <p id="scene-plan" class="scene-plan"></p>
+            <div id="scene-bars" class="scene-bars" aria-hidden="true"></div>
+          </div>
         </div>
-        <div class="scene-body">
-          <p id="scene-name" class="scene-name"></p>
-          <p id="scene-text" class="scene-text" aria-live="polite"></p>
-          <p id="scene-plan" class="scene-plan"></p>
-          <div id="scene-bars" class="scene-bars" aria-hidden="true"></div>
+        <div class="now-main">
+          <div class="now-head">
+            <h2 id="now-state" class="now-state">대기 중</h2>
+            <span id="ear-chip" class="chip" data-state="idle">귀: 대기</span>
+            <span id="fsm-chip" class="chip" data-state="idle">대기</span>
+          </div>
+          <p id="doing" class="now-text">시키실 일을 기다리고 있어요.</p>
+          <p id="said" class="now-sub"></p>
+          <!-- 로봇이 물으면 이 자리에 질문이 나온다: 말로만 대답하는 질문이라 화면 밖에 있으면 놓친다 -->
+          <div id="ops-ask" hidden>
+            <p id="ops-ask-text" class="now-text"></p>
+            <p class="now-sub">말로 "응" 또는 "아니" 하고 대답해 주세요 (아래 글자 칸에 넣어도 돼요). 화면에는 승인 버튼이 없어요.</p>
+          </div>
+          <ol id="stage-bar" class="stage-bar" aria-label="아직 시작 전"></ol>
         </div>
-      </div>
+      </section>
 
       <div class="ops-grid">
         <div class="ops-left">
-          <div id="cam-big"></div>
-          <label class="hint overlay-toggle">
-            <input type="checkbox" id="show-handover" checked>
-            건넴 영역 보기 (보라 점선 = 손 멈추는 띠, 초록 = 팔마다 손바닥 놓는 곳)
-          </label>
-          <div id="cam-small" class="grid grid-cams"></div>
+          <div class="cam-front">
+            <div id="cam-big"></div>
+            <div class="cam-tools">
+              <details class="cam-legend">
+                <summary>색 안내 보기</summary>
+                <ul id="cam-legend-list"></ul>
+              </details>
+              <label class="overlay-toggle" title="보라 점선 = 손 멈추는 띠, 초록 = 팔마다 손바닥 놓는 곳">
+                <input type="checkbox" id="show-handover" checked>
+                건넴 영역 보기
+              </label>
+            </div>
+          </div>
+          <div id="cam-small"></div>
         </div>
         <div class="ops-right">
-          <!-- 로봇이 묻는 카드는 맨 위: 말로만 대답하는 질문이라 화면 밖에 있으면 놓친다 -->
-          <div id="ops-ask" class="card card-ask" hidden>
-            <h2>로봇이 묻고 있어요</h2>
-            <p id="ops-ask-text"></p>
-            <p class="hint">말로 "응" 또는 "아니" 하고 대답해 주세요 (아래 글자 칸에 넣어도 돼요). 화면에는 승인 버튼이 없어요.</p>
-          </div>
-          <div class="card">
-            <h2>지금 하는 일</h2>
-            <p id="doing" class="doing">아직 아무것도 안 했어요.</p>
-            <p id="said" class="hint"></p>
-          </div>
           <!-- 소마 큐브 판독 결과 (#235). 글 · 그림은 cube.js 가 채운다 -->
           <div id="cube-card" class="card cube-card">
             <h2>소마 큐브</h2>
-            <p id="cube-status" class="doing">판독기를 기다리는 중이에요.</p>
+            <p id="cube-status" class="cube-status">판독기를 기다리는 중이에요.</p>
             <canvas id="cube-view" class="cube-view" aria-label="쌓인 소마 큐브 그림 (다음 조각 자리는 옅은 색)"></canvas>
+            <p id="cube-ways" class="cube-line cube-ways"></p>
             <p id="cube-order" class="cube-line"></p>
-            <p id="cube-ways" class="cube-line"></p>
             <h3 class="cube-sub">다음에 놓으면 좋은 조각</h3>
             <ol id="cube-next" class="plain-list cube-next"></ol>
             <div id="cube-ask" class="cube-ask" hidden>
@@ -143,7 +154,7 @@
               <ol id="cube-log" class="cube-log"></ol>
             </details>
           </div>
-          <!-- 말 대신 글자 넣기: 운영 탭에서 바로 쓰게 펼쳐 둔다 (12/07 통합 시험, 설정 탭에서 옮김) -->
+          <!-- 말 대신 글자 넣기: 로봇이 물으면 이 칸이 맨 앞으로 오고 노랗게 강조된다 (CSS, #now-card 의 data-now) -->
           <div id="text-box" class="card">
             <h2>말 대신 글자 넣기</h2>
             <form id="text-form" class="text-form" autocomplete="off">
@@ -154,8 +165,19 @@
             <p class="hint">넣은 글자는 들은 말과 똑같이 처리돼요. 로봇이 물으면 여기에 "응" 이라고 넣어 대답해요.</p>
             <p id="text-result" class="result-msg" role="status" hidden></p>
           </div>
-          <div class="card">
-            <h2>녹화 · 사진</h2>
+        </div>
+      </div>
+
+      <!-- 자주 안 보는 것은 접어 둔다. 접혀 있어도 지금 상태는 제목 줄 오른쪽에 보인다 (ops.js) -->
+      <p id="ops-msg" class="result-msg" role="status" hidden></p>
+      <div class="more">
+        <details class="fold fold-wide">
+          <summary><span class="fold-name">팔 · 원격조작</span><span id="fold-arms" class="fold-now"></span></summary>
+          <div class="fold-body"><div id="ops-arms" class="grid"></div></div>
+        </details>
+        <details class="fold">
+          <summary><span class="fold-name">녹화 · 사진</span><span id="fold-rec" class="fold-now"></span></summary>
+          <div class="fold-body">
             <div class="actions">
               <button id="rec-toggle" class="btn" type="button" data-op="record_start">녹화 시작</button>
               <button id="photo-btn" class="btn" type="button">사진 찍기</button>
@@ -164,39 +186,29 @@
             <p class="hint">정면 카메라와 로봇팔 카메라 2대만 녹화해요 (음성과 측면 카메라는 안 해요).
               말로는 "녹화 시작해 줘" · "녹화 끝" · "사진 찍어 줘". 내려받기는 기록 탭에 있어요.</p>
           </div>
-          <div class="card">
-            <h2>진행</h2>
-            <ol id="stage-bar" class="stage-bar" aria-label="아직 시작 전"></ol>
+        </details>
+        <details class="fold">
+          <summary><span class="fold-name">단계 목록</span><span id="fold-steps" class="fold-now"></span></summary>
+          <div class="fold-body"><ol id="step-list" class="step-list"></ol></div>
+        </details>
+        <details class="fold">
+          <summary><span class="fold-name">준비 상태</span><span id="ready-chip" class="chip">확인 중</span></summary>
+          <div class="fold-body"><ul id="missing" class="plain-list"></ul></div>
+        </details>
+        <details class="fold">
+          <summary><span class="fold-name">음성 · 손짓</span><span id="fold-voice" class="fold-now"></span></summary>
+          <div class="fold-body">
+            <canvas id="wave" class="graph wave" aria-label="마이크 소리 크기"></canvas>
+            <button id="mic-btn" class="btn" type="button" hidden>마이크 켜기 (화면)</button>
+            <p id="voice-heard" class="voice-line"></p>
+            <p id="voice-said" class="voice-line"></p>
+            <p id="voice-note" class="hint"></p>
+            <h3 class="fold-sub">손짓 안내</h3>
+            <p id="hand-line" class="dev-line"></p>
+            <p id="gesture-line" class="dev-line"></p>
+            <p class="hint">엄지와 검지를 모으면 누르기예요. 마우스로 되는 것만 되고, 로봇 계획은 시킬 수 없어요. 토크 끄기는 집기를 한 번 더 해야 꺼져요.</p>
           </div>
-          <div class="card">
-            <h2>단계 목록</h2>
-            <ol id="step-list" class="step-list"></ol>
-          </div>
-          <div class="card">
-            <h2>준비 상태 <span id="ready-chip" class="chip">확인 중</span></h2>
-            <ul id="missing" class="plain-list"></ul>
-          </div>
-        </div>
-      </div>
-
-      <h2 class="group">팔 · 원격조작</h2>
-      <div id="ops-arms" class="grid"></div>
-
-      <div class="two-col">
-        <div class="card">
-          <h2>음성</h2>
-          <canvas id="wave" class="graph wave" aria-label="마이크 소리 크기"></canvas>
-          <button id="mic-btn" class="btn" type="button" hidden>마이크 켜기 (화면)</button>
-          <p id="voice-heard" class="voice-line"></p>
-          <p id="voice-said" class="voice-line"></p>
-          <p id="voice-note" class="hint"></p>
-        </div>
-        <div class="card">
-          <h2>손짓 안내</h2>
-          <p id="hand-line" class="dev-line"></p>
-          <p id="gesture-line" class="dev-line"></p>
-          <p class="hint">엄지와 검지를 모으면 누르기예요. 마우스로 되는 것만 되고, 로봇 계획은 시킬 수 없어요. 토크 끄기는 집기를 한 번 더 해야 꺼져요.</p>
-        </div>
+        </details>
       </div>
     </section>
 
@@ -335,6 +347,7 @@
   <script src="/static/app.js" defer></script>
   <script src="/static/settings.js" defer></script>
   <script src="/static/standby.js" defer></script>
+  <script src="/static/doing.js" defer></script>
   <script src="/static/ops.js" defer></script>
   <script src="/static/cube.js" defer></script>
   <script src="/static/confirm.js" defer></script>

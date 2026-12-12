@@ -332,10 +332,9 @@
     const failed = Object.keys(s.stop_failed || {});
     $("#banner-stopfail").hidden = failed.length === 0;
     $("#stopfail-list").textContent = failed.length ? `(${failed.join(", ")})` : "";
-    // 지금 하는 일 · 진행 상태
+    // 진행 상태 (지금 하는 일 문장은 ops.js 가 채운다)
     const [label, st] = s.estop ? ["정지", "stop"] : FSM_LABEL[s.fsm] || [s.fsm, "idle"];
     setChip($("#fsm-chip"), label, st);
-    $("#doing").textContent = s.doing || "아직 아무것도 안 했어요.";
     // 준비 상태 (R1): 준비됨 · 보는 중 · 준비 안 됨과 빠진 것 하나하나. 점검이 없으면 예전 목록
     const ready = s.ready;
     const READY_CHIP = { ready: ["준비됨", "on"], waiting: ["보는 중", "connecting"], missing: ["준비 안 됨", "off"] };
