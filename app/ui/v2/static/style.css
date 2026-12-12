@@ -371,6 +371,8 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 .stage-step::after { content: ""; position: absolute; top: 0; left: 0; width: 15px; height: 15px; border: 3px solid var(--dot); border-radius: 50%; background: var(--bg); }
 .stage-step[data-state="done"] { --dot: var(--ok); color: var(--text); }
 .stage-step[data-state="done"]::before { background: var(--ok); }
+/* 선은 다음 점까지 잇는다: 아직 안 간 단계로 가는 선은 칠하지 않는다 (정지를 푼 뒤 결과까지 간 것처럼 보였다) */
+.stage-step[data-state="done"]:has(+ [data-state="pending"])::before { background: var(--line); }
 .stage-step:last-child::before { display: none; }
 .stage-step[data-state="current"] { --dot: var(--now); color: var(--text); font-weight: 650; }
 .stage-step[data-state="stop"] { --dot: var(--stop); color: var(--text); font-weight: 650; }

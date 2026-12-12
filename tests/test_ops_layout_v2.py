@@ -31,6 +31,7 @@ const doing = S.el(doc, "p", { id: "doing" });
 const warn = S.el(doc, "ul", { id: "calib-warn-main" });
 const subs = [];
 const HB = { tab: "main", overlay: [], overlaySide: [], onState: (fn) => subs.push(fn) };
+S.load(`${STATIC}/doing.js`, { doc, win }, { HB });
 S.load(`${STATIC}/ops.js`, { doc, win }, { HB });
 const arm = (o = {}) => ({ name: "팔", ok: true, torque_on: true, ...o });
 const base = () => ({ fsm: "IDLE", stage: null, steps: [], estop: false, question: null, said: [],
@@ -70,6 +71,33 @@ def test_now_card_follows_state(over, want):
 
 
 @needs_node
+def test_moving_arm_is_never_called_idle():
+    """작업이 도는 사이 로봇이 말해서 진행 상태가 대기로 바뀌어도 "대기 중" 이라고 하지 않는다."""
+    assert now_for(fsm="IDLE", job={"label": "v2: T 조각 줘"})[0] == "work"
+    jobs = {"active": True, "jobs": {"follower_1": "pick:soma_t"}}
+    assert now_for(fsm="IDLE", assembly=jobs)[0] == "work"
+
+
+@needs_node
+def test_hold_heading_only_when_nothing_moves():
+    """팔 하나만 멈추고 다른 팔이 움직이면 "보류했어요" 라고 하지 않는다 (Codex R13-F3)."""
+    stops = {"follower_1": "손"}
+    both = {"follower_1": "give:soma_t", "follower_2": "pick:soma_l"}
+    only = {"follower_1": "give:soma_t"}
+    moving = now_for(fsm="HOLD", arm_stops=stops, assembly={"active": True, "jobs": both})
+    still = now_for(fsm="HOLD", arm_stops=stops, assembly={"active": True, "jobs": only})
+    assert moving == ["work", "지금 하는 중"] and still == ["work", "보류했어요"]
+    tele = {"arms": {}, "cams": {}, "teleop": {"b": {"on": True}}}
+    assert now_for(fsm="HOLD", arm_stops=stops, devices=tele) == ["work", "지금 하는 중"]
+
+
+def test_line_to_an_unreached_stage_is_not_painted():
+    """정지를 푼 뒤 "실행" 만 거쳤는데 "결과" 까지 초록 선이 이어지지 않는다."""
+    rule = '.stage-step[data-state="done"]:has(+ [data-state="pending"])::before'
+    assert rule + " { background: var(--line); }" in read_static("style.css")
+
+
+@needs_node
 def test_stop_wins_over_a_pending_question():
     """정지 중이면 질문이 남아 있어도 노랑이 아니라 빨강이다."""
     assert now_for(fsm="ASK", estop=True, question=ASK) == ["stop", "정지 중"]
@@ -89,8 +117,8 @@ def test_app_question_is_not_shown_as_a_robot_question():
 def test_long_sentence_gets_smaller_type():
     r = run_js(
         PAGE
-        + "doing.textContent = '가'.repeat(20); push(); const a = doing.dataset.long;"
-        + "doing.textContent = '가'.repeat(120); push(); out([a, doing.dataset.long]);"
+        + "const say = (n) => push({ job: { label: 'v2: ' + '가'.repeat(n) } });"
+        + "say(5); const a = doing.dataset.long; say(120); out([a, doing.dataset.long]);"
     )
     assert r == ["0", "1"]
 

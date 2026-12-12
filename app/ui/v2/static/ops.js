@@ -437,13 +437,17 @@
   function nowState(s, ask) {
     if (s.estop) return "stop";
     if (ask) return "ask";
-    return IDLE_FSM.has(s.fsm) ? "idle" : "work";
+    // 작업이 도는 사이 로봇이 말하면 진행 상태가 "대기" 로 바뀌기도 한다: 팔이 움직이면 "하는 중" 이다
+    return IDLE_FSM.has(s.fsm) && !HB.working(s) ? "idle" : "work";
   }
 
   function renderNow(s, ask) {
     const now = nowState(s, ask);
+    // 쉬운 말은 doing.js 가 만든다. 기록 원문은 마우스를 올리거나 단계 목록에서 본다
+    setText($("#doing"), HB.plainDoing(s));
+    $("#doing").title = s.doing || "";
     $("#now-card").dataset.now = now;
-    const label = now === "idle" && s.fsm === "DONE" ? "끝났어요" : now === "work" && s.fsm === "HOLD" ? "보류했어요" : NOW_LABEL[now];
+    const label = now === "idle" && s.fsm === "DONE" ? "끝났어요" : now === "work" && s.fsm === "HOLD" && !HB.moving(s) ? "보류했어요" : NOW_LABEL[now];
     setText($("#now-state"), label);
     for (const id of ["#doing", "#ops-ask-text"]) {
       const node = $(id);
