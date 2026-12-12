@@ -18,12 +18,15 @@ from test_assembly import LEFT_HAND, Skills, flow, settle, two, ws
 from test_brain_v2 import hub, wait_until
 
 from app.core import hand_zone as hz
+from app.core.assembly import PalmLook
 from app.core.config_v2 import from_dict
+from app.core.types import SkillResult
 from app.ui.v2 import runtime
 from app.vision import palm
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = ROOT / "models" / "hand3" / "hand3_v2.xml"
+MODEL_V3 = MODEL.with_name("hand3_v3.xml")
 CFG = from_dict(None)
 
 
@@ -649,3 +652,324 @@ def test_slot_projection_read_during_recalibration_is_not_cached(monkeypatch, hu
     loop.detect(RGB)
     assert wait_until(lambda: brain.slot_covered(AWAY, top.t) is not None)
     assert brain.slot_covered(AWAY, top.t) is True  # 새 보정으로 칸을 그렸다
+
+
+# ------------------------------------------------ 손바닥 위 그리퍼 도착 (hand3_v3, #38, 12/12)
+def test_arrival_is_kept_apart_from_the_hands():
+    """도착 상자는 손이 아니다 — 짝짓기 · 칸 가림이 손으로 보지 않게 목록에 섞지 않는다."""
+    dets = [
+        ("left_palm", 0.9, box(100, 100, 200, 240)),
+        ("gripper_on_palm", 0.8, box(0, 0, 11, 21)),
+    ]
+    assert [h["kind"] for h in palm.hands_from(dets)] == ["left_palm"]
+    assert palm.grips_from(dets) == ((5.0, 10.0),)
+
+
+@pytest.mark.parametrize(("channels", "v3"), [(40, False), (41, True)])
+def test_palm_classes_come_from_the_output_size(channels, v3):
+    from app.vision import backend
+
+    assert (backend.GRIP_ON_PALM in backend.palm_classes(channels)) is v3
+    assert backend.GRIP_ON_PALM == palm.GRIP_ON_PALM
+
+
+def test_unknown_palm_output_size_is_refused():
+    from app.vision import backend
+
+    with pytest.raises(ValueError):
+        backend.palm_classes(42)
+
+
+def test_palm_segmentation_reads_the_fifth_class(monkeypatch):
+    from app.vision import backend
+
+    rows = np.zeros((1, 41, 8400), np.float32)
+    rows[0, :4, 0] = (320, 320, 100, 100)
+    rows[0, 8, 0] = 0.9  # 5번째 클래스
+    rows[0, 9, 0] = 1.0  # 마스크 계수
+    proto = np.ones((1, 32, 160, 160), np.float32)
+    monkeypatch.setattr(backend, "_get", lambda key, make: lambda b: {0: rows, 1: proto})
+    ((kind, score, mask),) = backend.palm_segmentation(Path("x.xml"), "CPU", RGB)
+    assert kind == "gripper_on_palm" and score == pytest.approx(0.9)
+    assert mask.shape == (480, 640) and mask[240, 320] and not mask[100, 100]
+
+
+TARGET = (125.0, 205.0)
+
+
+def now_look(**kw):
+    """방금 찍힌 화면."""
+    return PalmLook(**kw, t=time.time())
+
+
+def arrival_flow():
+    t = {"now": 10.0}
+    a = flow(None, Skills(), lambda: None, clock=lambda: t["now"])
+    look = {"v": PalmLook()}
+    a.palm_look = lambda: look["v"]
+    a.seen["views"] = []  # MediaPipe 는 그리퍼에 가린 손을 놓친다
+    return a, t, look
+
+
+def test_arrival_hand_ok_survives_a_short_gap_but_not_a_long_one():
+    a, t, look = arrival_flow()
+    hand_ok, _arrived = a._arrival_checks(TARGET)
+    look["v"] = now_look(palms=((130.0, 210.0),))
+    assert hand_ok() == ""
+    look["v"] = PalmLook()  # 그리퍼가 손바닥을 가린 순간
+    t["now"] += 0.9
+    assert hand_ok() == ""
+    look["v"] = now_look(grips=((125.0, 290.0),))  # 85mm: 도착은 100mm 안이면 된다
+    assert hand_ok() == ""
+    look["v"] = now_look(palms=((125.0, 290.0),))  # 손바닥은 40mm 안이어야 한다
+    t["now"] += 1.1
+    assert "안 보임" in hand_ok()
+
+
+def test_reading_the_same_picture_again_does_not_extend_the_gap():
+    """1초는 손바닥이 찍힌 시각부터 잰다 — 추론이 멈춰 같은 화면을 다시 읽은 것은 아니다 (R9-F3)."""
+    a, t, look = arrival_flow()
+    hand_ok, _arrived = a._arrival_checks(TARGET)
+    t["now"] += 0.5
+    look["v"] = PalmLook(palms=(TARGET,), t=time.time() - 0.5)  # 0.5초 전에 찍힌 화면
+    assert hand_ok() == ""
+    look["v"] = PalmLook()
+    t["now"] += 0.7  # 찍힌 지 1.2초
+    assert "안 보임" in hand_ok()
+
+
+def test_after_no_arrival_one_missed_detection_is_not_a_withdrawn_hand():
+    """도착이 안 보여 선 뒤: 손이 1초 이어서 안 보여야 뺀 것으로 본다 (그리퍼가 가림, R9-F4)."""
+    a, t, look = arrival_flow()
+    a.wait_clear.add("follower_1")
+    a.no_arrival["follower_1"] = (TARGET, None)
+    look["v"] = now_look()
+    a._forget_clear([])  # 한 번 놓침
+    assert "follower_1" in a.wait_clear
+    t["now"] += 0.9
+    look["v"] = now_look(palms=(TARGET,))  # 손바닥 모델에는 그대로 보인다 → 처음부터 다시
+    a._forget_clear([])
+    t["now"] += 0.9
+    look["v"] = now_look()
+    a._forget_clear([])
+    t["now"] += 0.5
+    a._forget_clear(None)  # 손 판단이 없던 동안은 세지 않는다
+    t["now"] += 0.9
+    a._forget_clear([])
+    assert "follower_1" in a.wait_clear
+    for _ in range(2):
+        t["now"] += 0.6
+        a._forget_clear([])
+    assert "follower_1" not in a.wait_clear and not a.no_arrival
+
+
+def test_the_same_old_empty_detection_does_not_count_as_withdrawn():
+    """손 감지가 멈춰 같은 '손 없음' 을 다시 읽은 시간은 세지 않는다 (R9-F4 재검토)."""
+    a, t, look = arrival_flow()
+    a.wait_clear.add("follower_1")
+    a.no_arrival["follower_1"] = (TARGET, None)
+    old = []
+    for _ in range(5):
+        look["v"] = now_look()
+        a._forget_clear(old)
+        t["now"] += 0.5
+    assert "follower_1" in a.wait_clear
+    a._forget_clear([])  # 멈췄던 동안은 손이 없던 시간이 아니다 (3회차)
+    assert "follower_1" in a.wait_clear
+    for _ in range(4):
+        t["now"] += 0.3
+        look["v"] = now_look()
+        a._forget_clear([])
+    assert "follower_1" not in a.wait_clear
+
+
+def test_a_palm_seen_while_hand_detection_is_stuck_restarts_the_count():
+    """손 감지가 멈춘 사이 손바닥 모델이 손을 봤으면 처음부터 다시 센다 (R9-F4 3회차)."""
+    a, t, look = arrival_flow()
+    a.wait_clear.add("follower_1")
+    a.no_arrival["follower_1"] = (TARGET, None)
+    for _ in range(3):  # 0.8초 동안 없음
+        look["v"] = now_look()
+        a._forget_clear(old := [])
+        t["now"] += 0.4
+    look["v"] = now_look(palms=(TARGET,))
+    a._forget_clear(old)
+    look["v"] = now_look()
+    a._forget_clear([])
+    t["now"] += 0.4
+    a._forget_clear([])
+    assert "follower_1" in a.wait_clear
+
+
+def test_hand_already_elsewhere_beats_an_old_arrival_picture():
+    """도착 화면은 아직 옛것인데 손 감지가 손을 딴 곳에서 봤으면 열지 않는다 (R9-F1 3회차)."""
+    a, _t, look = arrival_flow()
+    _hand_ok, arrived = a._arrival_checks(TARGET)
+    look["v"] = PalmLook(grips=(TARGET,), t=time.time() + 1)
+    assert arrived() == ""  # 기다리던 검사 통과
+    a.seen["views"] = [{"zone": "person", "x_mm": 130.0, "y_mm": 20.0}]
+    assert "빠짐" in arrived()  # 첫 걸음 바로 직전
+
+
+def test_receiving_hand_leaving_as_another_hand_is_covered_stops():
+    """밖의 손 수가 그대로여도 없던 자리에 나타난 손이면 받던 손이다 (R9-F7 3회차)."""
+    a, _t, look = arrival_flow()
+    hand_ok, arrived = a._arrival_checks(TARGET)
+    other = {"zone": "person", "x_mm": 450.0, "y_mm": 40.0}
+    a.seen["views"] = [other]
+    look["v"] = PalmLook(grips=(TARGET,), t=time.time() + 1)
+    assert arrived() == ""
+    for x in (400.0, 350.0, 300.0):  # 다른 손이 천천히 움직이는 것은 괜찮다
+        a.seen["views"] = [dict(other, x_mm=x)]
+        assert hand_ok() == ""
+    look["v"] = now_look()
+    assert hand_ok() == ""
+    a.seen["views"] = [{"zone": "person", "x_mm": 130.0, "y_mm": 20.0}]
+    assert "빠짐" in hand_ok()
+
+
+def test_receiving_hand_seen_elsewhere_while_opening_stops_at_once():
+    """여는 중 받던 손이 다른 곳에 나타나면 1초를 기다리지 않고 선다 (R9-F7)."""
+    a, _t, look = arrival_flow()
+    hand_ok, arrived = a._arrival_checks(TARGET)
+    other = {"zone": "person", "x_mm": 450.0, "y_mm": 40.0}  # 처음부터 있던 다른 손
+    a.seen["views"] = [other]
+    look["v"] = PalmLook(grips=(TARGET,), t=time.time() + 1)
+    assert arrived() == ""
+    look["v"] = now_look()  # 도착 한 장 놓침 — 다른 손만 보이면 가린 것이다
+    assert hand_ok() == ""
+    a.seen["views"] = [other, {"zone": "person", "x_mm": 130.0, "y_mm": 20.0}]
+    assert "빠짐" in hand_ok()
+    look["v"] = now_look(grips=(TARGET,))  # 도착이 지금 보이면 받는 손은 그대로다
+    assert hand_ok() == ""
+
+
+def test_arrival_hand_ok_stops_when_hand_detection_is_stale():
+    a, _t, look = arrival_flow()
+    look["v"] = PalmLook(palms=(TARGET,))
+    hand_ok, _arrived = a._arrival_checks(TARGET)
+    a.seen["views"] = None
+    assert hand_ok() == "손 위치를 모름"
+
+
+def test_a_visible_palm_alone_is_not_an_arrival():
+    a, _t, look = arrival_flow()
+    _hand_ok, arrived = a._arrival_checks(TARGET)
+    look["v"] = PalmLook(palms=(TARGET,))
+    assert arrived() != ""
+    look["v"] = PalmLook(grips=((125.0, 310.0),))  # 105mm 떨어진 도착은 이 건네기의 것이 아님
+    assert arrived() != ""
+    look["v"] = PalmLook(grips=((125.0, 250.0),), t=time.time() + 1)
+    assert arrived() == ""
+    look["v"] = None  # 건네는 중 모델이 없어지면 안 보이는 것
+    assert arrived() != ""
+
+
+def test_an_arrival_pictured_before_the_arm_got_there_does_not_count():
+    """팔이 손 위에 온 뒤(처음 물은 때) 찍힌 화면의 도착만 센다 — 그사이 손이 빠졌을 수 있다."""
+    a, _t, look = arrival_flow()
+    _hand_ok, arrived = a._arrival_checks(TARGET)
+    look["v"] = PalmLook(grips=(TARGET,), t=time.time() - 0.3)
+    assert arrived() != ""
+    assert arrived() != ""  # 같은 옛 화면은 다시 물어도 안 됨
+    look["v"] = PalmLook(grips=(TARGET,), t=time.time() + 0.01)
+    assert arrived() == ""
+
+
+def test_seeing_the_arrival_restarts_the_moving_timer():
+    a, t, look = arrival_flow()
+    hand_ok, arrived = a._arrival_checks(TARGET)
+    t["now"] += 1.4  # 도착을 기다리는 동안 손바닥은 가려 있었다
+    look["v"] = PalmLook(grips=(TARGET,), t=time.time() + 1)
+    assert arrived() == ""
+    look["v"] = PalmLook()  # 여는 순간 한 장 놓쳐도 여는 중에 서지 않는다
+    assert hand_ok() == ""
+
+
+def test_v3_passes_the_arrival_check_to_the_skill_and_says_why_it_stopped(two):
+    a, sk = holding_p(two)
+    a.palm_look = lambda: PalmLook()
+    got = {}
+
+    class Fake:
+        def hand_over(self, arm, hand, hand_ok=None, arrived=None):
+            got["arrived"] = arrived()
+            t = time.time()
+            obs = {"hand_gone": got["arrived"], "no_arrival": got["arrived"]}
+            obs["hand_mm"] = list(hand)
+            return SkillResult("HOLD", "ESTOP", obs, t, t)
+
+    a.make_skill = lambda arms: Fake()
+    a.seen["views"] = [dict(LEFT_HAND, palm_mm=TARGET)]
+    a.tick(True, set())
+    said = settle(a, two)
+    assert got["arrived"] and "손을 뺐다가 다시 내밀어 주세요" in said[0]
+    assert a.holding and "follower_1" in a.wait_clear and "follower_1" in two.arm_stops
+    assert a.no_arrival["follower_1"][0] == pytest.approx(TARGET)
+
+
+def look_with(monkeypatch, hub, arrival, hands=None):
+    """build_eyes 의 진짜 palm_look 을 가짜 손바닥 모델 · 가짜 판단기에 붙인다."""
+    hands = palm.PalmHands(PALM_UP_HAND if hands is None else hands)
+    hands.grips = ((300.0, 200.0),)
+
+    def finder(rgb):
+        return hands
+
+    if arrival is not None:
+        finder.sees_arrival = lambda: arrival
+    brain, loop, top = eyes_with_brain(monkeypatch, hub, finder, [(150, 160)])
+    brain.judge_hands = lambda hs: [{"palm_mm": (h["palm"][0] + 1, h["palm"][1] + 69)} for h in hs]
+    top.t = time.time()
+    loop.frame()
+    assert wait_until(lambda: loop.detect(RGB)[0]["palm"] is not None)
+    return brain, top
+
+
+@pytest.mark.parametrize("arrival", [None, False])
+def test_palm_look_is_none_for_a_model_without_the_arrival_class(monkeypatch, hub, arrival):
+    brain, _top = look_with(monkeypatch, hub, arrival)
+    assert brain.palm_look() is None
+
+
+def test_palm_look_moves_palms_and_arrivals_to_the_drop_point(monkeypatch, hub):
+    brain, top = look_with(monkeypatch, hub, True)
+    got = brain.palm_look()
+    assert got == PalmLook(palms=((150.5, 278.5),), grips=((301.0, 269.0),), t=top.t)
+    brain.judge_hands = lambda hs: None  # 보정을 못 믿으면 안 보이는 것
+    assert brain.palm_look() == PalmLook(t=top.t)
+
+
+def test_palm_look_ignores_an_old_picture(monkeypatch, hub):
+    brain, _top = look_with(monkeypatch, hub, True)
+    assert brain.palm_look().grips
+    now = time.time()
+    monkeypatch.setattr(runtime.time, "time", lambda: now + runtime.PALM_LOOK_MAX_AGE_S + 0.2)
+    assert brain.palm_look() == PalmLook()
+
+
+@pytest.mark.skipif(
+    not MODEL_V3.exists() or not MODEL_V3.with_suffix(".bin").exists(), reason="hand3_v3 없음"
+)
+def test_real_v3_model_is_chosen_and_knows_the_arrival():
+    finder = palm.default_palm_finder()
+    assert finder.sees_arrival()
+    out = finder(np.full((480, 640, 3), 128, np.uint8))
+    assert out == [] and out.grips == ()
+
+
+def test_a_half_copied_v3_model_falls_back_to_v2(monkeypatch, tmp_path):
+    """v3 의 .xml 만 먼저 복사돼 있으면 온전한 v2 를 쓴다 (R9-F6)."""
+    (tmp_path / "config").mkdir()
+    cfg = "models: {hand3: m}\ninference: {hand3: CPU}\n"
+    (tmp_path / "config" / "devices.yaml").write_text(cfg, encoding="utf-8")
+    (tmp_path / "m").mkdir()
+    for name in ("hand3_v2.xml", "hand3_v2.bin", "hand3_v3.xml"):
+        (tmp_path / "m" / name).write_bytes(b"")
+    monkeypatch.setattr(palm, "ROOT", tmp_path)
+    from app.vision import backend
+
+    used = []
+    monkeypatch.setattr(backend, "palm_segmentation", lambda xml, *a: used.append(xml.name) or [])
+    finder = palm.default_palm_finder()
+    assert finder is not None and finder(RGB) == [] and used == ["hand3_v2.xml"]

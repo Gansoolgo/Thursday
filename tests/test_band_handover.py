@@ -3,6 +3,8 @@
 실제 팔 계산(IK)은 닿는지만 본다 (팔은 움직이지 않는다).
 """
 
+import time
+
 import numpy as np
 import pytest
 
@@ -338,6 +340,198 @@ def test_hand_leaving_while_the_gripper_opens_still_counts_as_released():
     )
     assert r.failure_code == "ESTOP" and r.observations["hand_gone"]
     assert r.observations["released"] is True
+
+
+# ---------------- 손바닥 위 그리퍼 도착 (hand3_v3, #38) ----------------
+FAST = {"grip_near_mm": 100, "xy_mm": 40, "z_mm": 30, "wait_s": 0.3, "hold_s": 1.0}
+
+
+def arrival_skill(a):
+    sk = skill(arms={"follower_1": a, "follower_2": MockJointArm(START)})
+    sk.settings = settings(arrival=FAST)
+    return sk
+
+
+def opened(a):
+    return any(s[motion.GRIPPER] == OPEN for s in a.sent)
+
+
+def test_arrival_opens_only_after_the_gripper_is_seen_over_the_palm():
+    """도착이 늦게 보여도 wait_s 안이면 연다. 손 위로 가는 동안은 도착을 묻지 않는다."""
+    a, asked = holding(), []
+
+    def arrived():
+        asked.append(len(a.sent))
+        return "" if len(asked) >= 3 else "안 보임"
+
+    r = arrival_skill(a).hand_over("follower_1", (120.0, 187.0), lambda: "", arrived)
+    assert r.status == "SUCCESS", r.observations
+    # 손 위에 온 뒤에만 묻고, 통과하면 첫 걸음 바로 직전에 한 번 더. 여는 중에는 묻지 않는다
+    assert asked == [1, 1, 1, 1]
+    assert opened(a) and r.observations["released"] is True
+
+
+def test_arrival_never_seen_keeps_the_piece_and_stops():
+    a = holding()
+    r = arrival_skill(a).hand_over("follower_1", (120.0, 187.0), lambda: "", lambda: "안 보임")
+    assert r.failure_code == "ESTOP" and r.observations["no_arrival"] == "안 보임"
+    assert a.stopped and not opened(a) and "released" not in r.observations
+
+
+def test_arrival_seen_but_the_arm_is_not_there_does_not_open():
+    """도착이 보여도 손끝이 놓을 곳에서 40mm 넘게 떨어져 있으면 열지 않는다."""
+    a = holding()
+    read = a.read_joints
+
+    def short():  # 팔이 다 못 간 것처럼 (y 로 60mm 덜 감)
+        q = list(read())
+        if a.sent:
+            q[1] += 60.0
+        return q
+
+    a.read_joints = short
+    r = arrival_skill(a).hand_over("follower_1", (120.0, 187.0), lambda: "", lambda: "")
+    assert r.status != "SUCCESS" and not opened(a)
+    assert "덜 옴" in r.observations["no_arrival"]
+
+
+def test_waiting_for_the_arrival_is_not_cut_short_by_the_moving_rule():
+    """가는 중 규칙(hand_ok, 1초)이 도착 기다리기(1.5초)를 먼저 끝내지 않는다 — 까닭도 도착으로."""
+    a, asked = holding(), []
+    r = arrival_skill(a).hand_over(
+        "follower_1",
+        (120.0, 187.0),
+        lambda: "손바닥이 오래 안 보임" if asked else "",
+        lambda: asked.append(1) or "안 보임",
+    )
+    assert r.observations["no_arrival"] == r.observations["hand_gone"] == "안 보임"
+    assert len(asked) > 2 and not opened(a)
+
+
+def test_stop_while_waiting_for_the_arrival_ends_at_once():
+    a = holding()
+
+    def arrived():
+        a.stop()
+        return "안 보임"
+
+    sk = arrival_skill(a)
+    sk.settings = settings(arrival={**FAST, "wait_s": 5.0})
+    t0 = time.monotonic()
+    r = sk.hand_over("follower_1", (120.0, 187.0), lambda: "", arrived)
+    assert time.monotonic() - t0 < 2.0 and r.failure_code == "ESTOP" and not opened(a)
+
+
+def test_arrival_is_checked_again_right_before_the_open_command():
+    """도착을 본 뒤 관절 읽기 · 길 검사를 하는 사이 손이 빠지면 열지 않는다 (Codex R9-F1)."""
+    a, st = holding(), {"seen": False, "gone": False, "at_open": None}
+    read, move = a.read_joints, a.move_joints
+
+    def reading():
+        st["gone"] = st["gone"] or st["seen"]  # 도착을 본 뒤 관절을 읽는 사이 손이 빠짐
+        return read()
+
+    def moving(target, *args, **kw):
+        if target[motion.GRIPPER] == OPEN and st["at_open"] is None:
+            st["at_open"] = st["gone"]
+        return move(target, *args, **kw)
+
+    def arrived():
+        st["seen"] = True
+        return "안 보임" if st["gone"] else ""
+
+    a.read_joints, a.move_joints = reading, moving
+    arrival_skill(a).hand_over("follower_1", (120.0, 187.0), lambda: "", arrived)
+    assert st["at_open"] is not True
+
+
+@pytest.mark.parametrize("ok_reads", [0, 1, 2])
+def test_losing_the_joints_before_opening_is_a_fault_not_a_handover(ok_reads):
+    """열기 명령 전에 관절을 못 읽게 되면 건넨 것도, 손이 빠진 것도 아니다 (Codex R9-F2 · F5)."""
+    a, n = holding(), {"i": 0}
+    read = a.read_joints
+
+    def reading():
+        if a.sent:
+            n["i"] += 1
+        return None if n["i"] > ok_reads else read()
+
+    a.read_joints = reading
+    r = arrival_skill(a).hand_over("follower_1", (120.0, 187.0), lambda: "", lambda: "안 보임")
+    assert r.status == "HOLD" and not opened(a)
+    for key in ("released", "hand_gone", "no_arrival"):
+        assert key not in r.observations
+    assert "관절" in r.observations["run_message"]
+
+
+class RealishArm(MockJointArm):
+    """실제 팔(app/hw/robot.py)처럼 move_joints 안에서 관절을 먼저 읽고 첫 걸음을 보낸다."""
+
+    inside = None  # 열기 명령 안에서 관절을 읽은 뒤 부른다. "FAILED" 를 돌려주면 읽기 실패
+
+    def move_joints(self, target, speed_pct=20, should_stop=None):
+        if target[motion.GRIPPER] == OPEN and self.inside is not None and not opened(self):
+            if self.inside() == "FAILED":
+                return "FAILED"
+        return super().move_joints(target, speed_pct, should_stop)
+
+
+def realish(inside):
+    a = RealishArm([150.0, 235.0, 150.0, 0.0, 0.0, 15.0], release_on_open=True)
+    a.inside = inside
+    return a
+
+
+def test_arrival_lost_inside_the_open_command_sends_nothing():
+    """팔이 첫 걸음을 보내기 전에 관절을 다시 읽는 사이 손이 빠져도 열지 않는다 (R9-F1 재검토)."""
+    st = {"gone": False}
+    a = realish(lambda: st.update(gone=True))
+    r = arrival_skill(a).hand_over(
+        "follower_1", (120.0, 187.0), lambda: "", lambda: "안 보임" if st["gone"] else ""
+    )
+    assert not opened(a) and a.stopped and "released" not in r.observations
+    assert r.observations["no_arrival"] == "안 보임"
+
+
+@pytest.mark.parametrize("v3", [True, False])
+def test_first_open_step_that_failed_to_send_is_not_a_release(v3):
+    """첫 걸음 검사는 지났어도 보내다 실패했으면 놓은 것이 아니다 (R9-F2 3회차)."""
+    a = holding()
+    move = a.move_joints
+
+    def moving(target, speed_pct=20, should_stop=None):
+        if target[motion.GRIPPER] != OPEN:
+            return move(target, speed_pct, should_stop)
+        assert not should_stop()
+        a.read_joints = lambda: None
+        return "FAILED"
+
+    a.move_joints = moving
+    args = (lambda: "", lambda: "") if v3 else (lambda: "",)
+    r = arrival_skill(a).hand_over("follower_1", (120.0, 187.0), *args)
+    assert r.status != "SUCCESS" and "released" not in r.observations
+
+
+@pytest.mark.parametrize("v3", [True, False])
+def test_open_command_that_failed_before_sending_is_not_a_release(v3):
+    """열기를 불렀어도 첫 걸음 전에 관절 읽기가 실패했으면 놓은 것이 아니다 (R9-F2 재검토)."""
+
+    def lose():
+        a.read_joints = lambda: None
+        return "FAILED"
+
+    a = realish(lose)
+    args = (lambda: "", lambda: "") if v3 else (lambda: "",)
+    r = arrival_skill(a).hand_over("follower_1", (120.0, 187.0), *args)
+    assert r.status != "SUCCESS" and not opened(a) and "released" not in r.observations
+
+
+@pytest.mark.parametrize(
+    "bad", [{"grip_near_mm": 100}, {**FAST, "wait_s": 0}, {**FAST, "more": 1}, [1]]
+)
+def test_bad_arrival_settings_are_refused(bad):
+    with pytest.raises(ValueError):
+        settings(arrival=bad)
 
 
 # ---------------- 팔 2 칸별 확인 값 (PR #203) 을 조립 흐름 집기에도 ----------------

@@ -210,6 +210,24 @@ def soma_segmentation(
 
 
 PALM_CLASSES = ("left_palm", "right_palm", "hand_other", "palm_area")  # hand3_v2 클래스 순서 (#38)
+GRIP_ON_PALM = "gripper_on_palm"  # hand3_v3 의 5번째 클래스: 손바닥 바로 위에 그리퍼가 옴
+PALM_CLASSES_V3 = (*PALM_CLASSES, GRIP_ON_PALM)
+
+
+def palm_classes(channels: int) -> tuple[str, ...]:
+    """손바닥 모델 출력의 채널 수 (4 + 클래스 수 + 마스크 32) → 클래스 이름. 모르면 ValueError."""
+    for names in (PALM_CLASSES, PALM_CLASSES_V3):
+        if channels == 4 + len(names) + 32:
+            return names
+    raise ValueError("지원하는 손바닥 분할 출력 형식이 아닙니다.")
+
+
+def palm_model_classes(model_path: Path) -> tuple[str, ...]:
+    """손바닥 모델 파일의 클래스 이름 (추론하지 않고 출력 크기만 읽는다)."""
+    import openvino as ov
+
+    shape = ov.Core().read_model(model_path).outputs[0].get_partial_shape()
+    return palm_classes(shape[1].get_length())
 
 
 def palm_segmentation(
@@ -219,13 +237,14 @@ def palm_segmentation(
     confidence: float = 0.5,
     cache_tag: str = "",
 ) -> list[tuple[str, float, np.ndarray]]:
-    """손바닥 4클래스 분할 (박휘성 hand3_v2, #38 · #230): (클래스, 점수, 원본 해상도 마스크).
+    """손바닥 분할 (박휘성 hand3_v2 · v3, #38 · #230): (클래스, 점수, 원본 해상도 마스크).
 
     cache_tag: 다른 스레드에서 따로 부를 때 다른 이름을 주면 모델을 따로 올린다 (한 모델을 두
     스레드가 같이 부르지 않게 — 위 카메라 손바닥 스레드와 측면 화면 스레드).
 
     클래스: left_palm · right_palm (손바닥이 위인 손 전체) · hand_other (손바닥 아닌 손) ·
-    palm_area (손가락을 뺀 손바닥 부분). 손 클래스(앞 셋)끼리는 같은 손이면 점수 높은 것 하나만
+    palm_area (손가락을 뺀 손바닥 부분) · v3 만 gripper_on_palm (손바닥 위 그리퍼 도착).
+    클래스 수는 출력 크기로 안다. 손 클래스(앞 셋)끼리는 같은 손이면 점수 높은 것 하나만
     남긴다. 손 윤곽과 손바닥 부분은 겹쳐도 둘 다 남긴다 (spikes/hand3/hand3_view.py 와 같음).
     입력은 RGB uint8 (확인 도구는 BGR 을 받아 뒤집는다 — 여기서는 뒤집지 않는다).
     """
@@ -246,9 +265,10 @@ def palm_segmentation(
         lambda: ov.Core().compile_model(model_path, device),
     )
     rows, proto = model(batch).values()
-    nc = len(PALM_CLASSES)
-    if rows.shape != (1, 4 + nc + 32, 8400) or proto.shape != (1, 32, 160, 160):
+    if rows.ndim != 3 or rows.shape[::2] != (1, 8400) or proto.shape != (1, 32, 160, 160):
         raise ValueError("지원하는 손바닥 분할 출력 형식이 아닙니다.")
+    names = palm_classes(rows.shape[1])
+    nc = len(names)
     rows = rows[0].T
     classes = rows[:, 4 : 4 + nc].argmax(axis=1)
     scores = rows[:, 4 : 4 + nc].max(axis=1)
@@ -274,7 +294,5 @@ def palm_segmentation(
         mask_image = mask_image.crop((x, y, x + w, y + h))
         mask_image = mask_image.resize((width, height), Image.Resampling.NEAREST)
         if mask_image.getbbox():
-            detections.append(
-                (PALM_CLASSES[classes[idx]], float(scores[idx]), np.asarray(mask_image))
-            )
+            detections.append((names[classes[idx]], float(scores[idx]), np.asarray(mask_image)))
     return detections

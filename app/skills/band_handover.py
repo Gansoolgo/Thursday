@@ -34,6 +34,17 @@ Box = tuple[tuple[float, float], tuple[float, float]]
 
 
 @dataclass(frozen=True)
+class Arrival:
+    """손바닥 위 그리퍼 도착(hand3_v3)으로 놓을 때의 기준 (config/handover_band.yaml arrival)."""
+
+    grip_near_mm: float = 100.0  # 그리퍼 도착이 놓을 곳에서 이만큼 안이면 이 건네기의 도착
+    xy_mm: float = 40.0  # 손끝이 놓을 곳에 이만큼 (수평) · z_mm (높이) 안이어야 연다
+    z_mm: float = 30.0
+    wait_s: float = 1.5  # 도착을 이만큼 기다려도 안 보이면 놓지 않고 선다
+    hold_s: float = 1.0  # 가는 중 손바닥 · 도착이 안 보여도 이만큼은 계속 간다 (가려지는 순간)
+
+
+@dataclass(frozen=True)
 class Settings:
     """config/handover_band.yaml 내용."""
 
@@ -50,6 +61,7 @@ class Settings:
     # 위 카메라 손바닥 → 실제로 놓을 곳 (팔마다 dx, dy mm). 손이 매트에서 떠 있어 위 카메라
     # (바닥 기준 보정)가 본 손바닥은 놓을 곳과 어긋난다 (12/11 실측). 없으면 보정 안 함.
     palm_offset_mm: Mapping[str, tuple[float, float]] = field(default_factory=dict)
+    arrival: Arrival = Arrival()
 
     def arm_at(self, x_mm: float) -> str:
         """띠의 x 로 고르는 팔 (split_x_mm 이하 = 왼쪽 팔, assembly 와 같은 규칙)."""
@@ -111,6 +123,7 @@ def settings_from_dict(d) -> Settings:
                 _num(d["path_y_mm"][1], "path_y_mm"),
             ),
             palm_offset_mm=_palm_offsets(d.get("palm_offset_mm")),
+            arrival=_arrival(d.get("arrival")),
         )
     except (KeyError, TypeError, IndexError) as e:
         raise ValueError(f"handover_band 설정에 없는 · 틀린 값: {e}") from e
@@ -127,7 +140,21 @@ def settings_from_dict(d) -> Settings:
     return s
 
 
+JOINTS_LOST = "관절을 못 읽어 손 위에 왔는지 모름"
 PALM_OFFSET_MAX_MM = 150.0  # 손바닥 보정이 이보다 크면 설정 실수로 본다
+
+
+def _arrival(v) -> Arrival:
+    """arrival 읽기. 없으면 기본값, 일부만 · 모르는 키 · 0 이하는 ValueError."""
+    if v is None:
+        return Arrival()
+    keys = {"grip_near_mm", "xy_mm", "z_mm", "wait_s", "hold_s"}
+    if not isinstance(v, dict) or set(v) != keys:
+        raise ValueError(f"arrival 은 {sorted(keys)} 가 모두 있어야 합니다")
+    out = {k: _num(x, f"arrival.{k}") for k, x in v.items()}
+    if min(out.values()) <= 0:
+        raise ValueError("arrival 값은 모두 0 보다 커야 합니다")
+    return Arrival(**out)
 
 
 def _palm_offsets(v) -> dict[str, tuple[float, float]]:
@@ -805,7 +832,11 @@ def _split(plan: motion.Plan, last: str) -> tuple[list[motion.Step], list[motion
 
 
 class _Sent:
-    """팔 감싸기: 실제로 보낸 move_joints 목표를 적는다 (열기 명령을 보냈는지 알려고, P2-2)."""
+    """팔 감싸기: 실제로 보낸 move_joints 목표를 적는다 (열기 명령을 보냈는지 알려고, P2-2).
+
+    팔은 관절을 읽은 뒤 걸음마다 should_stop 을 묻고 보낸다. 둘째로 물으면 첫 걸음은 보낸 것이라
+    그때 적는다 — 그 전에 실패하면 (관절 읽기 · 첫 걸음 보내기 실패) 안 보낸 것이다 (Codex R9-F2).
+    """
 
     def __init__(self, arm, log: list):
         object.__setattr__(self, "_arm", arm)
@@ -817,9 +848,18 @@ class _Sent:
     def __setattr__(self, name, value):  # 쓰기도 실제 팔에 (motion.note_grip 의 grip_state)
         setattr(self._arm, name, value)
 
-    def move_joints(self, *args, **kw):
-        res = self._arm.move_joints(*args, **kw)
-        self._log.append(list(args[0] if args else kw["target"]))
+    def move_joints(self, target, speed_pct: float = 20, should_stop=None):
+        asked = {"n": 0}
+
+        def step() -> bool:
+            asked["n"] += 1
+            if asked["n"] == 2:
+                self._log.append(list(target))
+            return should_stop is not None and should_stop()
+
+        res = self._arm.move_joints(target, speed_pct, step)
+        if res == "SUCCESS" and asked["n"] < 2:  # 한 걸음이거나 should_stop 을 안 부르는 팔
+            self._log.append(list(target))
         return res
 
 
@@ -828,11 +868,14 @@ class _HandChecked:
 
     motion.execute 는 걸음마다 먼저 손을 보고 관절을 읽은 뒤 명령을 보낸다. 그 사이에 손이
     빠져도 명령이 나가지 않게, 빠졌으면 명령 대신 "ESTOP" 을 돌려준다 (execute 가 팔을 세움).
+    last(): 주면 팔이 관절을 읽고 첫 걸음을 보내기 바로 직전에 (should_stop 자리에서) 한 번 더
+        본다. 기다리지 않는 검사여야 한다 — 걸음 시각이 밀리면 몰아서 보낸다 (Codex R9-F1).
     """
 
-    def __init__(self, arm, hand: Callable[[], str]):
+    def __init__(self, arm, hand: Callable[[], str], last: Callable[[], str] | None = None):
         object.__setattr__(self, "_arm", arm)
         object.__setattr__(self, "_hand", hand)
+        object.__setattr__(self, "_last", last)
 
     def __getattr__(self, name):
         return getattr(self._arm, name)
@@ -840,10 +883,21 @@ class _HandChecked:
     def __setattr__(self, name, value):  # 쓰기도 실제 팔에 (motion.note_grip 의 grip_state)
         setattr(self._arm, name, value)
 
-    def move_joints(self, *args, **kw):
+    def move_joints(self, target, speed_pct: float = 20, should_stop=None):
         if self._hand():
             return "ESTOP"
-        return self._arm.move_joints(*args, **kw)
+        if self._last is None:
+            return self._arm.move_joints(target, speed_pct, should_stop)
+        asked = []
+
+        def stop_now() -> bool:
+            if not asked:
+                asked.append(True)
+                if self._last():
+                    return True
+            return should_stop is not None and should_stop()
+
+        return self._arm.move_joints(target, speed_pct, stop_now)
 
 
 class BandHandover:
@@ -914,7 +968,15 @@ class BandHandover:
         box,
         hand_ok: Callable[[], str] | None = None,
         sent: list | None = None,
+        gate: Callable[[], str] | None = None,
+        last: Callable[[], str] | None = None,
     ) -> SkillResult:
+        """gate(): 명령을 보내기 바로 직전에 통과해야 하는 검사 ("" 이면 통과하고 곧바로 보낸다 —
+        관절 읽기 · 길 검사는 그 전에 끝나 있다, Codex R9-F1). arrival.wait_s 동안 기다리며 정지 ·
+        모터를 계속 본다 (팔은 서 있다). 끝내 안 되면 observations["no_arrival"] · "hand_gone" 에
+        이유를 남기고 그 자리에 선다. 관절을 못 읽은 것 (JOINTS_LOST) 은 손이 아니라 장치 이상이라
+        둘 다 남기지 않는다 (R9-F5).
+        last(): gate 뒤, 팔이 첫 걸음을 보내기 바로 직전에 기다리지 않고 한 번 더 본다."""
         arm = self.arms[arm_id]
         if sent is not None:
             arm = _Sent(arm, sent)  # 손 검사를 지나 실제로 보낸 명령만 적힌다
@@ -928,12 +990,41 @@ class BandHandover:
                 obs["hand_gone"] = gone
             return gone
 
+        blocked = {"why": ""}
+
+        def wait_gate() -> str:
+            end = time.monotonic() + self.settings.arrival.wait_s
+            while True:
+                why = gate()
+                if not why:
+                    return ""
+                if time.monotonic() >= end:
+                    if why != JOINTS_LOST:
+                        obs["no_arrival"] = obs["hand_gone"] = why
+                    return why
+                # hand_ok (가는 중 규칙) 는 여기서 안 본다 — 가려서 안 보이는 시간은 gate 가 잰다
+                bad = "정지" if getattr(arm, "stopped", False) else motor()
+                if bad:
+                    return bad
+                time.sleep(0.05)
+
         def danger() -> str:
             # 받을 손이 띠에서 빠졌으면 그 자리에 선다 (빈 띠 위에서 열지 않게)
             return motor() or hand()
 
-        if hand_ok is not None:
-            arm = _HandChecked(arm, hand)  # 명령을 보내기 바로 직전에도 손을 본다
+        def before_send() -> str:
+            blocked["why"] = hand() if gate is None else wait_gate()
+            return blocked["why"]
+
+        def first_step() -> str:
+            why = last()
+            if why:
+                blocked["why"] = obs["no_arrival"] = obs["hand_gone"] = why
+            return why
+
+        if hand_ok is not None or gate is not None:
+            # 명령을 보내기 바로 직전에도 손을 본다
+            arm = _HandChecked(arm, before_send, None if last is None else first_step)
 
         try:
             r = motion.execute(
@@ -949,7 +1040,8 @@ class BandHandover:
         except Exception as e:  # 통신 오류 등 — 팔을 세우고 실패로
             pk._MoveSkill._stop(arm)
             return self._result("HOLD", "STATE_INVALID", {**obs, "error": str(e)}, t0)
-        obs.update(run_status=r.status, run_at=r.at, run_message=r.message, duration_s=r.seconds)
+        said = r.message or blocked["why"]
+        obs.update(run_status=r.status, run_at=r.at, run_message=said, duration_s=r.seconds)
         if r.stop_failed:  # 세우며 보낸 정지가 실패 — 정지로 올려 사람에게 알린다 (Codex 재검토)
             obs["stop_failed"] = r.stop_failed
         code = {
@@ -1228,8 +1320,14 @@ class BandHandover:
         arm_id: str,
         hand_xy: Sequence[float],
         hand_ok: Callable[[], str] | None = None,
+        arrived: Callable[[], str] | None = None,
     ) -> SkillResult:
         """쥔 조각을 손 위 (hand_xy, 정한 높이) 에 놓고 대기 자리로 물러난다.
+
+        arrived(): 위 카메라가 놓을 곳에서 "손바닥 위 그리퍼 도착" 을 지금 보면 "", 아니면 이유
+        (hand3_v3). 주면 손끝이 놓을 곳에 오고(arrival.xy_mm · z_mm) arrived() 가 "" 일 때만 집게를
+        연다 — arrival.wait_s 안에 안 되면 열지 않고 그 자리에 선다 (observations["no_arrival"]).
+        안 주면 예전처럼 hand_ok 만 본다.
 
         hand_ok(): 받을 손이 아직 놓을 곳 가까이 있으면 "", 아니면 이유. 손 위로 가는 동안과
         집게를 열기 직전 · 여는 동안 본다. 빠지면 팔이 그 자리에 서고
@@ -1266,13 +1364,38 @@ class BandHandover:
         obs["notes"] = plan.notes
         give = motion.Plan(plan.steps[:2], plan.notes)  # 손 위로 · 집게 열기
         back = motion.Plan(plan.steps[2:], [])  # 대기 자리로 물러나기 · 빈 집게 닫기
-        r = self._run(arm_id, give, obs, t0, box, hand_ok)
+        sent: list = []  # 실제로 보낸 명령 — 열기를 안 보냈으면 놓은 것이 아니다 (Codex R9-F2)
+        if arrived is None:
+            r = self._run(arm_id, give, obs, t0, box, hand_ok, sent)
+        else:
+            r = self._run(arm_id, motion.Plan(give.steps[:1], give.notes), obs, t0, box, hand_ok)
+            if r.status == "SUCCESS":
+
+                def gate() -> str:
+                    return self._off_hand(arm_id, hand_xy) or arrived()
+
+                only_open = motion.Plan(give.steps[1:], [])
+                r = self._run(arm_id, only_open, obs, t0, box, hand_ok, sent, gate, arrived)
         if r.status != "SUCCESS":
-            if obs.get("run_at") == give.steps[1].name and self._opened(arm_id, start):
+            opening = any(abs(t[motion.GRIPPER] - s.open_pct) < 1e-6 for t in sent)
+            if opening and self._opened(arm_id, start):
                 obs["released"] = True  # 여는 중에 멈춤 — 조각은 손에 건넸거나 떨어졌다
             return r
         obs["released"] = True
         return self._run(arm_id, back, obs, t0, box)
+
+    def _off_hand(self, arm_id: str, hand_xy: Sequence[float]) -> str:
+        """손끝이 놓을 곳 (hand_xy, hand_z_mm) 에 왔으면 "", 아니면 이유 (관절로 계산)."""
+        q = self.arms[arm_id].read_joints()
+        if q is None:
+            return JOINTS_LOST
+        x, y, z = (float(v) for v in self.kinematics(arm_id).tip(q[:5])[:3])
+        xy = math.hypot(x - float(hand_xy[0]), y - float(hand_xy[1]))
+        dz = abs(z - self.settings.hand_z_mm)
+        a = self.settings.arrival
+        if xy <= a.xy_mm and dz <= a.z_mm:  # nan 은 여기서 걸러진다
+            return ""
+        return f"팔이 놓을 곳에 덜 옴 (수평 {xy:.0f}mm · 높이 {dz:.0f}mm 차이)"
 
     # ---------- 전달 칸에 놓기 · 대기 자리로 돌아가기 (next-piece-flow.md 2-1) ----------
     def _wide(self, arm_id: str) -> Box | None:

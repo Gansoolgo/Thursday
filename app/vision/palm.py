@@ -1,4 +1,4 @@
-"""손바닥 찾기 — 손 위 건네기에서 조각을 놓을 자리 (박휘성 hand3_v2, #38 · #230).
+"""손바닥 찾기 — 손 위 건네기에서 조각을 놓을 자리 (박휘성 hand3_v2 · v3, #38 · #230).
 
 위 카메라 한 장에서 손마다 손바닥이 위인지와 손가락을 뺀 손바닥 부분 중심(픽셀)을 찾는다.
 추론은 app/vision/backend.py 의 palm_segmentation 한 곳에서만 한다 (D-17).
@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HAND_KINDS = ("left_palm", "right_palm", "hand_other")
 PALM_UP = ("left_palm", "right_palm")
 PALM_AREA = "palm_area"
+GRIP_ON_PALM = "gripper_on_palm"  # backend.GRIP_ON_PALM 과 같다 (hand3_v3)
 # MediaPipe 손 중심이 손바닥 모델 손 윤곽 밖이면, 윤곽 중심에서 이만큼(픽셀) 안일 때만 같은 손
 MATCH_PX = 50.0
 
@@ -38,6 +39,25 @@ def outline(mask: np.ndarray, eps: float = OUTLINE_EPS_PX) -> list[tuple[float, 
         return []
     c = cv2.approxPolyDP(max(cs, key=cv2.contourArea), eps, True)
     return [(float(x), float(y)) for x, y in c.reshape(-1, 2)]
+
+
+class PalmHands(list):
+    """손바닥 모델이 찾은 손 목록 (dict 들). grips: 손바닥 위 그리퍼 도착 중심 픽셀 (u, v) 들.
+
+    도착은 손이 아니라서 목록에 섞지 않는다 (짝짓기 · 칸 가림 판단이 손으로 보지 않게).
+    """
+
+    grips: tuple[tuple[float, float], ...] = ()
+
+
+def grips_from(dets: Sequence[tuple[str, float, np.ndarray]]) -> tuple[tuple[float, float], ...]:
+    """palm_segmentation 결과 → 손바닥 위 그리퍼 도착(hand3_v3) 중심 픽셀들."""
+    out = []
+    for kind, _score, mask in dets:
+        ys, xs = np.nonzero(mask)
+        if kind == GRIP_ON_PALM and xs.size:
+            out.append((float(xs.mean()), float(ys.mean())))
+    return tuple(out)
 
 
 def hands_from(dets: Sequence[tuple[str, float, np.ndarray]]) -> list[dict]:
@@ -194,7 +214,8 @@ def default_palm_finder(confidence: float = 0.5, cache_tag: str = "") -> PalmFin
     """config/devices.yaml 의 models.hand3 (OpenVINO 폴더 또는 .xml) 로 손바닥을 찾는 함수.
 
     추론 장치는 inference.hand3 (없으면 CPU). 설정이 없거나 모델 파일이 없으면 None
-    (→ 손바닥 정보 없이 예전처럼). 모델은 처음 부를 때 올린다.
+    (→ 손바닥 정보 없이 예전처럼). 모델은 처음 부를 때 올린다. 폴더에 여러 개면 이름이 가장 뒤인
+    것 (hand3_v3 > hand3_v2). 돌려준 함수의 sees_arrival(): 그리퍼 도착을 아는 모델(v3)인가.
     cache_tag: 다른 스레드에서 쓸 함수면 다른 이름 (모델을 따로 올림, backend.palm_segmentation).
     """
     import yaml
@@ -205,7 +226,10 @@ def default_palm_finder(confidence: float = 0.5, cache_tag: str = "") -> PalmFin
         return None
     path = Path(str(ref))
     path = path if path.is_absolute() else ROOT / path
-    xml = next(iter(sorted(path.glob("*.xml"))), None) if path.is_dir() else path
+    if path.is_dir():  # .bin 까지 있는 것만 — 새 모델을 복사하다 만 채면 앞 모델을 쓴다 (R9-F6)
+        xml = max((x for x in path.glob("*.xml") if x.with_suffix(".bin").exists()), default=None)
+    else:
+        xml = path
     if xml is None or not xml.exists() or not xml.with_suffix(".bin").exists():
         return None
     device = str((cfg.get("inference") or {}).get("hand3", "CPU"))
@@ -213,6 +237,15 @@ def default_palm_finder(confidence: float = 0.5, cache_tag: str = "") -> PalmFin
     def run(rgb: np.ndarray) -> list[dict]:
         from app.vision import backend
 
-        return hands_from(backend.palm_segmentation(xml, device, rgb, confidence, cache_tag))
+        dets = backend.palm_segmentation(xml, device, rgb, confidence, cache_tag)
+        out = PalmHands(hands_from(dets))
+        out.grips = grips_from(dets)
+        return out
 
+    def sees_arrival() -> bool:
+        from app.vision import backend
+
+        return backend.GRIP_ON_PALM in backend.palm_model_classes(xml)
+
+    run.sees_arrival = sees_arrival
     return run

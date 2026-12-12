@@ -698,6 +698,9 @@ class Brain:
         # 전달 칸이 지금 손에 가렸나 (손바닥 모델 윤곽, 실장비에서 runtime 이 붙임):
         # (칸 dict, World State 시각) → True 가림 · False 안 가림 · None 모름 (→ 손 거리로 판단)
         self.slot_covered: Callable[[dict, float | None], bool | None] | None = None
+        # 그리퍼 도착을 아는 손바닥 모델(hand3_v3)이 지금 본 것 (runtime 이 끼운다). None 이거나
+        # None 을 돌려주면 조립 흐름이 예전처럼 손 위치로 놓는다
+        self.palm_look: Callable[[], asm.PalmLook | None] | None = None
 
     # ---------- 기록 · 말하기 ----------
     def _step(self, k: str, f: str, t: str, ms=None, **kw) -> dict:
@@ -3496,6 +3499,7 @@ class Brain:
             used=self._assembly_used,
             handover_slot=handover_slot,
             unfold=self._assembly_unfold,
+            palm_look=lambda: None if self.palm_look is None else self.palm_look(),
         )
         return self.assembly
 

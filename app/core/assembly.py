@@ -60,6 +60,8 @@ CUT_TOL_DEG = 3.0
 # "팔 N 펴기를 이어 갈까요?" 를 두뇌가 버렸을 때(다른 말 · 다른 질문) 다시 묻기까지 기다리는 시간
 CUT_ASK_AGAIN_S = 10.0
 DROP_WAIT_S = 3.0  # 쥔 뒤 건넴 띠 손을 기다리는 시간 — 지나면 빈 전달 칸에 놓는다 (D-08 "약 3초")
+CLEAR_GAP_S = 0.5  # 손 감지 결과 사이가 이보다 길면 이만큼만 "손 없음" 으로 센다 (R9-F4)
+NEW_HAND_MM = 100.0  # 여는 중 놓을 곳 밖의 손이 앞 자리에서 이보다 멀면 새로 나타난 손 (R9-F7)
 
 
 # 경우의 수 0 (#234 A4): 조립을 멈추지 않고 사람이 조각을 원래 자리에 돌려놓기(E3)를 기다린다
@@ -99,6 +101,18 @@ class Job:
     oid: str = ""  # 집는 물건 id (World State). drop 이면 놓을 전달 칸 id, putback 이면 수납칸 id
 
 
+@dataclass(frozen=True)
+class PalmLook:
+    """지금 위 카메라에서 손바닥 모델(hand3_v3)이 본 것. 좌표는 놓을 곳 기준 매트 mm (보정 뒤).
+
+    결과가 없거나 낡았으면 둘 다 빈 목록 (안 보이는 것과 같다).
+    """
+
+    palms: tuple[tuple[float, float], ...] = ()  # 손바닥이 위인 손의 손바닥 중심
+    grips: tuple[tuple[float, float], ...] = ()  # 손바닥 위 그리퍼 도착
+    t: float = 0.0  # 그 위 카메라 화면을 받은 시각 (time.time)
+
+
 class Assembly:
     """조립 흐름 상태와 다음 할 일.
 
@@ -114,6 +128,8 @@ class Assembly:
     used(): 사람이 쓴 조각 순서 (전달 칸에서 사라짐 · 손에 건넴). None 이거나 함수가 None 을
         돌려주면 "건넨 것 = 쓴 것" 으로 본다 (두뇌의 쓴 조각 목록이 붙기 전 · 12/07 동작).
     handover_slot: 팔 → 그 팔이 놓는 전달 칸 id. 없는 팔은 전달 칸에 놓지 않는다 (손에만).
+    palm_look(): 그리퍼 도착을 아는 손바닥 모델(hand3_v3)이 지금 본 것. 모델이 없거나 v2 면 None
+        → 도착을 보지 않고 예전처럼 손 위치로 놓는다.
     """
 
     def __init__(
@@ -135,6 +151,7 @@ class Assembly:
         handover_slot: Mapping[str, str] | None = None,
         drop_wait_s: float = DROP_WAIT_S,
         unfold: Callable[[SkillResult, Mapping, dict, Callable], bool | SkillResult] | None = None,
+        palm_look: Callable[[], PalmLook | None] = lambda: None,
     ):
         from app.core import soma
 
@@ -146,6 +163,7 @@ class Assembly:
         self.gate = gate
         self.guard = guard
         self.hands = hands
+        self.palm_look = palm_look
         self.clock = clock
         self.heartbeat_s = heartbeat_s
         self.next_pieces = next_pieces or soma.next_pieces
@@ -217,6 +235,11 @@ class Assembly:
         self.wait_clear: set[str] = (
             set()
         )  # 건네기가 안 된 팔: 띠 그쪽 손이 한 번 빠질 때까지 기다림
+        # 그중 그리퍼 도착이 안 보여 선 팔 → (놓을 곳, 손이 이어서 안 보인 초 · 보이면 None).
+        # 그리퍼가 손을 가려 잠깐 놓칠 수 있어 arrival.hold_s 동안 이어서 안 보여야 뺀 것으로 본다
+        self.no_arrival: dict[str, tuple[tuple[float, float], float | None]] = {}
+        self.views_seen: list | None = None  # 마지막으로 본 손 목록 (새 손 감지 결과인지 가리려고)
+        self.views_t = float("-inf")  # 그 목록을 처음 본 시각
         # 팔 → 놓을 손을 고를 때 잰 손 중심 → 손바닥 부분 중심 (mm, 손바닥 모델이 돌 때, #38)
         self.palm_shift: dict[str, tuple[float, float]] = {}
         self.waiting: str | None = None  # 마지막으로 말한 기다리는 이유 (같은 말 되풀이 안 함)
@@ -303,6 +326,7 @@ class Assembly:
         self.active = True
         self.waiting = None
         self.wait_clear.clear()
+        self.no_arrival.clear()
         self.stop_seq = self._seq()
         ws = self.world_state()
         seen = set() if ws is None else {o.get("cls") for o in ws.get("objects") or []}
@@ -831,7 +855,8 @@ class Assembly:
             > 1
         ):
             # 놓기 직전 그 팔 쪽 띠에 손이 둘 이상 — 고른 손이 바뀌었을 수 있어 열지 않는다
-            # (다른 손에 고른 손의 손바닥 보정이 붙지 않게, Codex R-F5)
+            # (다른 손에 고른 손의 손바닥 보정이 붙지 않게, Codex R-F5). 그리퍼 도착을 아는
+            # 모델(hand3_v3)이면 이 어림을 쓰지 않으므로 여기로 오지 않는다 (_arrival_checks)
             return None
         for v in views or []:
             if v.get("zone") != hz.BAND or (still and not v.get("still")):
@@ -869,12 +894,40 @@ class Assembly:
         return None
 
     def _forget_clear(self, views) -> None:
-        """건네기가 안 된 뒤 띠 그쪽 손이 빠졌으면 다시 건넬 수 있다."""
+        """건네기가 안 된 뒤 띠 그쪽 손이 빠졌으면 다시 건넬 수 있다.
+
+        그리퍼 도착이 안 보여 선 팔(no_arrival)은 손 감지가 새로 돌 때마다 "손 없음" 이 이어진
+        시간을 더해 arrival.hold_s 가 되어야 푼다. 손 감지가 멈춰 있던 동안은 CLEAR_GAP_S 까지만
+        세고, 그사이 손바닥 모델이라도 손을 보면 처음부터 다시 센다 (Codex R9-F4).
+        """
         if views is None:
+            for arm, (spot, _s) in self.no_arrival.items():
+                self.no_arrival[arm] = (spot, None)  # 모르는 동안은 세지 않는다
             return
+        now = self.clock()
+        new, self.views_seen = views is not self.views_seen, views
+        gap = 0.0
+        if new:
+            gap, self.views_t = min(now - self.views_t, CLEAR_GAP_S), now
         for arm in list(self.wait_clear):
-            if self._band_hand(views, arm, still=False) is None:
+            there = self._band_hand(views, arm, still=False) is not None
+            if arm in self.no_arrival:
+                spot, clear_s = self.no_arrival[arm]
+                a, look = self.settings.arrival, self.palm_look()
+                if look is not None:  # 낡은 화면 (t=0) 이면 손이 빠졌는지 모른다
+                    seen = (*look.palms, *look.grips)
+                    there = there or not look.t
+                    there = there or any(math.dist(p, spot) <= a.grip_near_mm for p in seen)
+                if there:
+                    clear_s = None
+                elif new:
+                    clear_s = 0.0 if clear_s is None else clear_s + gap
+                self.no_arrival[arm] = (spot, clear_s)
+                if clear_s is None or clear_s < a.hold_s:
+                    continue
+            if not there:
                 self.wait_clear.discard(arm)
+                self.no_arrival.pop(arm, None)
 
     def hand_ok(self, arm: str, target: tuple[float, float] | None = None) -> str:
         """건네는 중: 받을 손이 아직 띠 그 팔 쪽, 놓을 곳(target) 가까이 있으면 "".
@@ -889,6 +942,85 @@ class Assembly:
         if target is not None and self._band_hand(views, arm, still=False, near=target) is None:
             return "받을 손이 놓을 곳에서 벗어남"
         return ""
+
+    def _arrival_checks(
+        self, target: tuple[float, float]
+    ) -> tuple[Callable[[], str], Callable[[], str]]:
+        """hand3_v3 로 건네는 동안의 검사 (hand_ok, arrived). 작업 스레드에서 부른다.
+
+        hand_ok: 놓을 곳 가까이 손바닥(release_near_mm)이나 그리퍼 도착(arrival.grip_near_mm)이
+            보이면 "". 그리퍼가 손바닥을 가리는 순간이 있어 arrival.hold_s 까지는 안 보여도 ""
+            (마지막으로 보인 화면이 찍힌 시각부터 잰다 — 같은 화면을 다시 읽어도 안 늘어난다).
+        arrived: 놓을 곳 가까이 그리퍼 도착이 보여야 "" (집게를 열기 직전에만 쓴다). Skill 은 손끝이
+            놓을 곳에 온 뒤에 부른다 — 처음 부른 때보다 뒤에 찍힌 화면만 믿는다. 한 번 "" 이 된 뒤
+            (첫 걸음 바로 직전) 에는 받던 손이 딴 곳에 보이지 않는지도 본다 (Codex R9-F1).
+        여는 동안 (arrived 가 된 뒤): 도착 · 손바닥이 안 보이는데 그때 없던 손이 놓을 곳 밖에
+            나타나면 받던 손이 빠진 것이다 — hold_s 를 기다리지 않는다 (Codex R9-F7).
+        손바닥이 가려졌을 때 손 중심으로 어림하지 않으므로 옆에 다른 손이 있어도 헷갈리지 않는다.
+        """
+        a = self.settings.arrival
+        seen = {"t": self.clock()}  # 마지막으로 손바닥 · 도착을 본 시각 (방금 손을 골랐다)
+        away: dict[str, list] = {}  # 도착을 봤을 때 놓을 곳 밖에 있던 손들의 자리 (그 뒤로 여는 중)
+        there: dict[str, float] = {}  # 손끝이 놓을 곳에 온 시각 (화면 시각과 같은 time.time)
+
+        def near(points, limit: float) -> bool:
+            return any(math.dist(p, target) <= limit for p in points)
+
+        def saw(look: PalmLook) -> None:
+            """그 화면이 찍힌 시각을 self.clock 기준으로 적는다."""
+            seen["t"] = max(seen["t"], self.clock() - max(0.0, time.time() - look.t))
+
+        def hands_away(views) -> list[tuple[float, float]]:
+            """MediaPipe 손 중 놓을 곳에서 grip_near_mm 보다 먼 것 (손바닥 쪽으로 맞춘 자리)."""
+            dx, dy = self.palm_shift.get(self._side(target[0]), (0.0, 0.0))
+            out = []
+            for v in views or []:
+                p = v.get("palm_mm")
+                if p is None and v.get("x_mm") is not None and v.get("y_mm") is not None:
+                    p = (float(v["x_mm"]) + dx, float(v["y_mm"]) + dy)
+                if p is not None and math.dist((float(p[0]), float(p[1])), target) > a.grip_near_mm:
+                    out.append((float(p[0]), float(p[1])))
+            return out
+
+        def left(views) -> bool:
+            """도착을 본 뒤, 그때 없던 손이 놓을 곳 밖에 나타났나 = 받던 손이 빠짐. 처음부터 밖에
+            있던 손은 조금씩 움직여도 따라간다."""
+            known, new = away["at"], False
+            for p in hands_away(views):
+                k = min(range(len(known)), key=lambda i: math.dist(known[i], p), default=None)
+                if k is None or math.dist(known[k], p) > NEW_HAND_MM:
+                    new = True
+                else:
+                    known[k] = p
+            return new
+
+        def hand_ok() -> str:
+            views = self.hands()
+            if views is None:
+                return "손 위치를 모름"
+            gone = "at" in away and left(views)
+            look = self.palm_look() or PalmLook()
+            if near(look.palms, self.settings.release_near_mm) or near(look.grips, a.grip_near_mm):
+                saw(look)
+            elif gone:
+                return "여는 중 받을 손이 놓을 곳에서 빠짐"
+            if self.clock() - seen["t"] > a.hold_s:
+                return f"받을 손바닥이 놓을 곳에서 {a.hold_s:.0f}초 넘게 안 보임"
+            return ""
+
+        def arrived() -> str:
+            t0 = there.setdefault("t", time.time())
+            views = self.hands()
+            if "at" in away and left(views):
+                return "받을 손이 놓을 곳에서 빠짐"
+            look = self.palm_look() or PalmLook()
+            if look.t > t0 and near(look.grips, a.grip_near_mm):
+                saw(look)
+                away.setdefault("at", hands_away(views))
+                return ""
+            return "그리퍼가 손바닥 위에 온 것이 안 보임"
+
+        return hand_ok, arrived
 
     # ---------- 작업 시작 ----------
     def _start(self, arm: str, kind: str, piece: str, label: str, work, oid: str = "") -> bool:
@@ -910,6 +1042,9 @@ class Assembly:
             if cancelled():
                 t = time.time()
                 return SkillResult("HOLD", "ESTOP", {"reason": "정지 — 실행 안 함"}, t, t)
+            if self.palm_look() is not None:  # hand3_v3: 그리퍼 도착이 보여야 연다
+                hand_ok, arrived = self._arrival_checks(hand)
+                return self.make_skill(arms).hand_over(arm, hand, hand_ok=hand_ok, arrived=arrived)
             return self.make_skill(arms).hand_over(
                 arm, hand, hand_ok=lambda: self.hand_ok(arm, hand)
             )
@@ -1468,6 +1603,15 @@ class Assembly:
             if not self.hub.stop_arm(arm, str(obs["hand_gone"])):
                 return self._halt(f"손이 벗어났는데 {arm_name(arm)} 하나만 세우지 못했어요.")
             stopped_words = f"손이 놓을 곳에서 벗어나서 {arm_name(arm)}을 세웠어요."
+            if obs.get("no_arrival"):
+                # 손은 그대로일 수 있다 — 같은 손에 바로 다시 가서 또 서지 않게 빠지길 기다린다
+                self.wait_clear.add(arm)
+                x, y = obs["hand_mm"]
+                self.no_arrival[arm] = ((float(x), float(y)), None)
+                stopped_words = (
+                    f"손바닥 위에 온 것이 안 보여서 놓지 않고 {arm_name(arm)}을 세웠어요. "
+                    "손을 뺐다가 다시 내밀어 주세요."
+                )
             if self.ask is None and self.asking is None:  # 질문은 하나씩
                 # #234 E6: "계속 받으시겠습니까?" — 대답 전에는 전달 칸에 놓지 않는다
                 self.keep[arm] = "ask"

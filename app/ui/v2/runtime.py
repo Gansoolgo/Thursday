@@ -43,6 +43,9 @@ HAND_MOVING_S = 1.0
 # 손바닥 모델 결과를 MediaPipe 손에 붙여도 되는 나이 (위 카메라 화면 시각 차이, 초). 더 낡으면
 # 손바닥을 모르는 것으로 본다 — 손바닥 추론은 손 정지와 따로 돈다 (Codex: 정지를 늦추지 않게)
 PALM_MAX_AGE_S = 0.3
+# 건네는 동안 손바닥 · 그리퍼 도착을 볼 때 (palm_look) 위 카메라 화면이 지금보다 이만큼 넘게
+# 낡았으면 안 보이는 것으로 본다 (휘성 spikes/hand3/palm_handover.py FRESH_S 와 같은 값)
+PALM_LOOK_MAX_AGE_S = 0.6
 # 화면에 그릴 손바닥 윤곽 (판단에는 안 씀). 이보다 낡으면 그리지 않는다
 PALM_VIEW_MAX_AGE_S = 0.5
 PALM_SIDE_MAX_AGE_S = 1.0
@@ -365,6 +368,11 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
 
     def palm_loop() -> None:
         """새 위 카메라 화면마다 손바닥을 찾아 palm["last"] 에 둔다."""
+        # 그리퍼 도착을 아는 모델(v3)인지 첫 결과보다 먼저 정한다 — 결과가 있어야 건네기를 시작한다
+        try:
+            palm["arrival"] = bool(getattr(palm["run"], "sees_arrival", lambda: False)())
+        except Exception as e:  # 모르면 도착을 요구하는 쪽 (열지 않는 쪽) 으로
+            palm["arrival"], palm["error"] = True, f"{type(e).__name__}: {e}"
         done = 0.0
         while True:
             t = hub.frame_time("top")
@@ -400,6 +408,32 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
         # 손바닥 결과는 그 손 화면과 PALM_MAX_AGE_S 안이어야 붙인다
         t = seen.get("frame_t") or hub.frame_time("top")  # (frame 을 거치지 않은 시험 호출)
         return (last[1], True) if t and abs(t - last[0]) <= PALM_MAX_AGE_S else ([], False)
+
+    def palm_look(judge: Callable | None):
+        """지금 보이는 손바닥 · 그리퍼 도착 (놓을 곳 기준 매트 mm, assembly.PalmLook).
+
+        그리퍼 도착을 모르는 모델이면 None. 결과가 없거나 낡았거나 mm 로 못 옮기면 빈 것 (안 보임).
+        좌표는 손 구역 판단기(judge)가 palm_mm 을 만드는 길 그대로다 (보정 · 다시 맞추기 포함).
+        도착 상자도 손바닥 높이에 있어 같은 palm_offset_mm 을 더한다.
+        """
+        from app.core.assembly import PalmLook
+
+        if not palm.get("arrival"):
+            return None
+        last = palm.get("last")
+        if judge is None or last is None or last[1] is None:
+            return PalmLook()
+        if not 0 <= time.time() - last[0] <= PALM_LOOK_MAX_AGE_S:
+            return PalmLook()
+
+        def to_mm(points: list[dict]) -> tuple:
+            views = judge(points)
+            return tuple(v["palm_mm"] for v in views or [] if v.get("palm_mm") is not None)
+
+        # 손바닥은 손 중심(u, v)도 같이 준다 — 보정할 팔은 손 중심 x 로 고른다 (Codex R-F4)
+        palms = [h for h in last[1] if h.get("palm") is not None]
+        grips = [{"u": u, "v": v, "palm": (u, v)} for u, v in getattr(last[1], "grips", ())]
+        return PalmLook(to_mm(palms), to_mm(grips), last[0])
 
     def palm_view() -> list[dict] | None:
         """화면에 그릴 위 카메라 손바닥 모델 손 (판단에는 안 씀, 손바닥 스레드 결과를 읽기만).
@@ -554,6 +588,8 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
                 brain.palm_side_view = palm_side_view
                 # 전달 칸 쓴 조각 세기: 칸이 손 윤곽에 가렸나 (모르면 두뇌가 손 거리로)
                 brain.slot_covered = slot_covered
+                # 손 위 건네기: 그리퍼 도착(hand3_v3)이 보여야 집게를 연다
+                brain.palm_look = lambda: palm_look(brain.judge_hands)
             brain.moving_arms = lambda: motion.poll() | motion.recent(HAND_MOVING_S)
         find = (lambda _rgb: []) if mock else detect
 
