@@ -79,7 +79,7 @@ class Skills:
                     return f"{arm} 는 아직 집기를 확인한 범위가 없음"
                 return None if arms.get(arm) is not None else f"{arm} 가 연결되지 않음"
 
-            def pick_hold(self, arm, obj):
+            def pick_hold(self, arm, obj, **_kw):
                 box.calls.append(("pick", arm, obj.cls, sorted(arms)))
                 box.go.wait(3)
                 t = time.time()

@@ -1615,6 +1615,7 @@ class Assembly:
 
     def _start_pick(self, arm: str, piece: str, obj: dict, ws: dict) -> bool:
         from app.skills import registry
+        from app.skills import standby as sb
 
         try:
             objs = registry.to_world(ws).objects
@@ -1630,7 +1631,9 @@ class Assembly:
                 return SkillResult("HOLD", "ESTOP", {"reason": "정지 — 실행 안 함"}, t, t)
             skill = self.make_skill(arms)
             skill.cancelled = cancelled  # 손목 맞추기가 걸음 사이마다 본다
-            r = skill.pick_hold(arm, info)
+            # 본 가장 높은 물체: 접힌 자세 등에서 바로 갈 때 높이 지나는 바닥 (Codex 12/13 F1)
+            others = [o for o in objs if o.id != info.id]  # 내려오는 길 옆 물체 검사 (F1)
+            r = skill.pick_hold(arm, info, seen_top_mm=sb.obstacle_top(ws), others=others)
             if self.unfold is None or r.status == "SUCCESS" or cancelled():
                 return r
             # 접힌 팔이면 펴기가 첫 걸음 (R3, 12/09). 편 뒤 여기서 바로 집지 않는다 — 다음

@@ -149,6 +149,11 @@ def test_a10_piece_hidden_by_a_hand_is_used_only_after_three_misses():
         _give(fr)
         assert fr.table.where["soma_t"] == ("slot", "H1"), sc.says(fr)
         fr.table.landed.clear()  # 가짜 사람이 스스로 가져가지 않게
+        # 팔이 H1 에서 빠져 건네기를 끝낼 때까지 기다린다 — 놓은 직후 손을 대면 팔이 H1 위에
+        # 선 채 칸을 가린다 (이 시험이 보는 것이 아님). 결정 4 로 접힌 팔이 조각 위로 바로 가
+        # 놓는 때가 빨라졌다 (12/12)
+        fr.run_for(10.0, until=lambda: not fr.hub.busy() and fr.brain.job is None)
+        assert fr.brain.job is None and fr.table.where["soma_t"] == ("slot", "H1"), sc.says(fr)
         undo = sc.hand_at(fr, hand)
         fr.run_for(flow.TICK_S)
         fr.table.where["soma_t"] = ("person", "")  # 손이 칸 위에 있는 채 가져감
