@@ -2,6 +2,7 @@
 
 CubeLoop   1초마다 위 카메라(색 + 깊이) · 옆 카메라(색) 마지막 화면을 판독기(CubeLive)에 넣는다.
            팔이 움직이는 중이거나 화면이 낡았으면 읽지 않고 이유만 남긴다.
+           마지막 판독은 조립 흐름도 받는다 (latest → app/core/assembly, 결정 6).
 SampleCube 가짜 장비(--mock): 해답 하나를 정해진 간격으로 한 조각씩 놓는 가짜 보고.
 next_moves 지금 상태에서 다음에 놓을 수 있는 조각 · 자리 (이어지는 해답 수 많은 순).
 next_shapes 다음 후보 1등의 칸 윗면을 위 카메라 화면 도형으로 (server.overlay_shapes 뒤에 붙음).
@@ -239,6 +240,16 @@ class CubeLoop:
             "next": [] if rep is None else next_moves(rep.pieces),
             "log": [text for _, text in log],
         }
+
+    def latest(self) -> tuple[dict | None, float | None]:
+        """조립 흐름이 받는 마지막 판독 (CubeReport.to_dict(), 읽은 화면 시각). 없으면 (None, None).
+
+        조립 흐름(app/core/assembly._cube_sync)이 두뇌 tick 에서 부른다 — 화면 시각이 바뀐 것만
+        새 판독으로 센다.
+        """
+        with self._lock:
+            rep, read_at = self.report, self.read_at
+        return (None, None) if rep is None else (rep.to_dict(), read_at)
 
     def overlay(self) -> list[dict]:
         """위 카메라 화면에 다음 조각 자리 (도형 목록). 읽은 보고 · 큐브 자리 · 보정이 없으면 []."""
