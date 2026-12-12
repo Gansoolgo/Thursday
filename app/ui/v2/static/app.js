@@ -139,8 +139,12 @@
   }
 
   /* ---------- 정지 풀기 (사람이 화면에서만) ---------- */
-  async function release() {
-    const res = await HB.send("release");
+  // seq: 풀기를 누르기 시작할 때 서버가 알려 준 정지 번호. 그 사이 다른 창 · 다른 사람 · Pico 로 새 정지가
+  // 걸렸으면 서버가 이 풀기를 거절한다 (옛 입력이 새 정지를 풀지 못하게). 번호를 못 받았으면 보내지 않는다.
+  const stopSeqNow = () => (HB.server && Number.isInteger(HB.server.stop_seq) ? HB.server.stop_seq : null);
+
+  async function release(seq = null) {
+    const res = await HB.send("release", seq === null ? {} : { stop_seq: seq });
     if (!res.ok) note(res.msg || res.error || "정지를 풀지 못했어요", 6000);
   }
 
@@ -154,9 +158,11 @@
   function wireRelease() {
     const btn = $("#release-btn");
     let timer = null;
-    let seenStops = 0; // 누르기를 시작할 때의 정지 횟수
+    let seenStops = 0; // 누르기를 시작할 때 이 화면이 보낸 정지 횟수
+    let seenSeq = null; // 누르기를 시작할 때 서버가 알려 준 정지 번호
     let atFirst = 0; // 입력 없는 클릭의 첫 시각
     let atSeenStops = 0;
+    let atSeq = null;
     const canRelease = (seen) => {
       if ($("#banner-estop").hidden) return false; // 그사이 정지가 이미 풀렸다
       if (seen !== stopCount) {
@@ -168,11 +174,12 @@
     const start = () => {
       if (timer !== null) return;
       seenStops = stopCount;
+      seenSeq = stopSeqNow();
       btn.dataset.holding = "1";
       timer = setTimeout(() => {
         timer = null;
         delete btn.dataset.holding;
-        if (canRelease(seenStops)) release();
+        if (canRelease(seenStops)) release(seenSeq);
       }, HOLD_MS);
     };
     const cancel = () => {
@@ -209,10 +216,11 @@
       if (atFirst && now - atFirst <= AT_CONFIRM_MS) {
         const seen = atSeenStops;
         atFirst = 0;
-        if (canRelease(seen)) release();
+        if (canRelease(seen)) release(atSeq);
       } else {
         atFirst = now;
         atSeenStops = stopCount;
+        atSeq = stopSeqNow();
         note("정지를 풀려면 5초 안에 한 번 더 누르세요.", AT_CONFIRM_MS);
       }
     });

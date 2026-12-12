@@ -234,7 +234,8 @@ const ctx = S.load(`${STATIC}/app.js`, { doc, win }, {
 });
 const HB = ctx.window.HB;
 const sent = [];
-HB.send = async (op) => { sent.push(op); return { ok: true }; };
+const sentArgs = [];
+HB.send = async (op, args) => { sent.push(op); sentArgs.push(args); return { ok: true }; };
 const flush = () => new Promise((r) => setImmediate(r));
 const press = (key, extra = {}) => doc.dispatchEvent({ type: "keydown", key, ...extra });
 """
@@ -429,3 +430,33 @@ def test_pico_banner_does_not_rule_out_the_hardware_stop():
     banner = html[html.index('id="banner-pico"') :].split("</div>", 1)[0]
     assert "확인할 수 없어요" in banner and "직접 확인" in banner
     assert "만 쓸 수" not in banner
+
+
+def test_release_carries_the_stop_number_seen_when_the_press_started():
+    """F1(P1): 풀기는 누르기 시작 때 서버가 알려 준 정지 번호를 싣는다 (서버가 어긋나면 거절)."""
+    push = (
+        "const push = (n) => HB._ws.onmessage({ data: JSON.stringify({ type: 'state',"
+        "  snapshot: { estop: true, fsm: 'ESTOP', steps: [] }, server: { stop_seq: n } }) });"
+    )
+    r = run_js(
+        SAFE_PAGE
+        + push
+        # 길게 누르기: 누르는 사이 다른 창의 정지로 번호가 7 → 8 이 돼도 보내는 것은 시작 때의 7
+        + "push(7); rel.dispatch('pointerdown', { button: 0 }); tick(300); push(8); tick(800);"
+        + "const held = sentArgs.slice();"
+        # 보조기기 두 번 클릭: 첫 클릭 때의 번호 8
+        + "rel.click(); push(9); tick(100); rel.click();"
+        + "out({ held, at: sentArgs.slice(1) });"
+    )
+    assert r["held"] == [{"stop_seq": 7}]
+    assert r["at"] == [{"stop_seq": 8}]
+
+
+def test_release_without_a_stop_number_sends_no_number():
+    """서버가 번호를 안 주는 때(옛 서버)는 번호 없이 보낸다 — 예전 동작 그대로."""
+    r = run_js(
+        SAFE_PAGE
+        + "rel.dispatch('pointerdown', { button: 0 }); tick(1001);"
+        + "out({ args: sentArgs.slice() });"
+    )
+    assert r["args"] == [{}]

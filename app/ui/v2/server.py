@@ -460,6 +460,8 @@ class ScreenServer:
             "tick_error": self.tick_error,
             "models": self.models(),
             "pico": self.pico_status(),
+            # ■ 정지를 건 횟수. 화면이 '정지 풀기' 를 누르기 시작할 때 기억했다가 같이 보낸다
+            "stop_seq": int(getattr(self.hub, "stop_seq", 0) or 0),
         }
         msg["calib"] = None if self.calib is None else self.calib.status()
         msg["overlay"] = self.overlay_shapes()
@@ -596,6 +598,18 @@ class ScreenServer:
             pool = self.release_pool
             done = self.hub.stop_done_seq  # 끝낸 횟수를 먼저 읽는다 (hub.release_all 과 같은 순서)
             stop_seen = self.hub.stop_seq  # 받아들인 순간 — 그 뒤 정지가 있었으면 풀지 않는다
+            # 화면이 풀기를 누르기 시작할 때 본 정지 번호(stop_seq)를 같이 보낸다. 그 사이 화면 밖
+            # (다른 창 · 사람 · Pico)에서 새 정지가 걸렸으면, 옛 입력으로 새 정지를 풀지 않는다.
+            # 번호가 없으면(옛 화면 · 시험) 받은 순간을 기준으로 하던 예전 동작 그대로다.
+            want = args.get("stop_seq") if isinstance(args, dict) else None
+            if want is not None:
+                if isinstance(want, bool) or not isinstance(want, int):
+                    return {"ok": False, "error": "stop_seq 는 정수여야 합니다"}
+                if want != stop_seen:
+                    return {
+                        "ok": False,
+                        "msg": "누르는 사이 정지가 다시 걸렸어요. 팔 주변을 확인하고 다시 풀어요",
+                    }
             if stop_seen != done:  # 정지를 보내는 중에 받은 풀기는 정지가 끝난 뒤에도 풀지 않는다
                 return {
                     "ok": False,
