@@ -1,7 +1,8 @@
 /* 한방 v2 운영 탭 (작업 2.6, PRD F3).
+   - 맨 위: 지금 하는 일 · 6단계 진행선(듣기 → 계획 → 가드레일 → 확인 → 실행 → 결과). 상태에 따라 색이 바뀐다.
    - 위 카메라를 크게, 손목 2대 · 측면을 작게. 영상은 운영 탭이 보일 때만 받는다.
-   - 오른쪽: 지금 하는 일 · 6단계 진행 막대(듣기 → 계획 → 안전 → 확인 → 실행 → 결과) · 단계 목록.
-   - 팔 1 · 2 카드(토크 버튼) · 원격조작 1 · 2 스위치. 작업 중에는 팔로워 토크를 끌 수 없다.
+   - 접어 둔 것: 팔 1 · 2 카드(토크 버튼) · 원격조작 1 · 2 스위치 · 녹화 · 단계 목록 · 준비 상태 · 음성 · 손짓.
+     접혀 있어도 제목 줄에 지금 상태를 보인다. 작업 중에는 팔로워 토크를 끌 수 없다.
    - 카드는 처음 한 번만 만들고 상태가 올 때마다 글자와 속성만 고친다. 글자는 textContent 로만 넣는다.
    - 로봇 계획을 승인하는 버튼은 없다. 로봇이 물으면 말로 대답한다. */
 (() => {
@@ -21,13 +22,16 @@
   const STAGE_NO = { hear: 0, plan: 1, gate: 2, ask: 3, act: 4, say: 5 }; // 진행 줄 종류 → 단계 번호
   const IDLE_FSM = new Set(["IDLE", "DONE", "ESTOP"]);
   const SIDE = "side"; // 작은 화면 중 손바닥 윤곽을 그리는 곳
-  const LEGEND =
-    "손 테두리 빨강 = 로봇 구역 안(가까운 팔이 멈춰요) · 하늘색 = 사람 구역 · 건넴 띠 · " +
-    "손 안쪽 색 = 파랑 왼손 손바닥 · 주황 오른손 손바닥 · 회색 손바닥 아님 · " +
-    "초록 = 손바닥 부분, + = 손바닥 중심 · 초록 영역(팔 손바닥 놓는 곳) 안에 + 가 있으면 팔이 와요 " +
-    "(놓는 자리는 + 보다 약 7cm 로봇 쪽, 12/11 실측 보정) · " +
-    "흐린 점선 = 팔이 멈추지 않는 손(손 감지가 못 봄) · " +
-    "채운 칸 = 물건이 있음 · 굵은 하늘색 칸 = 목표 · 점선 칸 = 모름 또는 확실하지 않음";
+  // "색 안내 보기" 를 누르면 펼쳐지는 줄
+  const LEGEND = [
+    "손 테두리 빨강 = 로봇 구역 안 (가까운 팔이 멈춰요) · 하늘색 = 사람 구역 · 건넴 띠",
+    "손 안쪽 색: 파랑 = 왼손 손바닥 · 주황 = 오른손 손바닥 · 회색 = 손바닥 아님",
+    "초록 = 손바닥 부분, + = 손바닥 중심",
+    "초록 영역(팔 손바닥 놓는 곳) 안에 + 가 있으면 팔이 와요 (놓는 자리는 + 보다 약 7cm 로봇 쪽, 12/11 실측 보정)",
+    "보라 점선 = 손 멈추는 띠",
+    "흐린 점선 = 팔이 멈추지 않는 손 (손 감지가 못 봄)",
+    "채운 칸 = 물건이 있음 · 굵은 하늘색 칸 = 목표 · 점선 칸 = 모름 또는 확실하지 않음",
+  ];
   // 손 종류 색 (spikes/hand3/hand3_view.py 와 같은 색)
   const HAND_COLOR = { left_palm: "#1e78ff", right_palm: "#ff8c00", hand_other: "#969696" };
   const PALM_COLOR = "#3cc83c";
@@ -83,12 +87,12 @@
   const cams = {};
 
   function buildCam(slot, big) {
-    const card = el("div", big ? "card cam cam-big" : "card cam");
-    const head = el("div", "dev-head");
+    const card = el("div", big ? "cam cam-big" : "cam");
+    const head = el("div", "cam-tag"); // 이름 · 연결 상태는 영상 위에 겹친다
     const name = el("strong", "dev-name");
     const state = chip("", "idle");
     head.append(name, state);
-    const box = el("div", big ? "preview preview-wide" : "preview");
+    const box = el("div", "preview");
     const img = el("img");
     img.alt = "";
     img.hidden = true;
@@ -101,7 +105,6 @@
       box.append(canvas);
     }
     card.append(head, box);
-    if (big) card.append(el("p", "hint", LEGEND));
     const v = { card, name, state, img, empty, box, canvas, live: false, want: false, err: false };
     cams[slot] = v;
     img.addEventListener("load", () => {
@@ -372,9 +375,8 @@
 
   function buildStageBar() {
     const bar = $("#stage-bar");
-    STAGES.forEach((name, i) => {
-      const li = el("li", "stage");
-      li.append(el("span", "stage-no", String(i + 1)), el("span", "stage-name", name));
+    STAGES.forEach((name) => {
+      const li = el("li", "stage-step", name);
       li.dataset.state = "pending";
       stageItems.push(li);
     });
@@ -425,6 +427,66 @@
         return li;
       }),
     );
+  }
+
+  /* ---------- 지금 하는 일 · 접은 줄의 지금 상태 ---------- */
+  const NOW_LABEL = { idle: "대기 중", work: "지금 하는 중", ask: "로봇이 묻고 있어요", stop: "정지 중" };
+  const LONG_TEXT = 60; // 이보다 긴 문장은 글씨를 줄인다 (카메라가 화면 밖으로 밀리지 않게)
+
+  // 정지가 가장 먼저다: 정지 중에는 질문이 남아 있어도 빨강
+  function nowState(s, ask) {
+    if (s.estop) return "stop";
+    if (ask) return "ask";
+    return IDLE_FSM.has(s.fsm) ? "idle" : "work";
+  }
+
+  function renderNow(s, ask) {
+    const now = nowState(s, ask);
+    $("#now-card").dataset.now = now;
+    const label = now === "idle" && s.fsm === "DONE" ? "끝났어요" : now === "work" && s.fsm === "HOLD" ? "보류했어요" : NOW_LABEL[now];
+    setText($("#now-state"), label);
+    for (const id of ["#doing", "#ops-ask-text"]) {
+      const node = $(id);
+      node.dataset.long = node.textContent.length > LONG_TEXT ? "1" : "0";
+    }
+  }
+
+  // 보정 경고 줄은 calib.js 가 채운다. 여기서는 접은 한 줄(몇 건 · 첫 줄)만 만든다.
+  function renderCalibFold() {
+    const lines = Array.from($("#calib-warn-main").children, (li) => li.textContent);
+    $("#calib-fold").hidden = lines.length === 0;
+    setText($("#calib-fold-text"), lines.length ? `카메라 보정 경고 ${lines.length}건: ${lines[0]}` : "");
+  }
+
+  function foldNow(id, text, warn) {
+    const node = $(id);
+    setText(node, text);
+    node.dataset.warn = warn ? "1" : "0";
+  }
+
+  function renderFolds(s) {
+    const d = s.devices || {};
+    const fol = FOLLOWERS.map((slot) => d.arms && d.arms[slot]).filter(Boolean);
+    const ok = fol.filter((a) => a.ok).length;
+    const off = fol.filter((a) => a.ok && a.torque_on === false).length;
+    const stopped = fol.filter((a) => a.stopped).length;
+    const tele = PAIRS.filter(([pair]) => d.teleop && d.teleop[pair] && d.teleop[pair].on).map(([, label]) => `${label} 켜짐`);
+    const arms = [`팔 ${fol.length}개 중 ${ok}개 연결됨`];
+    // 손 감지는 팔 하나만 세우기도 한다 (그때 전체 정지 표시는 없다)
+    if (stopped) arms.push(`정지 중 ${stopped}개`);
+    if (off) arms.push(`토크 꺼짐 ${off}개`);
+    foldNow("#fold-arms", [...arms, ...tele].join(" · "), ok < fol.length || stopped > 0 || off > 0 || tele.length > 0);
+    const r = s.record;
+    let rec = !r ? "녹화 기능 없음" : r.recording ? `녹화 중 ${clock(r.elapsed_s || 0)}` : "녹화 안 함";
+    if (r && r.error) rec += " · 오류"; // 녹화 중에도 오류가 있을 수 있다 (둘 다 보인다)
+    foldNow("#fold-rec", rec, Boolean(r && (r.recording || r.error)));
+    const n = (s.steps || []).length;
+    foldNow("#fold-steps", n ? `최근 ${Math.min(n, MAX_STEPS)}줄` : "아직 없음", false);
+    // 손 감지가 안 돌면 로봇 명령이 보류되므로 접혀 있어도 알린다
+    const v = s.voice;
+    const bad = Boolean(v && (v.mic || v.asr || (v.speaker && v.speaker.ok === false)));
+    const voice = !v ? "음성 없음" : bad ? "음성 확인 필요" : "음성 켜짐";
+    foldNow("#fold-voice", `${voice} · ${s.hand_fresh ? "손 감지 중" : "손 감지 안 됨"}`, bad || !s.hand_fresh);
   }
 
   /* ---------- 팔 · 원격조작 카드 ---------- */
@@ -515,6 +577,7 @@
   function build() {
     $("#cam-big").replaceChildren(buildCam(BIG, true));
     $("#cam-small").replaceChildren(...SMALL.map((s) => buildCam(s, false)));
+    $("#cam-legend-list").replaceChildren(...LEGEND.map((t) => el("li", "", t)));
     buildStageBar();
     buildScene();
     $("#ops-arms").replaceChildren(
@@ -762,6 +825,10 @@
     if (ask) $("#ops-ask-text").textContent = ask.prompt;
     const said = (s.said || []).slice(-1)[0];
     $("#said").textContent = said ? `마지막으로 한 말: ${said.text}` : "";
+    $("#said").title = said ? said.text : "";
+    renderNow(s, ask);
+    renderCalibFold();
+    renderFolds(s);
     setChip($("#ear-chip"), `귀: ${s.ear || "대기"}`, s.ear && s.ear !== "대기" ? "busy" : "idle");
     renderGesture(s);
     const why = s.eyes && s.eyes.reason ? ` — ${s.eyes.reason}` : "";
@@ -770,8 +837,18 @@
       : `손 감지가 돌지 않아요 (로봇 명령은 보류돼요)${why}`;
   }
 
+  // 알림 줄(정지 · 정지 실패 · Pico …)이 쓰는 높이를 --banners-h 로 알려 준다. 정지 중에 알림이 여러 줄
+  // 겹쳐도 정면 카메라가 화면 안에 남게 하는 데 쓴다 (style.css .ops-grid). 알림 줄은 재기만 한다.
+  function trackBanners() {
+    const box = $(".banners");
+    const root = document.documentElement;
+    if (!box || !root || typeof ResizeObserver !== "function") return;
+    new ResizeObserver(() => root.style.setProperty("--banners-h", `${box.offsetHeight}px`)).observe(box);
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     build();
+    trackBanners();
     const box = $("#show-handover");
     if (box) {
       box.checked = handoverShown();

@@ -159,13 +159,16 @@ def test_faces_are_drawn_back_to_front():
 
 
 def test_page_has_card_and_script():
-    """운영 탭 「지금 하는 일」 바로 아래에 카드, cube.js 를 불러온다. 글은 textContent 로만.
+    """운영 탭 카메라 옆에 카드, cube.js 를 불러온다. 글은 textContent 로만.
 
-    「로봇이 묻고 있어요」 카드는 맨 위다 (말로만 대답하는 질문이라 화면 밖에 있으면 놓친다).
+    로봇이 묻는 칸은 카메라 · 큐브보다 위다 (말로만 대답하는 질문이라 화면 밖에 있으면 놓친다).
+    운영 탭 재배치에서 묻는 칸이 오른쪽 열에서 맨 위 「지금 하는 일」 안으로 옮겨졌다.
     """
     html = (STATIC / "index.html").read_text(encoding="utf-8")
-    right = html[html.index('class="ops-right"') :]
-    assert right.index('id="ops-ask"') < right.index('id="doing"') < right.index('id="cube-card"')
+    now = html.index('id="now-card"')
+    grid = html.index('class="ops-grid"')
+    assert now < html.index('id="doing"') < grid and now < html.index('id="ops-ask"') < grid
+    assert html.index('class="ops-right"') < html.index('id="cube-card"')
     for i in ("cube-view", "cube-status", "cube-order", "cube-ways", "cube-next", "cube-ask"):
         assert f'id="{i}"' in html
     assert '<script src="/static/cube.js" defer></script>' in html

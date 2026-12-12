@@ -15,6 +15,7 @@
   --stop: #ef4444; /* 정지 */
   --stop-ink: #ffffff;
   --ok: #34d399;
+  --ask: #fbbf24; /* 로봇이 물음 */
   --think: #a78bfa; /* 생각 중 (호출 장면, 작업 4.6) */
   --orb: #35c8cc; /* 일렁이는 원 */
   --tap: 44px; /* 버튼 최소 높이 */
@@ -204,7 +205,20 @@ h2 { font-size: 0.95rem; color: var(--muted); letter-spacing: 0.02em; }
 .banner-info { background: #0c2433; border-bottom-color: var(--accent); color: #e0f2fe; }
 
 /* ---------- 본문 ---------- */
-.stage { padding: 16px; max-width: 1280px; margin: 0 auto; }
+/* 기록 · 그래프 · 설정 탭의 본문 틀. 운영 탭은 아래 "운영 탭" 에서 창 폭을 다 쓰는 틀로 바꾼다. */
+.stage {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: 8px 2px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 0.85rem;
+}
 .panel[hidden] { display: none; }
 .panel { display: grid; gap: 16px; }
 .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -216,7 +230,6 @@ h2 { font-size: 0.95rem; color: var(--muted); letter-spacing: 0.02em; }
   background: var(--panel);
 }
 .card h2 { margin-bottom: 8px; }
-.doing { margin: 0; font-size: 1.15rem; }
 .plain-list { margin: 0; padding-left: 20px; color: var(--busy); }
 .plain-list:empty::before { content: "없음"; color: var(--muted); margin-left: -20px; }
 .todo { margin: 0; color: var(--muted); }
@@ -245,11 +258,12 @@ h2 { font-size: 0.95rem; color: var(--muted); letter-spacing: 0.02em; }
 .result-msg { margin: 0; padding: 10px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); overflow-wrap: anywhere; }
 .result-msg[hidden] { display: none; }
 .result-msg[data-ok="0"] { border-color: var(--busy); }
-.card-ask { border-color: var(--busy); }
 
 /* ---------- 소마 큐브 카드 (#235) — 그림은 불투명 색만 ---------- */
-#cube-card .cube-view { display: block; width: 100%; height: 220px; margin: 8px 0; background: var(--panel-2); border-radius: 8px; }
-#cube-card .cube-line { margin: 4px 0 0; }
+#cube-card .cube-view { display: block; width: 100%; height: clamp(200px, 30vh, 300px); margin: 8px 0; background: var(--bg); border-radius: 8px; }
+#cube-card .cube-status { margin: 0; }
+#cube-card .cube-line { margin: 2px 0 0; color: var(--muted); }
+#cube-card .cube-ways { color: var(--text); font-size: 1.05rem; font-weight: 650; }
 #cube-card .cube-sub { margin: 12px 0 4px; font-size: 0.85rem; font-weight: 650; color: var(--muted); }
 #cube-card .cube-next { color: var(--text); }
 #cube-card .cube-ask { margin-top: 12px; padding: 8px 12px; border: 1px solid var(--busy); border-radius: 8px; background: var(--panel-2); }
@@ -297,21 +311,167 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 .btn-big { min-height: 64px; font-size: 1.05rem; }
 .btn-warn { border-color: var(--busy); color: var(--busy); }
 
-/* ---------- 운영 탭 (작업 2.6) ---------- */
-.ops-grid { display: grid; gap: 16px; grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr); align-items: start; }
-.ops-left, .ops-right { display: grid; gap: 12px; min-width: 0; }
-#cam-small { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-#cam-small .card { padding: 8px; }
-#cam-small .dev-name { font-size: 0.85rem; }
-.cam-big .preview-wide { aspect-ratio: 4 / 3; }
-.cam-big .dev-name { font-size: 1.1rem; }
-.stage-bar { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
-.stage { display: grid; justify-items: center; gap: 4px; padding: 8px 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); color: var(--muted); font-size: 0.85rem; }
-.stage-no { font-weight: 700; }
-.stage[data-state="done"] { border-color: var(--accent); color: var(--text); }
-.stage[data-state="done"] .stage-no { color: var(--accent); }
-.stage[data-state="current"] { border-color: var(--busy); background: #2a1c0e; color: var(--busy); font-weight: 700; }
-.stage[data-state="stop"] { border-color: var(--stop); background: #3b1218; color: #fee2e2; font-weight: 700; }
+/* ---------- 운영 탭 (docs/intent/ui-ops-redesign.md) ----------
+   맨 위 = 지금 하는 일, 그 아래 = 정면 카메라 · 소마 큐브 · 글자 넣기, 맨 아래 = 접어 둔 것들. */
+.stage:has(> #tab-main:not([hidden])) {
+  display: block;
+  justify-items: normal;
+  max-width: none;
+  padding: 12px 24px 48px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: 1rem;
+}
+#tab-main { gap: 12px; grid-template-columns: minmax(0, 1fr); }
+
+/* 보정 경고: 한 줄로 접어 둔다 */
+.warn-fold { border: 1px solid var(--busy); border-radius: var(--radius); background: #3a2410; color: #ffedd5; }
+.warn-fold[hidden] { display: none; }
+.warn-fold summary { gap: 12px; min-height: 36px; padding: 0 14px; font-size: 0.9rem; font-weight: 400; list-style: none; }
+.warn-fold-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.warn-fold summary::after { content: "펼치기"; flex: none; margin-left: auto; font-size: 0.85rem; }
+.warn-fold[open] summary::after { content: "접기"; }
+.warn-fold .calib-warn { padding: 2px 14px 12px; border: 0; background: none; }
+
+/* 지금 하는 일: 왼쪽 색 띠와 바탕이 상태를 알린다 (대기 회색 · 실행 주황 · 물음 노랑 · 정지 빨강) */
+.now {
+  --now: var(--muted);
+  position: relative;
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  overflow: hidden;
+  padding-left: 6px; /* 왼쪽 색 띠 */
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel);
+}
+.now::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 6px; background: var(--now); }
+.now[data-now="work"] { --now: var(--busy); }
+.now[data-now="ask"] { --now: var(--ask); border-color: var(--ask); background: #231c0a; }
+.now[data-now="stop"] { --now: var(--stop); border-color: var(--stop); background: #2a0f12; }
+.now:has(> .scene[hidden]) { grid-template-columns: minmax(0, 1fr); } /* 음성 기능이 없으면 카드 전체를 쓴다 */
+.now-main { min-width: 0; padding: 14px 24px 14px 22px; }
+.now-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
+.now-state { margin-right: auto; }
+.now:not([data-now="idle"]) .now-state { color: var(--now); }
+.now-text { margin: 0; font-size: 1.9rem; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; text-wrap: pretty; }
+.now-text[data-long="1"] { font-size: 1.15rem; line-height: 1.35; }
+.now-sub { margin: 4px 0 0; color: var(--muted); font-size: 0.95rem; overflow-wrap: anywhere; }
+.now-sub:empty { display: none; }
+/* 큰 문장이 길면 마지막 말은 한 줄만 (전체는 "음성 · 손짓" 을 펼치거나 마우스를 올리면 보인다) */
+.now-text[data-long="1"] + #said { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 물을 때는 질문이 큰 문장 자리를 쓴다 */
+.now[data-now="ask"] #doing, .now[data-now="ask"] #said { display: none; }
+
+/* 6단계 진행선: 점 하나가 한 단계 */
+.stage-bar { display: grid; grid-template-columns: repeat(6, 1fr); margin: 14px 0 0; padding: 0; list-style: none; }
+.stage-step { --dot: var(--line); position: relative; padding-top: 21px; color: var(--muted); font-size: 0.85rem; }
+.stage-step::before { content: ""; position: absolute; top: 6px; left: 0; right: 0; height: 3px; background: var(--line); }
+.stage-step::after { content: ""; position: absolute; top: 0; left: 0; width: 15px; height: 15px; border: 3px solid var(--dot); border-radius: 50%; background: var(--bg); }
+.stage-step[data-state="done"] { --dot: var(--ok); color: var(--text); }
+.stage-step[data-state="done"]::before { background: var(--ok); }
+.stage-step:last-child::before { display: none; }
+.stage-step[data-state="current"] { --dot: var(--now); color: var(--text); font-weight: 650; }
+.stage-step[data-state="stop"] { --dot: var(--stop); color: var(--text); font-weight: 650; }
+.stage-step:not([data-state="pending"])::after { background: var(--dot); }
+
+/* 본 화면. --above: 카메라 위쪽(맨 위 줄 · 지금 하는 일 + 있을 때만 경고 · 정지 알림)이 쓰는 높이.
+   카메라는 640×480 (4:3) 이라, 남은 높이에 다 들어가는 폭을 거꾸로 구한다.
+   정지 중에는 카메라로 팔 주변을 봐야 하므로, 알림이 몇 줄이든 그 높이만큼 줄여 화면 안에 둔다.
+   맨 위 줄 높이는 app.js 가, 알림 줄 높이는 ops.js 가 재서 알려 준다. */
+.ops-grid {
+  --warn-h: 50px;
+  --stop-h: 0px;
+  --cam-min: 520px;
+  --above: calc(var(--topbar-h, 69px) + 226px + var(--warn-h) + var(--stop-h));
+  --cam-w: clamp(var(--cam-min), calc((100vh - var(--above)) * 4 / 3), 62vw);
+  display: grid;
+  grid-template-columns: var(--cam-w) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+#calib-fold[hidden] ~ .ops-grid { --warn-h: 0px; }
+body:has(:is(#banner-estop, #banner-stopsend, #banner-stopfail):not([hidden])) .ops-grid { --stop-h: var(--banners-h, 66px); --cam-min: 320px; }
+.ops-left { min-width: 0; }
+.ops-right { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; align-items: start; min-width: 0; }
+#tab-main .ops-right .card { min-width: 0; }
+#text-box .text-form input { min-width: 140px; padding: 0 10px; font-size: 0.95rem; }
+#text-box .text-form .btn { padding: 0 14px; }
+#cube-card .cube-next { font-size: 0.9rem; }
+.now[data-now="ask"] ~ .ops-grid #text-box { order: -1; border-color: var(--ask); box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.18); }
+
+.cam-front { position: relative; }
+.cam { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; }
+.cam .preview { border-radius: 0; }
+/* 이름표는 오른쪽 위: 왼쪽 위는 겹쳐 그리기 오류 안내가 쓴다 (server.py _warn_note) */
+.cam-tag { position: absolute; top: 8px; right: 8px; z-index: 1; display: flex; align-items: center; gap: 6px; pointer-events: none; }
+.cam-tag .dev-name { padding: 2px 10px; border-radius: 999px; background: rgba(5, 8, 12, 0.78); font-size: 0.9rem; }
+.cam-tag .chip { min-height: 28px; }
+#cam-small { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+#cam-small .cam-tag { top: 6px; right: 6px; }
+#cam-small .cam-tag .dev-name { font-size: 0.75rem; }
+#cam-small .cam-tag .chip { display: none; } /* 끊기면 영상 자리에 글로 나온다 */
+
+.cam-tools { position: absolute; left: 10px; right: 10px; bottom: 10px; z-index: 2; display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; pointer-events: none; }
+.cam-tools > * { pointer-events: auto; border: 1px solid var(--line); border-radius: 8px; background: rgba(11, 15, 20, 0.9); font-size: 0.85rem; }
+.cam-legend { max-width: 480px; }
+.cam-legend summary, .overlay-toggle { position: relative; min-height: 36px; padding: 0 12px; color: var(--text); font-weight: 400; cursor: pointer; }
+/* 보이는 높이는 36px, 눌리는 높이는 44px */
+.cam-legend summary::before, .overlay-toggle::before { content: ""; position: absolute; inset: -4px 0; }
+.cam-legend summary { list-style: none; }
+.cam-legend ul { max-height: 240px; margin: 0; padding: 0 12px 10px 28px; overflow-y: auto; line-height: 1.6; }
+.overlay-toggle { display: flex; flex: none; align-items: center; gap: 8px; }
+
+/* 접어 둔 것들 */
+.more { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 10px; align-items: start; }
+.fold { min-width: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.fold-wide[open] { grid-column: 1 / -1; }
+.fold summary { gap: 10px; min-height: 52px; padding: 0 16px; list-style: none; }
+.fold summary::before { content: ""; flex: none; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.fold[open] summary::before { transform: rotate(45deg); }
+.warn-fold summary::-webkit-details-marker, .cam-legend summary::-webkit-details-marker, .fold summary::-webkit-details-marker { display: none; }
+.fold-name { flex: none; }
+.fold-now { margin-left: auto; color: var(--muted); font-size: 0.85rem; font-weight: 400; text-align: right; }
+.fold-now[data-warn="1"] { color: var(--busy); }
+.fold summary .chip { margin-left: auto; font-weight: 400; }
+.fold-body { padding: 4px 16px 16px; }
+.fold-body > .hint:first-child, .fold-body .graph { margin-top: 0; }
+.fold-sub { margin: 16px 0 4px; color: var(--muted); font-size: 0.9rem; font-weight: 650; }
+
+/* 아주 넓은 창: 보조 카메라 3개를 정면 카메라 옆에 세로로 붙인다 (세 개 높이의 합 = 정면 카메라 높이) */
+@media (min-width: 1650px) {
+  /* 세로로 긴 창에서도 오른쪽 칸에 320px 이 남게 카메라 폭을 막는다: 창 폭 - 여백 · 틈 · 스크롤바 - 320px 의 3/4 */
+  .ops-grid {
+    --cam-w: clamp(var(--cam-min), calc((100vh - var(--above)) * 4 / 3), min(62vw, calc(75vw - 305px)));
+    grid-template-columns: var(--cam-w) calc((var(--cam-w) - 2 * 10px * 4 / 3) / 3) minmax(0, 1fr);
+  }
+  .ops-left { display: contents; }
+  #cam-small { grid-template-columns: minmax(0, 1fr); align-content: start; margin-top: 0; }
+}
+@media (max-width: 999.98px) {
+  .stage:has(> #tab-main:not([hidden])) { padding: 12px 16px 32px; }
+  /* 한 줄로 쌓아도 정면 카메라는 화면 높이 안에 들어오게 폭을 막는다 */
+  .ops-grid { grid-template-columns: minmax(0, 1fr); }
+  .cam-front { width: min(100%, max(320px, calc((100vh - var(--above)) * 4 / 3))); margin: 0 auto; }
+  .ops-right { display: contents; } /* 물을 때 글자 칸이 카메라보다도 위로 오게 */
+  .now-text { font-size: 1.5rem; }
+  .now { grid-template-columns: 170px minmax(0, 1fr); }
+}
+/* 아주 좁은 창: 호출 장면을 카드 맨 위 한 줄로 */
+@media (max-width: 640px) {
+  .now { grid-template-columns: minmax(0, 1fr); }
+  .now .scene { flex-direction: row; border-right: 0; border-bottom: 1px solid var(--line); text-align: left; }
+  .now .scene-ring { width: 48px; height: 48px; }
+  .now .scene-body { flex: 1; }
+  .now-main { padding: 12px 16px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .stage-step[data-state="current"]::after { animation: step-pulse 1.8s ease-in-out infinite; }
+}
+@keyframes step-pulse { 50% { opacity: 0.35; } }
+
+/* 단계 목록 */
 .step-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 260px; overflow-y: auto; }
 .step { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
 .step-at { color: var(--muted); font-size: 0.85rem; min-width: 3.5em; }
@@ -334,8 +494,6 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 
 @media (max-width: 860px) {
   .brand-name { display: none; }
-  .ops-grid { grid-template-columns: minmax(0, 1fr); }
-  .stage-bar { grid-template-columns: repeat(3, 1fr); }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -374,16 +532,20 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 .voice-line[data-ok="no"] { color: var(--muted); }
 
 /* ---------- 호출 장면 (작업 4.6, F11) ----------
-   data-scene: 대기 · 부름 · 듣는 중 · 생각 중 · 대답. 링의 움직임은 CSS 만으로 (자바스크립트 타이머 없음). */
+   data-scene: 대기 · 부름 · 듣는 중 · 생각 중 · 대답. 링의 움직임은 CSS 만으로 (자바스크립트 타이머 없음).
+   "지금 하는 일" 카드의 왼쪽 칸이다. 장면이 바뀌어도 카드 높이가 그대로라 아래 카메라가 밀리지 않는다
+   (그래서 글은 두 줄까지만, 들은 말 · 한 말 전체는 "음성 · 손짓" 에 있다). */
 .scene {
   --ring: var(--muted);
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 16px;
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--panel);
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-right: 1px solid var(--line);
+  text-align: center;
   cursor: default;
 }
 .scene[hidden] { display: none; }
@@ -402,20 +564,20 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 .orb-line-mid { stroke-width: 1; opacity: 0.4; stroke-dasharray: 70 22; }
 .orb-core { stroke: currentColor; stroke-width: 1.2; }
 .orb-line, .orb-core { filter: drop-shadow(0 0 4px currentColor); }
-.scene-body { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.scene-body { min-width: 0; width: 100%; display: grid; }
 .scene-name { margin: 0; color: var(--ring); font-size: 0.85rem; font-weight: 650; }
-.scene-text { margin: 0; font-size: 1.15rem; overflow-wrap: anywhere; }
-.scene-plan { margin: 0; color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
+.scene-text, .scene-plan { display: -webkit-box; -webkit-box-orient: vertical; margin: 0; overflow: hidden; overflow-wrap: anywhere; }
+.scene-text { -webkit-line-clamp: 2; line-clamp: 2; font-size: 0.9rem; line-height: 1.35; }
+.scene-plan { -webkit-line-clamp: 1; line-clamp: 1; color: var(--muted); font-size: 0.8rem; }
 .scene-text:empty, .scene-plan:empty { display: none; }
-.scene-bars { display: none; align-items: center; gap: 2px; height: 40px; margin-top: 6px; }
+.scene-bars { display: none; align-items: center; gap: 2px; height: 20px; margin-top: 2px; }
 .scene-bar { flex: 1; min-width: 2px; height: max(3px, var(--h, 0%)); border-radius: 2px; background: var(--accent); }
 
-/* 대기: 링 없음, 영역은 작게 */
-.scene[data-scene="대기"] { padding: 8px 16px; }
-.scene[data-scene="대기"] .scene-ring { width: 0; height: 0; overflow: hidden; opacity: 0; }
-.scene[data-scene="대기"] .scene-text { color: var(--muted); font-size: 0.95rem; }
+/* 대기: 잔잔한 회색 원 */
+.scene[data-scene="대기"] .scene-ring { color: var(--muted); opacity: 0.6; }
+.scene[data-scene="대기"] .scene-text { color: var(--muted); }
 /* 부름: 원이 커지며 나타난다 */
-.scene[data-scene="부름"] { --ring: var(--accent); border-color: var(--accent); }
+.scene[data-scene="부름"] { --ring: var(--accent); }
 .scene[data-scene="부름"] .scene-ring { transform: scale(1.15); }
 /* 듣는 중: 마이크 소리만큼 일렁이는 원 + 소리 막대 */
 .scene[data-scene="듣는 중"] { --ring: var(--accent); }
@@ -426,8 +588,8 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 /* 대답: 원이 숨 쉬듯 일렁인다 */
 .scene[data-scene="대답"] { --ring: var(--busy); }
 
-/* 부름 때 운영 탭 나머지를 살짝 어둡게 */
-#tab-main[data-call="1"] > :not(#call-scene) { opacity: 0.45; }
+/* 부름 때 호출 장면이 든 카드만 남기고 나머지를 살짝 어둡게 */
+#tab-main[data-call="1"] > :not(#now-card) { opacity: 0.45; }
 
 @media (prefers-reduced-motion: no-preference) {
   .scene, .scene-ring { transition: border-color 0.3s, width 0.3s, height 0.3s, border-width 0.3s, opacity 0.3s, transform 0.3s, padding 0.3s; }
@@ -464,11 +626,3 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 .calib-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
 .calib-table th, .calib-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 .calib-table th { color: var(--muted); font-weight: 650; white-space: nowrap; }
-
-/* 카메라 아래 건넴 영역 켜고 끄기 */
-.overlay-toggle {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-  margin: 6px 0;
-}
