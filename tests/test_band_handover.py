@@ -71,7 +71,7 @@ def skill(arms=None, setups=None):
 def test_repo_settings_load():
     s = bh.load_settings()
     assert s.split_x_mm == 300 and s.left_arm == "follower_1" and s.right_arm == "follower_2"
-    assert s.still_window_s == 0.5 and s.still_tol_mm == 20 and s.release_frames == 3
+    assert s.still_window_s == 0.5 and s.still_tol_mm == 40 and s.release_frames == 3
     assert all(v[1] > 200 for v in s.wait_mm.values())  # 대기 자리는 로봇 구역 (띠 밖)
 
 

@@ -47,6 +47,17 @@ class Arrival:
 
 
 @dataclass(frozen=True)
+class HandHeightRule:
+    """손 높이를 재서 놓기 (config/handover_band.yaml hand_height, 결정 20 · 22)."""
+
+    use: bool = False  # 잰 손 높이로 놓는 높이를 정한다
+    side_still: bool = False  # 위에서 손이 가려지면 측면 카메라로 확인한다
+    clear_mm: float = 20.0  # 손 윗면과 쥔 조각 가장 낮은 곳 사이
+    min_z_mm: float = 100.0  # 놓는 손끝 높이가 이보다 낮아지지 않는다
+    max_z_mm: float = 190.0  # 이보다 높아야 하면 놓지 않는다
+
+
+@dataclass(frozen=True)
 class Settings:
     """config/handover_band.yaml 내용."""
 
@@ -64,6 +75,7 @@ class Settings:
     # (바닥 기준 보정)가 본 손바닥은 놓을 곳과 어긋난다 (12/11 실측). 없으면 보정 안 함.
     palm_offset_mm: Mapping[str, tuple[float, float]] = field(default_factory=dict)
     arrival: Arrival = Arrival()
+    hand_height: HandHeightRule = HandHeightRule()
 
     def arm_at(self, x_mm: float) -> str:
         """띠의 x 로 고르는 팔 (split_x_mm 이하 = 왼쪽 팔, assembly 와 같은 규칙)."""
@@ -126,6 +138,7 @@ def settings_from_dict(d) -> Settings:
             ),
             palm_offset_mm=_palm_offsets(d.get("palm_offset_mm")),
             arrival=_arrival(d.get("arrival")),
+            hand_height=_hand_height(d.get("hand_height")),
         )
     except (KeyError, TypeError, IndexError) as e:
         raise ValueError(f"handover_band 설정에 없는 · 틀린 값: {e}") from e
@@ -157,6 +170,25 @@ def _arrival(v) -> Arrival:
     if min(out.values()) <= 0:
         raise ValueError("arrival 값은 모두 0 보다 커야 합니다")
     return Arrival(**out)
+
+
+def _hand_height(v) -> HandHeightRule:
+    """hand_height 읽기. 없으면 끔, 일부만 · 모르는 키 · 틀린 값은 ValueError."""
+    if v is None:
+        return HandHeightRule()
+    keys = {"use", "side_still", "clear_mm", "min_z_mm", "max_z_mm"}
+    if not isinstance(v, dict) or set(v) != keys:
+        raise ValueError(f"hand_height 는 {sorted(keys)} 가 모두 있어야 합니다")
+    if not isinstance(v["use"], bool) or not isinstance(v["side_still"], bool):
+        raise ValueError("hand_height.use · side_still 은 true | false 여야 합니다")
+    r = HandHeightRule(
+        v["use"],
+        v["side_still"],
+        *(_num(v[k], f"hand_height.{k}") for k in ("clear_mm", "min_z_mm", "max_z_mm")),
+    )
+    if r.clear_mm < 0 or not 0 < r.min_z_mm < r.max_z_mm:
+        raise ValueError("hand_height: clear_mm 0 이상 · 0 < min_z_mm < max_z_mm")
+    return r
 
 
 def _palm_offsets(v) -> dict[str, tuple[float, float]]:
@@ -1545,8 +1577,12 @@ class BandHandover:
         hand_ok: Callable[[], str] | None = None,
         arrived: Callable[[], str] | None = None,
         held: Mapping | None = None,
+        hand_top_mm: float | None = None,
     ) -> SkillResult:
         """쥔 조각을 손 위 (hand_xy, 정한 높이) 에 놓고 대기 자리로 물러난다.
+
+        hand_top_mm: 잰 손 윗면 높이 (매트 위 mm, 이보다 높지 않다고 보는 값). 주고 설정
+        hand_height.use 가 켜져 있으면 그 위로 놓는 높이를 정한다 (give_z). 없으면 hand_z_mm.
 
         held: pick_hold 결과의 observations["held"]. 2층 칸을 잡은 조각은 손끝보다 더 아래로
         나오므로 그만큼 높은 데서 놓는다 (give_z). 안 주면 1층 칸을 잡은 것으로 본다.
@@ -1574,7 +1610,10 @@ class BandHandover:
         if start is None:
             return self._result("HOLD", "STATE_INVALID", {**obs, "reason": "관절 읽기 실패"}, t0)
         try:
-            hand_z = self.give_z(arm_id, held)
+            hand_z = self.give_z(arm_id, held, hand_top_mm)
+            obs["give_z_mm"] = round(hand_z, 1)
+            if hand_top_mm is not None:
+                obs["hand_top_mm"] = round(float(hand_top_mm), 1)
             plan = plan_hand_over(
                 kin.tip,
                 start,
@@ -1613,21 +1652,37 @@ class BandHandover:
         obs["released"] = True
         return self._run(arm_id, back, obs, t0, box)
 
-    def give_z(self, arm_id: str, held: Mapping | None) -> float:
+    def give_z(self, arm_id: str, held: Mapping | None, hand_top_mm: float | None = None) -> float:
         """손바닥 위에서 놓는 손끝 높이: hand_z_mm + 조각이 1층 칸을 잡았을 때보다 더 나온 만큼.
 
         hand_z_mm 은 1층 칸 (손끝이 조각 바닥에서 12.5mm) 기준이다. 2층 칸을 잡으면 조각 바닥이
         25mm 더 낮아 받는 손을 누를 수 있다 → 조각 바닥이 같은 높이에 오게 올린다.
+
+        hand_top_mm (결정 20): 잰 손 윗면 + clear_mm 에 조각 바닥이 오게 한다. 손이 max_z_mm 로도
+        모자라게 높으면 ValueError — 고정 높이로 내려가 손을 누르지 않는다.
         """
-        z = float(self.settings.hand_z_mm)
+        z, rule = float(self.settings.hand_z_mm), self.settings.hand_height
+        low = motion.GRASP_Z_MM + self._below(arm_id, held)  # 손끝에서 조각 바닥까지
+        if hand_top_mm is None or not rule.use:
+            return z + low - motion.GRASP_Z_MM
+        top = float(hand_top_mm)
+        if not math.isfinite(top):
+            raise ValueError("잰 손 높이가 숫자가 아님 — 놓는 높이를 모름")
+        want = top + rule.clear_mm + low
+        if want > rule.max_z_mm:
+            raise ValueError(f"손이 너무 높음 (손 윗면 {top:.0f}mm) — 손을 조금 낮춰 주세요")
+        return max(want, rule.min_z_mm)
+
+    def _below(self, arm_id: str, held: Mapping | None) -> float:
+        """1층 칸을 잡았을 때보다 조각이 손끝 아래로 더 나온 만큼 (mm)."""
         if held is None:
-            return z
+            return 0.0
         lows = [float(c[2]) for c in held["corners"]]
         tip_z = float(self.kinematics(arm_id).tip(held["q_grasp"])[2])
         # 1층으로 보고 낮게 놓지 않게 (Codex R14-F9)
         if not all(math.isfinite(v) for v in (*lows, tip_z)):
             raise ValueError("쥔 조각 모양에 숫자가 아닌 값이 있습니다 — 놓는 높이를 모름")
-        return z + max(0.0, tip_z - min(lows) - motion.GRASP_Z_MM)
+        return max(0.0, tip_z - min(lows) - motion.GRASP_Z_MM)
 
     def _off_hand(self, arm_id: str, hand_xy: Sequence[float], hand_z: float) -> str:
         """손끝이 놓을 곳 (hand_xy, 높이 hand_z) 에 왔으면 "", 아니면 이유 (관절로 계산)."""

@@ -178,6 +178,10 @@ class Assembly:
         # 팔 쪽마다 믿는 화면 (결정 1-3): () → WorldLoop.latest(by_arm=True). runtime 이 기능을 켰을
         # 때만 끼운다. None 이면 예전처럼 두 팔이 모두 멈춘 화면(world_state)만 쓴다
         self.world_by_arm: Callable[[], dict | None] | None = None
+        # 손 높이 (결정 20) · 위에서 가려진 손을 측면으로 확인 (결정 22). runtime 이 설정이 켜졌을
+        # 때만 끼운다: (팔, 놓을 곳) → 손 윗면 높이 mm 또는 None(모름) · 손이 그대로면 True
+        self.hand_top: Callable[[str, tuple[float, float]], float | None] | None = None
+        self.side_still: Callable[[str, tuple[float, float]], bool] | None = None
         self.storage_arm = dict(storage_arm)
         # 칸 밖에 놓인 조각도 집는 곳: 이 y 보다 로봇 쪽 (결정 5-b). None = 수납칸 조각만
         self.loose_above_y = loose_above_y
@@ -1285,10 +1289,22 @@ class Assembly:
         if views is None:
             return "손 위치를 모름"
         if self._band_hand(views, arm, still=False) is None:
+            covered = not any(self._side(v.get("x_mm")) in (arm, None) for v in views)
+            if covered and self._still_from_side(arm, target):
+                return ""  # 위에서는 안 보이지만 측면에서 그대로 있다 (결정 22)
             return "받을 손이 건넴 띠에서 빠짐"
         if target is not None and self._band_hand(views, arm, still=False, near=target) is None:
             return "받을 손이 놓을 곳에서 벗어남"
         return ""
+
+    def _still_from_side(self, arm: str, target: tuple[float, float] | None) -> bool:
+        """위에서 손이 안 보일 때 측면 카메라가 '그대로 있다' 고 확인했나. 모르면 False."""
+        if self.side_still is None or target is None or arm is None:
+            return False
+        try:
+            return self.side_still(arm, target) is True
+        except Exception:  # 측면 쪽 잘못 — 모르면 놓지 않는다
+            return False
 
     def _arrival_checks(
         self, target: tuple[float, float]
@@ -1352,6 +1368,8 @@ class Assembly:
             elif gone:
                 return "여는 중 받을 손이 놓을 곳에서 빠짐"
             if self.clock() - seen["t"] > a.hold_s:
+                if self._still_from_side(self._side(target[0]), target):
+                    return ""  # 위에서 가려졌지만 측면에서 그대로 있다 (결정 22)
                 return f"받을 손바닥이 놓을 곳에서 {a.hold_s:.0f}초 넘게 안 보임"
             return ""
 
@@ -1391,13 +1409,21 @@ class Assembly:
             if cancelled():
                 t = time.time()
                 return SkillResult("HOLD", "ESTOP", {"reason": "정지 — 실행 안 함"}, t, t)
+            more: dict = {}
+            if self.hand_top is not None:  # 손 높이를 재서 놓는다 (결정 20). 모르면 정한 높이
+                try:
+                    top = self.hand_top(arm, hand)
+                except Exception:
+                    top = None
+                if top is not None:
+                    more["hand_top_mm"] = float(top)
             if self.palm_look() is not None:  # hand3_v3: 그리퍼 도착이 보여야 연다
                 hand_ok, arrived = self._arrival_checks(hand)
                 return self.make_skill(arms).hand_over(
-                    arm, hand, hand_ok=hand_ok, arrived=arrived, held=geom
+                    arm, hand, hand_ok=hand_ok, arrived=arrived, held=geom, **more
                 )
             return self.make_skill(arms).hand_over(
-                arm, hand, hand_ok=lambda: self.hand_ok(arm, hand), held=geom
+                arm, hand, hand_ok=lambda: self.hand_ok(arm, hand), held=geom, **more
             )
 
         label = f"조립: {piece_name(piece)} 건네기 ({arm_name(arm)})"
@@ -2228,6 +2254,8 @@ class Assembly:
         if "쥔 조각 없음" in str(obs.get("reason", "")):
             self._let_go(arm, j.piece)
             return [f"{name}을 놓친 것 같아요. 수납칸에 다시 놓아 주세요."]
+        if "손이 너무 높음" in str(obs.get("reason", "")):
+            return ["손이 높아서 놓지 못했어요. 손을 뺐다가 조금 낮게 다시 내밀어 주세요."]
         return [f"손 위로 가지 못했어요 ({why}). 손을 띠 가운데 쪽으로 옮겨 주세요."]
 
     def _let_go(self, arm: str, piece: str) -> None:

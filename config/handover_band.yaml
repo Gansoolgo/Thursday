@@ -8,7 +8,7 @@ split_x_mm: 300            # 띠를 나누는 x (D-20): 이하 = 왼쪽 팔, 초
 arms: {left: follower_1, right: follower_2}
 
 # 멈춘 손 (interfaces 1장 HandInfo.still): window_s 동안 tol_mm 이내로만 움직인 손
-still: {window_s: 0.5, tol_mm: 20}
+still: {window_s: 0.5, tol_mm: 40}   # 40: 손 떨림에도 멈춘 손으로 (결정 20, 예전 20)
 
 # 팔 하나만 세운 뒤 (D-20 로봇 구역 손): 그 팔 가까이 위험한 손이 이만큼 연속 안 보이면 정지를 푼다
 release_frames: 3
@@ -19,6 +19,12 @@ release_frames: 3
 # 집게가 누를 수 있어 (Codex R-F3) 그대로 둔다. 낮추려면 실물 저속 시험이나 깊이로 손 높이를
 # 재는 일(D-08 "확인할 것") 뒤에.
 hand_z_mm: 130
+
+# 손 높이를 재서 놓기 (결정 20): 측면 카메라 → 위 카메라 깊이 순으로 잰 손 윗면 위 clear_mm 에 쥔 조각의
+# 가장 낮은 곳이 오게 놓는다. 못 재면 위의 hand_z_mm 그대로. 손끝은 min_z_mm 아래로 안 가고,
+# max_z_mm 보다 높아야 하면 놓지 않는다. side_still: 위에서 손이 가려지면 측면으로 확인 (결정 22).
+# 둘 다 실물 확인 전이라 꺼 둔다 — 손바닥 모델이 측면 화면의 손을 잘 찾는지 아직 아무도 안 쟀다.
+hand_height: {use: false, side_still: false, clear_mm: 20, min_z_mm: 100, max_z_mm: 190}
 
 # 위 카메라 손바닥 → 조각을 놓을 곳 (팔마다 [dx, dy] mm). 손이 떠 있어 바닥 기준 보정으로 본
 # 손바닥이 놓을 곳보다 사용자 쪽에 찍힌다. 12/11 실측 12번 (팔마다 6번, 흩어짐 ±9~17mm).

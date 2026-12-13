@@ -56,7 +56,7 @@ def test_the_one_in_a_slot_is_asked_first_over_a_loose_one_of_the_same_kind(two)
     w = ws(("soma_p", None), ("soma_p", "S2"))
     w["objects"][0].update(id="loose", pose_mm=[430.0, 320.0, 12.5])
     a, sk, _ = start(two, w)
-    assert sk.calls == [] and "S2 칸 것을 집을까요?" in a.ask["prompt"]  # 둘로 보이면 묻는다 (결정 7)
+    assert sk.calls == [] and "S2 칸 것을 집을까요?" in a.ask["prompt"]  # 둘이면 묻는다 (결정 7)
     a.answer(a.take_ask()["piece"], True)
     a.tick(True, set())
     assert sk.calls == [("pick", "follower_1", "soma_p", ["follower_1"])]
