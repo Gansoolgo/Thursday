@@ -272,6 +272,11 @@ class Assembly:
         # 계획에서 거절된 조각 → (그때 자리 x, y, 방향, 이유). 팔이 움직이지 않았으므로 실패로
         # 세지 않고, 사람이 조각을 옮기거나 돌릴 때까지 다시 집지 않는다.
         self.unpickable: dict[str, tuple[float, float, float | None, str]] = {}
+        # 같은 조각이 둘로 보일 때 (결정 7): 사람이 맞다고 한 자리 · 아니라고 한 자리들 (x, y),
+        # 대답을 못 들어 다시 물을 시각
+        self.same_yes: dict[str, tuple[float, float]] = {}
+        self.same_no: dict[str, list[tuple[float, float]]] = {}
+        self.same_again: dict[str, float] = {}
         self.pick_z: dict[str, float | None] = {}  # 집기 시작한 조각 → 그때 본 높이 (pose z)
         self.pick_pose: dict[str, tuple[float, float, float | None]] = {}  # 집기 시작한 조각 자리
         self.pick_slot: dict[str, str] = {}  # 집기 시작한 조각 → 그 수납칸 id
@@ -371,6 +376,7 @@ class Assembly:
                 getattr(self.bench, "seen", {}).clear()
         self.fails, self.excluded = {}, set()  # 사람이 조각을 다시 놓았을 수 있다
         self.unpickable = {}
+        self.same_yes, self.same_no, self.same_again = {}, {}, {}
         self.missed = {}
         self.unfold_failed = {}  # 사람이 팔을 옮겼을 수 있다
         self.cut = {}  # 사람이 다시 시작했다 — 이어 펴기 확인은 지금 관절에서 새로 세운 길로
@@ -695,6 +701,9 @@ class Assembly:
             if self.holding.get(q["arm"], ("",))[0] != q["piece"]:
                 self.keep.pop(q["arm"], None)
                 return None  # 그새 건넸거나 놓았다 — 묻지 않는다
+        elif q is not None and q.get("kind") == "same":
+            if q["piece"] in self._busy() or q["piece"] in self._used():
+                return None  # 그새 집었거나 사람이 썼다
         elif q is not None and not self._still_out(q["piece"]):
             return None  # 그새 사람이 썼다 — 묻지 않는다 (P2-5)
         if q is not None:
@@ -714,6 +723,8 @@ class Assembly:
         q, self.asking = self.asking, None
         if q is not None and q.get("kind") == "keep":
             self.keep.pop(q["arm"], None)
+        elif q is not None and q.get("kind") == "same":
+            self.same_again[q["piece"]] = self.clock() + CUT_ASK_AGAIN_S
         elif q is not None and q.get("kind") == "unfold":
             entry = self.cut.get(q["arm"])
             if entry is not None and entry["state"] == "asked":
@@ -728,6 +739,8 @@ class Assembly:
             return self._keep_answer(q, yes)
         if q is not None and q.get("kind") == "unfold":
             return self._cut_answer(q["arm"], yes)
+        if q is not None and q.get("kind") == "same":
+            return self._same_answer(q, yes)
         slot = q["slot"] if q and q.get("piece") == piece else ""
         name = piece_name(piece)
         if not self._still_out(piece):
@@ -763,6 +776,64 @@ class Assembly:
         where = wb.slot_word(slot) if slot else "전달 칸"
         return f"알겠어요. {where}이 비어 있으면 {name}을 거기에 놓을게요."
 
+    # ---------- 같은 조각이 둘로 보일 때 (결정 7) ----------
+    def _same(self, piece: str, ws) -> list[dict]:
+        """그 조각으로 보이는 것 중 집을 후보 (수납칸 먼저, 점수 높은 순).
+
+        팔이 집지 않는 곳(전달 칸 · 건넴 띠 · 사람 쪽)의 것과 사람이 아니라고 한 자리는 뺀다.
+        사람이 맞다고 한 자리의 것이 있으면 그것만.
+        """
+
+        def near(o, at) -> bool:
+            p = _pose(o)
+            return p is not None and math.dist(p[:2], at) <= SAME_MM
+
+        got = [
+            o
+            for o in ws.get("objects") or []
+            if o.get("cls") == piece and self._pick_arm(o) is not None
+            if not any(near(o, at) for at in self.same_no.get(piece, ()))
+        ]
+        yes = self.same_yes.get(piece)
+        if yes is not None and any(near(o, yes) for o in got):
+            got = [o for o in got if near(o, yes)]
+        return sorted(got, key=lambda o: (o.get("slot_id") is None, -float(o["confidence"])))
+
+    def _gate_one(self, obj: dict, ws: dict) -> str | None:
+        """그 물건을 건네는 계획 검사. 같은 조각 후보가 하나로 정해졌으면 나머지는 빼고 본다."""
+        piece = obj["cls"]
+        if self.rules.ask_same and len(self._same(piece, ws)) == 1:
+            objs = [o for o in ws["objects"] if o.get("cls") != piece or o["id"] == obj["id"]]
+            ws = dict(ws, objects=objs)
+        return self.gate(obj["id"], ws)
+
+    def _ask_same(self, piece: str, ws) -> bool:
+        """후보가 둘 이상이면 하나를 짚어 묻는다. 사람이 정하기 전에는 그 조각을 집지 않는다."""
+        if not self.rules.ask_same:
+            return False
+        same = self._same(piece, ws)
+        if len(same) < 2:
+            return False
+        if self.ask is None and self.asking is None:  # 질문은 하나씩
+            if self.clock() >= self.same_again.get(piece, 0.0):
+                where = [_where_word(o) for o in same]
+                self.ask = {
+                    "kind": "same",
+                    "piece": piece,
+                    "at": _pose(same[0])[:2],
+                    "prompt": f"{piece_name(piece)}이 {' · '.join(where)}에 같이 보여요. "
+                    f"{where[0]} 것을 집을까요?",
+                }
+        return True
+
+    def _same_answer(self, q: dict, yes: bool) -> str:
+        piece, at = q["piece"], tuple(q["at"])
+        if yes:
+            self.same_yes[piece] = at
+            return "알겠어요. 그걸 집을게요."
+        self.same_no.setdefault(piece, []).append(at)
+        return "알겠어요. 그건 집지 않을게요."
+
     def _cut_answer(self, arm: str, yes: bool) -> str:
         """ "팔 N 펴기를 이어 갈까요?" (B5) 의 대답. "아니" 면 예전처럼 모두 세운다."""
         entry = self.cut.get(arm)
@@ -789,6 +860,8 @@ class Assembly:
             self.given = [g for g in self.given if g[0] != piece]
         self.aside.discard(piece)
         self.fails.pop(piece, None)
+        for d in (self.same_yes, self.same_no, self.same_again):
+            d.pop(piece, None)  # 자리가 바뀌었다 — 둘로 보이면 새로 묻는다
         self.missed.pop(piece, None)
         self.excluded.discard(piece)
         self.unpickable.pop(piece, None)
@@ -1420,7 +1493,7 @@ class Assembly:
             if arm not in self.holding or arm in want or self._still_unpickable(p, here[p]):
                 continue
             # 되돌린 뒤 정말 집을 수 있는 후보만 (_pick_next 와 같은 팔 · Gate 검사)
-            if self._usable(arm) or self.gate(here[p]["id"], ws):
+            if self._usable(arm) or self._gate_one(here[p], ws):
                 continue
             want.add(arm)
         return sorted(want)
@@ -1645,6 +1718,12 @@ class Assembly:
     def _in_reach(self, ws: dict) -> dict[str, dict]:
         """집을 수 있는 자리에 보이는 조각 (종류 → 물건). 같은 종류면 수납칸 것을 먼저 쓴다."""
         here: dict[str, dict] = {}
+        if self.rules.ask_same:
+            for p in dict.fromkeys(o.get("cls") for o in ws.get("objects") or []):
+                got = self._same(p, ws) if p in self.pieces else []
+                if got:
+                    here[p] = got[0]
+            return here
         objs = [o for o in ws.get("objects") or [] if o.get("cls") in self.pieces]
         for o in sorted(objs, key=lambda o: o.get("slot_id") is None):
             if self._pick_arm(o) is not None:
@@ -1704,7 +1783,7 @@ class Assembly:
                 return []
             self.waiting = NO_WAY
             return [NO_WAY]
-        started, notes = False, []
+        started, asked, notes = False, False, []
         for arm in (self.settings.left_arm, self.settings.right_arm):
             mine = [
                 p for p in cand if p in here and p not in busy and self._pick_arm(here[p]) == arm
@@ -1742,7 +1821,10 @@ class Assembly:
                     f"({self.unpickable[p][3]}). 조각을 옮기거나 돌려 주세요."
                 )
             for p in pick:
-                bad = self.gate(here[p]["id"], side[arm])
+                if self._ask_same(p, side[arm]):
+                    asked = True  # 사람이 정할 때까지 이 조각은 두고 다른 조각을 본다
+                    continue
+                bad = self._gate_one(here[p], side[arm])
                 if bad:
                     notes.append(f"{piece_name(p)}: {bad}")
                     continue
@@ -1756,6 +1838,8 @@ class Assembly:
         if started:
             self.waiting = None
             return []
+        if asked:
+            return []  # 질문이 곧 나간다 (두뇌 take_ask) — 기다리는 말을 겹쳐 하지 않는다
         if self.jobs or set(self.holding) - set(getattr(self.hub, "arm_holds", {})):
             return []  # 하던 일 · 쥔 조각이 있다 — 기다리는 말은 되풀이하지 않는다
         left = [p for p in cand if p not in busy and p not in self.excluded]
@@ -2372,6 +2456,15 @@ def _valid(ws) -> bool:
     """믿을 수 있는 World State 인가. valid=True 가 적힌 것만 믿는다 (interfaces 1장 규칙:
     계획 · 결과 확인에는 valid=True 만). 없거나 valid 가 빠졌거나 False 면 아니다."""
     return isinstance(ws, dict) and ws.get("valid") is True
+
+
+def _where_word(obj: dict) -> str:
+    """물건이 있는 곳을 말로 ("S1 칸", 칸 밖이면 매트 자리)."""
+    slot = obj.get("slot_id")
+    if slot is not None:
+        return f"{slot} 칸"
+    x, y = _pose(obj)[:2]
+    return f"칸 밖 (x {x:.0f} · y {y:.0f})"
 
 
 def _pose(obj: dict) -> tuple[float, float, float | None] | None:

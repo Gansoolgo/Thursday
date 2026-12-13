@@ -24,6 +24,7 @@ class GraspConfig:
     stop_one_arm: bool = True  # 부하 · 온도 정지는 그 팔만 (결정 19)
     taken_after_s: float = 5.0  # 놓은 조각을 못 본 채 칸이 비면 이 뒤 가져간 것 (결정 23). 0 = 끔
     hand_clear_mm: float = 60.0  # 전달 칸 가운데에서 손이 이 안이면 기다림 (결정 24)
+    ask_same: bool = True  # 조립 중 같은 조각이 둘로 보이면 어느 것인지 묻기 (결정 7)
     handover_margin_mm: float = 25.0  # 전달 칸 놓기 · 카메라 판정 여유 (결정 25). 0 = 칸 안만
 
     def __post_init__(self) -> None:
@@ -47,6 +48,7 @@ class GraspConfig:
             "resume_auto",
             "back_any_slot",
             "stop_one_arm",
+            "ask_same",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"grasp.yaml {name}: {getattr(self, name)!r} — true | false")
