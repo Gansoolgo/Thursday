@@ -208,6 +208,7 @@ hand_height: {use: false, side_still: false, clear_mm: 20, min_z_mm: 100, max_z_
 - `hand_height` 를 빼면 둘 다 끕니다. 넣으면 다섯 값이 모두 있어야 합니다.
   - `use`: 조각 바닥이 잰 손 윗면보다 `clear_mm` 위에 오는 높이에서 놓습니다. `min_z_mm` 아래로는 안 내려가고, `max_z_mm` 보다 높아야 하면 놓지 않고 손을 낮춰 달라고 합니다. 높이를 못 재면 `hand_z_mm` 를 씁니다.
   - `side_still`: 위 카메라에서 손이 안 보일 때만, 측면 카메라가 손이 그대로라고 확인하면 이어 갑니다. 다른 자리에 보이거나 측면도 모르면 예전처럼 섭니다.
+  - 둘 중 하나라도 켜면 조립하는 동안 측면 화면에서도 손바닥을 찾습니다 (`app/vision/side_give.py`, `app/ui/v2/runtime.py`). 건네기를 시작할 때 잰 높이나 못 잰 이유를 사건 기록에 "손 높이" 로 남깁니다.
 - 모든 숫자는 시작값입니다 (실제 팔로 아직 확인하지 않음). 빠진 값 · 모르는 키 · 틀린 값은 기본값 없이 실패하고, 한방 v2는 조립 흐름 없이 켜집니다 ("준비 안 됨"에 이유).
 - 읽는 곳: `app/skills/band_handover.py` (`load_settings`). 쓰는 곳: 조립 흐름 `app/core/assembly.py` · 두뇌.
 
