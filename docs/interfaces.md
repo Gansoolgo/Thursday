@@ -389,7 +389,7 @@ class SkillResult:
 
 - `PickPlaceSkill` · `HandOverSkill`은 `app/skills/pick_place.py`에 있습니다.
 - `pick_place`는 **수납칸**에 놓을 때 조각을 다음에 다시 집기 쉬운 방향으로 돌려 놓습니다 (`config/grasp.yaml` `place_turn`). 칸 · 조각마다 집기 쉬운 방향은 `config/place_yaw.yaml`에 있고, 칸 자리나 팔 보정이 바뀌면 `spikes/place_yaw_table.py`로 다시 만듭니다. 돌린 각도는 `observations.place_turn_deg`(위에서 봐서 반시계, 0 = 안 돌림)입니다. 지금 방향으로도 집기 쉽거나, 조각이 기본 자세로 눕지 않았거나, 돌려서는 놓을 길이 없으면 돌리지 않고 놓습니다.
-- 집게를 똑바로 세워서는 잡는 법이 없으면 5° · 10° 순으로 기울여 다시 찾습니다 (`config/grasp.yaml` `tilt_max_deg`, 0 = 안 기울임). 정리 · 전달 칸 · 조립 집기가 같습니다. 옆 조각 위치를 모르면 기울이지 않습니다. 기울인 각도는 `pick_place` · `hand_over`의 `observations.grasp_tilt_deg`, 조립 집기의 `observations.held.tilt_deg`입니다 (0 = 세움). `held.center_mm`은 잡은 칸 가운데의 매트 좌표 (x, y)입니다.
+- 집게를 똑바로 세워서는 잡는 법이 없으면 5° · 10° 순으로 기울여 다시 찾습니다 (`config/grasp.yaml` `tilt_max_deg`, 0 = 안 기울임). 정리 · 전달 칸 · 조립 집기가 같습니다. 옆 조각 위치를 모르거나 확실하지 않은 검출이 있으면(`WorldLoop.sees_all()`이 거짓) 기울이지 않습니다. 기울인 각도는 `pick_place` · `hand_over`의 `observations.grasp_tilt_deg`, 조립 집기의 `observations.held.tilt_deg`입니다 (0 = 세움). `held.center_mm`은 잡은 칸 가운데의 매트 좌표 (x, y)입니다.
 - `ask_user`는 Skill이 아니라 Plan의 `decision: "ask"`로 처리합니다. `detect_objects`도 Skill이 아닙니다.
 - 손 위 건네기는 Skill `hand_over`가 아니라 조립 흐름(`app/skills/band_handover.py`)이 합니다. 집게를 열면 건넨 것으로 셉니다 (아래 "건넴 띠 건네기").
 - **양팔 Skill (17번):** 두 팔이 같은 물건을 같이 잡는 동작(예: 손수건 `fold_half`)은 Skill 하나로 묶습니다. 시작할 때 **두 팔과 필요한 구역을 한꺼번에 예약**하고, 그 안에서 두 팔을 같이 제어합니다.
@@ -498,7 +498,7 @@ class TaskProgress:
 - 조립 중 손 때문에 선 팔은 손이 비켜 정지가 풀리면 **묻지 않고** 하던 일을 잇습니다 (`config/grasp.yaml` `resume_auto`).
   - 이어 가기 전에 선 자리와 지금 관절을 견줍니다. 3° 넘게 밀렸거나 토크가 꺼졌으면 모두 세웁니다.
   - 쥐기 전이면 손이 비킨 뒤 찍힌 화면으로 다시 고릅니다. 쥔 채면 그 자리에서 들어 기다리는 자리로 간 뒤 잇습니다 (`band_handover.carry_back`). 쥐는 중이었으면 그 자리에서 집게를 열고 들어 다시 집습니다.
-- 조립의 집기 · 건네기 · 되돌리기 중 모터 부하(85%) · 온도(65°C)로 선 팔은 **그 팔만** 세웁니다 (`stop_one_arm`, `hub.hold_arm`). 손이 비켜도 풀리지 않고, 사람이 팔을 확인한 뒤 화면 [정지 풀기]를 눌러야 풀립니다 (`hub.arm_holds`, 이 팔은 `arm_stops` 에도 있음). 준비 자세로 펴는 중이면 아직 모두 세웁니다.
+- 조립의 집기 · 건네기 · 되돌리기 중 모터 부하(85%) · 온도(65°C)로 선 팔은 **그 팔만** 세웁니다 (`stop_one_arm`, `hub.hold_arm`). 손이 비켜도 풀리지 않고, 사람이 팔을 확인한 뒤 화면 [정지 풀기]를 눌러야 풀립니다 (`hub.arm_holds`, 이 팔은 `arm_stops` 에도 있음). 화면은 누를 때 보이던 팔 목록(`holds`)을 같이 보내고, 그 사이 다른 팔이 또 섰으면 풀지 않습니다. 준비 자세로 펴는 중이면 아직 모두 세웁니다.
 - 그 밖의 까닭으로 팔이 멈추면 (모터를 못 읽음 · 확인 범위 밖 · 통신 · 집게가 안 열림 · 물러나다 멈춤) 모든 팔을 세우고 조립을 멈춥니다. 사람이 확인한 뒤 정지를 풉니다 (화면 또는 말).
 - 화면 [종료] 는 하던 일을 바로 멈추고 팔마다 쥔 것을 놓은 뒤 접습니다 (`Brain.finish`, `app/core/finish.py`). ■ 정지와 달리 사람이 풀 것이 없습니다.
   - 쥔 조각은 원래 칸에, 차 있으면 가까운 빈 칸에 놓습니다. 놓을 길이 없으면 말하고 그 자리에 수직으로 내려놓습니다 (`band_handover.set_down`). 그것도 안 되면 쥔 채 까닭을 말하고 그 팔은 움직이지 않습니다.
@@ -600,7 +600,7 @@ class LayoutResult:
 |---|---|---|
 | 두뇌 `app/core/brain.py` | `Brain.hear(utt)` | 말 한 마디 → 갈래 이름 (`"stop"` · `"answer"` · `"app"` · `"robot"` · `"ignored"` 등) |
 | 두뇌 | `Brain.eyes(hands)` | 손 감지 결과 → 없음 (손 정지 판단) |
-| 두뇌 | `Brain.stop(source)` · `Brain.release(stop_seen)` | ■ 정지 · 정지 풀기 |
+| 두뇌 | `Brain.stop(source)` · `Brain.release(stop_seen, holds_seen)` | ■ 정지 · 정지 풀기 |
 | 두뇌 | `Brain.finish()` | [종료]: 멈추고, 쥔 것을 놓고, 팔 접기 |
 | 작업대 보기 `app/core/world_loop.py` | `WorldLoop.latest()` | 없음 → 믿을 수 있는 World State(dict) 또는 `None` |
 | 작업대 보기 | `WorldLoop.observe()` | 없음 → 놓은 뒤 찍힌 새 World State 또는 `None` |
