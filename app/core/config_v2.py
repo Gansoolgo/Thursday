@@ -64,6 +64,7 @@ DEFAULTS: dict = {
         "eyes_period_s": 0.5,
         "world_period_s": 1.0,
         "world_fresh_s": 10.0,
+        "world_by_arm": False,
     },
     "gesture": {"camera": "none"},
     "pico": {"port": None},
@@ -100,6 +101,7 @@ class V2Config:
     eyes_period_s: float
     world_period_s: float
     world_fresh_s: float
+    world_by_arm: bool
     gesture_camera: str
     pico_port: str | None
     host: str
@@ -334,6 +336,7 @@ def from_dict(data: dict | None) -> V2Config:
         eyes_period_s=_num(c["safety"]["eyes_period_s"], "safety.eyes_period_s", 0.05, 5),
         world_period_s=_num(c["safety"]["world_period_s"], "safety.world_period_s", 0.2, 30),
         world_fresh_s=_num(c["safety"]["world_fresh_s"], "safety.world_fresh_s", 1, 60),
+        world_by_arm=_yes_no(c["safety"]["world_by_arm"], "safety.world_by_arm"),
         gesture_camera=_source(c["gesture"]["camera"], "gesture.camera"),
         pico_port=pico.strip() if pico is not None else None,
         host=HOST,

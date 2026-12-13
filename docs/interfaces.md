@@ -89,6 +89,8 @@ class WorldState:
     hands: list[HandInfo]           # 보이는 손. 없으면 빈 목록
     safety: SafetyState
     valid: bool           # 카메라·보정이 정상이라 믿을 수 있는 상태인지
+    trusted_arms: list[str] | None = None   # 이 화면을 믿을 수 있는 팔 쪽. None = 이 값을 내지 않음
+    unsettled_slots: list[str] = field(default_factory=list)   # 상태가 바뀌는 중이라 아직 못 믿는 칸
 ```
 
 > `robots`는 팔 2대(D-18 7번), `hands`는 보이는 손(9번), `Slot.size_mm`는 칸 크기(18번)다.
@@ -108,6 +110,12 @@ class WorldState:
 - **칸 상태(`occupied_by`, `slot_id`)는 3프레임 연속 같은 결과일 때만 바꿉니다** (3번). 손이 칸을 잠깐 가린 것을 사건으로 착각하지 않게 하려는 것입니다.
 - 같은 종류가 여러 개면 `id` 끝에 `_0`, `_1`을 붙입니다.
 - 로봇이 움직이는 중에 찍은 프레임은 `valid=False`로 둡니다. 계획과 결과 확인에는 `valid=True`만 씁니다.
+- **팔 쪽별 믿음** (`config/hanbang_v2.yaml` `safety.world_by_arm`, 기본 꺼짐 — 노트북 부하와 실물 확인 전): 한 팔만 움직일 때 다른 팔 쪽을 계속 쓰기 위한 값입니다. `valid`의 뜻은 바뀌지 않습니다.
+  - `trusted_arms`: `valid=False`여도 그 팔 쪽 작업대는 믿을 수 있는 팔 ID 목록입니다. 팔 쪽은 x 300(`handover_band.yaml` `split_x_mm`)으로 나눕니다. `None`이면 `valid`만 봅니다. 빈 목록이면 어느 쪽도 믿지 않습니다.
+  - `unsettled_slots`: 3프레임 규칙으로 상태가 바뀌는 중이거나, 비었는지 아직 모르는 칸입니다. `trusted_arms`에 든 팔 쪽이어도, `valid=True`여도 이 칸은 쓰지 않습니다. `trusted_arms`가 `None`이면 읽지 않습니다.
+  - 한 팔이 움직이는 동안의 화면은 `WorldLoop.latest(by_arm=True)`로 물을 때만 나옵니다. 인자가 없으면 기능을 껐을 때와 같습니다: `None`이거나, 읽는 순간 움직임이 보이면 `valid=False`입니다.
+  - 믿지 못하는 쪽의 물건과 칸은 목록에 남아 있어도 계획과 결과 확인에 쓰지 않습니다.
+  - 지금은 값을 내기만 합니다. 가드레일 · 두뇌 · Skill은 아직 `valid`만 봅니다.
 - **멈춘 손(`still`)** = 0.5초 동안 20mm 이내로 움직인 손. 시작값이며 시험하면서 조정합니다 (`config/handover_band.yaml` 의 `still`, 9번).
   - 손 감지는 손마다 번호를 주지 않습니다. 그래서 0.5초를 덮는 지난 손 감지마다 그 손에서 20mm 안에 손이 있어야 멈춘 손입니다. 막 보이기 시작한 손 · 손 감지가 2초 넘게 끊겼다 다시 돈 뒤의 손은 0.5초가 지나야 멈춘 손이 됩니다.
   - 계산하는 곳: `app/core/hand_zone.StillTracker` (한방 v2 두뇌의 손 감지마다).

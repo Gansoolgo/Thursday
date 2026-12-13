@@ -228,11 +228,21 @@ class SlotFilter:
         self.stable: dict[str, str | None] = {}
         self._cand: dict[str, tuple[str | None, int]] = {}
         self._clear: dict[str, int] = {}  # 모르던 칸(UNKNOWN_OBJECT)이 연속으로 비어 보인 횟수
+        # 바뀌는 것을 세다가 끊긴 칸. 측면을 못 쓰는 화면에서 비어 보여도 빈칸이라고 하지 않는다
+        self.waiting: set[str] = set()
         self.pairs: dict[str, str] = {}  # 둘로 보이는 종류 → 지난 판단 "one" · "ask" (narrow_same)
+
+    def forget(self, sids: Iterable[str]) -> None:
+        """못 본 칸의 연속 횟수를 버린다 (확정한 상태는 남긴다)."""
+        for sid in sids:
+            if self._cand.pop(sid, None) is not None:
+                self.waiting.add(sid)
+            self._clear.pop(sid, None)
 
     def update(self, raw: Mapping[str, str | None]) -> dict[str, str | None]:
         out = {}
         for sid, now in raw.items():
+            self.waiting.discard(sid)
             if sid not in self.stable:
                 self.stable[sid] = now
             if now == self.stable[sid]:
@@ -247,6 +257,32 @@ class SlotFilter:
                     self._cand[sid] = (now, n)
             out[sid] = self.stable[sid]
         return out
+
+
+# ---------------- 팔 쪽 ----------------
+@dataclass(frozen=True)
+class ArmSides:
+    """작업대를 x 로 나눈 두 팔 쪽 (D-20). 넘기면 World State 에 팔 쪽별 믿음을 함께 낸다."""
+
+    split_x_mm: float
+    left: str
+    right: str
+
+    @property
+    def arms(self) -> tuple[str, str]:
+        return self.left, self.right
+
+    def of(self, x_mm: float) -> str:
+        return self.left if x_mm <= self.split_x_mm else self.right  # hand_zone.side_arm 과 같음
+
+
+def load_sides() -> ArmSides:
+    """config/handover_band.yaml 의 split_x_mm · arms."""
+    import yaml
+
+    path = ROOT / "config" / "handover_band.yaml"
+    c = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return ArmSides(float(c["split_x_mm"]), str(c["arms"]["left"]), str(c["arms"]["right"]))
 
 
 # ---------------- 결과 ----------------
@@ -392,7 +428,7 @@ def close_unknown(
     unknown: Iterable[str],
     objects: Iterable[Mapping],
     slot_filter: SlotFilter | None,
-    valid: bool,
+    counted: Iterable[str],
 ) -> dict[str, str]:
     """정체 모를 물건 때문에 닫을 칸 → occupied_by 에 적을 값. 이 칸은 칸 배정에서 뺀다.
 
@@ -400,9 +436,10 @@ def close_unknown(
     - 바로 앞까지 있던 조각이 다른 곳에 안 보이면 그 이름을 둔다 — 지우면 사람이 가져간 것으로
       센다 (used_watch).
     - 모르던 칸은 연속 frames 번 비어 보여야 빈칸이 된다 (interfaces 1장 3프레임 규칙). 기다리는
-      동안 그 칸만 닫고 화면은 쓴다. 못 믿는 화면(valid=False)은 세지 않는다.
+      동안 그 칸만 닫고 화면은 쓴다. counted = 이번 화면으로 셀 칸
+      (못 믿는 화면이면 없음).
     """
-    unknown, objects = set(unknown), list(objects)
+    unknown, objects, counted = set(unknown), list(objects), set(counted)
     here = {o["id"] for o in objects}
     filled = {slot_of(o["pose_mm"], slots) for o in objects}
     f = slot_filter if slot_filter is not None else SlotFilter()
@@ -410,16 +447,16 @@ def close_unknown(
     for sid in slots:
         last = f.stable.get(sid)
         if sid in filled:
-            if valid:
+            if sid in counted:
                 f._clear.pop(sid, None)
         elif sid in unknown:
             closed[sid] = last if last and last not in here else UNKNOWN_OBJECT
-            if valid:
+            if sid in counted:
                 f.stable[sid] = closed[sid]
                 f._cand.pop(sid, None)
                 f._clear.pop(sid, None)
         elif last == UNKNOWN_OBJECT:
-            if valid:
+            if sid in counted:
                 f._clear[sid] = f._clear.get(sid, 0) + 1
                 if f._clear[sid] >= f.frames:
                     f.stable[sid] = None
@@ -427,6 +464,11 @@ def close_unknown(
                     continue
             closed[sid] = UNKNOWN_OBJECT
     return closed
+
+
+def clearing(closed: Iterable[str], unknown: Iterable[str], counted: Iterable[str]) -> set[str]:
+    """close_unknown 이 닫은 칸 중 이번에 비어 보여 빈칸이 되기를 기다리는 칸."""
+    return (set(closed) & set(counted)) - set(unknown)
 
 
 def _unsure_in_slots(
@@ -494,6 +536,9 @@ def build_world_state(
     step_deg: float = 6.0,
     shapes: Mapping | None = None,
     pairs: dict[str, str] | None = None,
+    sides: ArmSides | None = None,
+    moving_arms: Iterable[str] = (),
+    side_off: bool = False,
 ) -> VisionResult:
     """위 카메라 사진 한 장 → World State.
 
@@ -510,6 +555,11 @@ def build_world_state(
         안 넘기면 사진 한 장만 본 결과다 (새 필터의 첫 프레임과 같음).
     pairs: 같은 조각이 둘로 보일 때의 지난 판단. 안 주면 slot_filter 의 것 (slot_filter 를 따로 쓰는
         측면 도움만 넘긴다).
+    sides: 넘기면 trusted_arms · unsettled_slots 도 낸다 (결정 1-3 · 1-4 · 2-1). valid 의 뜻은 같다.
+    moving_arms: 찍을 때 움직이던 팔 (sides 와 함께). 그 팔 쪽만 못 믿는다: 3프레임 규칙을 세지
+        않고, 반대쪽에 같은 종류가 있으면 이쪽 것은 objects 에서 뺀다 (unsure 로 센다).
+    side_off: 측면 도움을 켜 두었는데 팔이 움직여 이 사진에는 못 썼다 (moving_arms 와 함께). 조각이
+        있던 칸이 위에서 안 보여도 빈 것으로 세지 않는다 — 측면에서만 보이던 조각일 수 있다.
     """
     if pairs is None and slot_filter is not None:
         pairs = slot_filter.pairs
@@ -536,6 +586,33 @@ def build_world_state(
     if moving or arm_moving:  # 보이는 것은 적되 계획 · 결과 확인에는 못 쓴다
         valid = False
         notes.append(f"로봇이 움직이는 중에 찍은 사진 {arm_moving or ''}".rstrip())
+    trusted: list[str] = []
+    off = set(moving_arms) | set(arm_moving)
+    if sides is not None and cam is not None and not moving:
+        # 어느 쪽 팔인지 모르는 팔이 움직이면 양쪽 다 못 믿는다
+        trusted = [a for a in sides.arms if a not in off] if off <= set(sides.arms) else []
+        if off and valid:
+            valid = False
+            notes.append(f"로봇이 움직이는 중에 찍은 사진 {sorted(off)}")
+    partial = bool(trusted) and len(trusted) < 2
+
+    def seen(sid: str) -> bool:
+        """이 칸을 이번 사진으로 믿을 수 있나."""
+        return valid or (bool(trusted) and sides.of(slot_map[sid]["center_mm"][0]) in trusted)
+
+    fitted: dict[tuple[int, str], sp.PieceFit | None] = {}  # (마스크, 종류) → 맞춘 자세
+
+    def on_trusted(det: Detection) -> bool:
+        """검출이 믿는 쪽에 있나 (맞춘 조각 가운데로). 못 맞추면 마스크 가운데의 바닥 자리로."""
+        mask, cls = det[2], _cls(det[0])
+        got = fit_mask(mask, cls) if cls in (shapes or sp.SHAPES) else None
+        if got is not None:
+            return sides.of(got.pose_mm[0]) in trusted
+        vs, us = np.nonzero(np.asarray(mask, bool))
+        if not len(us):
+            return True
+        p = np.asarray(H, float) @ np.array([us.mean(), vs.mean(), 1.0])
+        return not abs(p[2]) > 1e-12 or sides.of(p[0] / p[2]) in trusted
 
     blind: list[Detection] = []  # 뺀 검출 중 칸 안이면 이 사진을 못 쓰는 것
     lost: list[Detection] = []  # 뺀 검출 중 그 칸만 '모름' 으로 두는 것 (애매함 · 둘 중 진 것)
@@ -547,17 +624,18 @@ def build_world_state(
             dets = (segment or default_segmenter())(rgb)
         except Exception as e:  # 모델 · 장치 문제도 화면이 멈추지 않게 이유만 남긴다
             dets = []
-            valid = False
+            valid, trusted = False, []
             notes.append(f"조각 분할 실패: {type(e).__name__}: {e}")
 
         def fit_mask(mask, cls: str) -> sp.PieceFit | None:
-            got = sp.fit_piece_image(mask, cls, cam, cube_mm, shapes, step_deg)
-            if not got:
-                return None
-            height = None
-            if depth_mm is not None and empty_depth_mm is not None:
-                height = sp.depth_height_mm(depth_mm, empty_depth_mm, mask)
-            return sp.choose_by_height(got, height)
+            key = (id(mask), cls)  # 마스크는 dets 가 들고 있어 id 가 겹치지 않는다
+            if key not in fitted:
+                got = sp.fit_piece_image(mask, cls, cam, cube_mm, shapes, step_deg)
+                height = None
+                if got and depth_mm is not None and empty_depth_mm is not None:
+                    height = sp.depth_height_mm(depth_mm, empty_depth_mm, mask)
+                fitted[key] = sp.choose_by_height(got, height) if got else None
+            return fitted[key]
 
         pieces: list[dict] = []
         certain: list[Detection] = []  # 점수가 기준 이상 (위치를 못 구했거나 모르는 종류도)
@@ -584,8 +662,28 @@ def build_world_state(
                 blind.append(det)
                 continue
             pieces.append({"cls": cls, "score": score, "fit": got, "det": det})
-        more, lost = confirm_vague(vague, certain, fit_mask, notes)
-        pieces, dropped, ask = narrow_same([*pieces, *more], notes, pairs)
+        if partial:  # 움직이는 팔 쪽의 헛것이 반대쪽 조각의 확정 · 이름 · 판단을 바꾸지 않게
+            here = [on_trusted(d) for d in vague]
+            more, lost = confirm_vague(
+                [d for d, x in zip(vague, here, strict=True) if x],
+                [d for d in certain if on_trusted(d)],
+                fit_mask,
+                notes,
+            )
+            got, left = confirm_vague(
+                [d for d, x in zip(vague, here, strict=True) if not x], certain, fit_mask, notes
+            )
+            pieces += more + got
+            lost += left
+            mine = [on_trusted(p["det"]) for p in pieces]
+            ok = {p["cls"] for p, x in zip(pieces, mine, strict=True) if x}
+            ghost = [not x and p["cls"] in ok for p, x in zip(pieces, mine, strict=True)]
+            lost += [p["det"] for p, x in zip(pieces, ghost, strict=True) if x]
+            pieces = [p for p, x in zip(pieces, ghost, strict=True) if not x]
+        else:
+            more, lost = confirm_vague(vague, certain, fit_mask, notes)
+            pieces += more
+        pieces, dropped, ask = narrow_same(pieces, notes, pairs)
         lost += dropped
         # 애매한 것끼리 비슷하면 어느 쪽도 확정하지 않는다 (확실한 것과는 섞이지 않는다)
         open_ = [p["score"] < min_confidence and p["cls"] in ask for p in pieces]
@@ -616,6 +714,8 @@ def build_world_state(
         # 뺀 검출이 칸 안에 있으면 그 칸이 빈칸으로 보여 Gate 가 목적지로 고를 수 있다.
         # 애매해서 뺀 것은 그 칸만 모름으로, 그 밖의 것은 이 사진을 계획에 쓰지 않는다.
         for raw_id, sid in _unsure_in_slots(blind, H, cam, slot_map, 3 * cube_mm):
+            if seen(sid):  # 어차피 못 믿는 쪽이 아니면 사진 전체를 못 믿는다
+                trusted = []
             valid = False
             notes.append(f"{sid} 칸에 확실하지 않은 검출 {raw_id} → 칸이 빈지 몰라 valid=False")
         unknown = {sid for _, sid in _unsure_in_slots(lost, H, cam, slot_map, 3 * cube_mm)}
@@ -634,19 +734,35 @@ def build_world_state(
 
     # 모르는 칸은 칸 배정 · 3프레임 규칙에서 뺀다 (빈칸으로 세지 않게). 확정한 조각이 있으면 그대로.
     all_slots = slot_map
-    closed = close_unknown(slot_map, unknown, objects, slot_filter, valid)
+    counted = {sid for sid in slot_map if seen(sid)}  # 이번 사진으로 3프레임 규칙을 셀 칸
+    held: set[str] = set()  # 측면을 못 써서 비었는지 모르는 칸
+    if sides is not None and slot_filter is not None:
+        if off:  # 움직인 팔 쪽은 연속을 끊는다 (반대쪽을 믿든 못 믿든)
+            far = {sid for sid, q in slot_map.items() if sides.of(q["center_mm"][0]) in off}
+            slot_filter.forget(far if off <= set(sides.arms) else slot_map)
+        if side_off and off:
+            full = {slot_of(o["pose_mm"], slot_map) for o in objects}
+            wait = slot_filter.waiting | set(slot_filter._cand)
+            held = {
+                s for s in counted - full if s in wait or slot_filter.stable.get(s, s) is not None
+            }
+            slot_filter.forget(held)
+            counted -= held
+    closed = close_unknown(slot_map, unknown, objects, slot_filter, counted)
+    unsettled = [s for s in all_slots if s in held or s in clearing(closed, unknown, counted)]
     slot_map = {sid: q for sid, q in all_slots.items() if sid not in closed}
 
     # 칸 배정 (이번 사진 그대로) → 3프레임 규칙
     raw, two = assign_slots(objects, slot_map)
     notes += two
+    pending: list[str] = []
     if slot_filter is None:
         occupied = raw
-    elif not valid:  # 못 믿는 사진은 세지 않는다
-        occupied = {sid: slot_filter.stable.get(sid) for sid in raw}
-    else:
-        occupied = slot_filter.update(raw)
-        pending = [sid for sid in raw if occupied[sid] != raw[sid]]
+    else:  # 못 믿는 사진 · 못 믿는 쪽 칸은 세지 않는다
+        occupied = {sid: slot_filter.stable.get(sid) for sid in raw if sid not in counted}
+        # 세는 칸을 뒤에: 같은 조각이 옛 칸에도 남아 있으면 지금 본 칸을 slot_id 로 쓴다
+        occupied |= slot_filter.update({sid: raw[sid] for sid in raw if sid in counted})
+        pending = [sid for sid in raw if sid in counted and occupied[sid] != raw[sid]]
         if pending:
             valid = False
             notes.append(f"칸 상태 바뀌는 중 {pending} (3프레임 규칙) → 확정될 때까지 valid=False")
@@ -676,5 +792,8 @@ def build_world_state(
         },
         "valid": bool(valid),
     }
+    if sides is not None:
+        world["trusted_arms"] = list(trusted)
+        world["unsettled_slots"] = [s for s in all_slots if s in pending or s in unsettled]
     WorldState.from_dict(world)  # interfaces 1장 형식인지 여기서 확인 (틀리면 바로 에러)
     return VisionResult(world, fits, notes, len(blind) + len(lost), unknown, masks, ask)
