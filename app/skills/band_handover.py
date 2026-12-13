@@ -1055,6 +1055,7 @@ class _Planned(NamedTuple):
     grasp: grasp.Grasp
     down: motion.Step  # "A 로 내려감"
     corners: list  # 조각 칸 꼭짓점 (매트)
+    tilt: float = 0.0  # 집게를 기울인 각도 (결정 14)
 
 
 def _split(plan: motion.Plan, last: str) -> tuple[list[motion.Step], list[motion.Step]]:
@@ -1425,11 +1426,13 @@ class BandHandover:
         """잡는 법을 차례로 풀어 처음 되는 계획. → (계획 | None, 거절 이유들, 잡는 법 후보).
 
         avoid 의 잡는 법은 맨 뒤로 미룬다 (앞서 빗나감).
+        집게를 세워서 다 안 되면 조금 기울여 다시 찾는다 (결정 14). 옆 조각을 알 때만 — 기운 손가락
+        윗부분이 닿는지 봐야 한다. 접힌 자리에서 바로 못 간 것이면 기울이지 않고 먼저 편다.
 
         출발 자세가 네모 밖이면 motion.StartOutsideArea (잡는 법을 바꿔도 같다).
         """
         s = self.setups[arm_id]
-        kin = self.kinematics(arm_id)
+        upright = self.kinematics(arm_id)
         wait = self.settings.wait_mm[arm_id]
         wait_box = self.settings.side_box(arm_id, self.band_x)
         corners = grasp.piece_corners(cells, obj.pose_mm[:2], obj.yaw_deg, pk.CUBE_MM)
@@ -1437,7 +1440,7 @@ class BandHandover:
         grasps = grasp.plan_grasps(cells, obj.pose_mm[:2], obj.yaw_deg, pk.CUBE_MM, s.max_open_mm)
         # 접힌 자세면 준비 자세를 거치지 않고 그 자리에서 든 뒤 바로 A 위로 (결정 4, 12/12)
         pass_top = max(obstacle_top_mm, seen_top_mm or 0.0)
-        ap = pk.fold_approach(kin, arm_id, start, pass_top, s.area)
+        ap = pk.fold_approach(upright, arm_id, start, pass_top, s.area)
         near = None if others is None else tuple(self._obstacles(others))  # None = 옆을 모름
         less_ok = self.sees_all is not None and bool(self.sees_all())
         # 바로 출발할 때 A 위 통로로 내려오는 길: 빈 집게 손가락이 옆 물체에 닿지 않게 (F1)
@@ -1449,7 +1452,12 @@ class BandHandover:
         home = self.slots.get(obj.slot_id or "")
         off_slot = obj.slot_id is None or (home is not None and pk._slot_gap(obj, home) > 0.0)
         cut: motion.StartOutsideArea | None = None  # 접힌 자리에서 A 위로 가는 길이 안 선 잡는 법
-        for g in sorted(grasp.lower_first(grasps), key=lambda g: grasp_key(g) in avoid):
+        cut_tilted = False
+        order = [(t, g) for t in pk.tilts(upright) for g in grasp.lower_first(grasps)]
+        for tilt, g in sorted(order, key=lambda tg: (grasp_key(tg[1]) in avoid, tg[0])):
+            if tilt and (near is None or (cut is not None and not cut_tilted)):
+                break
+            kin = pk.tilt_kin(upright, tilt)
             gz = float(g.center_mm[2])
             if s.min_grasp_z is not None and gz < s.min_grasp_z:
                 reasons.append(f"잡는 높이 {gz:.1f}mm 미확인")
@@ -1472,7 +1480,7 @@ class BandHandover:
             try:
                 ga = motion.aim_grasp(kin.solve, kin.axes, a, s.above_mm, None, shift, s.mat_bias)
 
-                def make(aim, gz=gz):
+                def make(aim, gz=gz, kin=kin):
                     return plan_pick_hold(
                         kin.solve,
                         kin.tip,
@@ -1498,6 +1506,12 @@ class BandHandover:
 
                 plan = motion.plan_grasp(kin.axes, make, ga, a, shift, s.mat_bias)
                 down = next(st for st in plan.steps if st.name == "A 로 내려감")
+                if tilt:
+                    r = kin.frame(down.joints[:5])
+                    bad = pk.tilt_problem(obj, cells, corners, g, gz, near, r)
+                    if bad:
+                        raise ValueError(f"{bad} (집게 기울임)")
+                    plan.notes.append(f"집게를 {tilt:.0f}° 기울여 잡음 (세워서는 안 됨)")
                 if ap is not None:
                     if clear is not None:
                         first = replace(plan.steps[0], guard_clear=clear)
@@ -1505,15 +1519,17 @@ class BandHandover:
                     try:
                         plan = motion.join_approach(kin.tip, plan, ap)
                     except motion.StartOutsideArea as e:  # 다른 잡는 법은 A 위가 달라 될 수 있다
-                        cut = e
-                        reasons.append(f"{g.cells}: {e}")
+                        cut, cut_tilted = e, bool(tilt)
+                        if not tilt:
+                            reasons.append(f"{g.cells}: {e}")
                         continue
             except motion.StartOutsideArea:
                 raise
             except Exception as e:  # IK 못 풂 · 범위 밖 → 다음 잡는 법
-                reasons.append(f"{g.cells}: {e}")
+                if not tilt:  # 기울여서도 안 된 까닭은 남기지 않는다
+                    reasons.append(f"{g.cells}: {e}")
                 continue
-            return _Planned(plan, g, down, corners), reasons, grasps
+            return _Planned(plan, g, down, corners, tilt), reasons, grasps
         if cut is not None:  # 접힌 자리에서 바로 못 감 — 두뇌가 대기 자세로 편 뒤 다시 한다
             raise cut
         return None, reasons, grasps
@@ -1535,6 +1551,8 @@ class BandHandover:
             "q_grasp": [float(v) for v in found.down.joints[:5]],
             "corners": [[float(v) for v in c] for c in found.corners],
             "yaw_deg": float(found.grasp.yaw_deg),
+            "tilt_deg": found.tilt,
+            "center_mm": [float(v) for v in found.grasp.center_mm[:2]],  # 잡은 칸 가운데
         }
         if up is not None and lift is not None:
             obs["held"]["q_above"] = [float(v) for v in up.joints[:5]]
@@ -1999,15 +2017,17 @@ class BandHandover:
         if s.slot_grips is not None:
             pk._measured(s, self.slots, motion.Spot(x, y, yaw), pk.CUBE_MM / 2, "놓는 곳")
         yaw_ik = yaw - motion.IK_YAW_OFFSET_DEG
+        tilt = float(held.get("tilt_deg") or 0.0)  # 기울여 집었으면 같은 만큼 기울여 놓는다
+        solve = pk.tilt_kin(kin, tilt).solve
 
         def at(p, seed, down):
             # 집은 관절에는 IK 의 내려갈 때 보정이 이미 들었다 — 그 손끝 자리를 다시 풀면 보정이
             # 두 번 든다. 한 번 풀어 어긋난 만큼 목표를 옮겨 다시 푼다
-            q = kin.solve(*p, yaw_ik, list(seed), down)
+            q = solve(*p, yaw_ik, list(seed), down)
             if q is None:
                 return None
             off = np.asarray(kin.tip(q[:5]), float) - p
-            return kin.solve(*(np.asarray(p, float) - off), yaw_ik, list(q[:5]), down)
+            return solve(*(np.asarray(p, float) - off), yaw_ik, list(q[:5]), down)
 
         up = at((x, y, float(t_up[2])), q_above, False)
         dn = None if up is None else at((x, y, z), up[:5], True)
@@ -2027,12 +2047,20 @@ class BandHandover:
             or o.slot_id not in self.slots
             or pk._slot_gap(o, self.slots[o.slot_id]) > 0.0
         }
-        for f in motion.finger_polys(x, y, yaw, motion.OPEN_GAP_MM):
-            for ob in near:
+        lean = motion.lean_of(kin.frame(dn)) if tilt else (0.0, 0.0)
+        # 기울였으면 윗부분이 옆으로 나온다 → 칸 안의 옆 조각 · 쥔 조각의 다른 칸도 본다
+        own = motion.piece_obstacles(want, "쥔 조각") if tilt else []
+        # 손가락 가운데 = 잡은 칸 가운데를 옮긴 자리. 계산 손끝은 보정만큼 다르다 (팔 2 약 25mm)
+        cx, cy = held.get("center_mm") or (float(t_dn[0]), float(t_dn[1]))
+        for f in motion.finger_polys(cx + dx, cy + dy, yaw, motion.OPEN_GAP_MM):
+            for ob in (*near, *own):
+                margin = 0.0 if ob in own else motion.CLEAR_XY_MM
                 if (
-                    ob.name in loose
+                    (tilt or ob.name in loose)
                     and ob.top_mm > z
-                    and motion.polys_overlap(f, ob.poly, motion.CLEAR_XY_MM)
+                    and motion.polys_overlap(
+                        motion.leaning(f, lean, ob.top_mm - z), ob.poly, margin
+                    )
                 ):
                     raise ValueError(f"놓으며 연 손가락이 {ob.name} 에 닿습니다")
         rise = float(t_hi[2]) - float(t_up[2])

@@ -29,6 +29,7 @@ class GraspConfig:
     hand_clear_mm: float = 60.0  # 전달 칸 가운데에서 손이 이 안이면 기다림 (결정 24)
     ask_same: bool = True  # 조립 중 같은 조각이 둘로 보이면 어느 것인지 묻기 (결정 7)
     handover_margin_mm: float = 25.0  # 전달 칸 놓기 · 카메라 판정 여유 (결정 25). 0 = 칸 안만
+    tilt_max_deg: float = 10.0  # 수직으로 못 잡으면 이만큼까지 기울여 잡기 (결정 14). 0 = 끔
     place_turn: bool = True  # 수납칸에 놓을 때 다음에 집기 쉬운 방향으로 돌림 (결정 29)
 
     def __post_init__(self) -> None:
@@ -41,6 +42,7 @@ class GraspConfig:
             ("taken_after_s", 0, 60),
             ("hand_clear_mm", 60, 100),
             ("handover_margin_mm", 0, 25),
+            ("tilt_max_deg", 0, 10),
         ):
             v = getattr(self, name)
             if isinstance(v, bool) or not isinstance(v, int | float) or not lo <= v <= hi:

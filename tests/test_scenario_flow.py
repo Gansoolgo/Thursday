@@ -23,11 +23,6 @@ WHY_COUNTED = (
     "의심 버그 (bcfd9db): assembly._finished 843~847줄이 접힌 자세 출발 거절(start_outside)을 "
     "집기 실패로 센다 → 두 번째에 그 조각을 뺀다. R.3 (펴기를 첫 걸음으로) 에서 고칠 것"
 )
-WHY_FULL = (
-    "말로 건네기 (bcfd9db): 수납칸 7칸이 다 찬 데모 상태에서 HandOverSkill 이 옆 조각을 피하느라 "
-    "T 도 못 집는다 (OUT_OF_REACH: 'A 위에서 50mm 더 들어 올리면 관절 범위 밖'). 조각이 하나뿐이면 "
-    "성공한다 (rig.voice_world 는 조각 하나라 Skill 수준 탐색이 못 봄). 고칠 작업 미정"
-)
 
 
 def test_assembly_from_standby_runs_through_checks():
@@ -52,8 +47,9 @@ def test_stop_word_holds_the_arms_until_the_screen_releases_them():
     assert [c.text for c in out.commands].count("조립 시작") >= 2  # 풀린 뒤 다시 시킴
 
 
-@pytest.mark.xfail(strict=True, reason=WHY_FULL)
 def test_voice_give_from_full_storage_starts():
+    """수납칸 7칸이 다 찬 데모 상태에서 말로 시킨 건네기. 집게를 세워서는 옆 조각을 피하느라 T 도 못
+    집었고, 기울여 잡기 (결정 14, 12/13) 로 된다."""
     first = _first_command(flow.Case("standby", "give", "soma_t"), wait_s=10.0)
     assert first.outcome == "started", first.reason
 

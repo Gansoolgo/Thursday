@@ -203,6 +203,19 @@ def finger_polys(
     return out
 
 
+def lean_of(r: np.ndarray) -> tuple[float, float]:
+    """집게 축 (frame) → 손끝에서 1mm 올라갈 때 집게가 옆으로 나가는 거리 (매트 x, y). 수직 = 0."""
+    return float(r[0, 2] / r[2, 2]), float(r[1, 2] / r[2, 2])
+
+
+def leaning(poly, lean: Sequence[float], height_mm: float):
+    """기운 손가락이 손끝부터 height_mm 위까지 위에서 덮는 둘레. 수직이면 poly 그대로."""
+    if height_mm <= 0 or (lean[0] == 0 and lean[1] == 0):
+        return poly
+    dx, dy = lean[0] * height_mm, lean[1] * height_mm
+    return tuple(hull([*poly, *((x + dx, y + dy) for x, y in poly)]))
+
+
 def _proj(poly, ax: float, ay: float) -> tuple[float, float]:
     v = [p[0] * ax + p[1] * ay for p in poly]
     return min(v), max(v)
@@ -380,15 +393,18 @@ Solver = Callable[
 ]
 
 
-def mat_solver(arm_id: str, down_bias: bool = True) -> Solver:
+def mat_solver(arm_id: str, down_bias: bool = True, tilt_deg: float = 0.0) -> Solver:
     """매트 좌표 → 명령 관절 5개. 내려가는 자세(down=True)는 팔꿈치 명령 보정을 더한다 (12/02).
 
     down_bias=False 면 보정을 넣지 않는다. 12/02 보정은 접힌 자세에서 내려올 때 잰 값이라
     바로 위에서 내려올 때도 맞는지는 아직 모른다 (12/03 잡는 점이 바깥쪽으로 약 16mm 어긋남).
+    tilt_deg: 위 · 아래 자세 모두 집게를 이만큼 기울인다 (ik.mat_to_joints).
     """
 
     def solve(x, y, z, yaw, seed, down):
-        r = ik.mat_to_joints(arm_id, x, y, z, yaw, seed_deg=seed, from_folded=down and down_bias)
+        r = ik.mat_to_joints(
+            arm_id, x, y, z, yaw, seed_deg=seed, from_folded=down and down_bias, tilt_deg=tilt_deg
+        )
         return None if r is None else r.q_deg
 
     return solve

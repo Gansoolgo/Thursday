@@ -202,6 +202,7 @@ class Choice:
     setup: ArmSetup
     notes: list[str] = field(default_factory=list)
     turn_deg: float = 0.0  # 놓을 때 조각을 돌리는 각도 (위에서 봐서 반시계, 결정 29)
+    tilt_deg: float = 0.0  # 집게를 기울인 각도. 0 = 수직 (결정 14)
 
 
 class Kinematics(NamedTuple):
@@ -210,6 +211,7 @@ class Kinematics(NamedTuple):
     limits: 관절 1~5 범위 (최소, 최대). 가르친 자세를 이 범위로 확인한다 (None = 안 봄, 가짜 IK 만).
     frame: 관절 → 집게 축 3개 (매트 좌표 3×3). 가르친 자세에서 쥔 조각의 가장 낮은 점 계산용.
         None 이면 가르친 자세로 놓지 않는다.
+    tilted: 기울기 (도) → 집게를 그만큼 기울여 푸는 solve (결정 14). None 이면 기울이지 않는다.
     """
 
     solve: motion.Solver
@@ -217,6 +219,23 @@ class Kinematics(NamedTuple):
     tip: Callable[[Sequence[float]], np.ndarray]
     limits: tuple | None = motion.JOINT_LIMITS
     frame: Callable[[Sequence[float]], np.ndarray] | None = None
+    tilted: Callable[[float], motion.Solver] | None = None
+
+
+TILTS_DEG = (5.0, 10.0)  # 수직으로 못 잡을 때 차례로 해 보는 기울기 (grasp.yaml tilt_max_deg 까지)
+
+
+def tilts(kin) -> tuple[float, ...]:
+    """해 볼 집게 기울기, 수직 먼저 (결정 14). 기울여 푸는 계산기가 없으면 수직만."""
+    cfg = grasp_config.load()
+    if getattr(kin, "tilted", None) is None or kin.frame is None or cfg.ik != "analytic":
+        return (0.0,)
+    return (0.0, *(t for t in TILTS_DEG if t <= cfg.tilt_max_deg))
+
+
+def tilt_kin(kin, tilt_deg: float):
+    """kin 에서 집게를 tilt_deg 기울여 푸는 계산기 (0 이면 그대로)."""
+    return kin._replace(solve=kin.tilted(tilt_deg)) if tilt_deg else kin
 
 
 def real_kinematics(arm_id: str) -> Kinematics:
@@ -226,6 +245,7 @@ def real_kinematics(arm_id: str) -> Kinematics:
         lambda q: motion.tip_mat(arm_id, q),
         motion.joint_limits(arm_id),
         lambda q: motion.grip_frame(arm_id, q),
+        lambda tilt: motion.mat_solver(arm_id, tilt_deg=tilt),
     )
 
 
@@ -357,8 +377,12 @@ def spot_problem(
     g: grasp.Grasp,
     grasp_z: float,
     others: Sequence[motion.Obstacle],
+    lean: Sequence[float] = (0.0, 0.0),
 ) -> str:
-    """집는 곳에서 연 손가락이 옆 물체 · 같은 조각의 다른 칸과 겹치면 이유, 아니면 ""."""
+    """집는 곳에서 연 손가락이 옆 물체 · 같은 조각의 다른 칸과 겹치면 이유, 아니면 "".
+
+    lean: 집게가 기울었으면 motion.lean_of — 손가락 윗부분이 옆으로 나온 만큼도 본다 (결정 14).
+    """
     polys = motion.cell_polys(corners)
     run = set(g.cells)
     own = [
@@ -371,10 +395,33 @@ def spot_problem(
     for obs, margin in ((others, motion.CLEAR_XY_MM), (own, 0.0)):
         for ob in obs:
             if ob.top_mm > grasp_z and any(
-                motion.polys_overlap(f, ob.poly, margin) for f in fingers
+                motion.polys_overlap(motion.leaning(f, lean, ob.top_mm - grasp_z), ob.poly, margin)
+                for f in fingers
             ):
                 return f"집는 곳: 연 손가락이 {ob.name or '옆 물체'} 에 닿습니다"
     return ""
+
+
+TILT_FLOOR_MM = 3.0  # 기울여 잡을 때 벌린 손가락의 낮은 쪽 끝이 매트에서 이만큼은 떠 있어야 한다
+
+
+def tilt_problem(
+    obj: ObjectInfo,
+    cells: Sequence[Cell],
+    corners: Sequence[Sequence[float]],
+    g: grasp.Grasp,
+    grasp_z: float,
+    others: Sequence[motion.Obstacle],
+    frame_mat: np.ndarray,
+) -> str:
+    """집게를 기울여 잡는 자세 (집게 축 frame_mat) 에서 손가락 윗부분이 옆 물체 · 같은 조각의 다른
+    칸에 닿거나 낮은 쪽 손가락 끝이 매트에 가까우면 이유, 아니면 "" (결정 14)."""
+    gap = max(motion.OPEN_GAP_MM, g.width_mm + 10.0)
+    dip = abs(frame_mat[2, 1]) * (gap / 2 + motion.FINGER_THICK_MM)
+    dip += abs(frame_mat[2, 0]) * motion.FINGER_WIDTH_MM / 2
+    if grasp_z - dip < TILT_FLOOR_MM:
+        return f"집는 곳: 기운 손가락 끝이 매트 위 {grasp_z - dip:.0f}mm 로 내려갑니다"
+    return spot_problem(obj, cells, corners, g, grasp_z, others, motion.lean_of(frame_mat))
 
 
 Cell = tuple[int, int, int]
@@ -581,6 +628,7 @@ def place_problem(
     move: tuple[float, float],
     others: Sequence[motion.Obstacle],
     turn: float = 0.0,
+    leans: Sequence[Sequence[float]] = ((0.0, 0.0), (0.0, 0.0)),
 ) -> str:
     """칸 사이 옮기기에서 내려가고 놓을 때 옆 물체와 겹치면 이유, 아니면 "" (#16).
 
@@ -589,6 +637,7 @@ def place_problem(
     - B 에 놓은 조각 (손가락 가운데 둘레로 turn 돌려 move 만큼 옮긴 칸들) 이 옆 물체와
       CLEAR_XY_MM 안으로 붙는가.
     - B 에서 놓으며 연 손가락이 옆 물체와 겹치는가.
+    leans: 집게가 기울었으면 (A 에서, B 에서) 의 motion.lean_of.
     같은 조각끼리는 붙어 있으므로 여유 없이 (겹칠 때만) 본다.
     """
     polys = motion.cell_polys(corners)
@@ -609,12 +658,13 @@ def place_problem(
     def hit(fingers, obstacles, floor_z, margin) -> str:
         for f in fingers:
             for ob in obstacles:
-                if ob.top_mm > floor_z and motion.polys_overlap(f, ob.poly, margin):
+                body = motion.leaning(f, leans[1], ob.top_mm - floor_z)
+                if ob.top_mm > floor_z and motion.polys_overlap(body, ob.poly, margin):
                     return ob.name or "옆 물체"
         return ""
 
     clear = motion.CLEAR_XY_MM
-    bad = spot_problem(obj, cells, corners, g, grasp_z, others)
+    bad = spot_problem(obj, cells, corners, g, grasp_z, others, leans[0])
     if bad:
         return bad
     for poly in polys:
@@ -731,6 +781,7 @@ class _MoveSkill:
             "grasp_yaw_deg": choice.grasp.yaw_deg,
             "grasp_cells": [list(c) for c in choice.grasp.cells],
             "place_turn_deg": round(choice.turn_deg, 1),
+            "grasp_tilt_deg": choice.tilt_deg,
             "taught_place": self._taught(choice.dest.id, choice.arm_id) is not None,
             "notes": list(choice.notes),  # 계획 메모 (가르친 자세를 올려 맞췄는지 등)
         }
@@ -909,12 +960,12 @@ class _MoveSkill:
             if arm is not None and (self.setups.get(a) is None or self.setups[a].area is None)
         ]
 
-    def _solver(self, arm_id: str, solve: motion.Solver) -> motion.Solver:
+    def _solver(self, arm_id: str, tilt: float, solve: motion.Solver) -> motion.Solver:
         """한 번의 choose 동안 푼 IK 를 기억한다 — 방향 · 칸 후보를 바꿔도 집는 쪽은 같은 계산이고,
         못 푸는 자리가 가장 오래 걸린다."""
 
         def again(x, y, z, yaw, seed, down):
-            key = (arm_id, x, y, z, yaw, None if seed is None else tuple(seed), down)
+            key = (arm_id, tilt, x, y, z, yaw, None if seed is None else tuple(seed), down)
             if key not in self._solved:
                 self._solved[key] = solve(x, y, z, yaw, seed, down)
             return self._solved[key]
@@ -927,21 +978,21 @@ class _MoveSkill:
         """칸 · 잡는 법을 좋은 순으로 시도해 처음 풀리는 계획. 없으면 None (이유는 reasons 에).
 
         수납칸에 놓는 것이면 다음에 집기 쉬운 방향으로 돌려 놓는 계획을 먼저 찾고, 안 되면 돌리지
-        않는다 (결정 29).
+        않는다 (결정 29). 집게를 세워서 다 안 되면 조금 기울여 처음부터 다시 찾는다 (결정 14).
         """
         for dest in dests:
-            for turn in self._turns(arm_id, obj, dest):
-                for g in grasp.lower_first(grasps):
-                    try:
-                        plan = self._plan(arm_id, s, obj, g, dest, slots, top, others, turn)
-                    except Exception:  # 돌려 놓기가 안 됨 — 까닭은 남기지 않는다 (안 돌리면 된다)
-                        continue
-                    notes = [*plan.notes, f"놓을 때 {turn:+.0f}° 돌림 (다음에 집기 쉬운 방향)"]
-                    return Choice(arm_id, dest, g, plan, s, notes, turn)
-            for g in grasp.lower_first(grasps):
+            turns = (*self._turns(arm_id, obj, dest), 0.0)
+            for tilt, turn, g in (
+                (tilt, turn, g)
+                for tilt in tilts(self.kinematics(arm_id))
+                for turn in turns
+                for g in grasp.lower_first(grasps)
+            ):
                 try:
-                    plan = self._plan(arm_id, s, obj, g, dest, slots, top, others)
+                    plan = self._plan(arm_id, s, obj, g, dest, slots, top, others, turn, tilt)
                 except motion.StartOutsideArea as e:  # 팔이 범위 밖에서 시작 (다음 후보도 같음)
+                    if turn or tilt:
+                        continue
                     reasons.append(f"{arm_id} → {dest.id} {g.cells}: {e}")
                     if starts is not None:
                         starts.setdefault(
@@ -950,9 +1001,15 @@ class _MoveSkill:
                         )
                     continue
                 except Exception as e:  # IK 못 풂 · 범위 밖 · 관절 읽기 실패 → 다음 후보
-                    reasons.append(f"{arm_id} → {dest.id} {g.cells}: {e}")
+                    if not (turn or tilt):  # 돌림 · 기울임이 안 된 까닭은 남기지 않는다
+                        reasons.append(f"{arm_id} → {dest.id} {g.cells}: {e}")
                     continue
-                return Choice(arm_id, dest, g, plan, s, plan.notes)
+                notes = list(plan.notes)
+                if turn:
+                    notes.append(f"놓을 때 {turn:+.0f}° 돌림 (다음에 집기 쉬운 방향)")
+                if tilt:
+                    notes.append(f"집게를 {tilt:.0f}° 기울여 잡음 (세워서는 안 됨)")
+                return Choice(arm_id, dest, g, plan, s, notes, turn, tilt)
         return None
 
     def _turns(self, arm_id: str, obj: ObjectInfo, dest: Slot) -> list[float]:
@@ -980,8 +1037,11 @@ class _MoveSkill:
         top: float = 0.0,
         others: Sequence[motion.Obstacle] | None = None,
         turn: float = 0.0,
+        tilt: float = 0.0,
     ):
         """잡는 점 g → 놓는 점 (무게중심이 칸 가운데, 조각을 turn 만큼 돌려). 못 풀면 ValueError.
+
+        tilt: 집게를 이만큼 기울여 잡고 놓는다 (결정 14).
 
         others (옮기는 조각을 뺀 매트 위 물체) 가 있으면 칸 사이 옮기기에서 부딪힘도 본다 (#16):
         A 에서 연 손가락 · B 에 놓은 조각 · B 에서 연 손가락이 옆 물체와 겹치면 ValueError,
@@ -993,7 +1053,7 @@ class _MoveSkill:
         a = motion.Spot(g.center_mm[0], g.center_mm[1], g.yaw_deg)
         taught = self._taught(dest.id, arm_id)
         if taught is not None:
-            return self._plan_taught(arm_id, s, obj, g, taught, dest, slots, top, others)
+            return self._plan_taught(arm_id, s, obj, g, taught, dest, slots, top, others, tilt)
         b = _place_spot(obj, g, dest, turn)
         for name, p in (("집는 곳", a), ("놓는 곳", b)):
             if not motion.inside(s.area, p.x, p.y):
@@ -1006,9 +1066,9 @@ class _MoveSkill:
         layer_z = gz
         gz, shift_a = _measured(s, slots, a, layer_z, "집는 곳")
         _, shift_b = _measured(s, slots, b, layer_z, "놓는 곳")
-        kin = self.kinematics(arm_id)
+        kin = tilt_kin(self.kinematics(arm_id), tilt)
         solve, axes, tip = kin[:3]
-        solve = self._solver(arm_id, solve)
+        solve = self._solver(arm_id, tilt, solve)
         frame = kin.frame if isinstance(kin, Kinematics) else None
         clear: dict = {}
         if others:
@@ -1080,10 +1140,30 @@ class _MoveSkill:
                 real = motion.turned_by(frame, plan.steps[1].joints, plan.steps[5].joints)
                 if abs((real - turn + 180.0) % 360.0 - 180.0) > TURN_TOL_DEG:
                     raise ValueError(f"놓을 때 {turn:.0f}° 가 아니라 {real:.0f}° 돕니다")
+            if tilt:
+                move = (b.x - a.x, b.y - a.y)
+                self._tilt_check(kin, plan, obj, g, gz, move, others, turn, clear.get("held_at"))
             return plan
 
         plan = motion.plan_grasp(axes, make, ga, a, shift_a, s.mat_bias)
         return plan if ap is None else motion.join_approach(tip, plan, ap)
+
+    def _tilt_check(self, kin, plan, obj, g, gz, move, others, turn, held_at) -> None:
+        """기울여 집고 놓을 때 손가락 윗부분이 닿거나 조각이 기운 채 매트를 누르면 ValueError."""
+        cells = self._cells(obj)
+        corners = grasp.piece_corners(cells, obj.pose_mm[:2], obj.yaw_deg, CUBE_MM)
+        dn, put = (plan.steps[i].joints[:5] for i in (1, 5))
+        near = others or ()
+        leans = [motion.lean_of(kin.frame(q)) for q in (dn, put)]
+        bad = tilt_problem(obj, cells, corners, g, gz, near, kin.frame(dn)) or place_problem(
+            obj, cells, corners, g, gz, move, near, turn, leans
+        )
+        held = motion.held_low(kin.tip, kin.frame, dn, corners) if held_at is None else held_at(dn)
+        low = float(held(put)[2])
+        if not bad and low < 0:
+            bad = f"놓는 곳: 쥔 조각이 기울어 매트 아래 {-low:.0f}mm 로 내려갑니다"
+        if bad:
+            raise ValueError(f"{bad} (집게 기울임)")
 
     def _plan_taught(
         self,
@@ -1096,14 +1176,16 @@ class _MoveSkill:
         slots: Mapping[str, Slot],
         top: float = 0.0,
         others: Sequence[motion.Obstacle] | None = None,
+        tilt: float = 0.0,
     ):
-        """A 에서 수직으로 집고, 손으로 가르친 자세로 놓는다 (전달 칸). 못 풀면 ValueError."""
+        """A 에서 수직으로 (tilt 면 기울여) 집고, 손으로 가르친 자세로 놓는다 (전달 칸). 못 풀면
+        ValueError."""
         a = motion.Spot(g.center_mm[0], g.center_mm[1], g.yaw_deg)
         gz = float(g.center_mm[2])
         if not motion.inside(s.area, a.x, a.y):
             raise ValueError(f"집는 곳 ({a.x:.0f}, {a.y:.0f}) 가 확인한 범위 밖")
         gz, shift = _measured(s, slots, a, gz, "집는 곳")
-        solve, axes, tip, limits, frame = self.kinematics(arm_id)
+        solve, axes, tip, limits, frame = tilt_kin(self.kinematics(arm_id), tilt)[:5]
         if frame is None:
             raise ValueError("집게 축 계산 (Kinematics.frame) 이 없어 쥔 조각 높이를 못 봅니다")
         start = self.arms[arm_id].read_joints()
@@ -1155,6 +1237,11 @@ class _MoveSkill:
             )
 
         plan = motion.plan_grasp(axes, make, ga, a, shift, s.mat_bias)
+        if tilt:
+            dn = next(st.joints[:5] for st in plan.steps if st.name == "A 로 내려감")
+            bad = tilt_problem(obj, cells, corners, g, gz, others or (), frame(dn))
+            if bad:
+                raise ValueError(f"{bad} (집게 기울임)")
         return plan if ap is None else motion.join_approach(tip, plan, ap)
 
     # ---------- 도우미 ----------
