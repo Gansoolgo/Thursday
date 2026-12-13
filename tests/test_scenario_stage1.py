@@ -188,7 +188,7 @@ def test_c1_long_world_gap_says_why_and_does_not_move():
         fr.run_for(20.0)
         says = sc.says(fr)
     assert fr.log.moves == [], says
-    assert any("작업대" in s and "기다렸지만" in s for s in says), says
+    assert any("조각을 못 봤어요" in s and "기다렸지만" in s for s in says), says
 
 
 # ---------------------------------------------------------------- C2 손 감지가 멈춤

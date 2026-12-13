@@ -508,8 +508,11 @@ def tell(tb, text, clock):
     voice(tb, text, clock)
 
 
-def test_tidy_words_while_the_table_cannot_be_seen(tb, hub, world, clock, said):
-    """팔이 옮기는 동안에는 작업대가 안 보인다. 그때 "정리해 줘" 도 놓은 뒤에 보고 묻는다 (F8)."""
+@pytest.mark.parametrize("confirm", [True, False])
+def test_tidy_words_while_the_table_cannot_be_seen(tb, hub, world, clock, said, confirm):
+    """팔이 옮기는 동안에는 작업대가 안 보인다. 그때 "정리해 줘" 도 놓은 뒤에 보고
+    묻거나(confirm_commands) 바로 한다 (F8 · #249)."""
+    tb.cfg = dataclasses.replace(tb.cfg, confirm_commands=confirm)
     go = _slow_first_step(tb, world)
     tb._loop_running = lambda loop: True
     _beat(tb, hub, world, clock, n=11)
@@ -524,8 +527,12 @@ def test_tidy_words_while_the_table_cannot_be_seen(tb, hub, world, clock, said):
     assert wait_until(lambda: not hub.busy())
     time.sleep(0.3)
     assert tb.question is None and world.plan_calls == []  # 아직 안 보임 — 기다린다
+    n = len(world.run_calls)
     world.ws = seen
-    assert wait_until(lambda: tb.question is not None) and "옮길까요" in said[-1]
+    if confirm:
+        assert wait_until(lambda: tb.question is not None) and "옮길까요" in said[-1]
+    else:
+        assert wait_until(lambda: len(world.run_calls) > n) and tb.question is None
 
 
 def test_a_question_during_the_tidy_is_answered_at_once(tb, hub, world, clock, said):

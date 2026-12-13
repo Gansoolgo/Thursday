@@ -74,6 +74,7 @@ WORLD = planner.load_world("soma")
         ("왼팔은 지금 준비 자세로 가", "follower_1"),
         ("두 팔 다 대기 자세", "both"),
         ("양팔 모두 준비 자세", "both"),
+        ("팔 좀 펴 줄래", "both"),
     ],
 )
 def test_many_ways_to_say_standby(text, arm):
@@ -371,6 +372,8 @@ FOLD_LOW_1 = [-83.6, -98.6, 85.2, 77.4, 0.0]  # test_fold_v2 와 같은 낮게 �
         ("돌아가 줘", "both"),
         ("돌아가", "both"),
         ("팔 2 처음 자리로 가", "follower_2"),
+        ("홈으로", "both"),
+        ("작업 끝", "both"),
         ("팔 2 접어 둬", "follower_2"),
         ("팔로워 2 접어 줘", "follower_2"),
         ("3번 팔 접어", br.ARM_UNSURE),
@@ -379,6 +382,13 @@ FOLD_LOW_1 = [-83.6, -98.6, 85.2, 77.4, 0.0]  # test_fold_v2 와 같은 낮게 �
 )
 def test_many_ways_to_say_fold(text, arm):
     assert br.fold_request(text, WORLD) == arm
+
+
+@pytest.mark.parametrize(
+    "text", ["작업 끝났어?", "작업 끝나면 T 조각 줘", "이 작업 끝이 어디야", "홈으로 블록 옮겨 줘"]
+)
+def test_done_and_home_words_inside_another_sentence_do_not_fold(text):
+    assert br.fold_request(text, WORLD) is None
 
 
 @pytest.mark.parametrize(

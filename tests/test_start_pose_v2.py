@@ -51,7 +51,7 @@ def test_default_arm_pose_is_start_outside_and_never_moves():
     assert list(out) == ["follower_1"] and len(out["follower_1"]["tip_mm"]) == 3
     # 사람에게는 할 일을 말로
     said = br._skill_why(r)
-    assert "팔 1" in said and "확인 범위 밖" in said and "원격조작" in said
+    assert "팔 1" in said and "확인 범위 밖" in said and "매트 위로 옮겨" in said
     assert "OUT_OF_REACH" not in said
 
 
@@ -83,7 +83,7 @@ def test_arm2_only_says_no_checked_area():
     r = sk.execute(STEP, _world())
     assert r.failure_code == "OUT_OF_REACH" and arm2.sent == []
     assert r.observations["no_area_arms"] == ["follower_2"]
-    assert br._skill_why(r) == "팔 2는 아직 확인 범위가 없어 움직이지 않아요."
+    assert br._skill_why(r) == "팔 2는 아직 확인 범위가 없어요."
 
 
 # ---------- Codex R6 반영 ----------

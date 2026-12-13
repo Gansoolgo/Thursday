@@ -705,7 +705,7 @@ def test_f3_brain_needs_world_state_and_uses_its_tallest_piece(tmp_path, clock, 
         answer(b, clock)
         assert any("다시 보는 중" in x for x in said)
         finish(b, hub)  # 기다려도 안 보이면 움직이지 않는다
-        assert not hub.busy() and "작업대 칸 상태를 아직 몰라요" in " ".join(said[-2:])
+        assert not hub.busy() and "조각을 못 봤어요" in " ".join(said[-2:])
         seen = {}
         real = sb.go_standby
         monkeypatch.setattr(sb, "go_standby", lambda *a, **kw: seen.update(kw) or real(*a, **kw))
@@ -809,7 +809,7 @@ def test_d18_standby_button_reports_a_blocked_start(tmp_path, clock):
         clock.t += 60  # 손 감지가 오래 안 돎 → 시작하지 않는다
         r = b.offer_standby("follower_1")
         assert not r["ok"] and not hub.busy()
-        assert "움직이지 않을게요" in said[-1]
+        assert "손 감지" in said[-1]
     finally:
         hub.close()
 

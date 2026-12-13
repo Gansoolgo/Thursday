@@ -108,7 +108,7 @@ def test_wait_times_out_with_reason_and_no_motion(setup):
     say(b, ROBOT, clock)
     assert wait_until(lambda: b.waiting is None)
     assert wait_until(lambda: "기다렸지만" in said[-1])
-    assert "작업대 칸 상태를 아직 몰라요" in said[-1]
+    assert "조각을 못 봤어요" in said[-1]
     assert world.run_calls == [] and not hub.busy()
 
 
@@ -149,7 +149,7 @@ def test_real_failure_is_not_waited(setup, case):
         b.world_loop = Loop(on=True, reason="작업대 인식 모델이 없어요")
     say(b, ROBOT, clock)
     assert b.waiting is None
-    assert "작업대 칸 상태를 아직 몰라요" in said[-1] and "기다렸지만" not in said[-1]
+    assert "조각을 못 봤어요" in said[-1] and "기다렸지만" not in said[-1]
 
 
 def test_estop_is_refused_without_waiting(setup):
@@ -190,4 +190,4 @@ def test_assembly_start_times_out_with_reason(setup):
     b.WAIT_S = 0.2
     say(b, "조립 시작", clock)
     assert wait_until(lambda: "기다렸지만" in said[-1])
-    assert "조립을 시작하지 않았어요" in said[-1] and b.assembly.started == 0
+    assert "조각을 못 봤어요" in said[-1] and b.assembly.started == 0

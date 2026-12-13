@@ -252,7 +252,9 @@ def test_regate_with_current_world_before_execute(b, hub, world, clock, said):
     voice(b, "응", clock)
     assert world.gate_calls[-1]["world_state"]["changed"] is True
     assert hub.motion is None and world.run_calls == []
-    assert results(b)[-1] == "FAILED" and "다시 검사" in said[-1]
+    assert results(b)[-1] == "FAILED" and any(
+        "다시 검사" in s["t"] or "VALIDATE" in s.get("f", "") for s in b.log.steps()
+    )
 
 
 def test_runs_the_plan_gate_checked(b, hub, world, clock):
@@ -269,7 +271,7 @@ def test_no_world_state_holds(b, hub, world, clock, said):
     voice(b, ROBOT, clock)
     world.ws = None
     voice(b, "응", clock)
-    assert hub.motion is None and "칸 상태" in said[-1]
+    assert hub.motion is None and "못 봤어요" in said[-1]
 
 
 # ---------------- 안전 2: 손 감지가 4초 넘게 안 돌면 안 움직임 ----------------
@@ -1098,7 +1100,7 @@ def test_d20_robot_zone_hand_stops_only_its_near_arm_and_releases_it(b, hub, wor
     assert "팔 1을 멈췄어요" in said[-1]
     assert any("팔 1" in s["t"] for s in b.log.steps() if s["k"] == "see")
     finish(b, hub)
-    assert results(b)[-1] == "ESTOP" and "손이 비키면" in said[-1]
+    assert results(b)[-1] == "ESTOP" and "손 때문에 팔을 멈췄어요" in said[-1]
     for i in range(3):
         assert "follower_1" in hub.arm_stops, i
         b.eyes([], t=clock.t)  # 손이 안 보임
@@ -1213,7 +1215,7 @@ def test_resume_stops_after_max_tries(b, hub, world, clock, said):
         b.tick()
     assert len(world.run_calls) == br.RESUME_MAX + 1
     assert not hub.busy() and b.resume is None
-    assert "필요하면 다시 말해 주세요" in " ".join(said[-3:])
+    assert "다시 말해 주세요" in " ".join(said[-3:])
 
 
 def _hand_stop_worker_done(b, hub, world, clock, view=None):
@@ -1277,7 +1279,7 @@ def test_r_resume_f3_handover_slot_hand_stop_does_not_resume(b, hub, world, cloc
     _hand_stop_worker_done(b, hub, world, clock, view)
     b.tick()
     assert b.resume is None
-    assert "필요하면 다시 말해 주세요" in " ".join(said[-2:])
+    assert "다시 말해 주세요" in " ".join(said[-2:])
 
 
 def test_r_resume_f5_screen_release_does_not_resume(b, hub, world, clock, said):
@@ -1342,7 +1344,7 @@ def test_r_resume_f10_gate_rejects_the_changed_table(b, hub, world, clock, said)
     world.reject_if = lambda ws: True
     _clear(b, clock, world=world)
     assert len(world.gate_calls) == n + 1 and len(world.run_calls) == 1
-    assert "다시 검사했더니" in said[-1]
+    assert "칸이 찼어요" in said[-1]
 
 
 def test_r_resume_f7_pose_resumes_only_arms_not_yet_there(b, clock):
@@ -1843,13 +1845,13 @@ def test_internal_notices_are_captions_only(b, hub, world, clock, said):
     assert any("앞의 제안" in t for t in shown(b)) and said == [prompt]
     voice(b, "다 했어", clock)  # 사람이 건 말의 대답은 소리로 (12/11 병합: main 의 시연용 대답)
     reply = said[-1]
-    assert "수고하셨어요" in reply and said == [prompt, reply]
+    assert reply == "네." and said == [prompt, reply]
     b.stop()
     b.release()
     assert "정지 풀림" in shown(b)[-1] and said == [prompt, reply, "멈췄어요."]
     # 진행 기록에는 소리를 안 낸 말도 남는다
     logged = " ".join(s["t"] for s in b.log.steps())
-    assert all(w in logged for w in ("질문이 나오기 전", "앞의 제안", "수고하셨어요", "정지 풀"))
+    assert all(w in logged for w in ("질문이 나오기 전", "앞의 제안", "네.", "정지 풀"))
 
 
 def test_reject_is_spoken(b, hub, world, clock, said):
@@ -1955,7 +1957,7 @@ def test_unrelated_talk_after_a_choice_question_is_not_joined(b, world, clock):
 
 def test_confirm_question_names_the_piece_not_the_skill():
     said = br._describe([{"skill": "hand_over", "args": {"object_id": "soma_v"}}])
-    assert said == "빨간 V 조각을 건네 드릴게요"
+    assert said == "빨간 V 조각 드릴게요"
     assert "pick_place" not in br._describe([{"skill": "pick_place", "args": {}}])
 
 
@@ -2000,7 +2002,7 @@ def test_old_choice_question_is_not_joined(b, world, clock):
 def test_confirm_uses_steps_not_planner_words():
     plan = {"reply": "soma_v는 남겨 두고 다른 조각을 드릴게요", "steps": [
         {"skill": "hand_over", "args": {"object_id": "soma_v"}}]}  # fmt: skip
-    assert br._spoken(plan) == "빨간 V 조각을 건네 드릴게요"
+    assert br._spoken(plan) == "빨간 V 조각 드릴게요"
 
 
 # ---------------- 12/11 main 병합 Codex 리뷰 ----------------

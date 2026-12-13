@@ -174,7 +174,7 @@ def test_failure_after_moving_is_not_retried(tmp_path, clock):
         connect(b)
         hear(b, clock, GIVE)
         finish(b, hub)
-        assert len(world.calls) == 1 and "끝내지 못했어요" in said[-1]
+        assert len(world.calls) == 1 and "못 했어요" in said[-1]
         assert hub.arms["follower_a"].read_joints() == FOLDED_1
     finally:
         hub.close()
@@ -198,7 +198,7 @@ def test_no_standby_value_keeps_old_refusal(tmp_path, clock):
         connect(b)
         hear(b, clock, GIVE)
         finish(b, hub)
-        assert len(world.calls) == 1 and "끝내지 못했어요" in said[-1]
+        assert len(world.calls) == 1 and "못 했어요" in said[-1]
         assert hub.arms["follower_a"].read_joints() == FOLDED_1
     finally:
         hub.close()
@@ -295,7 +295,7 @@ def test_an_outside_arm_that_is_not_folded_is_not_moved_without_asking(tmp_path,
         hear(b, clock, GIVE)
         finish(b, hub)
         assert len(world.calls) == 1 and hub.arms["follower_a"].read_joints() == start
-        assert any("끝내지 못했어요" in s for s in said)
+        assert any("못 했어요" in s for s in said)
         assert b.question is not None and b.question.get("standby") == ("follower_1",)
     finally:
         hub.close()

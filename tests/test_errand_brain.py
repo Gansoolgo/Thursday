@@ -9,7 +9,18 @@ import threading
 import time
 
 import pytest
-from test_brain_v2 import HAND, _zones, clock, hub, make, said, voice, wait_until, world
+from test_brain_v2 import (
+    HAND,
+    _zones,
+    clock,
+    finish,
+    hub,
+    make,
+    said,
+    voice,
+    wait_until,
+    world,
+)
 
 from app.core import brain as br
 from app.core import errand as er
@@ -87,11 +98,14 @@ def test_a12_errand_tidies_without_asking_and_reports_when_back(eb, hub, world, 
     assert len(said) == n + 1  # 한 번만
 
 
-def test_a12_tidy_words_alone_still_ask(eb, hub, world, clock, said):
+def test_a12_tidy_words_alone_run_right_away(eb, hub, world, clock, said):
+    """정리 말만 하면 맡긴 정리가 아니라 사람이 시킨 일 — 묻지 않고 바로 (D-18, #249)."""
     world.plan = {"decision": "act", "steps": [{"skill": "optimize_layout", "args": {}}],
                   "reply": ""}  # fmt: skip
     assert voice(eb, "정리해 줘", clock) == "robot"
-    assert eb.errand is None and eb.question is not None and "옮길까요" in said[-1]
+    assert eb.errand is None and eb.question is None and "S1 로 옮기면" in said[-1]
+    finish(eb, hub)
+    assert world.run_calls
 
 
 def test_a13_waits_until_the_table_is_still(eb, hub, world, clock, said):
