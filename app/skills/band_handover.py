@@ -283,7 +283,9 @@ def plan_pick_hold(
     if bad:
         raise ValueError(bad)
     if not motion.inside(wait_box, wait_mm[0], wait_mm[1]):
-        raise ValueError(f"대기 자리 ({wait_mm[0]:.0f}, {wait_mm[1]:.0f}) 가 그 팔 네모 밖입니다")
+        raise ValueError(
+            f"기다리는 자리 ({wait_mm[0]:.0f}, {wait_mm[1]:.0f}) 가 그 팔 네모 밖입니다"
+        )
     carry_z, above = motion.carry_heights(grasp_z, above, obstacle_top_mm)
     seed = list(a_seed[:5]) if a_seed is not None else None if start is None else list(start[:5])
     q_up = solve(a.x, a.y, above, a.yaw, seed, False)
@@ -444,7 +446,7 @@ def plan_hand_over(
     if not motion.inside(box, hx, hy):
         raise ValueError(f"손 ({hx:.0f}, {hy:.0f}) 이 그 팔이 건넬 수 있는 네모 밖입니다")
     if not motion.inside(box, wait_mm[0], wait_mm[1]):
-        raise ValueError(f"대기 자리 ({wait_mm[0]:.0f}, {wait_mm[1]:.0f}) 가 네모 밖입니다")
+        raise ValueError(f"기다리는 자리 ({wait_mm[0]:.0f}, {wait_mm[1]:.0f}) 가 네모 밖입니다")
     if len(start) < 6:
         raise ValueError("지금 관절값 6개 (집게 포함) 가 필요합니다")
     q0 = tuple(float(v) for v in start[:5])
@@ -695,7 +697,7 @@ def plan_go_wait(
     q0 = tuple(float(v) for v in start[:5])
     grip = float(start[motion.GRIPPER])
     if not motion.inside(box, wait_mm[0], wait_mm[1]):
-        raise ValueError(f"대기 자리 ({wait_mm[0]:.0f}, {wait_mm[1]:.0f}) 가 네모 밖입니다")
+        raise ValueError(f"기다리는 자리 ({wait_mm[0]:.0f}, {wait_mm[1]:.0f}) 가 네모 밖입니다")
     held = low or (lambda q: np.asarray(tip(q), float))
     carry_z = max(float(obstacle_top_mm), 25.0) + motion.CARRY_MARGIN_MM
     steps: list[motion.Step] = []
@@ -723,7 +725,7 @@ def plan_go_wait(
     pts = motion.path_tips(held, cur, q_w)
     bad = motion.area_problem(pts, box) or motion.floor_problem(pts, carry_z)
     if bad:
-        raise ValueError(f"대기 자리로 돌아가기: {bad}")
+        raise ValueError(f"기다리는 자리로 돌아가기: {bad}")
     # 옆으로 가는 걸음은 절대 높이 하한 (carry_z). 칸 위로 덜 올라가 낮게 남았으면 움직일 때
     # 막는다 — 처진 높이를 기준으로 낮춰 주면 안전 높이 전에 칸 밖으로 옆 이동한다 (P1-3 재검토)
     g = {"guard_area": box, "guard_floor_mm": carry_z, "guard_tip": held}
@@ -791,7 +793,7 @@ def plan_lift_wait(
                 else:
                     bad = motion.shapes_problem(motion.path_qs(up, wq), shape_at, near)
             if bad:
-                raise ValueError(f"대기 자리로: {bad}")
+                raise ValueError(f"기다리는 자리로: {bad}")
         except motion.StartOutsideArea:
             raise
         except ValueError as e:
@@ -966,7 +968,9 @@ def plan_place_back(
         if bad:
             raise ValueError(f"집은 자세 관절 ({pair[0]}) — {bad}")
     if not motion.inside(wait_box, wait_mm[0], wait_mm[1]):
-        raise ValueError(f"대기 자리 ({wait_mm[0]:.0f}, {wait_mm[1]:.0f}) 가 그 팔 네모 밖입니다")
+        raise ValueError(
+            f"기다리는 자리 ({wait_mm[0]:.0f}, {wait_mm[1]:.0f}) 가 그 팔 네모 밖입니다"
+        )
     t_dn = np.asarray(tip(dn), float)
     sx, sy = float(t_dn[0]), float(t_dn[1])
     bad = motion.area_problem([t_dn], area)  # 집을 때 내려가는 길과 같은 기준 (여유 포함)
@@ -2357,7 +2361,7 @@ class BandHandover:
         off = math.dist(got[:3], goal)
         obs["arrived_mm"] = [round(float(v), 1) for v in got[:3]]
         if not off <= ARRIVE_TOL_MM:
-            why = f"대기 자리에서 {off:.0f}mm 떨어져 멈췄어요 (기준 {ARRIVE_TOL_MM:.0f}mm)"
+            why = f"기다리는 자리에서 {off:.0f}mm 떨어져 멈췄어요 (기준 {ARRIVE_TOL_MM:.0f}mm)"
             return self._result("HOLD", "STATE_INVALID", {**obs, "reason": why}, t0)
         return r
 

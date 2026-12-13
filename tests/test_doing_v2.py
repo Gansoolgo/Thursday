@@ -114,7 +114,7 @@ def test_cancelled_plan_is_not_shown_as_the_running_job():
     """앞서 시켰다가 그만둔 T 조각 계획이 남아 있어도 지금 도는 접기를 그 일로 말하지 않는다."""
     old = [st("hear", f'들음: "{SAY}"'), st("plan", f"계획: {json.dumps(GIVE)}")]
     r = doing(
-        {"fsm": "EXECUTE", "steps": old, "job": {"label": "v2: 팔 1 쉬는 자세로 접기"}},
+        {"fsm": "EXECUTE", "steps": old, "job": {"label": "v2: 팔 1 접힌 자세로"}},
         {"fsm": "EXECUTE", "steps": old, "job": {"label": "v2: 팔 펴 줘"}},
     )
     assert r == ["팔을 접고 있어요.", "시키신 일을 하고 있어요: 팔 펴 줘"]

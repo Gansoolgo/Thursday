@@ -321,7 +321,7 @@ def test_a_hand_stopped_drop_parks_the_arm_and_goes_back_after_the_hand_leaves(t
     a.tick(True, set())
     said = settle(a, two)
     assert "follower_1" in two.arm_stops and not two.estop
-    assert any("손을 빼면 P 조각을 들고 대기 자리로 돌아갈게요" in w for w in said)
+    assert any("손을 빼면 P 조각을 들고 기다리는 자리로 돌아갈게요" in w for w in said)
     assert a.astray == {"follower_1"} and a.holding == {"follower_1": ("soma_p", "soma_p_0")}
     a.tick(True, set())
     assert sk.calls[-1][0] == "drop"  # 팔이 서 있는 동안은 아무것도 시작하지 않는다

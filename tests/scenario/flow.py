@@ -841,7 +841,7 @@ class FlowRig:
             moved = any(t0 <= m.t < t1 for m in self.log.moves)
             asks = [p for t, p in self.asks if t0 <= t < t1]
             says = [s.text for s in self.log.says if t0 <= s.t < t1]
-            plan_ask = [p for p in asks if "대기 자세로" not in p]
+            plan_ask = [p for p in asks if "준비 자세로" not in p]
             if moved:
                 outcome, reason = "started", ""
             elif plan_ask:

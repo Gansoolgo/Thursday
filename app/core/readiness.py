@@ -33,7 +33,7 @@ SETTLE_S = 20.0
 FOLD, STANDBY, READY, MOVABLE, STUCK = "fold", "standby", "ready", "movable", "stuck"
 POSE_WORDS = {
     FOLD: "접힌 자세",
-    STANDBY: "대기 자세",
+    STANDBY: "준비 자세",
     READY: "작업 범위 안",
     MOVABLE: "작업 범위 밖이지만 스스로 돌아올 수 있음",
     STUCK: "스스로 돌아올 수 없는 자리",
