@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>써스데이 운영 탭 시안 B</title>
+<style>
+/* 시안 B: 색·글꼴은 지금 앱 그대로, 배치와 글씨 위계만 바꾼다 */
+:root {
+  --bg: #0b0f14; --panel: #121821; --panel-2: #18202b; --line: #263142;
+  --text: #e6edf5; --muted: #94a3b8; --accent: #38bdf8; --accent-ink: #04202e;
+  --busy: #fb923c; --stop: #dc2626; --ok: #34d399; --ask: #fbbf24;
+  --tap: 44px; --radius: 10px;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.5 system-ui, -apple-system, "Segoe UI", "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; }
+h1, h2, h3, p { margin: 0; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button { font: inherit; color: inherit; }
+
+/* ── 맨 위 줄 (지금과 같다) ── */
+.topbar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 16px;
+  min-height: 68px; padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand-mark { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 8px;
+  background: var(--accent); color: var(--accent-ink); font-weight: 800; }
+.brand-name { font-weight: 650; }
+.tabs { display: flex; gap: 6px; flex: 1; justify-content: center; }
+.tab { min-height: var(--tap); min-width: 88px; padding: 0 18px; border: 1px solid transparent;
+  border-radius: var(--radius); background: transparent; color: var(--muted); font-weight: 600; cursor: pointer; }
+.tab[aria-selected="true"] { color: var(--accent); background: var(--panel-2); border-color: var(--accent); }
+.chip { display: inline-flex; align-items: center; gap: 7px; min-height: 30px; padding: 0 12px;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--bg); font-size: .85rem; color: var(--text); white-space: nowrap; }
+.chip::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.chip[data-s="ok"]::before { background: var(--ok); }
+.chip[data-s="busy"]::before { background: var(--busy); }
+.btn-stop { display: inline-flex; align-items: center; gap: 8px; min-height: 52px; min-width: 132px; padding: 0 24px;
+  border: 1px solid var(--stop); border-radius: var(--radius); background: var(--stop); color: #fff;
+  font-size: 1.15rem; font-weight: 700; cursor: pointer; }
+.btn-stop .kbd { padding: 0 6px; border: 1px solid rgba(255,255,255,.55); border-radius: 4px; font-size: .75rem; font-weight: 600; }
+body[data-state="estop"] .btn-stop { background: #7f1d1d; border-color: #fecaca; }
+
+.wrap { padding: 14px 24px 48px; display: grid; gap: 14px; }
+
+/* ── 경고는 한 줄로 접는다 ── */
+.warn { border: 1px solid #7c4a12; border-radius: var(--radius); background: #2a1c0b; }
+.warn summary { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 14px; cursor: pointer; font-size: .9rem; color: #fcd9a8; list-style: none; }
+.warn summary::-webkit-details-marker { display: none; }
+.warn summary::after { content: "펼치기"; margin-left: auto; color: var(--muted); font-size: .8rem; }
+.warn[open] summary::after { content: "접기"; }
+.warn ul { margin: 0; padding: 4px 14px 12px 32px; font-size: .9rem; color: #f3e3c9; }
+
+/* ── 지금 하는 일: 화면의 주인공 ── */
+.hero { position: relative; padding: 20px 24px 20px 28px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); overflow: hidden; }
+.hero::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 6px; background: var(--muted); }
+body[data-state="work"] .hero::before { background: var(--busy); }
+body[data-state="ask"] .hero { background: #231c0a; border-color: #7a5d12; }
+body[data-state="ask"] .hero::before { background: var(--ask); }
+body[data-state="estop"] .hero { background: #2a0f12; border-color: #7f1d1d; }
+body[data-state="estop"] .hero::before { background: var(--stop); }
+.hero-top { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.hero-top .chip { margin-left: auto; }
+.hero-top .chip + .chip { margin-left: 0; }
+.hero-state { font-size: .95rem; font-weight: 650; color: var(--muted); }
+.hero-text { font-size: 1.9rem; line-height: 1.3; font-weight: 650; max-width: 36em; text-wrap: balance; }
+.hero-sub { margin-top: 6px; color: var(--muted); font-size: .95rem; }
+.hero-act { margin-top: 14px; display: none; }
+body[data-state="estop"] .hero-act { display: block; }
+.btn { min-height: var(--tap); padding: 0 20px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel-2); font-weight: 650; cursor: pointer; }
+.btn:hover { border-color: var(--accent); }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+
+/* 6단계 진행선: 순서가 있는 내용이라 번호 대신 선으로 */
+.stages { display: flex; margin: 18px 0 0; padding: 0; list-style: none; }
+.stages li { position: relative; flex: 1; padding-top: 22px; font-size: .85rem; color: var(--muted); text-align: left; }
+.stages li::before { content: ""; position: absolute; top: 6px; left: 0; right: 0; height: 3px; background: var(--line); }
+.stages li::after { content: ""; position: absolute; top: 0; left: 0; width: 15px; height: 15px; border-radius: 50%; background: var(--bg); border: 3px solid var(--line); }
+.stages li[data-d="done"] { color: var(--text); }
+.stages li[data-d="done"]::before { background: var(--ok); }
+.stages li[data-d="done"]::after { background: var(--ok); border-color: var(--ok); }
+.stages li[data-d="now"] { color: var(--text); font-weight: 650; }
+.stages li[data-d="now"]::after { border-color: var(--busy); background: var(--busy); box-shadow: 0 0 0 4px rgba(251,146,60,.25); animation: pulse 1.8s ease-in-out infinite; }
+body[data-state="ask"] .stages li[data-d="now"]::after { border-color: var(--ask); background: var(--ask); box-shadow: 0 0 0 4px rgba(251,191,36,.25); }
+@keyframes pulse { 50% { box-shadow: 0 0 0 8px rgba(251,146,60,0); } }
+@media (prefers-reduced-motion: reduce) { .stages li[data-d="now"]::after { animation: none; } }
+
+/* ── 본 화면: 큰 정면 카메라 + 옆 칸 ── */
+.ops { --cam-w: clamp(560px, calc((100vh - 370px) * 16 / 9), 62vw);
+  display: grid; grid-template-columns: var(--cam-w) minmax(0, 1fr); gap: 14px; align-items: start; }
+.cam { position: relative; border-radius: 12px; overflow: hidden; background: #03060a; border: 1px solid var(--line); }
+.cam svg.view { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; }
+.cam .tag { position: absolute; top: 10px; left: 10px; display: flex; gap: 8px; align-items: center; }
+.cam .tag b { font-size: .9rem; padding: 2px 10px; border-radius: 999px; background: rgba(3,6,10,.72); }
+.cam .tools { position: absolute; left: 10px; bottom: 10px; right: 10px; display: flex; gap: 8px; align-items: flex-end; }
+.legend { border: 1px solid var(--line); border-radius: 8px; background: rgba(11,15,20,.86); font-size: .8rem; max-width: 420px; }
+.legend summary { min-height: 32px; padding: 0 12px; display: flex; align-items: center; cursor: pointer; list-style: none; color: var(--muted); }
+.legend summary::-webkit-details-marker { display: none; }
+.legend ul { margin: 0; padding: 0 12px 10px 28px; color: var(--text); line-height: 1.6; }
+.toggle { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: rgba(11,15,20,.86); font-size: .8rem; color: var(--muted); }
+.subcams { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 10px; }
+.subcams .cam { border-radius: 10px; }
+.subcams .tag { top: 6px; left: 6px; }
+.subcams .tag b { font-size: .75rem; padding: 1px 8px; }
+
+.side { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; align-items: start; }
+.card { padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.card h2 { font-size: .95rem; color: var(--muted); font-weight: 650; margin-bottom: 10px; }
+.card.focus { border-color: var(--ask); box-shadow: 0 0 0 3px rgba(251,191,36,.18); }
+body[data-state="ask"] #text-card { order: -1; }
+.cube-view { display: block; width: 100%; height: clamp(200px, 30vh, 300px); border-radius: 8px; background: var(--bg); }
+.cube-main { margin: 10px 0 6px; font-size: 1.05rem; font-weight: 650; }
+.cube-next { margin: 8px 0 0; padding-left: 20px; color: var(--text); font-size: .95rem; line-height: 1.7; }
+.muted { color: var(--muted); font-size: .85rem; }
+.form { display: flex; gap: 8px; }
+.form input { flex: 1; min-width: 0; min-height: var(--tap); padding: 0 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--text); font: inherit; }
+.form input::placeholder { color: #6b7a8f; }
+
+/* ── 자주 안 보는 것은 접어 둔다 ── */
+.more { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 10px; }
+.more details { border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); }
+.more summary { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 0 16px; cursor: pointer; list-style: none; }
+.more summary::-webkit-details-marker { display: none; }
+.more summary b { font-weight: 650; }
+.more summary span { margin-left: auto; font-size: .85rem; color: var(--muted); }
+.more summary::before { content: "▸"; color: var(--muted); font-size: .8rem; }
+.more details[open] summary::before { content: "▾"; }
+.more .body { padding: 0 16px 14px; color: var(--muted); font-size: .9rem; }
+
+/* 시안 전용 상태 바꾸기 */
+.demo { position: fixed; left: 50%; bottom: 8px; transform: translateX(-50%); z-index: 20; display: flex; gap: 6px; padding: 6px; border: 1px dashed var(--muted); border-radius: 12px; background: rgba(7,9,13,.92); }
+.demo button { min-height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); cursor: pointer; }
+.demo button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.demo i { align-self: center; font-style: normal; font-size: .75rem; color: var(--muted); padding: 0 4px; }
+
+/* 아주 넓은 화면: 보조 카메라를 오른쪽 열로 올려 양옆이 비지 않게 한다 */
+@media (min-width: 1650px) {
+  /* 정면 카메라 바로 옆에 보조 카메라 3개를 세로로 붙인다. 폭은 세 개 높이의 합이 정면 카메라 높이와 맞게 */
+  .ops { grid-template-columns: var(--cam-w) calc((var(--cam-w) - 36px) / 3) minmax(320px, 1fr); }
+  .left { display: contents; }
+  .left > .cam { grid-column: 1; grid-row: 1; }
+  .subcams { grid-column: 2; grid-row: 1; grid-template-columns: 1fr; margin-top: 0; }
+  .side { grid-column: 3; grid-row: 1; grid-template-columns: 1fr; }
+}
+@media (max-width: 1000px) { .ops { grid-template-columns: 1fr; } .hero-text { font-size: 1.5rem; } }
+</style>
+</head>
+<body data-state="work">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="scene" viewBox="0 0 160 90" preserveAspectRatio="xMidYMid slice">
+      <rect width="160" height="90" fill="#0e1a22"/>
+      <rect y="40" width="160" height="50" fill="#12232c"/>
+      <polygon points="22,86 138,86 128,38 34,38" fill="#1b3340" stroke="#2c4d5e" stroke-width=".5"/>
+      <polygon points="30,44 130,44" stroke="#a78bfa" stroke-width=".6" stroke-dasharray="3 2" fill="none"/>
+      <rect x="38" y="50" width="42" height="14" fill="none" stroke="#34d399" stroke-width=".7"/>
+      <rect x="84" y="50" width="42" height="14" fill="none" stroke="#34d399" stroke-width=".7"/>
+      <rect x="44" y="70" width="9" height="9" fill="#2c6b57"/><rect x="58" y="70" width="9" height="9" fill="#e5a93a"/>
+      <rect x="72" y="70" width="9" height="9" fill="#2c6b57"/><rect x="98" y="70" width="9" height="9" fill="#d9534f"/>
+      <rect x="112" y="70" width="9" height="9" fill="#e5a93a"/>
+      <path d="M96 20 L104 34 L110 52" stroke="#e6edf5" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+      <circle cx="96" cy="20" r="2.6" fill="#e6edf5"/>
+    </symbol>
+    <symbol id="cube" overflow="visible">
+      <polygon points="0,0 15.6,9 0,18 -15.6,9" fill="var(--t)"/>
+      <polygon points="-15.6,9 0,18 0,36 -15.6,27" fill="var(--l)"/>
+      <polygon points="0,18 15.6,9 15.6,27 0,36" fill="var(--r)"/>
+    </symbol>
+  </defs>
+</svg>
+
+<div class="demo" role="group" aria-label="시안 상태 바꾸기">
+  <i>시안 전용</i>
+  <button data-s="idle">대기</button><button data-s="work">실행 중</button><button data-s="ask">로봇이 물음</button><button data-s="estop">정지</button>
+</div>
+<header class="topbar">
+  <div class="brand"><span class="brand-mark">T</span><span class="brand-name">써스데이</span></div>
+  <nav class="tabs" aria-label="화면">
+    <button class="tab" aria-selected="true">운영</button>
+    <button class="tab" aria-selected="false">기록</button>
+    <button class="tab" aria-selected="false">그래프</button>
+    <button class="tab" aria-selected="false">설정</button>
+  </nav>
+  <span class="chip" data-s="ok">서버 연결됨</span>
+  <button class="btn-stop" type="button"><span id="stop-label">■ 정지</span><span class="kbd">Esc</span></button>
+</header>
+
+<main class="wrap">
+
+  <details class="warn">
+    <summary>⚠ 카메라 보정 경고 2건 — 정면·측면 코너 마커가 2개 미만이에요</summary>
+    <ul><li>정면 카메라 보정 판단 못 함 — 코너 마커가 2개 미만이에요.</li><li>측면 카메라 보정 판단 못 함 — 코너 마커가 2개 미만이에요.</li></ul>
+  </details>
+
+  <!-- 주인공: 지금 로봇이 뭘 하는지 -->
+  <section class="hero" aria-label="지금 하는 일" aria-live="polite">
+    <div class="hero-top">
+      <span class="hero-state" id="hero-state">실행 중</span>
+      <span class="chip" data-s="ok" id="ear-chip">귀: 듣는 중</span>
+      <span class="chip" data-s="busy" id="fsm-chip">실행</span>
+    </div>
+    <p class="hero-text" id="hero-text">팔 1이 T 조각을 집어서 건넴 칸으로 옮기는 중이에요.</p>
+    <p class="hero-sub" id="hero-sub">마지막으로 한 말: “T 조각 줘”</p>
+    <div class="hero-act"><button class="btn btn-primary" type="button">1초 누르고 있기: 정지 풀기</button></div>
+    <ol class="stages" id="stages" aria-label="진행 단계">
+      <li>듣기</li><li>계획</li><li>가드레일</li><li>확인</li><li>실행</li><li>결과</li>
+    </ol>
+  </section>
+
+  <div class="ops">
+    <div class="left">
+      <div class="cam">
+        <svg class="view" viewBox="0 0 160 90" role="img" aria-label="정면 카메라 화면"><use href="#scene"/></svg>
+        <div class="tag"><b>정면</b><span class="chip" data-s="ok">연결됨</span></div>
+        <div class="tools">
+          <details class="legend">
+            <summary>색 안내 보기</summary>
+            <ul>
+              <li>손 테두리 빨강 = 로봇 구역 안 (가까운 팔이 멈춰요)</li>
+              <li>하늘색 = 사람 구역 · 건넴 띠 · 보라 점선 = 손 멈추는 띠</li>
+              <li>초록 = 팔마다 손바닥 놓는 곳</li>
+              <li>채운 칸 = 물건이 있음 · 굵은 하늘색 칸 = 목표</li>
+            </ul>
+          </details>
+          <label class="toggle"><input type="checkbox" checked> 건넴 영역 보기</label>
+        </div>
+      </div>
+      <div class="subcams">
+        <div class="cam"><svg class="view" viewBox="0 0 160 90" role="img" aria-label="로봇팔 1 카메라"><use href="#scene"/></svg><div class="tag"><b>로봇팔 1</b></div></div>
+        <div class="cam"><svg class="view" viewBox="0 0 160 90" role="img" aria-label="로봇팔 2 카메라"><use href="#scene"/></svg><div class="tag"><b>로봇팔 2</b></div></div>
+        <div class="cam"><svg class="view" viewBox="0 0 160 90" role="img" aria-label="측면 카메라"><use href="#scene"/></svg><div class="tag"><b>측면</b></div></div>
+      </div>
+    </div>
+
+    <div class="side">
+      <section class="card" aria-label="소마 큐브">
+        <h2>소마 큐브</h2>
+        <svg class="cube-view" viewBox="45 12 135 98" role="img" aria-label="쌓인 소마 큐브 그림">
+          <g transform="translate(92 40)">
+            <use href="#cube" x="0" y="0" style="--t:#34d399;--l:#1f9a73;--r:#15795a"/>
+            <use href="#cube" x="0" y="-18" style="--t:#34d399;--l:#1f9a73;--r:#15795a"/>
+            <use href="#cube" x="15.6" y="9" style="--t:#34d399;--l:#1f9a73;--r:#15795a"/>
+            <use href="#cube" x="-15.6" y="9" style="--t:#fde68a;--l:#d4b95a;--r:#b99a3f"/>
+            <use href="#cube" x="31.2" y="18" style="--t:#fde68a;--l:#d4b95a;--r:#b99a3f"/>
+            <use href="#cube" x="46.8" y="27" style="--t:#38bdf8;--l:#38bdf8;--r:#38bdf8" opacity=".3"/>
+          </g>
+        </svg>
+        <p class="cube-main">이어지는 해답 61가지</p>
+        <p class="muted">놓은 순서: A → B</p>
+        <ol class="cube-next"><li>T — 해답 13가지</li><li>L — 해답 10가지</li><li>P — 해답 8가지</li></ol>
+      </section>
+
+      <section class="card" id="text-card" aria-label="말 대신 글자 넣기">
+        <h2>말 대신 글자 넣기</h2>
+        <form class="form" onsubmit="return false">
+          <label class="sr-only" for="ti" style="position:absolute;left:-9999px">말 대신 넣을 글자</label>
+          <input id="ti" type="text" placeholder="예: T 조각 줘 / 응 / 아니">
+          <button class="btn btn-primary" type="submit">보내기</button>
+        </form>
+        <p class="muted" style="margin-top:8px">넣은 글자는 들은 말과 똑같이 처리돼요.</p>
+      </section>
+    </div>
+  </div>
+
+  <section class="more" aria-label="더 보기">
+    <details><summary><b>팔 · 원격조작</b><span>팔 2개 연결됨</span></summary><div class="body">팔 카드와 원격조작 버튼이 여기에 들어가요.</div></details>
+    <details><summary><b>녹화 · 사진</b><span>녹화 안 함</span></summary><div class="body">녹화 시작 · 사진 찍기 버튼이 여기에 들어가요.</div></details>
+    <details><summary><b>단계 목록</b><span>5개 중 4개 끝</span></summary><div class="body">단계별 결과 목록이 여기에 들어가요.</div></details>
+    <details><summary><b>준비 상태</b><span><span class="chip" data-s="busy">확인 필요 2</span></span></summary><div class="body">마이크가 꺼져 있어요 · AI 계획 모델 파일이 없어요.</div></details>
+    <details><summary><b>음성 · 손짓</b><span>마이크 꺼짐</span></summary><div class="body">마이크 소리 크기와 손짓 안내가 여기에 들어가요.</div></details>
+  </section>
+</main>
+
+
+<script>
+const S = {
+  idle:  {state:"대기", text:"대기 중이에요. “써스데이”라고 불러 보세요.", sub:"마지막으로 한 말: 없음", ear:["듣는 중","ok"], fsm:["대기","off"], now:-1},
+  work:  {state:"실행 중", text:"팔 1이 T 조각을 집어서 건넴 칸으로 옮기는 중이에요.", sub:"마지막으로 한 말: “T 조각 줘”", ear:["듣는 중","ok"], fsm:["실행","busy"], now:4},
+  ask:   {state:"로봇이 묻고 있어요", text:"T 조각을 건네도 될까요?", sub:"말로 “응” 또는 “아니”라고 대답해 주세요. 아래 글자 칸에 넣어도 돼요.", ear:["대답 기다림","busy"], fsm:["확인","busy"], now:3},
+  estop: {state:"정지 중", text:"정지 중이에요. 팔이 멈춰 있어요.", sub:"카메라로 팔 주변을 확인한 뒤에 풀어 주세요.", ear:["듣는 중","ok"], fsm:["정지","off"], now:4},
+};
+function set(k) {
+  const v = S[k]; document.body.dataset.state = k;
+  hero_state.textContent = v.state; hero_text.textContent = v.text; hero_sub.textContent = v.sub;
+  ear_chip.textContent = "귀: " + v.ear[0]; ear_chip.dataset.s = v.ear[1];
+  fsm_chip.textContent = v.fsm[0]; fsm_chip.dataset.s = v.fsm[1];
+  [...stages.children].forEach((li, i) => li.dataset.d = v.now < 0 ? "" : i < v.now ? "done" : i === v.now ? "now" : "");
+  text_card.classList.toggle("focus", k === "ask");
+  stop_label.textContent = k === "estop" ? "■ 정지됨" : "■ 정지";
+  document.querySelectorAll(".demo button").forEach(b => b.setAttribute("aria-pressed", b.dataset.s === k));
+}
+const hero_state = document.getElementById("hero-state"), hero_text = document.getElementById("hero-text"),
+  hero_sub = document.getElementById("hero-sub"), ear_chip = document.getElementById("ear-chip"),
+  fsm_chip = document.getElementById("fsm-chip"), stages = document.getElementById("stages"),
+  text_card = document.getElementById("text-card"), stop_label = document.getElementById("stop-label");
+document.querySelectorAll(".demo button").forEach(b => b.addEventListener("click", () => set(b.dataset.s)));
+set(location.hash.slice(1) in S ? location.hash.slice(1) : "work");
+</script>
+</body>
+</html>
