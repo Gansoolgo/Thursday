@@ -257,10 +257,11 @@ def test_screen_silence_stops_arms_during_job(brain, hub, client):
             time.sleep(0.01)
         return []
 
-    status, m = hub.start_job("시험", work, heartbeat_s=0.4)
+    # 앱은 3초. 여기서는 병렬 시험으로 컴퓨터가 바빠도 안 끊길 만큼만 짧게
+    status, m = hub.start_job("시험", work, heartbeat_s=1.0)
     assert status == "STARTED"
     with connect(client) as ws:
-        for i in range(6):  # 0.5초 넘게 소식을 계속 보내는 동안은 살아 있다
+        for i in range(14):  # 1초 넘게 소식을 계속 보내는 동안은 살아 있다
             assert call(ws, "beat", op_id=f"b{i}")["ok"]
             time.sleep(0.1)
         assert not m["lost"] and not fol.stopped
