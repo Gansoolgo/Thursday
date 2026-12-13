@@ -314,8 +314,7 @@ def _left_note(left) -> str:
 
 
 # ---------- 말로 대기 자세 (12/11) ----------
-# 설정 탭 [대기 자세로] 버튼과 같은 길이다: 사람이 시킨 일이라 바로 움직인다 (D-18).
-# 설정 confirm_commands 가 true 면 먼저 묻고 "응" 뒤에만 움직인다.
+# 설정 탭 [대기 자세로] 버튼과 같은 길이다: confirm_commands 가 false 면 바로 (D-18), 아니면 묻는다.
 # LLM 을 거치지 않는다 — 정해 둔 말만 알아듣는다.
 # 대기 자세 = 집기 직전 자세 · 접힌 자세 = 맨 처음 시작할 때 자세 (12/11 팀 뜻).
 # 그래서 "처음 자리 · 원위치 · 제자리 · 돌아가" 는 접힌 자세(_HOME_SAY) 로 간다
@@ -335,27 +334,112 @@ _STANDBY_NOT = re.compile(
     r"놔|놓|둬|두어|넣|집어|가져"
 )
 _ARM_SAID = (
-    ("follower_1", re.compile(r"왼|1\s*번|팔\s*1|일\s*번|첫\s*번째")),
-    ("follower_2", re.compile(r"오른|2\s*번|팔\s*2|이\s*번\s*팔|두\s*번째")),
+    ("follower_1", re.compile(r"왼|(?<!\d)1\s*번|팔(?:로워)?\s*1(?!\d)|일\s*번|첫\s*번째")),
+    (
+        "follower_2",
+        re.compile(r"오른|(?<!\d)2\s*번|팔(?:로워)?\s*2(?!\d)|이\s*번\s*(?:로봇\s*)?팔|두\s*번째"),
+    ),
 )
+# 없는 팔 · 팔로워가 아닌 팔 · 앞말을 알아야 아는 팔 — 다른 팔 이름이 같이 있어도 되묻는다
+_ARM_WRONG = re.compile(r"[삼사오육칠팔구]\s*번|[세네]\s*번째|리더|반대|다른")
+_ARM_ONE = re.compile(
+    r"\d|이\s*번|팔로워\s*\S|한\s*(?:쪽|로봇|팔)|하나"
+)  # 하나를 고른 것 같은데 모름
+_ARM_BOTH = re.compile(r"둘\s*다|두\s*팔|양\s*팔|양\s*쪽|모두|전부|랑|하고|와|과")
+ARM_UNSURE = "unsure"
+# 묻지 않고 움직이는 말이라, 말 전체가 아래 낱말로만 된 시키는 말일 때만 받는다 (Codex 12/13).
+# 모르는 낱말이 하나라도 있으면 ("대기 자세인지 확인해 줘" · "블록을 원위치로") 팔 명령이 아니다.
+# 띄어쓰기 · 문장부호를 뺀 글로 본다
+_POSE_PLEASE = r"(?:줄래요?|주실래요?|주시겠어요|줄수있어요?|줄수있을까요?)"
+_POSE_WORD = re.compile(
+    # 팔
+    r"(?:(?:왼|오른|양|한|반대|다른)(?:쪽)?|둘다|두|\d+번(?:째)?|[일이삼사오육칠팔구]번|"
+    r"(?:첫|두|세|네)번째|리더)(?:로봇)?(?:팔)?(?:들)?(?:을|를|은|는|도|만|이랑|랑|하고|와|과)?|"
+    r"(?:로봇)?팔(?:로워)?(?:\d+번?)?(?:하나)?(?:들)?(?:을|를|은|는|도|만|이랑|랑|하고|와|과)?|"
+    # 자세
+    r"(?:대[기개게]|준비|집기전|접힌|맨?처음|원래|시작|기본|홈)(?:자[세새셰]|상태|자리|위치|포지션)|"
+    r"대기|원위치|제자리|(?:으?로|에)|"
+    # 시키는 동사
+    r"(?:돌아가|가있어|가|해|시켜|펴|일어나|일어서|접어|옮겨|보내|움직여)"
+    rf"(?:요|라|줘요?|주세요|주라|둬요?|놔요?|{_POSE_PLEASE})?|"
+    r"(?:돌아가|가|하|접|펴|옮기|일어나)자|할래|(?:돌아가|가|하|접으|펴|일어나)세요|"
+    # 부사
+    r"이제|지금|그럼|그러면|좀|다시|천천히|빨리|얼른|어서|일단|먼저|바로|쭉|다|모두|전부|같이|그냥"
+)
+_POSE_ASK = re.compile(rf"(?:{_POSE_PLEASE}|할래)$")
+_POSE_WORD_MAX = (
+    14  # 낱말 하나의 가장 긴 글자 수 ("일어나줄수있을까요" 9 · "왼쪽로봇팔들이랑" 8 에 여유)
+)
+_POSE_MAX = 40  # 이보다 긴 말 (글자 수, 띄어쓰기 빼고) 은 자세 명령으로 보지 않는다
 
 
-def standby_request(text: str, world: dict | None = None) -> str | None:
-    """'대기 자세로 가' 류의 말이면 팔 ("follower_1" · "follower_2" · "both"), 아니면 None.
+def _pose_flat(t: str) -> str:
+    return re.sub(r"[\s,.!?~]+", "", t)
+
+
+def _all_pose_words(flat: str) -> bool:
+    """글 전체가 _POSE_WORD 낱말로 나뉘는가. 닿은 자리만 이어 가므로 긴 말에도 느려지지 않는다."""
+    reach = {0}
+    for i in range(len(flat)):
+        if i in reach:
+            for j in range(i + 1, min(len(flat), i + _POSE_WORD_MAX) + 1):
+                if _POSE_WORD.fullmatch(flat, i, j):
+                    reach.add(j)
+    return bool(flat) and len(flat) in reach
+
+
+def _is_asking(t: str) -> bool:
+    """부탁("… 줄래?")이 아닌 물음이 들어 있는가. 물음 뒤에 말이 더 있어도 묻는 말이다."""
+    return any(not _POSE_ASK.search(_pose_flat(q)) for q in t.split("?")[:-1])
+
+
+def _pose_command(t: str) -> bool:
+    """말 전체가 자세를 시키는 말인가. 묻는 말 · 안 하겠다는 말 · 다른 일이 섞인 말은 아니다."""
+    flat = _pose_flat(t)
+    return len(flat) <= _POSE_MAX and not _is_asking(t) and _all_pose_words(flat)
+
+
+def _strip_call(text: str, wake_words=()) -> str:
+    """맨 앞의 부르는 말 (기본 호출어 · 설정한 호출어) 을 뗀다. 호출어 속 숫자를 팔로 읽지 않게."""
+    t = (text or "").strip()
+    for w in sorted(("".join(w.split()) for w in wake_words), key=len, reverse=True):
+        m = w and re.match(r"\s*".join(map(re.escape, w)) + r"[\s,.!?]*", t, re.IGNORECASE)
+        if m:
+            return t[m.end() :].strip()
+    return strip_wake(t).strip()
+
+
+def _piece_target(p: dict) -> bool:
+    """조각 · 칸을 가리키는 말인가 (이름 · "그거" · "블록" · "나사" 처럼 여럿일 수 있는 이름)."""
+    return any(p.get(k) for k in ("objects", "slots", "groups", "demo", "generic"))
+
+
+def _said_arm(t: str) -> str:
+    """말한 팔: 팔 id · "both" (말 안 함 · 둘 다) · ARM_UNSURE (없는 팔 · 어느 팔인지 모름)."""
+    if _ARM_WRONG.search(t) or any(n not in ("1", "2") for n in re.findall(r"\d+", t)):
+        return ARM_UNSURE
+    arms = [a for a, pat in _ARM_SAID if pat.search(t)]
+    if len(arms) == 1:
+        return arms[0]
+    if arms or _ARM_ONE.search(t):  # 둘을 이어 말한 것("1번이랑 2번")이 아니면 되묻는다
+        return "both" if _ARM_BOTH.search(t) else ARM_UNSURE
+    return "both"
+
+
+def standby_request(text: str, world: dict | None = None, wake_words=()) -> str | None:
+    """'대기 자세로 가' 류의 시키는 말이면 팔 (_said_arm), 아니면 None.
 
     조각 · 칸 이름이 있으면 ("빨간 거 원래 자리로 가져가") 조각 옮기기라 None.
     """
-    t = strip_wake(text or "").strip()
-    if not t or not _STANDBY_SAY.search(t) or _STANDBY_NOT.search(t):
+    t = _strip_call(text, wake_words)
+    if not t or not _STANDBY_SAY.search(t) or _STANDBY_NOT.search(t) or not _pose_command(t):
         return None
     if world:
         from app.core import planner
 
-        p = planner.parse_utterance(t, world)
-        if p.get("objects") or p.get("slots"):
+        if _piece_target(planner.parse_utterance(t, world)):
             return None
-    arms = [a for a, pat in _ARM_SAID if pat.search(t)]
-    return arms[0] if len(arms) == 1 else "both"
+    return _said_arm(t)
 
 
 # 접힌 자세 (신재석 12/09 실측 값 · standby.go_fold). 정한 문구(standby.FOLD_WORDS) 에 더해
@@ -369,26 +453,34 @@ _FOLD_NOT = re.compile(
 )
 
 
-def fold_request(text: str, world: dict | None = None) -> str | None:
-    """'팔 접어 줘' 류의 말이면 팔 ("follower_1" · "follower_2" · "both"), 아니면 None."""
+# 팔이라고도 자세라고도 하지 않은 "제자리" 류의 말에 이런 말이 붙으면 조각 정리로 본다
+_HOME_TIDY = re.compile(r"다(?!시|른)|모두|전부|같이|정리|치[우워]|옮|보내|움직|시켜|해")
+
+
+def fold_request(text: str, world: dict | None = None, wake_words=()) -> str | None:
+    """'팔 접어 줘' 류의 시키는 말이면 팔 (_said_arm), 아니면 None.
+
+    wake_words: 설정의 부르는 말 — 정한 문구("다 끝났어") 앞에 붙어 있어도 알아듣게.
+    """
     from app.skills import standby as sb
 
-    t = strip_wake(text or "").strip()
-    if not t:
+    t = _strip_call(text, wake_words)
+    if not t or _is_asking(t):  # "다 끝났어?" 는 묻는 말
         return None
     if not sb.is_fold_request(t):
         fold_say = _FOLD_SAY.search(t) and not _FOLD_NOT.search(t)
         home_say = _HOME_SAY.search(t) and not _STANDBY_NOT.search(t)
-        if not (fold_say or home_say):
+        if not (fold_say or home_say) or not _pose_command(t):
+            return None
+        # "다 제자리로 해 줘" · "원래 자리로 보내 줘" → 계획기 (조각 목록을 못 읽었어도 거른다)
+        if not fold_say and not re.search(r"팔|자\s*[세새셰]", t) and _HOME_TIDY.search(t):
             return None
         if world:
             from app.core import planner
 
-            p = planner.parse_utterance(t, world)
-            if p.get("objects") or p.get("slots"):
+            if _piece_target(planner.parse_utterance(t, world)):
                 return None
-    arms = [a for a, pat in _ARM_SAID if pat.search(t)]
-    return arms[0] if len(arms) == 1 else "both"
+    return _said_arm(t)
 
 
 def _human_todo(r) -> str:
@@ -1010,12 +1102,14 @@ class Brain:
                 self.thinking = None
                 self._start_assembly(text)
                 return "assembly"
-            which = fold_request(text, self._catalog())
+            # 호출어를 떼기 전 말로 본다 — 설정한 호출어가 기본 호출어로 시작해도 통째로 떼게
+            raw = fix_heard(utt.text or "") if utt.source == "voice" else utt.text or ""
+            which = fold_request(raw, self._catalog(), self.cfg.wake_words)
             if which is not None:
                 self.thinking = None
                 self._voice_pose(which, fold=True)
                 return "fold"
-            which = standby_request(text, self._catalog())
+            which = standby_request(raw, self._catalog(), self.cfg.wake_words)
             if which is not None:
                 self.thinking = None
                 self._voice_pose(which)
@@ -2978,6 +3072,9 @@ class Brain:
         팔만 옮긴다. 이 말을 받은 뒤 정지가 있었으면 (풀렸어도) 움직이지 않는다 (Codex R15-F1).
         """
         seq = self._stop_seq()
+        if which == ARM_UNSURE:
+            self._say("어느 팔인지 모르겠어요. '왼팔' 이나 '오른팔' 로 다시 말해 주세요.")
+            return
         table = dict(self.cfg.fold if fold else self.cfg.standby)
         what = "접힌 자세" if fold else "대기 자세"
         arms = list(table) if which == "both" else [which]
