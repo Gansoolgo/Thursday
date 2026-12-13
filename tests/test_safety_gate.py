@@ -265,7 +265,7 @@ def test_manner_negation_does_not_exclude_object(said):
 def _two_blues() -> WorldState:
     w = world()
     extra = json.loads(json.dumps(w.objects[0].to_dict()))
-    extra.update(id="block_blue_1", slot_id="S2")
+    extra.update(id="block_blue_1", slot_id="S2", pose_mm=w.objects[1].to_dict()["pose_mm"])
     w.objects[1] = type(w.objects[0]).from_dict(extra)
     w.slots["S2"].occupied_by = "block_blue_1"
     return w

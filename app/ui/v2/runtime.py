@@ -663,6 +663,7 @@ def attach_assembly(brain: br.Brain, aligner: Callable | None = None) -> None:
     7조각을 다 건네지 못한다.
     """
     try:
+        from app.core import grasp_config
         from app.core import hand_zone as hz
         from app.core.layout import load_soma_slots
         from app.core.types import Slot
@@ -670,6 +671,7 @@ def attach_assembly(brain: br.Brain, aligner: Callable | None = None) -> None:
         from app.skills import pick_place as pk
 
         settings = bh.load_settings()
+        rules = grasp_config.load()
         zones = hz.load()
         band_x, band_y = zones.band_x_mm, zones.band_y_mm
         storage, storage_arm, cfg = load_soma_slots()
@@ -701,6 +703,8 @@ def attach_assembly(brain: br.Brain, aligner: Callable | None = None) -> None:
         settings,
         storage_arm,
         handover_slot,
+        loose_above_y=band_y[1] if rules.pick_loose else None,  # 건넴 띠보다 로봇 쪽 (결정 5-b)
+        retry_other=rules.retry_other,
     )
 
 

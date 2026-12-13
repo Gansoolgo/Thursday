@@ -173,8 +173,7 @@ def assert_consistent(w):
     if not w["valid"]:
         return
     for o in w["objects"]:
-        here = [sid for sid, s in w["slots"].items() if vw.in_slot(o["pose_mm"], s)]
-        assert o["slot_id"] == (here[0] if here else None), o
+        assert o["slot_id"] == vw.slot_of(o["pose_mm"], w["slots"]), o
     ids = {o["id"] for o in w["objects"]}
     for sid, s in w["slots"].items():
         assert s["occupied_by"] is None or s["occupied_by"] in ids, (sid, s)

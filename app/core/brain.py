@@ -3659,12 +3659,21 @@ class Brain:
 
     # ---------- 조립 (건넴 띠 건네기, D-14 · D-20) ----------
     def attach_assembly(
-        self, make_skill, settings, storage_arm, handover_slot=None, bench=None
+        self,
+        make_skill,
+        settings,
+        storage_arm,
+        handover_slot=None,
+        bench=None,
+        loose_above_y=None,
+        retry_other=False,
     ) -> asm.Assembly:
         """조립 흐름을 끼운다 (runtime). settings = band_handover.Settings.
 
         멈춘 손 기준(still) · 팔 하나 정지 자동 풀림 횟수(release_frames)도 이 설정으로 바꾼다.
         handover_slot: 팔 → 전달 칸 id (손이 없으면 놓는 곳). bench: 다음 것 고르기 (기본 소마).
+        loose_above_y: 이 y 보다 로봇 쪽이면 칸 밖 조각도 집는다 (None = 수납칸 조각만).
+        retry_other: 빗나가면 새 사진 · 다른 잡는 법으로 다시 집는다.
         """
         self.still = hz.StillTracker(settings.still_window_s, settings.still_tol_mm)
         self.release_frames = settings.release_frames
@@ -3684,6 +3693,9 @@ class Brain:
             handover_slot=handover_slot,
             unfold=self._assembly_unfold,
             palm_look=lambda: None if self.palm_look is None else self.palm_look(),
+            loose_above_y=loose_above_y,
+            retry_other=retry_other,
+            note=self.log.note,
         )
         return self.assembly
 

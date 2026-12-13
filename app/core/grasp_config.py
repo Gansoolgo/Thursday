@@ -15,10 +15,20 @@ IK_KINDS = ("analytic", "numeric")
 @dataclass(frozen=True)
 class GraspConfig:
     ik: str = "analytic"  # 관절 계산 방법 (IK_KINDS)
+    slot_margin_mm: float = 15.0  # 수납칸 경계에서 이만큼 밖까지 그 칸 조각 (결정 5-a). 0 = 예전
+    wrist_again: bool = True  # 손목이 반대쪽으로 풀리면 그쪽 기준으로 다시 계산 (결정 15)
+    pick_loose: bool = True  # 조립 중 칸 밖 (로봇 쪽) 조각도 집기 (결정 5-b)
+    retry_other: bool = True  # 빗나가면 새 사진 · 다른 잡는 법으로 다시 (결정 17)
 
     def __post_init__(self) -> None:
         if self.ik not in IK_KINDS:
             raise ValueError(f"grasp.yaml ik: {self.ik!r} — {' | '.join(IK_KINDS)} 중 하나")
+        m = self.slot_margin_mm
+        if isinstance(m, bool) or not isinstance(m, int | float) or not 0 <= m <= 15:
+            raise ValueError(f"grasp.yaml slot_margin_mm: {m!r} — 0 ~ 15")
+        for name in ("wrist_again", "pick_loose", "retry_other"):
+            if not isinstance(getattr(self, name), bool):
+                raise ValueError(f"grasp.yaml {name}: {getattr(self, name)!r} — true | false")
 
 
 def from_dict(d) -> GraspConfig:

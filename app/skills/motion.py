@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from app.core import grasp_config
 from app.skills import ik
 from app.skills.sag import SagStuck
 
@@ -421,9 +422,14 @@ def aim_grasp(
     q = solve(s.x, s.y, above, yaw_ik, None if seed is None else list(seed[:5]), False)
     if q is None:
         raise ValueError(f"({s.x:.0f}, {s.y:.0f}) 위를 집게 수직으로 풀 수 없습니다")
+    return _aim_from(axes, q, s, shift, bias)
+
+
+def _aim_from(axes: Axes, q: Sequence[float], s: Spot, shift, bias) -> GraspAim:
+    """손목이 관절 q 쪽일 때 조각 가운데 s 를 쥐는 손끝 목표."""
     gx, gy = axes(q)
     off = shift[0] * np.asarray(gx) + shift[1] * np.asarray(gy) + np.asarray(bias, dtype=float)
-    tip = Spot(float(s.x - off[0]), float(s.y - off[1]), yaw_ik)
+    tip = Spot(float(s.x - off[0]), float(s.y - off[1]), s.yaw - IK_YAW_OFFSET_DEG)
     return GraspAim(tip, (float(gy[0]), float(gy[1])), tuple(float(v) for v in q))
 
 
@@ -444,6 +450,37 @@ def jaw_problem(axes: Axes, q: Sequence[float], aim: GraspAim) -> str:
             " — 쥐는 점이 어긋나므로 출발하지 않습니다"
         )
     return ""
+
+
+def plan_grasp(
+    axes: Axes,
+    make: Callable[[GraspAim], Plan],
+    aim: GraspAim,
+    s: Spot,
+    shift: Sequence[float],
+    bias: Sequence[float] = (0.0, 0.0),
+) -> Plan:
+    """make(aim) 로 계획한다. 내려간 자세의 손목이 aim 과 반대쪽이면 그쪽 기준으로 밀림을 다시
+    계산해 한 번 더 계획한다 (결정 15, grasp.yaml wrist_again). 그래도 어긋나면 ValueError.
+
+    계획의 "A 로 내려감" 걸음과 바로 앞 걸음 (A 위) 을 본다. 다시 계획한 것은 둘이 같은 쪽이어야
+    한다 — 내려가면서 손목이 180° 돌면 옆 조각을 친다.
+    """
+    plan = make(aim)
+    i = next(n for n, st in enumerate(plan.steps) if st.name == "A 로 내려감")
+    bad = jaw_problem(axes, plan.steps[i].joints, aim)
+    if not bad:
+        return plan
+    if not grasp_config.load().wrist_again:
+        raise ValueError(bad)
+    aim = _aim_from(axes, plan.steps[i].joints[:5], s, shift, bias)
+    plan = make(aim)
+    i = next(n for n, st in enumerate(plan.steps) if st.name == "A 로 내려감")
+    for st in plan.steps[max(0, i - 1) : i + 1]:
+        bad = jaw_problem(axes, st.joints, aim)
+        if bad:
+            raise ValueError(bad)
+    return plan
 
 
 def grip_axes(arm_id: str, q5: Sequence[float]) -> tuple[np.ndarray, np.ndarray]:

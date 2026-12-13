@@ -2,3 +2,17 @@
 
 # 관절 계산: analytic = 공식으로 바로 (기본) | numeric = 예전 최적화 (계획 하나에 수 초)
 ik: analytic
+
+# 수납칸 경계에서 이만큼(mm) 밖에 놓인 조각도 가장 가까운 그 칸 조각으로 본다. 0 = 칸 안만 (예전)
+slot_margin_mm: 15
+
+# 손목이 반대쪽으로 풀리면 거절하지 않고 그쪽 기준으로 쥐는 점을 다시 계산한다. false = 거절 (예전)
+wrist_again: true
+
+# 조립 중 수납칸 밖에 놓인 조각도 집는다 (건넴 띠보다 로봇 쪽 · safety.yaml checked_area_mm 안만).
+# false = 수납칸 조각만 (예전)
+pick_loose: true
+
+# 조립 중 집기가 빗나가면 그 뒤 찍힌 사진으로, 다른 잡는 법부터 다시 집는다 (횟수 2번은 그대로).
+# false = 같은 잡는 법으로 다시 (예전)
+retry_other: true

@@ -152,6 +152,9 @@ class Assembly:
         drop_wait_s: float = DROP_WAIT_S,
         unfold: Callable[[SkillResult, Mapping, dict, Callable], bool | SkillResult] | None = None,
         palm_look: Callable[[], PalmLook | None] = lambda: None,
+        loose_above_y: float | None = None,
+        retry_other: bool = False,
+        note: Callable[[str, dict], object] = lambda kind, data: None,
     ):
         from app.core import soma
 
@@ -160,6 +163,12 @@ class Assembly:
         self.settings = settings
         self.world_state = world_state
         self.storage_arm = dict(storage_arm)
+        # 칸 밖에 놓인 조각도 집는 곳: 이 y 보다 로봇 쪽 (결정 5-b). None = 수납칸 조각만
+        self.loose_above_y = loose_above_y
+        # 빗나간 뒤: 그 뒤 찍힌 사진으로, 빗나간 잡는 법은 뒤로 미루고 다시 집는다 (결정 17)
+        self.retry_other = retry_other
+        self.note = note  # 빗나간 자리 기록 (종류, 내용)
+        self.missed: dict[str, set[str]] = {}  # 조각 → 빗나간 잡는 법 (grasp_key)
         self.gate = gate
         self.guard = guard
         self.hands = hands
@@ -225,6 +234,7 @@ class Assembly:
         # 계획에서 거절된 조각 → (그때 자리 x, y, 방향, 이유). 팔이 움직이지 않았으므로 실패로
         # 세지 않고, 사람이 조각을 옮기거나 돌릴 때까지 다시 집지 않는다.
         self.unpickable: dict[str, tuple[float, float, float | None, str]] = {}
+        self.pick_z: dict[str, float | None] = {}  # 집기 시작한 조각 → 그때 본 높이 (pose z)
         self.pick_pose: dict[str, tuple[float, float, float | None]] = {}  # 집기 시작한 조각 자리
         self.pick_slot: dict[str, str] = {}  # 집기 시작한 조각 → 그 수납칸 id
         self.pick_scene: dict[str, list] = {}  # 집기 시작한 조각 → 그때 보인 다른 물건 (ObjectInfo)
@@ -312,6 +322,7 @@ class Assembly:
             self.stale = set(self._used_list() or ())
         self.fails, self.excluded = {}, set()  # 사람이 조각을 다시 놓았을 수 있다
         self.unpickable = {}
+        self.missed = {}
         self.unfold_failed = {}  # 사람이 팔을 옮겼을 수 있다
         self.cut = {}  # 사람이 다시 시작했다 — 이어 펴기 확인은 지금 관절에서 새로 세운 길로
         self.no_drop = {}
@@ -689,6 +700,7 @@ class Assembly:
             self.given = [g for g in self.given if g[0] != piece]
         self.aside.discard(piece)
         self.fails.pop(piece, None)
+        self.missed.pop(piece, None)
         self.excluded.discard(piece)
         self.unpickable.pop(piece, None)
         self.told = {k for k in self.told if k[0] != piece}
@@ -1122,17 +1134,14 @@ class Assembly:
         """쥔 팔 중 그 팔 수납칸에 지금 순서의 새 후보가 보이는 팔 (되돌리면 그 후보를 집는다)."""
         if not _valid(ws):
             return []
-        here: dict[str, dict] = {}
-        for o in ws.get("objects") or []:
-            if o.get("slot_id") in self.storage_arm and o.get("cls") in self.pieces:
-                here.setdefault(o["cls"], o)
+        here = self._in_reach(ws)
         busy = set(self._busy())
         _, line, _ = self._line()
         want: set[str] = set()
         for p in self._cand(tuple(line)):
             if p not in here or p in busy or p in self.excluded:
                 continue
-            arm = self.storage_arm[here[p]["slot_id"]]
+            arm = self._pick_arm(here[p])
             if arm not in self.holding or arm in want or self._still_unpickable(p, here[p]):
                 continue
             # 되돌린 뒤 정말 집을 수 있는 후보만 (_pick_next 와 같은 팔 · Gate 검사)
@@ -1289,6 +1298,29 @@ class Assembly:
         except Exception as e:
             return f"{type(e).__name__}: {e}"
 
+    def _pick_arm(self, obj: dict) -> str | None:
+        """이 물건을 집을 팔. 수납칸이면 그 칸 팔, 칸 밖 로봇 쪽이면 x 로 나눈 팔 (결정 5-b).
+
+        전달 칸 · 건넴 띠 · 사람 쪽 물건은 None (집지 않는다). 칸 밖 자리가 정말 닿는지는 조각마다
+        Gate (checked_area_mm) 와 집기 계획이 본다.
+        """
+        slot = obj.get("slot_id")
+        if slot is not None:
+            return self.storage_arm.get(slot)
+        at = _pose(obj)
+        if self.loose_above_y is None or at is None or not at[1] > self.loose_above_y:
+            return None
+        return self._side(at[0])
+
+    def _in_reach(self, ws: dict) -> dict[str, dict]:
+        """집을 수 있는 자리에 보이는 조각 (종류 → 물건). 같은 종류면 수납칸 것을 먼저 쓴다."""
+        here: dict[str, dict] = {}
+        objs = [o for o in ws.get("objects") or [] if o.get("cls") in self.pieces]
+        for o in sorted(objs, key=lambda o: o.get("slot_id") is None):
+            if self._pick_arm(o) is not None:
+                here.setdefault(o["cls"], o)
+        return here
+
     def _pick_next(self, blocked: set) -> list[str]:
         """쉬는 팔마다 다음 조각을 골라 집기 시작한다. 할 일이 없으면 기다리는 이유를 말한다."""
         self.table_unknown = False  # 이번에 작업대를 몰라 기다렸나 (tick 이 막힘 말을 고를 때 봄)
@@ -1316,10 +1348,7 @@ class Assembly:
             self._start_unfold(arm, ws)
         if self._all_given():
             return []
-        here: dict[str, dict] = {}
-        for o in ws.get("objects") or []:
-            if o.get("slot_id") in self.storage_arm and o.get("cls") in self.pieces:
-                here.setdefault(o["cls"], o)
+        here = self._in_reach(ws)
         busy = {p for p, _ in self.holding.values()} | {
             j.piece for j in self.jobs.values() if j.piece
         }
@@ -1350,7 +1379,7 @@ class Assembly:
                 notes += [
                     f"{arm_name(arm)} 확인 전이라 {piece_name(p)}을 못 집어요."
                     for p in cand
-                    if p in here and self.storage_arm[here[p]["slot_id"]] == arm and p not in busy
+                    if p in here and self._pick_arm(here[p]) == arm and p not in busy
                 ]
                 continue
             pick = [
@@ -1359,7 +1388,7 @@ class Assembly:
                 if p in here
                 and p not in busy
                 and p not in self.excluded
-                and self.storage_arm[here[p]["slot_id"]] == arm
+                and self._pick_arm(here[p]) == arm
             ]
             for p in [p for p in pick if self._still_unpickable(p, here[p])]:
                 pick.remove(p)
@@ -1400,6 +1429,11 @@ class Assembly:
         if got is None or now is None:
             return False
         x, y, yaw, _ = got
+        was_z, z = self.pick_z.get(piece), _pose_z(obj)
+        if was_z is not None and z is not None and abs(z - was_z) > MOVED_MM:
+            # 다음 사진이 높이를 다르게 봤다 — 앞에서 자세를 잘못 봤을 수 있다 (결정 10)
+            del self.unpickable[piece]
+            return False
         if yaw is None or now[2] is None:  # 방향을 모름 — 둘 다 모를 때만 그대로로 본다
             same_turn = yaw is None and now[2] is None
         else:
@@ -1408,6 +1442,30 @@ class Assembly:
             return True
         del self.unpickable[piece]
         return False
+
+    def _note_miss(self, arm: str, piece: str, r: SkillResult, obs: dict) -> None:
+        """빗나간 자리 · 잡는 법을 적는다. 다시 집을 때 새 사진과 다른 잡는 법을 쓴다 (결정 17)."""
+        key = obs.get("grasp_key")
+        if key is None:
+            return  # 움직이기 전에 실패 — 빗나간 것이 아니다
+        pose = self.pick_pose.get(piece)
+        data = {
+            "arm": arm,
+            "piece": piece,
+            "piece_pose": None if pose is None else list(pose),
+            "grasp_key": key,
+            "grasp_at_mm": obs.get("grasp_at_mm"),
+            "grasp_yaw_deg": obs.get("grasp_yaw_deg"),
+            "run_status": obs.get("run_status"),
+        }
+        try:
+            self.note("grasp_miss", data)
+        except Exception:  # 기록을 못 남겨도 조립은 이어 간다
+            pass
+        if self.retry_other:
+            self.missed.setdefault(piece, set()).add(key)
+            # 집게가 조각을 밀었을 수 있다 — 끝난 뒤 찍힌 화면으로만 다시 고른다
+            self.unfolded_at[arm] = r.finished_at
 
     def _start_pick(self, arm: str, piece: str, obj: dict, ws: dict) -> bool:
         from app.skills import registry
@@ -1421,6 +1479,8 @@ class Assembly:
         if info is None:
             return False
 
+        avoid = frozenset(self.missed.get(piece, ()))  # 앞서 빗나간 잡는 법은 뒤로
+
         def work(cancelled, arms):
             if cancelled():
                 t = time.time()
@@ -1429,7 +1489,8 @@ class Assembly:
             skill.cancelled = cancelled  # 손목 맞추기가 걸음 사이마다 본다
             # 본 가장 높은 물체: 접힌 자세 등에서 바로 갈 때 높이 지나는 바닥 (Codex 12/13 F1)
             others = [o for o in objs if o.id != info.id]  # 내려오는 길 옆 물체 검사 (F1)
-            r = skill.pick_hold(arm, info, seen_top_mm=sb.obstacle_top(ws), others=others)
+            more = {"avoid": avoid} if avoid else {}
+            r = skill.pick_hold(arm, info, seen_top_mm=sb.obstacle_top(ws), others=others, **more)
             if self.unfold is None or r.status == "SUCCESS" or cancelled():
                 return r
             # 접힌 팔이면 펴기가 첫 걸음 (R3, 12/09). 편 뒤 여기서 바로 집지 않는다 — 다음
@@ -1447,6 +1508,8 @@ class Assembly:
         pose = _pose(obj)
         if pose is not None:
             self.pick_pose[piece] = pose
+            self.pick_z[piece] = _pose_z(obj)
+        self.pick_slot.pop(piece, None)  # 칸 밖에서 집으면 되돌릴 칸이 없다 (앞 기록을 안 쓰게)
         if obj.get("slot_id") in self.storage_arm:
             self.pick_slot[piece] = obj["slot_id"]
         self.pick_scene[piece] = [o for o in objs if o.id != info.id]
@@ -1568,6 +1631,8 @@ class Assembly:
             # 손이 없으면 두뇌가 풀고 (자동 풀림), 그다음 tick 에서 다시 집는다
             if latched and not self.hub.stop_arm(arm, "집기 실패 — 다시 집기 전"):
                 return self._halt(f"{name}을 못 집었는데 {arm_name(arm)}을 세워 두지 못했어요.")
+            if r is not None and r.failure_code == "GRASP_FAILED":
+                self._note_miss(arm, j.piece, r, obs)
             tried = obs.get("attempts")
             if (
                 r is not None
@@ -1859,6 +1924,14 @@ def _pose(obj: dict) -> tuple[float, float, float | None] | None:
     except (TypeError, ValueError):
         yaw = None
     return x, y, yaw
+
+
+def _pose_z(obj: dict) -> float | None:
+    """World State 물건의 높이 값 (pose z = 높이 절반). 모르면 None."""
+    try:
+        return float(obj["pose_mm"][2])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
 
 
 def _why(r: SkillResult | None) -> str:

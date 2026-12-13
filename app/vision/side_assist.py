@@ -440,7 +440,7 @@ def _top_canonical_only(res: vw.VisionResult, cfg: SideConfig) -> vw.VisionResul
 
 
 def _slot_of(xy, slots: Mapping) -> str | None:
-    return next((sid for sid, s in slots.items() if vw.in_slot(xy, s)), None)
+    return vw.slot_of(xy, slots)
 
 
 def _pair(objects, dets, H, cam) -> dict[str, int]:
@@ -491,11 +491,7 @@ def _cached(cache: dict | None, key, masks, extra, make):
 def _fill_slots(world: dict, notes: list[str], slot_filter: vw.SlotFilter | None) -> None:
     """build_world_state 의 칸 배정 · 3프레임 규칙을 측면을 반영한 물건으로 다시 한다."""
     slots = world["slots"]
-    raw: dict[str, str | None] = {sid: None for sid in slots}
-    for o in world["objects"]:  # 위에서 본 것이 앞, 측면만 본 것이 뒤
-        sid = _slot_of(o["pose_mm"], slots)
-        if sid is not None and raw[sid] is None:
-            raw[sid] = o["id"]
+    raw, _ = vw.assign_slots(world["objects"], slots)  # 위에서 본 것이 앞, 측면만 본 것이 뒤
     if slot_filter is None:
         occupied = raw
     elif not world["valid"]:

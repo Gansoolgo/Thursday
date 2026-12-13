@@ -146,6 +146,14 @@ def area_arms(rules: dict, x: float, y: float) -> set[str]:
     return {arm for arm, box in areas.items() if _in_box(box, x, y)}
 
 
+def _inside_slot(obj, slot) -> bool:
+    """물건 가운데가 칸 네모 안인가 (위에서 봐서, 여유 없이)."""
+    return all(
+        abs(float(obj.pose_mm[i]) - float(slot.center_mm[i])) <= float(slot.size_mm[i]) / 2
+        for i in range(2)
+    )
+
+
 def _fail(verdict: str, code: str | None, message: str) -> GateDecision:
     return GateDecision(verdict=verdict, reason_code=code, message=message, checked_plan=None)
 
@@ -470,6 +478,13 @@ def validate(
         for o in world.objects
         if o.confidence >= conf_min and o.slot_id is None and o.id not in held_by
     }
+    # 칸 조각으로 보지만 칸 네모 밖에 걸친 물건 (grasp.yaml slot_margin_mm) → 칸 밖 물건과
+    # 같이 자리도 본다. 여유가 확인한 범위를 넓히지 않게 (Codex 12/13)
+    edge = {
+        o.id: area_arms(rules, float(o.pose_mm[0]), float(o.pose_mm[1]))
+        for o in world.objects
+        if o.slot_id in world.slots and not _inside_slot(o, world.slots[o.slot_id])
+    }
 
     def _src_arms(obj: str, src: str | None, holder: str | None) -> set[str]:
         """물건을 집을 수 있는 팔.
@@ -477,7 +492,8 @@ def validate(
         칸이면 그 칸에 닿는 팔, 쥐었으면 그 팔, 칸 밖이면 범위의 팔.
         """
         if src is not None:
-            return reach.get(src, set())
+            arms = reach.get(src, set())
+            return arms & edge[obj] if obj in edge and src == here.get(obj) else arms
         if holder is not None:
             return {holder}
         return loose.get(obj, set())
@@ -538,7 +554,8 @@ def validate(
             return _fail("REJECT", "OUT_OF_REACH", _msg("OUT_OF_REACH", slot=f"{dst} 칸"))
         arms &= _src_arms(obj, src, holder)
         if not arms:
-            if src is None and holder is None:  # 칸 밖에 놓인 물건
+            if (src is None and holder is None) or (obj in edge and src == here.get(obj)):
+                # 칸 밖에 놓였거나 칸 경계에 걸친 물건
                 return _fail(
                     "REJECT", "OUT_OF_REACH", _msg("OUT_OF_AREA", **_obj_words(obj, world))
                 )

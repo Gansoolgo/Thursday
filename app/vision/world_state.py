@@ -32,6 +32,7 @@ pick_place 에 넘길 것
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -39,6 +40,7 @@ from pathlib import Path
 
 import numpy as np
 
+from app.core import grasp_config
 from app.core.types import ARM_IDS, WorldState
 from app.vision import soma_pose as sp
 
@@ -153,8 +155,49 @@ def _slot_dict(s) -> dict:
 
 
 def in_slot(xy: Sequence[float], slot: Mapping) -> bool:
-    """가운데 (x, y) 가 칸 네모 안 (위에서 봐서). pick_place.in_slot 과 같은 규칙."""
-    return all(abs(xy[i] - slot["center_mm"][i]) <= slot["size_mm"][i] / 2 for i in range(2))
+    """가운데 (x, y) 가 칸 네모 안 (위에서 봐서)."""
+    return _slot_gap(xy, slot) <= 0.0
+
+
+def _slot_gap(xy: Sequence[float], slot: Mapping) -> float:
+    """가운데 (x, y) 가 칸 경계에서 얼마나 밖인가 (mm). 안이면 0."""
+    return math.hypot(
+        *(max(0.0, abs(xy[i] - slot["center_mm"][i]) - slot["size_mm"][i] / 2) for i in range(2))
+    )
+
+
+def slot_of(xy: Sequence[float], slots: Mapping[str, Mapping]) -> str | None:
+    """이 자리 조각이 든 칸. 없으면 None. pick_place.in_slot 과 같은 규칙.
+
+    수납칸은 경계에서 grasp.yaml slot_margin_mm 밖까지 가장 가까운 칸으로 본다 (결정 5-a).
+    전달 칸은 칸 안만.
+    """
+    near = [(_slot_gap(xy, s), sid) for sid, s in slots.items() if _near_slot(xy, s)]
+    return min(near)[1] if near else None  # 거리가 같으면 칸 ID 순 (pick_place.in_slot 도 같음)
+
+
+def _near_slot(xy: Sequence[float], slot: Mapping) -> bool:
+    """칸 안이거나, 수납칸이면 여유 안까지."""
+    margin = grasp_config.load().slot_margin_mm if slot["zone"] == "storage" else 0.0
+    return _slot_gap(xy, slot) <= margin
+
+
+def assign_slots(
+    objects: Sequence[Mapping], slots: Mapping[str, Mapping]
+) -> tuple[dict[str, str | None], list[str]]:
+    """칸 배정 (이번 사진 그대로) → ({칸: 물건 ID | None}, 이유들). 한 칸에 하나만.
+
+    칸 안에 있는 조각이 경계 밖 조각보다 먼저고, 같으면 objects 에서 앞선 것 (점수 높은 순).
+    """
+    raw: dict[str, str | None] = dict.fromkeys(slots)
+    notes: list[str] = []
+    here = [(sid, o) for o in objects if (sid := slot_of(o["pose_mm"], slots)) is not None]
+    for sid, o in sorted(here, key=lambda h: not in_slot(h[1]["pose_mm"], slots[h[0]])):
+        if raw[sid] is None:
+            raw[sid] = o["id"]
+        else:
+            notes.append(f"{sid} 칸에 {raw[sid]} · {o['id']} 둘 → {raw[sid]} 로 봄")
+    return raw, notes
 
 
 class SlotFilter:
@@ -245,7 +288,8 @@ def _unsure_in_slots(
 
     높이를 모르므로 마스크 가운데 픽셀의 시선을 높이 0 ~ max_height_mm 사이 여러 점에서
     매트 위 (x, y) 로 옮겨, 하나라도 칸 안이면 그 칸에 있을 수 있다고 본다 (시차 때문에
-    z=0 점 하나만 보면 칸 가장자리 조각을 놓친다).
+    z=0 점 하나만 보면 칸 가장자리 조각을 놓친다). 수납칸은 조각 배정과 같은 여유까지 본다 — 확실할
+    때 그 칸 조각이 될 자리면, 확실하지 않을 때 빈칸으로 보이면 안 된다 (Codex 12/13).
     """
     h = np.asarray(H, float)
     center = -cam.R.T @ np.asarray(cam.t, float).reshape(3)  # 카메라 위치 (mm)
@@ -260,7 +304,7 @@ def _unsure_in_slots(
         ground = np.array([p[0] / p[2], p[1] / p[2], 0.0])
         zs = np.linspace(0.0, max_height_mm, 7) if center[2] > max_height_mm else [0.0]
         pts = [center + (ground - center) * (center[2] - z) / center[2] for z in zs]
-        hit = {sid for sid, s in slot_map.items() for q in pts if in_slot(q[:2], s)}
+        hit = {sid for sid, s in slot_map.items() for q in pts if _near_slot(q[:2], s)}
         out += [(raw_id, sid) for sid in sorted(hit)]
     return out
 
@@ -390,15 +434,8 @@ def build_world_state(
             notes.append(f"{sid} 칸에 확실하지 않은 검출 {raw_id} → 칸이 빈지 몰라 valid=False")
 
     # 칸 배정 (이번 사진 그대로) → 3프레임 규칙
-    raw: dict[str, str | None] = {sid: None for sid in slot_map}
-    for o in objects:  # 점수 높은 순 → 한 칸에 둘이면 높은 쪽
-        for sid, s in slot_map.items():
-            if in_slot(o["pose_mm"], s):
-                if raw[sid] is None:
-                    raw[sid] = o["id"]
-                else:
-                    notes.append(f"{sid} 칸에 {raw[sid]} · {o['id']} 둘 → {raw[sid]} 로 봄")
-                break
+    raw, two = assign_slots(objects, slot_map)
+    notes += two
     if slot_filter is None:
         occupied = raw
     elif not valid:  # 못 믿는 사진은 세지 않는다

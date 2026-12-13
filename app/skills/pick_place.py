@@ -29,6 +29,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from app.core import grasp_config
 from app.core.types import ObjectInfo, PlanStep, SkillResult, Slot, WorldState
 from app.skills import grasp, ik, motion
 
@@ -311,9 +312,55 @@ def slot_box(slot: Slot):
     return ((cx - w / 2, cx + w / 2), (cy - h / 2, cy + h / 2))
 
 
-def in_slot(obj: ObjectInfo, slot: Slot) -> bool:
-    """물건 가운데가 칸 안 (위에서 봐서)."""
-    return all(abs(obj.pose_mm[i] - slot.center_mm[i]) <= slot.size_mm[i] / 2 for i in range(2))
+def _slot_gap(obj: ObjectInfo, slot: Slot) -> float:
+    """물건 가운데가 칸 경계에서 얼마나 밖인가 (mm). 안이면 0."""
+    return math.hypot(
+        *(max(0.0, abs(obj.pose_mm[i] - slot.center_mm[i]) - slot.size_mm[i] / 2) for i in range(2))
+    )
+
+
+def in_slot(obj: ObjectInfo, slot: Slot, slots: Mapping[str, Slot]) -> bool:
+    """물건 가운데가 그 칸 (위에서 봐서). world_state.slot_of 와 같은 규칙.
+
+    수납칸은 경계에서 grasp.yaml slot_margin_mm 밖까지, 여유가 겹치면 더 가까운 칸만 (결정 5-a).
+    """
+    gap = _slot_gap(obj, slot)
+    if gap <= 0.0:
+        return True
+    if slot.zone != "storage" or gap > grasp_config.load().slot_margin_mm:
+        return False
+    return all(  # 거리가 같으면 칸 ID 순 — 한 물건이 두 칸에 든 것으로 보지 않게
+        (gap, slot.id) < (g, s.id)
+        for s in slots.values()
+        if s.id != slot.id and ((g := _slot_gap(obj, s)) <= 0.0 or s.zone == "storage")
+    )
+
+
+def spot_problem(
+    obj: ObjectInfo,
+    cells: Sequence[Cell],
+    corners: Sequence[Sequence[float]],
+    g: grasp.Grasp,
+    grasp_z: float,
+    others: Sequence[motion.Obstacle],
+) -> str:
+    """집는 곳에서 연 손가락이 옆 물체 · 같은 조각의 다른 칸과 겹치면 이유, 아니면 ""."""
+    polys = motion.cell_polys(corners)
+    run = set(g.cells)
+    own = [
+        motion.Obstacle(polys[i], (c[2] + 1) * CUBE_MM, f"{obj.id} 다른 칸")
+        for i, c in enumerate(cells)
+        if tuple(c) not in run
+    ]
+    gap = max(motion.OPEN_GAP_MM, g.width_mm + 10.0)
+    fingers = motion.finger_polys(float(g.center_mm[0]), float(g.center_mm[1]), g.yaw_deg, gap)
+    for obs, margin in ((others, motion.CLEAR_XY_MM), (own, 0.0)):
+        for ob in obs:
+            if ob.top_mm > grasp_z and any(
+                motion.polys_overlap(f, ob.poly, margin) for f in fingers
+            ):
+                return f"집는 곳: 연 손가락이 {ob.name or '옆 물체'} 에 닿습니다"
+    return ""
 
 
 Cell = tuple[int, int, int]
@@ -468,10 +515,9 @@ def place_problem(
         return ""
 
     clear = motion.CLEAR_XY_MM
-    at_a = motion.finger_polys(gx, gy, g.yaw_deg, gap)
-    who = hit(at_a, others, grasp_z, clear) or hit(at_a, own, grasp_z, 0.0)
-    if who:
-        return f"집는 곳: 연 손가락이 {who} 에 닿습니다"
+    bad = spot_problem(obj, cells, corners, g, grasp_z, others)
+    if bad:
+        return bad
     for poly in polys:
         for ob in others:
             if motion.polys_overlap(shifted(poly), ob.poly, clear):
@@ -866,27 +912,31 @@ class _MoveSkill:
         place_z = gz + motion.PLACE_LIFT_MM
         above = max(s.above_mm, place_z + 20.0)  # 2층 칸을 잡으면 기본 위 높이가 모자람 (결정 12)
         ga = motion.aim_grasp(solve, axes, a, s.above_mm, None, shift_a, s.mat_bias)
-        gb = motion.aim_grasp(solve, axes, b, s.above_mm, ga.seed, shift_b, s.mat_bias)
-        plan = motion.plan_pick_place(
-            solve,
-            tip,
-            start if ap is None else None,
-            ga.tip,
-            gb.tip,
-            s.open_pct,
-            s.close_pct,
-            gz,
-            above,
-            s.area,
-            place_z=place_z,
-            seeds=(ga.seed, gb.seed),
-            **clear,
-        )
-        bad = motion.jaw_problem(axes, plan.steps[1].joints, ga) or motion.jaw_problem(
-            axes, plan.steps[5].joints, gb
-        )
-        if bad:
-            raise ValueError(bad)
+
+        def make(aim):
+            gb = motion.aim_grasp(solve, axes, b, s.above_mm, aim.seed, shift_b, s.mat_bias)
+            plan = motion.plan_pick_place(
+                solve,
+                tip,
+                start if ap is None else None,
+                aim.tip,
+                gb.tip,
+                s.open_pct,
+                s.close_pct,
+                gz,
+                above,
+                s.area,
+                place_z=place_z,
+                seeds=(aim.seed, gb.seed),
+                **clear,
+            )
+            # B 는 다시 계산하지 않는다 — 옮기는 동안 조각이 180° 돌면 안 된다
+            bad = motion.jaw_problem(axes, plan.steps[5].joints, gb)
+            if bad and not motion.jaw_problem(axes, plan.steps[1].joints, aim):
+                raise ValueError(bad)
+            return plan
+
+        plan = motion.plan_grasp(axes, make, ga, a, shift_a, s.mat_bias)
         return plan if ap is None else motion.join_approach(tip, plan, ap)
 
     def _plan_taught(
@@ -929,33 +979,33 @@ class _MoveSkill:
             pts = motion.held_points(tip, frame, q_grasp, [mid])
             return lambda q: pts(q)[0]
 
-        plan = motion.plan_pick_taught(
-            solve,
-            tip,
-            start if ap is None else None,
-            ga.tip,
-            taught,
-            slot_box(dest),
-            s.open_pct,
-            s.close_pct,
-            gz,
-            s.above_mm,
-            s.area,
-            limits,
-            held_at,
-            top,
-            center_at,
-            RELEASE_ROLLS,
-            a_seed=ga.seed,
-            park=s.park_mm,
-            park_roll=s.park_roll,
-            lower_lifts=motion.LOWER_LIFTS_MM if less_ok else (),  # 결정 13
-            obstacles=others,
-            shape_at=lambda q: motion.held_shapes(tip, frame, q, corners, motion.HELD_GAP_MM),
-        )
-        bad = motion.jaw_problem(axes, plan.steps[1].joints, ga)
-        if bad:
-            raise ValueError(bad)
+        def make(aim):
+            return motion.plan_pick_taught(
+                solve,
+                tip,
+                start if ap is None else None,
+                aim.tip,
+                taught,
+                slot_box(dest),
+                s.open_pct,
+                s.close_pct,
+                gz,
+                s.above_mm,
+                s.area,
+                limits,
+                held_at,
+                top,
+                center_at,
+                RELEASE_ROLLS,
+                a_seed=aim.seed,
+                park=s.park_mm,
+                park_roll=s.park_roll,
+                lower_lifts=motion.LOWER_LIFTS_MM if less_ok else (),  # 결정 13
+                obstacles=others,
+                shape_at=lambda q: motion.held_shapes(tip, frame, q, corners, motion.HELD_GAP_MM),
+            )
+
+        plan = motion.plan_grasp(axes, make, ga, a, shift, s.mat_bias)
         return plan if ap is None else motion.join_approach(tip, plan, ap)
 
     # ---------- 도우미 ----------
@@ -1059,7 +1109,7 @@ class _MoveSkill:
         if o is None:
             return self._result("FAILED", "PLACE_MISMATCH", {**obs, "verified": True}, t0)
         obs.update(verified=True, seen_at=list(o.pose_mm))
-        if in_slot(o, dest):
+        if in_slot(o, dest, after.slots):
             return self._result("SUCCESS", None, obs, t0)
         return self._result("FAILED", "PLACE_MISMATCH", obs, t0)
 
@@ -1088,7 +1138,7 @@ class PickPlaceSkill(_MoveSkill):
     def _already_done(self, step: PlanStep, world: WorldState, obj: ObjectInfo) -> Slot | None:
         """이미 그 칸 안에 있으면 움직이지 않는다 (같은 요청을 다시 받았을 때)."""
         slot = world.slots[step.slot_id or ""]
-        return slot if in_slot(obj, slot) else None
+        return slot if in_slot(obj, slot, world.slots) else None
 
 
 class HandOverSkill(_MoveSkill):
