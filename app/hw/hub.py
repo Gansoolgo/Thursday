@@ -380,6 +380,9 @@ class Hub:
     stop_seq: int = 0  # ■ 정지를 시작한 횟수 — 풀기가 그 사이 정지를 덮지 않게
     last_beat: float | None = None  # 마지막 화면 신호(beat) 시각 — 작업이 없어도 적는다
     stop_done_seq: int = 0  # ■ 정지를 끝낸 횟수 (stop_seq 와 다르면 정지 중)
+    # 사람이 팔로워를 손으로 다뤘을 수 있는 횟수 (토크 끔 · 원격조작 켬 · 연결을 끊음) — 그 뒤로는
+    # 집게에 조각이 있을 수 있어 두뇌가 저절로 정리하지 않는다
+    touched: int = 0
     teleop: dict = field(default_factory=dict)
     motion: dict | None = None  # 마지막으로 시작한 작업 (화면 · 기록이 보는 것)
     jobs: list = field(default_factory=list)  # 시작한 작업들 (끝난 것은 다음 시작 때 치움)
@@ -472,6 +475,7 @@ class Hub:
             self.teleop_epoch += 1
         old = self.arms.pop(slot, None)
         if old is not None:
+            self.touched += ARM_SLOTS[slot][1] == "follower"
             with contextlib.suppress(Exception):
                 old.close()
 
@@ -628,6 +632,7 @@ class Hub:
             if not on and a.role == "follower" and self.teleop.get(pair):
                 self.teleop[pair] = False  # 풀린 팔로워로 원격조작을 계속하지 않게
                 self.teleop_epoch += 1
+            self.touched += not on and a.role == "follower"
             ok = a.torque(on)
         return Done(ok, "" if ok else (a.error or "토크 바꾸기 실패"))
 
@@ -693,6 +698,7 @@ class Hub:
                     self.teleop[pair] = False
                     return Done(False, why)
             self.teleop[pair] = on
+            self.touched += bool(on)
         if not on:
             return Done(True, "꺼짐")
         lead_slot, fol_slot = PAIRS[pair]

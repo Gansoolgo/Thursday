@@ -112,6 +112,15 @@ def make(tmp_path, clock, said):
         b.judge_hands = lambda hands: [dict(HUMAN_FAR) for _ in hands]
         b.moving_arms = set  # 막 출발한 팔은 두뇌가 따로 안다 (_starting_arms)
         b.eyes([], t=clock.t)
+        # 시작한 접기 · 대기를 적는다 (가짜 팔은 빨라서 b.job 이 곧 빈다)
+        b.started, start = [], b._job_started
+
+        def note(p, *a):
+            start(p, *a)
+            if a[2] == "STARTED":  # 시작 직전에 막힌 것 (BLOCKED) 은 적지 않는다
+                b.started.append(p.get("fold") or p.get("standby"))
+
+        b._job_started = note
         return b, hub, world
 
     yield build
@@ -203,7 +212,7 @@ def test_start_folds_both_arms_together_without_asking(make, clock, said):
     assert b.question is None and not hub.busy()
     see(b, clock)  # 말하기
     see(b, clock)  # 다 말한 뒤 출발
-    assert said[-1] == br.FOLD_SAY and b.job["p"]["fold"] == BOTH
+    assert said[-1] == br.FOLD_SAY and b.started == [BOTH]
     settle(b, hub, clock)
     assert_folded(hub, *BOTH)
     assert b.question is None and b.fold_todo is None
@@ -250,7 +259,7 @@ def test_start_fold_goes_with_a_hand_elsewhere_but_waits_for_a_near_one(make, cl
     near_1 = view(120, 320, arm="follower_1")
     see(b, clock, near_1)
     see(b, clock, near_1)
-    assert b.job["p"]["fold"] == ("follower_2",)  # 팔 2 는 간다
+    assert b.started == [("follower_2",)]  # 팔 2 는 간다
     assert wait_for(lambda: not hub.busy())
     see(b, clock, near_1)
     assert_folded(hub, "follower_2")
@@ -269,7 +278,7 @@ def test_human_zone_hand_does_not_hold_the_start_fold(make, clock, said):
     connect(b)
     see(b, clock, HUMAN_FAR)
     see(b, clock, HUMAN_FAR)
-    assert hub.busy()
+    assert b.started
     settle(b, hub, clock)
     assert_folded(hub, "follower_1")
 
@@ -287,7 +296,7 @@ def test_start_fold_needs_hand_detection_and_the_table(make, clock, said):
     assert br.FOLD_SAY not in said and not hub.busy()
     see(b, clock)
     see(b, clock)
-    assert said[-1] == br.FOLD_SAY and hub.busy()
+    assert said[-1] == br.FOLD_SAY and b.started
     settle(b, hub, clock)
 
 
@@ -339,7 +348,7 @@ def test_the_fold_waits_until_the_words_are_spoken(make, clock, said):
     assert said[-1] == br.FOLD_SAY and not hub.busy()
     b.voice.busy = False
     see(b, clock)
-    assert hub.busy()
+    assert b.started
     settle(b, hub, clock)
     assert_folded(hub, "follower_1")
 
@@ -511,7 +520,7 @@ def test_a_told_fold_stopped_by_a_hand_resumes_both_arms(make, clock, said):
     )
     connect(b)
     hear(b, clock, "다 끝났어")
-    assert b.job["p"]["fold"] == BOTH
+    assert b.started == [BOTH]
     b.moving_arms = lambda: set(BOTH)
     clock.t += br.HAND_START_S + 0.1
     near_2 = view(480, 320, arm="follower_2")
@@ -572,7 +581,7 @@ def test_start_fold_from_anywhere(make, clock, said, arm_id, i):
     connect(b)
     see(b, clock)
     see(b, clock)
-    assert said[-1] == br.FOLD_SAY and b.question is None and hub.busy()
+    assert said[-1] == br.FOLD_SAY and b.question is None and b.started
     settle(b, hub, clock)
     assert_folded(hub, *BOTH)
     assert not b.far_arms
@@ -627,7 +636,7 @@ def test_crossed_arm_does_not_move_when_the_other_arm_is_unknown(make, clock, sa
     sent = count_moves(hub, "follower_1")
     see(b, clock)
     see(b, clock)
-    assert b.job is not None and b.job["p"]["fold"] == ("follower_1",)  # 접으려고는 했다
+    assert b.started == [("follower_1",)]  # 접으려고는 했다
     settle(b, hub, clock)
     assert "들어 준 뒤" in said[-1]
     assert not sent
@@ -917,7 +926,7 @@ def test_start_fold_waits_for_the_screen(make, clock, said):
     assert br.FOLD_SAY not in said and b.fold_todo is not None
     see(b, clock)
     see(b, clock)
-    assert hub.busy()
+    assert b.started
     settle(b, hub, clock)
 
 
@@ -979,7 +988,7 @@ def test_the_start_fold_waits_for_the_first_calibration_check(make, clock, said)
     b.calib.busy = False
     see(b, clock)
     see(b, clock)
-    assert hub.busy()
+    assert b.started
     settle(b, hub, clock)
 
 

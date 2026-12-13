@@ -54,6 +54,9 @@ DEFAULTS: dict = {
     "fold_anywhere": False,
     # 켤 때 · 정면 카메라가 다시 연결될 때 마커가 이 mm 넘게 틀어졌으면 팔을 막기. null = 끔
     "calib_block_mm": None,
+    # 칸 밖 조각이 그대로 있고 로봇 쪽에 손이 이 초 동안 없으면 묻지 않고 칸에 정리 (12/11 결정).
+    # null = 끔
+    "auto_tidy_s": None,
     "gate": {"max_steps": 12},
     "safety": {
         "heartbeat_s": 3.0,
@@ -126,6 +129,7 @@ class V2Config:
     start_fold: bool = False  # 켜고 연결되면 묻지 않고 접기 (12/11 결정)
     fold_anywhere: bool = False  # 제 구역 밖에서도 들어서 돌아오기 (standby.far_plan)
     calib_block_mm: float | None = None  # 켤 때 마커가 이만큼 넘게 틀어졌으면 팔 막기 (결정 2-3)
+    auto_tidy_s: float | None = None  # 칸 밖 조각 + 로봇 쪽 손이 이 초 없음 → 묻지 않고 정리
     # ((팔 id, 손목 돌림 도), ...) — 값을 넣은 팔만. 없는 팔은 대기 · 접기 때 손목 그대로
     wrist_roll: tuple[tuple[str, float], ...] = ()
     # 손목 맞추기를 켠 팔 id. 비어 있으면 어느 팔도 맞추지 않음
@@ -311,6 +315,9 @@ def from_dict(data: dict | None) -> V2Config:
     calib_mm = c["calib_block_mm"]
     if calib_mm is not None:
         calib_mm = _num(calib_mm, "calib_block_mm", 5, 100)  # 5 = 알림 기준 (table_calib.WARN_MM)
+    tidy = c["auto_tidy_s"]
+    if tidy is not None:
+        tidy = _num(tidy, "auto_tidy_s", 1, 600)
     pico = c["pico"]["port"]
     if pico is not None and (not isinstance(pico, str) or not pico.strip()):
         raise ValueError(f"pico.port 는 포트 이름 또는 null 이어야 합니다: {pico!r}")
@@ -360,6 +367,7 @@ def from_dict(data: dict | None) -> V2Config:
         start_fold=_yes_no(c["start_fold"], "start_fold"),
         fold_anywhere=_yes_no(c["fold_anywhere"], "fold_anywhere"),
         calib_block_mm=calib_mm,
+        auto_tidy_s=tidy,
     )
     if cfg.eyes_period_s * 2 > cfg.hand_fresh_s:
         # 손 감지 주기가 신선한 시간의 절반을 넘으면, 멀쩡히 돌아도 작업이 늘 멈춘다

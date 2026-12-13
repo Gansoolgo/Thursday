@@ -31,6 +31,7 @@ def test_repo_config_loads_and_matches_defaults():
     assert c.start_fold and not d.start_fold
     assert c.fold_anywhere and not d.fold_anywhere
     assert c.calib_block_mm == 10 and d.calib_block_mm is None
+    assert c.auto_tidy_s == 5 and d.auto_tidy_s is None  # 칸 밖 조각 자동 정리 (12/11 결정)
     assert (
         dataclasses.replace(
             c,
@@ -43,6 +44,7 @@ def test_repo_config_loads_and_matches_defaults():
             start_fold=False,
             fold_anywhere=False,
             calib_block_mm=None,
+            auto_tidy_s=None,
         )
         == d
     )

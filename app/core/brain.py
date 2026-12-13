@@ -193,6 +193,11 @@ RESUME_WINDOW_S = 60.0  # 멈춘 뒤 이만큼 안에 풀려야 이어 간다
 # 말로 시킨 집기를 놓쳤을 때 (시나리오 A8): 한 번만 다시 집는다. 팔이 멈춘 뒤 새로 찍힌 작업대
 # 화면을 이만큼 기다린다 (못 받으면 그만두고 알린다)
 REGRASP_WAIT_S = 10.0
+# 자동 정리로 조각을 옮기는 중에 시킨 일 — 놓을 때까지 기다린다
+TIDY_STEP = "자동 정리로 조각을 옮기는 중 — 놓은 뒤 시작"
+TIDY_WORDS = "옮기던 조각만 칸에 놓고 바로 시작할게요."
+TIDY_LATE = "옮기던 조각을 놓는 데 오래 걸려 시작하지 않았어요. 다시 말해 주세요."
+TIDY_BAD = "옮기던 조각을 칸에 놓지 못해서 시작하지 않았어요. 다시 말해 주세요."
 RESUME_MAX = 3  # 한 명령을 이어 가는 최대 횟수 (손이 계속 들어오면 그만)
 # 대기 자세 · 접기: "응" 때 작업대 결과가 낡았으면 새 결과를 이만큼 기다린다 (12/08: 위 카메라
 # 계산이 한 장에 7 ~ 8초라 결과가 10초 기준을 자주 넘음). 기다리는 동안 팔은 안 움직인다.
@@ -333,6 +338,14 @@ def _robot_only(views: list[dict] | None, arms) -> bool:
     robot = {a for k, a in marks if k == "robot"}
     over = {a for k, a in marks if k == "handover"}
     return set(arms) <= robot and not set(arms) & over
+
+
+def _side_hand(hands: list, views: list[dict] | None) -> bool:
+    """로봇 쪽에 손이 있나: 로봇 구역 · 건넴 띠 · 전달 칸 · 구역을 모르는 손 (자동 정리가 본다)."""
+    return bool(hands) and (
+        views is None
+        or any(v.get("zone") != hz.HUMAN or v.get("handover_arm") is not None for v in views)
+    )
 
 
 def _robot_arms(views: list[dict] | None) -> set[str | None]:
@@ -683,12 +696,16 @@ def _missed(m: dict) -> bool:
 
 
 def _grasp_unknown(m: dict) -> bool:
-    """놓쳤는데 빈 집게인지 확인하지 못했나 (쥐었거나 걸렸을 수 있음)."""
+    """못 끝낸 단계인데 집게에 조각이 있을 수 있나: 놓쳤는데 빈 집게인지 모름 · 집게가 안 열림 ·
+    집은 뒤 움직이다 멈춤. 끝까지 움직였으면 (DONE) 놓은 것이다."""
     outs = m.get("out") or []
     if not outs:
         return False
     obs = outs[-1].observations or {}
-    return obs.get("run_status") == "MISSED" and obs.get("grip_empty") is not True
+    st = obs.get("run_status")
+    if st == "MISSED":
+        return obs.get("grip_empty") is not True
+    return st not in (None, "DONE") and _errand_may_hold(outs[-1])
 
 
 def _errand_may_hold(r) -> bool:
@@ -787,6 +804,10 @@ class Brain:
         self.errand: er.Errand | None = None  # 맡긴 정리 (F1) — 사람이 비운 사이 한 단계씩
         # 새 말로 끝났는데 그 한 단계가 아직 도는 맡김 — 결과를 거둔 뒤 말한다 (R-errand F9)
         self.errand_wait: er.Errand | None = None
+        # 자동 정리를 언제 시작할지 (auto_tidy_s)
+        self.tidy = er.TidyWatch(seq=self._stop_seq(), touched=getattr(hub, "touched", 0))
+        self.side_t = float("-inf")  # 로봇 쪽 손을 봤거나 손 감지가 끊겼던 마지막 시각 (eyes)
+        self._tidy_asm = (False, 0)  # 앞 tick 의 조립 (하는 중인가, 잘 끝난 횟수)
         # 손 때문에 팔 하나를 세운 까닭 {팔: (이어 가도 되는 정지인지, 세운 시각)} —
         # 로봇 구역 손으로 그 팔 하나만 세운 경우만 이어 간다 (R-resume F3 · F8 · F9)
         self.arm_cause: dict[str, tuple[bool, float]] = {}
@@ -1090,12 +1111,14 @@ class Brain:
             else:
                 my = self.thinking = self.gen
                 seq0 = self._stop_seq()
+                e = None if self.job is None else self.job["p"].get("errand")
+                own = self.job if isinstance(e, er.Errand) and e.auto else None
         if record is not None:
             r = self.app.run(record)  # 녹화 끝내기는 오래 걸릴 수 있다 — 두뇌 잠금 밖에서
             with self._lock:
                 self._app_done(r)
             return "app"
-        self.spawn(lambda: self._think(text, utt, my, seq0))
+        self.spawn(lambda: self._think(text, utt, my, seq0, own))
         return "robot"
 
     def _is_stop(self, text: str) -> bool:
@@ -1387,11 +1410,15 @@ class Brain:
         return r
 
     # ---------- 계획 · 검사 ----------
-    def _think(self, text: str, utt: Utterance, my: int, seq0: int | None = None) -> None:
-        """별도 스레드: 계획(LLM, 몇 초) → Gate. 그동안 귀는 "멈춰" 를 계속 듣는다."""
+    def _think(
+        self, text: str, utt: Utterance, my: int, seq0: int | None = None, own: dict | None = None
+    ) -> None:
+        """별도 스레드: 계획(LLM, 몇 초) → Gate. 그동안 귀는 "멈춰" 를 계속 듣는다.
+
+        own: 말을 들을 때 돌던 자동 정리 작업 — 그 조각을 놓은 뒤의 작업대로 계획한다."""
         err = None
         try:
-            r = self._pipeline(text, utt.asr_ms)
+            r = self._pipeline(text, utt.asr_ms, own and (own, my, seq0))
         except Exception as e:  # 모델 없음 · 계획기 오류
             r, err = None, f"{type(e).__name__}: {e}"
         with self._lock:
@@ -1416,6 +1443,9 @@ class Brain:
                 self._step("say", self.log.fsm, f'대답: "{said}"', r["answer"].get("ms"))
                 self._talk(said)
                 self._event(text, "ANSWER", r["lat"])
+                return
+            if "hold" in r:  # 자동 정리가 옮기던 조각을 놓지 못함
+                self._hold({"text": text, "lat": r["lat"]}, 0, r["hold"])
                 return
             self._after_plan(text, r, seq0)
 
@@ -1472,7 +1502,37 @@ class Brain:
                     )
         return None
 
-    def _pipeline(self, text: str, asr_ms: int | None) -> dict:
+    def _tidy_put_down(self, job: dict, my: int, seq0: int | None) -> str | None:
+        """자동 정리로 옮기던 조각을 놓고 작업대가 다시 보일 때까지 기다린다 (생각 스레드, 두뇌 잠금
+        밖). 못 놓았거나 너무 오래 걸리면 그 까닭. 그 사이 새 말 · 정지가 오면 바로 돌아온다
+        (_think 가 계획을 버린다)."""
+
+        def dropped() -> bool:
+            return self.gen != my or (seq0 is not None and seq0 != self._stop_seq())
+
+        m = job["m"]
+        if not m["done"]:
+            with self._lock:
+                self._step("act", "VALIDATE", f"기다림: {TIDY_STEP}")
+                self._talk(TIDY_WORDS)
+        end = time.monotonic() + self.TIDY_WAIT_S
+        while not m["done"]:
+            if dropped():
+                return None
+            if time.monotonic() >= end:
+                return TIDY_LATE
+            time.sleep(self.WAIT_POLL_S)
+        if not self._rest_ok(job):
+            return TIDY_BAD
+        end = time.monotonic() + self.WAIT_S
+        while self._loop_running(getattr(self, "world_loop", None)) and not dropped():
+            ws = self.parts.world_state()  # 팔이 막 멈췄다 — 새 화면이 올 때까지 잠깐
+            if time.monotonic() >= end or (isinstance(ws, dict) and ws.get("valid") is not False):
+                break
+            time.sleep(self.WAIT_POLL_S)
+        return None
+
+    def _pipeline(self, text: str, asr_ms: int | None, own: tuple | None = None) -> dict:
         """말 → 계획 → 검사 (v1 pages_think.run_pipeline). 잠금 밖에서 돈다."""
         ctx = self.parts.context()
         ws = self.parts.world_state()
@@ -1482,6 +1542,11 @@ class Brain:
             a = self.parts.answer(text, dict(ctx, world_state=ws, doing=self._doing()))
             if a:
                 return {"answer": a, "lat": {"asr": asr_ms, "plan": a.get("ms"), "gate": None}}
+        if own and not sc:
+            why = self._tidy_put_down(*own)
+            if why is not None:
+                return {"hold": why, "lat": {"asr": asr_ms, "plan": None, "gate": None}}
+            ctx, ws = self.parts.context(), self.parts.world_state()  # 놓은 뒤의 작업대로
         raw, plan_ms = "", 0
         if sc:
             plan = {"decision": "act", "steps": [], "system": sc, "reply": "단계 진행"}
@@ -1608,8 +1673,8 @@ class Brain:
     def _hold(self, p: dict, asked: int, why: str) -> None:
         p["held"] = why  # 맡긴 정리가 시작 못 한 까닭으로 쓴다
         self._step("act", "HOLD", f"실행 안 함: {why}")
-        if p.get("todo"):
-            return  # 켤 때 접기 · 이어 접기: 로봇이 먼저 하는 일 — 조금 뒤 다시 본다
+        if p.get("todo") or (isinstance(p.get("errand"), er.Errand) and p["errand"].auto):
+            return  # 켤 때 접기 · 이어 접기 · 자동 정리: 로봇이 먼저 하는 일 — 조금 뒤 다시 본다
         self._event(p["text"], "FAILED", dict(p["lat"], motion=None), asked)
         self._say(f"지금은 움직이지 않을게요. {why}", "HOLD")
 
@@ -1634,10 +1699,12 @@ class Brain:
         job = self.job
         if job is not None:
             if not job["m"]["done"]:
-                if job["p"].get("rest") and not p.get("after_rest"):
-                    # 쉬는 자세로 접는 중 (로봇이 먼저 함, R5) — 거절하지 않고 다 접은 뒤 시작.
-                    # 지금 집을 조각 자리를 적어 두고 다 접은 뒤 같은 조각인지 본다 (Codex P2)
-                    nxt = dict(p, after_rest=True, rest_src=self._plan_sources(p))
+                if self._own_job(job) and not p.get("after_rest"):
+                    # 쉬는 자세로 접는 중 · 자동 정리 중 (로봇이 먼저 함) — 거절하지 않고 끝난 뒤
+                    # 시작. 접기면 지금 집을 조각 자리를 적어 두고 다 접은 뒤 같은 조각인지 본다
+                    # (Codex P2). 정리는 로봇이 조각을 옮기므로 자리 대신 Gate 로만 다시 본다
+                    src = self._plan_sources(p) if job["p"].get("rest") else None
+                    nxt = dict(p, after_rest=True, rest_src=src)
                     self._after_rest(
                         job,
                         lambda: self._start_skills(nxt, asked),
@@ -1891,6 +1958,9 @@ class Brain:
         self._event(
             p["text"], res if res in ("OK", "ESTOP", "UNAVAILABLE") else "FAILED", lat, asked
         )
+        was_blocked = self.tidy.blocked
+        if not ok and not p.get("errand"):
+            self.tidy.blocked = True  # 일이 못 끝났다 — 자동 정리가 먼저 나서지 않게
         if p.get("rest") and not ok:
             self.rest_fail_gen = self.gen  # 이 접기 중에 들은 일은 시작하지 않는다 (재검토 F10)
         if ok:
@@ -1898,6 +1968,8 @@ class Brain:
                 self._errand_result(job, None)
             elif not p.get("rest"):  # 쉬는 자세로 접기는 시작할 때 말했다
                 self._talk("다 했어요.")
+            if p.get("plan") and not p.get("errand"):
+                self.tidy.job_ok()
             if not p.get("fold"):
                 # 잘 끝남 — 조용하면 rest_fold_s 뒤 접힌 자세로 (R5). 정지 번호는 이 일을 시작한
                 # 때 것 — 끝난 뒤 tick 이 거두기 전에 정지 · 풀기가 있었으면 접지 않게 (Codex P1)
@@ -1910,6 +1982,7 @@ class Brain:
             if self._keep_resume(job, statuses):
                 self._talk("손 때문에 팔을 멈췄어요. 손이 비키면 하던 것을 이어서 할게요.")
             elif self._keep_fold(job, statuses):
+                self.tidy.blocked = was_blocked  # 곧 이어 접는다
                 self._talk("손 때문에 팔을 멈췄어요. 손이 비키면 이어서 접을게요.")
             elif p.get("errand"):
                 # 맡긴 정리: 손이 빠지면 지금 작업대로 다시 계산해 이어 간다 (12/10 사용자 결정).
@@ -2213,7 +2286,7 @@ class Brain:
             return False
         if self.clock() > e.until:
             e.end("expired")
-            self._step("act", "HOLD", "맡긴 정리: 유효 시간(10분) 지남 → 그만")
+            self._step("act", "HOLD", f"{e.title}: 유효 시간(10분) 지남 → 그만")
             return False
         if self.hub.estop or e.seq != self._stop_seq():
             e.end("stopped")
@@ -2230,7 +2303,19 @@ class Brain:
             return "맡긴 정리 유효 시간(10분)이 지났어요."
         if self.closing:
             return "앱을 끄는 중이라 정리를 시작하지 않아요."
-        return None
+        off = self._tidy_off(e) if e.auto else None
+        return off and f"자동 정리를 다시 세요 ({off})."
+
+    def _tidy_off(self, e: er.Errand) -> str | None:
+        """시작한 자동 정리를 그만둘 까닭 (Errand.ended 이름). 말하는 동안 · 조각 사이 · 시작 직전에
+        본다. 상태를 바꾸지 않는다 — hub 잠금 안 guard 에서도 부른다."""
+        if getattr(self.hub, "touched", 0) != e.touched:
+            return "torque"  # 토크를 껐다 켬 · 원격조작 · 다시 연결 — 사람이 집게에 물렸을 수 있다
+        if self.side_t >= e.t0:
+            return "hand"  # 그사이 로봇 쪽에 손이 다녀갔다 (지금은 없어도) — 5초를 다시 센다
+        if not self._screen_on():
+            return "screen"
+        return None if self._calib_block() is None else "calib"
 
     def _errand_new_words(self) -> None:
         """맡긴 정리 중이거나 끝나고 아직 말 안 했는데 새 말이 왔다 → 끝내고 결과를 말한다.
@@ -2275,6 +2360,13 @@ class Brain:
         e = self.errand
         if e is None or not self._errand_live(e) or self._errand_busy():
             return
+        if e.auto:
+            why = self._tidy_off(e)
+            if why is not None:
+                e.end(why)  # 조건이 돌아오면 처음부터 다시 세고 다시 말한다 (torque 는 막힘)
+                return
+            if not self._tidy_said(e) or self.ear in ("부름 받음", "듣는 중", "생각 중"):
+                return  # 말하는 중 · 사람이 말하는 중
         if not self._hand_fresh() or self._known_danger():
             e.reset_seen()  # 손이 빠진 뒤 작업대가 다시 멈춘 것을 본다
             return
@@ -2289,7 +2381,7 @@ class Brain:
             e.end("done")
             return
         try:
-            prop = self.parts.layout.propose(ws)
+            prop = self.parts.layout.propose(er.without(ws, e.out()) if e.auto else ws)
         except ValueError:
             e.end("done")
             return
@@ -2300,28 +2392,30 @@ class Brain:
             if not prop.get("steps"):  # 빈 수납칸이 모자람 등 — 돌아오면 알린다 (R-errand F10)
                 e.note = er.block_note(prop.get("message"))
             e.end("done")
-            self._step("act", "DONE", "맡긴 정리: 더 옮길 조각 없음")
+            self._step("act", "DONE", f"{e.title}: 더 옮길 조각 없음")
             return
         piece = er.piece_of(step["object_id"])
         plan = layout_offer_plan(dict(prop, steps=[step]))
-        g = self._gate("맡긴 정리", plan, False, ws)
+        g = self._gate(e.title, plan, False, ws)
         if g["v"] != "OK":
             e.failed[piece] = g.get("msg") or g["v"]
-            self._step("gate", "VALIDATE", f"맡긴 정리 {step['object_id']}: {g['v']}", bad=True)
+            self._step("gate", "VALIDATE", f"{e.title} {step['object_id']}: {g['v']}", bad=True)
             return
         if not self._torque_all_on():
             # 사람이 토크를 끄고 팔을 다루는 중 — 돌아온 것으로 보고 맡김을 끝낸다 (R-errand 3 N2)
             e.end("torque")
-            self._step("act", "HOLD", "맡긴 정리: 토크가 꺼진 팔이 있어 그만")
+            self._step("act", "HOLD", f"{e.title}: 토크가 꺼진 팔이 있어 그만")
             return
         e.current = piece
+        mid = ((ws.get("slots") or {}).get(step["slot_id"]) or {}).get("center_mm")
+        e.aim[piece] = None if mid is None else tuple(float(v) for v in mid[:2])
         e.reset_seen()  # 팔이 움직인다 — 다음 단계도 멈춘 작업대를 다시 보고
         self.t_active = self.clock()
         self._step(
-            "act", "EXECUTE", f"맡긴 정리: {step['object_id']} → {step['slot_id']} (한 단계)"
+            "act", "EXECUTE", f"{e.title}: {step['object_id']} → {step['slot_id']} (한 단계)"
         )
         p = {
-            "text": "맡긴 정리",
+            "text": e.title,
             "plan": plan,
             "check": False,
             "lat": {"asr": None, "plan": None, "gate": None},
@@ -2364,7 +2458,7 @@ class Brain:
         e = self.errand
         if e is None or e.ended is None or self.job is not None:
             return
-        if e.ended != "stopped" and not self.hands:
+        if e.ended != "stopped" and not self.hands and not e.auto:
             return
         self._say_errand(e)
 
@@ -2381,8 +2475,123 @@ class Brain:
         def slot(sid: str) -> str:
             return f"칸 {sid[1:]}" if sid[:1] == "S" and sid[1:].isdigit() else sid
 
-        self._step("say", "DONE", f"맡긴 정리 결과 ({e.ended})")
-        self._talk(e.report(lambda p: names.get(p, p), slot))
+        self._step("say", "DONE", f"{e.title} 결과 ({e.ended})")
+        # 로봇이 옮겨 본 조각은 그 자리에 있는 동안 저절로 다시 하지 않는다 (놓은 자리가 칸 밖으로
+        # 보여도 되풀이하지 않게). 자동 정리를 새 말로 그만뒀으면 남은 조각도 그대로 둔다
+        tried = {p for p, _ in e.done} | set(e.failed)
+        self.tidy.put_off(tried, "tried", {p: e.aim.get(p) for p, _ in e.done})
+        if e.auto and e.ended == "new_words":
+            self.tidy.put_off(e.left - tried, "words")
+        if e.ended in ("held", "torque", "unsaid") or (e.failed and not e.auto):
+            self.tidy.blocked = True
+        elif e.done and not e.auto:
+            self.tidy.job_ok()  # 맡긴 정리도 시킨 일이다 — 다 잘 끝났다
+        words = e.report(lambda p: names.get(p, p), slot)
+        if words:
+            self._talk(words)
+
+    # ---------- 자동 정리 (auto_tidy_s, 12/11 결정) ----------
+    TIDY_SAY = "칸 밖 조각을 칸에 정리할게요."
+
+    def _maybe_auto_tidy(self) -> None:
+        """칸 밖 조각이 놓이고 auto_tidy_s 동안 로봇 쪽에 손이 없으면 묻지 않고 정리를 시작한다.
+
+        맡긴 정리와 같은 길 (_try_errand: 한 번에 한 단계 · 단계마다 다시 계산 · Gate · 손 · 토크).
+        여기서는 시작할지만 정하고, 말한 뒤 그 길에 넘긴다. tick 에서 두뇌 잠금 안에 부른다.
+        - 로봇 쪽 손 = 로봇 구역 · 건넴 띠 · 전달 칸 · 구역 모르는 손. 사람 구역 손은 안 본다.
+        - 조립 · 다른 일 · 질문 · 사람 말 · 접기 · 원격조작 중에는 처음부터 다시 센다.
+        - 저절로 나서면 안 되는 때와 그대로 둘 조각은 er.TidyWatch.
+        """
+        from app.skills import motion
+
+        wait, w, hub = self.cfg.auto_tidy_s, self.tidy, self.hub
+        if wait is None or self.closing:
+            return
+        seq, teleop = self._stop_seq(), any(hub.teleop.values())
+        asm_on = self.assembly is not None and self.assembly.active
+        done = getattr(self.assembly, "done_count", 0)
+        (was_on, was_done), self._tidy_asm = self._tidy_asm, (asm_on, done)
+        if done > was_done:
+            w.job_ok()  # 조립을 잘 끝냈다
+        elif was_on and not asm_on:
+            w.blocked = True  # 조립이 중간에 그만둬졌다
+        touched = getattr(hub, "touched", 0)
+        if hub.estop or seq != w.seq or teleop or touched != w.touched:
+            w.seq, w.touched, w.blocked = seq, touched, True
+        if (
+            hub.estop
+            or teleop
+            or self.errand is not None
+            or self.errand_wait is not None
+            or self._errand_busy()
+            or self.rest_pending is not None
+            or self.fold_todo is not None
+            or self.ear in ("부름 받음", "듣는 중", "생각 중")
+            or not self._hand_fresh()
+        ):
+            w.reset()
+            return
+        grips = {a: motion.grip_state(arm) for a, arm in hub.skill_arms().items()}
+        if _side_hand(*self.hand_seen):
+            w.hand(empty=bool(grips) and set(grips.values()) == {motion.GRIP_EMPTY})
+            return
+        ws = self.parts.world_state()
+        if (
+            w.blocked
+            or not grips
+            or motion.GRIP_HELD in grips.values()
+            or not isinstance(ws, dict)
+            or ws.get("valid") is False
+        ):
+            w.reset()
+            return
+        now, fp = self.clock(), er.snapshot(ws)
+        n, quiet = w.look(fp, ws.get("timestamp"), now)
+        if n < NUDGE_STABLE:
+            return
+        leave = w.leave(fp)
+        if min(quiet, now - self.side_t) < wait or now < w.next:
+            return
+        if self.parts.context()["world_name"] != "soma" or self.parts.layout is None:
+            return
+        if not self._screen_on() or self._calib_block() is not None:
+            return
+        w.next = now + wait  # 옮길 것이 없으면 조금 뒤 다시 계산 (팔이 새로 연결될 수 있다)
+        try:
+            prop = self.parts.layout.propose(er.without(ws, leave))
+        except ValueError:
+            return
+        e = er.Errand(now, now + er.ERRAND_TTL_S, self.gen, seq=seq, auto=True, leave=leave)
+        e.touched = touched
+        if prop.get("preview") or e.pick(prop) is None:
+            return
+        if not self._torque_all_on():
+            w.blocked = True
+            return
+        e.say = {"t": now, "fails": self._mouth_fails(), "cuts": self._mouth_cuts()}
+        self.errand = e
+        w.reset()
+        self.t_active = now
+        self._step("see", "OBSERVE", f"봄: 칸 밖 조각 · 로봇 쪽 손 {wait:.0f}초 없음 → 자동 정리")
+        self._say(self.TIDY_SAY)
+
+    def _tidy_said(self, e: er.Errand) -> bool:
+        """자동 정리를 시작한다는 말이 다 나왔나. 소리로 못 냈으면 움직이지 않고 끝낸다."""
+        if e.say is None:
+            return True
+        if self._mouth_busy():
+            if self.clock() - e.say["t"] >= self.REST_SAY_MAX_S:
+                e.end("unsaid")
+            return False
+        if self._mouth_fails() != e.say["fails"]:
+            self._note("정리한다는 말을 소리로 내지 못해 정리하지 않았어요.")
+            e.end("unsaid")
+            return False
+        if self._mouth_cuts() != e.say["cuts"]:
+            e.end("cut")  # 사람이 끼어들어 말이 끊겼다 — 처음부터 다시 세고 다시 말한다
+            return False
+        e.say = None
+        return True
 
     # ---------- 쓴 조각 (전달 칸에서 사라짐 · 손에 건넴) ----------
     def used_pieces(self) -> list[str]:
@@ -2774,6 +2983,8 @@ class Brain:
         # 손을 먼저 적고 busy() 를 본다 (start_job 의 guard 와 틈 없음). 시각은 새 손 목록을 적은
         # 뒤에 쓴다 — 먼저 쓰면 구역 판단 동안 옛 손 목록(· 손바닥)이 신선해 보인다 (Codex R-F2).
         # 그 사이에는 새 목록이 옛 시각으로 보여 더 낡게 (안전한 쪽으로) 본다
+        if _side_hand(hands, views) or not self._hand_fresh():
+            self.side_t = now  # 손을 적기 전에 — 자동 정리 시작 검사가 놓치지 않게
         with self._seen_lock:
             if views and self.far_arms is not far:  # 판단하는 사이 돌아오는 팔이 바뀌었다
                 views = self._with_far(views)
@@ -3060,6 +3271,7 @@ class Brain:
             self._say_ready_once()
             self._maybe_nudge()
             self._maybe_rest_fold()
+            self._maybe_auto_tidy()
 
     # ---------- 대기 자세 (config standby) ----------
     def _standby_kin(self, arm_id: str):
@@ -3641,9 +3853,9 @@ class Brain:
             self.waiting = None  # 기다리는 스레드는 토큰이 바뀐 것을 보고 그냥 끝난다
             self.regrasp = None  # 놓친 집기 한 번 더도 버린다 (R-errand 3 N1)
             job = self.job
-            if job is not None and job["p"].get("rest") and not job["m"]["done"]:
-                # 이미 guard 를 지난 접기도 다음 걸음(길 보기 · 첫 명령) 전에 멈춘다 (재검토 F7).
-                # guard 는 closing 을 보므로, 이 잠금을 쥔 뒤에는 새 접기가 시작되지 않는다
+            if job is not None and self._own_job(job) and not job["m"]["done"]:
+                # 이미 guard 를 지난 접기 · 자동 정리도 다음 걸음(길 보기 · 첫 명령) 전에 멈춘다
+                # (재검토 F7). guard 는 closing 을 보므로, 이 잠금을 쥔 뒤에는 새로 시작되지 않는다
                 job["m"]["cancel"] = True
 
     def _mouth_fails(self) -> int:
@@ -3652,6 +3864,10 @@ class Brain:
             return int(getattr(self.voice, "say_failures", 0) or 0)
         except Exception:
             return 0
+
+    def _mouth_cuts(self) -> int:
+        """끼어들기로 말이 끊긴 횟수 (입 스레드가 없으면 0)."""
+        return int(getattr(self.voice, "say_cuts", 0) or 0)
 
     def _mouth_busy(self) -> bool:
         """넣은 말을 아직 소리 내는 중인가 (귀 · 입 스레드가 없으면 자막뿐 — False)."""
@@ -3972,9 +4188,17 @@ class Brain:
         self._talk(why)
 
     REST_WAIT_S = 30.0  # 쉬는 자세로 접는 중에 시킨 일을 기다려 주는 최대 시간
+    TIDY_WAIT_S = 60.0  # 자동 정리로 조각 하나를 옮기는 중에 시킨 일을 기다려 주는 최대 시간
+
+    @staticmethod
+    def _own_job(job: dict) -> bool:
+        """로봇이 스스로 시작한 작업인가 (쉬는 자세로 접기 · 자동 정리) — 그 사이 사람이 시킨 일은
+        거절하지 않고 이 작업이 끝난 뒤 한다."""
+        e = job["p"].get("errand")
+        return bool(job["p"].get("rest") or (isinstance(e, er.Errand) and e.auto))
 
     def _rest_ok(self, job: dict) -> bool:
-        """쉬는 자세로 접기가 정지 · 손 정지 · 실패 없이 다 끝났는가."""
+        """쉬는 자세로 접기 (자동 정리 한 조각) 가 정지 · 손 정지 · 실패 없이 다 끝났는가."""
         m = job["m"]
         outs = m["out"] or []
         return (
@@ -4015,16 +4239,26 @@ class Brain:
     def _after_rest(
         self, job: dict, resume: Callable[[], None], hold: Callable[[str], None]
     ) -> None:
-        """두뇌 잠금 안에서 부른다. 쉬는 자세로 접는 작업이 잘 끝나면 resume (시킨 일 시작 검사를
-        처음부터 다시). 다 접지 못했거나 너무 오래 걸리면 hold(이유) — 시작하지 않는다 (Codex P1).
+        """두뇌 잠금 안에서 부른다. 쉬는 자세로 접는 작업 · 자동 정리로 옮기던 조각이 잘 끝나면
+        resume (시킨 일 시작 검사를 처음부터 다시). 못 끝냈거나 너무 오래 걸리면 hold(이유) —
+        시작하지 않는다 (Codex P1).
         그 사이 새 말 · 정지 · 끄기가 오면 말없이 버린다. 팔은 기다리는 동안 새로 안 움직인다.
         """
         gen0, seq0, m = self.gen, self._stop_seq(), job["m"]
-        token = {"what": "접기", "since": self.clock(), "gen": gen0, "seq": seq0}
+        if job["p"].get("rest"):
+            what, wait_s = "접기", self.REST_WAIT_S
+            step = "쉬는 자세로 접는 중 — 다 접은 뒤 시작"
+            words = "팔을 접는 중이에요. 다 접으면 바로 시작할게요."
+            late = "팔을 접는 데 오래 걸려 시작하지 않았어요. 다시 말해 주세요."
+            bad = "팔을 다 접지 못해서 시작하지 않았어요. 다시 말해 주세요."
+        else:
+            what, wait_s = "정리", self.TIDY_WAIT_S
+            step, words, late, bad = TIDY_STEP, TIDY_WORDS, TIDY_LATE, TIDY_BAD
+        token = {"what": what, "since": self.clock(), "gen": gen0, "seq": seq0}
         self.waiting = token
-        self._step("act", "VALIDATE", "기다림: 쉬는 자세로 접는 중 — 다 접은 뒤 시작")
-        self._talk("팔을 접는 중이에요. 다 접으면 바로 시작할게요.")
-        wait_s, poll_s = self.REST_WAIT_S, self.WAIT_POLL_S
+        self._step("act", "VALIDATE", f"기다림: {step}")
+        self._talk(words)
+        poll_s = self.WAIT_POLL_S
 
         def run() -> None:
             end = time.monotonic() + wait_s
@@ -4041,13 +4275,13 @@ class Brain:
                     self.waiting = None
                     try:
                         if not m["done"]:
-                            hold("팔을 접는 데 오래 걸려 시작하지 않았어요. 다시 말해 주세요.")
+                            hold(late)
                         elif not self._rest_ok(job):
-                            hold("팔을 다 접지 못해서 시작하지 않았어요. 다시 말해 주세요.")
+                            hold(bad)
                         else:
                             resume()
                     except Exception as e:
-                        self._step("act", "HOLD", f"접은 뒤 시작 오류: {type(e).__name__}: {e}")
+                        self._step("act", "HOLD", f"{what} 뒤 시작 오류: {type(e).__name__}: {e}")
                         self._talk("시작하지 못했어요. 다시 말해 주세요.")
                     return
 
@@ -4181,7 +4415,7 @@ class Brain:
         """
         lat = {"asr": None, "plan": None, "gate": None}
         job = self.job
-        if not after_rest and job is not None and not job["m"]["done"] and job["p"].get("rest"):
+        if not after_rest and job is not None and not job["m"]["done"] and self._own_job(job):
 
             def hold(why: str) -> None:
                 self._step("act", "HOLD", f'조립 시작 안 함: "{text}"')
