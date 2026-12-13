@@ -929,14 +929,17 @@ def memo_ik():
 
     orig = ik.mat_to_joints
 
-    def cached(arm_id, x_mm, y_mm, z_mm, yaw_deg, seed_deg=None, from_folded=False):
+    def cached(
+        arm_id, x_mm, y_mm, z_mm, yaw_deg, seed_deg=None, from_folded=False, tilt_deg=0.0
+    ):
         seed = None if seed_deg is None else tuple(float(v) for v in seed_deg)
         key = (arm_id, float(x_mm), float(y_mm), float(z_mm), float(yaw_deg), seed,
-               bool(from_folded))  # fmt: skip
+               bool(from_folded), float(tilt_deg))  # fmt: skip
         if key not in _IK_MEMO:
             _IK_MEMO[key] = orig(
-                arm_id, x_mm, y_mm, z_mm, yaw_deg, seed_deg=seed_deg, from_folded=from_folded
-            )
+                arm_id, x_mm, y_mm, z_mm, yaw_deg,
+                seed_deg=seed_deg, from_folded=from_folded, tilt_deg=tilt_deg,
+            )  # fmt: skip
         return _IK_MEMO[key]
 
     ik.mat_to_joints = cached

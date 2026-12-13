@@ -273,7 +273,7 @@ def test_same_ik_is_solved_once_per_choose(table):
             calls.append(repr(a))
             return None  # 아무 데도 못 감 — 후보를 모두 해 본다
 
-        return k._replace(solve=solve)
+        return k._replace(solve=solve, tilted=None)
 
     sk = _skill(kinematics=kin)
     choice, _ = _choose(_world(90.0), sk)
