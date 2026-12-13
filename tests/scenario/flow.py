@@ -525,7 +525,13 @@ class FlowRig:
 
     def table_piece_near(self, arm_id: str, q) -> str | None:
         """손끝 (관절 q) 가까이 놓인 조각 (수납칸 · 전달 칸). 없으면 None."""
+        from app.skills import pick_place as pk
+
+        # 팔마다 잰 자리 보정 (mat_bias, 팔 2 약 25mm) 을 더해야 손가락이 실제로 있는 자리다.
+        # 안 더하면 칸 가장자리 쪽을 잡을 때 (예: S6 의 B 조각을 기울여 잡기) 놓쳤다고 잘못 센다
         x, y, _z = tip(arm_id, q)
+        bx, by = pk.DEFAULT_SETUPS[arm_id].mat_bias
+        x, y = x + bx, y + by
         best, dist = None, GRIP_NEAR_MM
         with self.lock:
             for p, (kind, loc) in self.table.where.items():
@@ -929,9 +935,7 @@ def memo_ik():
 
     orig = ik.mat_to_joints
 
-    def cached(
-        arm_id, x_mm, y_mm, z_mm, yaw_deg, seed_deg=None, from_folded=False, tilt_deg=0.0
-    ):
+    def cached(arm_id, x_mm, y_mm, z_mm, yaw_deg, seed_deg=None, from_folded=False, tilt_deg=0.0):
         seed = None if seed_deg is None else tuple(float(v) for v in seed_deg)
         key = (arm_id, float(x_mm), float(y_mm), float(z_mm), float(yaw_deg), seed,
                bool(from_folded), float(tilt_deg))  # fmt: skip
