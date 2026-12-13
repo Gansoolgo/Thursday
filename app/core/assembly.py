@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from app.core import grasp_config
 from app.core import hand_zone as hz
 from app.core import workbench as wb
+from app.core.arm_view import arm_view
 from app.core.types import SkillResult
 
 _ENDS = ("해", "해줘", "해주세요", "하자")
@@ -174,6 +175,9 @@ class Assembly:
         self.make_skill = make_skill
         self.settings = settings
         self.world_state = world_state
+        # 팔 쪽마다 믿는 화면 (결정 1-3): () → WorldLoop.latest(by_arm=True). runtime 이 기능을 켰을
+        # 때만 끼운다. None 이면 예전처럼 두 팔이 모두 멈춘 화면(world_state)만 쓴다
+        self.world_by_arm: Callable[[], dict | None] | None = None
         self.storage_arm = dict(storage_arm)
         # 칸 밖에 놓인 조각도 집는 곳: 이 y 보다 로봇 쪽 (결정 5-b). None = 수납칸 조각만
         self.loose_above_y = loose_above_y
@@ -458,20 +462,22 @@ class Assembly:
             return say  # 손을 모르면 새로 움직이지 않는다
         stopped = set(self.hub.arm_stops)
         ws = self.world_state()
+        side = self._views(ws)
         say += self._cube_sync(ws)
-        self._note_slots(ws)
+        self._note_slots(ws, side)
         for arm in sorted(self.astray):  # 전달 칸 쪽에 선 팔은 먼저 대기 자리로
             if arm in self.jobs or arm in danger or arm in stopped or arm in self.cut:
                 continue
             if self.zone_ok(arm) if arm in self.adrift else self.slot_ok(arm):
                 continue
             if arm in self.adrift and not (
-                _valid(ws)
-                and float(ws.get("timestamp") or 0.0) > self.unfolded_at.get(arm, float("-inf"))
+                _valid(side[arm])
+                and float(side[arm].get("timestamp") or 0.0)
+                > self.unfolded_at.get(arm, float("-inf"))
             ):
                 say += self._wait(WS_UNKNOWN)  # 선 동안 사람이 조각을 옮겼을 수 있다 — 새 화면까지
                 continue
-            self._start_back(arm, ws)
+            self._start_back(arm, side[arm])
         for arm in sorted(self.cut):  # 펴다가 손으로 선 팔 (B5) — 풀린 뒤 움직이기 전에 매번 본다
             entry = self.cut[arm]
             if arm in stopped or arm in danger:
@@ -533,7 +539,7 @@ class Assembly:
                 continue  # 한 번에 하나씩 — 건넨 뒤 순서를 다시 본다
             if hand is None:
                 if piece == due:
-                    started, words = self._maybe_drop(arm, piece, views, ws)
+                    started, words = self._maybe_drop(arm, piece, views, side[arm])
                     say += words
                     giving = giving or started
                 continue
@@ -556,6 +562,14 @@ class Assembly:
         elif stuck:
             say += self._wait(self._due_words(None))
         return say + picked
+
+    def _views(self, ws) -> dict[str, dict | None]:
+        """팔 → 그 팔이 믿어도 되는 화면. 기능을 껐으면 두 팔 모두 ws 그대로."""
+        arms = (self.settings.left_arm, self.settings.right_arm)
+        if self.world_by_arm is None:
+            return dict.fromkeys(arms, ws)
+        now = self.world_by_arm()
+        return {a: arm_view(now, a) for a in arms}
 
     def _table_unknown(self, ws) -> bool:
         """_pick_next 가 작업대를 몰라 기다리는가 (화면 없음 · 팔이 움직인 뒤 새 화면 전)."""
@@ -980,16 +994,18 @@ class Assembly:
         return self._apply_seen({**seen, piece: got})
 
     # ---------- 전달 칸 (next-piece-flow.md 2장) ----------
-    def _note_slots(self, ws) -> None:
+    def _note_slots(self, ws, side: Mapping[str, dict | None] | None = None) -> None:
         """놓은 전달 칸을 카메라가 찬 칸으로 본 뒤 빈 칸으로 다시 보면 잊는다.
 
         믿을 수 없는 World State (valid=False) 로는 바꾸지 않는다 (Codex P1-1).
+        side: 팔마다 믿는 화면 — 그 전달 칸 팔의 것으로 본다.
         """
-        if not _valid(ws):
-            return
-        slots = ws.get("slots") or {}
+        owner = {sid: a for a, sid in self.handover_slot.items()}
         for sid, st in list(self.slot_wait.items()):
-            sl = slots.get(sid)
+            mine = (side or {}).get(owner.get(sid), ws)
+            if not _valid(mine) or sid in (mine.get("unsettled_slots") or ()):
+                continue
+            sl = (mine.get("slots") or {}).get(sid)
             if sl is None:
                 continue
             if sl.get("occupied_by"):
@@ -1474,11 +1490,17 @@ class Assembly:
                 return "로봇 구역에 손이 보임"
         return ""
 
-    def _fresh_ws(self, since: float, cancelled) -> dict | None:
-        """since (벽시계) 뒤에 찍힌 World State. FRESH_WAIT_S 안에 안 오면 None (작업 스레드)."""
+    def _fresh_ws(self, since: float, cancelled, arm: str) -> dict | None:
+        """since (벽시계) 뒤에 찍힌 World State. FRESH_WAIT_S 안에 안 오면 None (작업 스레드).
+
+        팔 쪽마다 믿는 화면을 쓰면 그 팔 쪽을 믿을 수 있을 때까지 기다린다."""
         end = time.time() + self.fresh_wait_s
         while not cancelled():
-            ws = self.world_state()
+            if self.world_by_arm is None:
+                ws = self.world_state()
+            else:
+                ws = arm_view(self.world_by_arm(), arm)
+                ws = ws if _valid(ws) else None
             if isinstance(ws, dict) and float(ws.get("timestamp") or 0.0) > since:
                 return ws
             if time.time() >= end:
@@ -1538,7 +1560,7 @@ class Assembly:
                 return SkillResult("HOLD", "ESTOP", {"reason": "정지 — 실행 안 함"}, t, t)
             # 움직이기 바로 직전, 이 작업을 시작한 뒤 찍힌 화면으로 그 칸을 다시 본다 (tick 이 본
             # 화면 · 캐시는 이미 옛것일 수 있다, Codex F4-1). 옆 물체도 이 화면으로 넘긴다 (F4-2)
-            now = self._fresh_ws(t, cancelled)
+            now = self._fresh_ws(t, cancelled, arm)
             if cancelled():
                 return SkillResult("HOLD", "ESTOP", {"reason": "정지 — 실행 안 함"}, t, t)
             last = None
@@ -1640,6 +1662,9 @@ class Assembly:
         if self._all_given() and not resume:
             return []  # 다 건넸다 — 선 팔이 돌아오면 tick 이 끝낸다 (P2-1 · P2-7)
         ws = self.world_state()
+        side = self._views(ws)
+        if self.world_by_arm is not None:  # 한 팔 쪽이라도 믿을 수 있으면 그 팔 일은 한다
+            ws = next((w for w in side.values() if _valid(w)), ws)
         if ws is None:
             self.table_unknown = True
             return self._wait(WS_UNKNOWN)
@@ -1653,10 +1678,17 @@ class Assembly:
         for arm in resume:
             # 펴다가 손으로 섰다가 사람이 "응" 한 팔 (B5) — 집기 후보가 없어도 대기 자세까지 마저
             # 편다. 집기 계획을 먼저 하지 않는다 (Codex B5-NEW1 · NEW3)
-            self._start_unfold(arm, ws)
+            if self.world_by_arm is None or _valid(side[arm]):
+                self._start_unfold(arm, side[arm])
         if self._all_given():
             return []
-        here = self._in_reach(ws)
+        if self.world_by_arm is None:
+            here = self._in_reach(ws)
+        else:  # 팔마다 그 팔 화면에서 그 팔이 집을 것만
+            here = {}
+            for a, w in side.items():
+                got = self._in_reach(w) if _valid(w) else {}
+                here |= {p: o for p, o in got.items() if self._pick_arm(o) == a and p not in here}
         busy = {p for p, _ in self.holding.values()} | {
             j.piece for j in self.jobs.values() if j.piece
         }
@@ -1710,11 +1742,11 @@ class Assembly:
                     f"({self.unpickable[p][3]}). 조각을 옮기거나 돌려 주세요."
                 )
             for p in pick:
-                bad = self.gate(here[p]["id"], ws)
+                bad = self.gate(here[p]["id"], side[arm])
                 if bad:
                     notes.append(f"{piece_name(p)}: {bad}")
                     continue
-                if self._start_pick(arm, p, here[p], ws):
+                if self._start_pick(arm, p, here[p], side[arm]):
                     started = True
                     busy.add(p)
                     self.order = [x for x in self.order if x != p] + [p]

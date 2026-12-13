@@ -246,6 +246,9 @@ def build_brain(
         brain.eyes_loop = eyes(brain)
     if world is not None:
         brain.world_loop = holder["world"] = world(brain)
+        if cfg.world_by_arm and getattr(brain, "assembly", None) is not None:
+            # 한 팔이 움직여도 다른 팔은 자기 쪽 화면으로 이어 간다 (결정 1-3)
+            brain.assembly.world_by_arm = lambda: holder["world"].latest(by_arm=True)
     if cube is not None:
         brain.cube_loop = cube(brain)
         attach_cube(brain)

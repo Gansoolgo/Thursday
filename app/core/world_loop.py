@@ -488,6 +488,8 @@ class WorldLoop:
         if r is None:
             self._read = (None, None)  # 까닭은 보기 스레드 쪽(reason)에 있다
             return None
+        # 팔마다 묻는 값은 까닭을 기록하지 않는다 — 보통으로 묻는 쪽과 번갈아 바뀌어 기록이 쌓인다
+        note = (lambda *_a: None) if by_arm else self._note_read
         why = self._unusable(r["t"], r["src"])
         off: set[str] = set()
         if why is not None and by_arm and self.sides is not None:
@@ -495,12 +497,12 @@ class WorldLoop:
             if set(r["world"].get("trusted_arms") or ()) - off:
                 why = self._stale(r["t"], r["src"])
         if why is not None:
-            self._note_read(why, r["t"])
+            note(why, r["t"])
             return None  # 낡음 · 팔이 움직이기 전 화면 · 카메라 끊김
         try:
             ex = self.extras()
         except Exception as e:
-            self._note_read(f"팔 · 손 상태를 못 읽어요: {type(e).__name__}", r["t"])
+            note(f"팔 · 손 상태를 못 읽어요: {type(e).__name__}", r["t"])
             return None
         w = apply_extras(r["world"], ex, off)
         if self.sides is not None:  # 읽는 순간에만 잡힌 움직임도 남긴다 (다음에 앞 화면을 안 믿게)
@@ -509,7 +511,7 @@ class WorldLoop:
                 self._mark_moved(now)
         flipped = r["world"].get("valid") and not w.get("valid")
         why = "읽을 때 팔이 MOVING 이라 valid=False" if flipped else None
-        self._note_read(why, r["t"], w.get("robots") if flipped else None)
+        note(why, r["t"], w.get("robots") if flipped else None)
         return w
 
     def observe(self, arm: str | None = None) -> dict | None:
