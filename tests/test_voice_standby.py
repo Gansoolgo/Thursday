@@ -55,6 +55,21 @@ WORLD = planner.load_world("soma")
         ("두 팔 다 대기 자세로", "both"),
         ("팔 펴 줘", "both"),  # 접힌 팔 다시 일으키기
         ("왼팔 쭉 펴", "follower_1"),
+        ("대기 자세로 가 있어", "both"),
+        ("대기 자세로 가 줄 수 있어?", "both"),  # 부탁
+        ("팔로워 2 대기 자세로 가", "follower_2"),  # 앱 조작 말과 같은 팔 이름
+        ("팔로워 1 대기 자세", "follower_1"),
+        ("3번 팔 대기 자세로 가", br.ARM_UNSURE),  # 모르는 팔 → 두 팔로 넓히지 않는다
+        ("한쪽 팔만 대기 자세로", br.ARM_UNSURE),
+        ("팔로워 12번 대기 자세로 가", br.ARM_UNSURE),
+        ("12번 팔 대기 자세로 가", br.ARM_UNSURE),
+        ("리더 1번 대기 자세로", br.ARM_UNSURE),
+        ("왼쪽 2번 팔 대기 자세로", br.ARM_UNSURE),  # 서로 다른 팔
+        ("이 번 로봇팔만 대기 자세로 가", "follower_2"),
+        ("이번만 대기 자세로 가", br.ARM_UNSURE),
+        ("한 로봇팔만 대기 자세로", br.ARM_UNSURE),
+        ("1번이랑 2번 팔 대기 자세로 가", "both"),
+        ("이제 두 팔 다 천천히 대기 자세로 옮겨 줘", "both"),
     ],
 )
 def test_many_ways_to_say_standby(text, arm):
@@ -76,6 +91,19 @@ def test_many_ways_to_say_standby(text, arm):
         "정리해 줘",
         "다음 조각 줘",
         "기다려",
+        "지금 대기 자세인가요?",
+        "대기 자세로 갈 수 있어?",
+        "대기 자세로 안 갈래",
+        "대기 자세로 안 가",
+        "대기 자세야?",
+        "그거 대기 위치로 옮겨",
+        "지금 대기 자세인지 확인해 줘",
+        "지금 대기 자세? 두 팔 다.",  # 물음 뒤에 말이 더 있음
+        "대기 자세 설정 바꿔 줘",
+        "대기 자세 사진 찍어 줘",
+        "블록을 대기 위치로 옮겨 줘",
+        "십이 번 팔 대기 자세로 가",
+        "대기 자세로 가야 해",
     ],
 )
 def test_other_words_are_not_standby(text):
@@ -331,9 +359,14 @@ FOLD_LOW_1 = [-83.6, -98.6, 85.2, 77.4, 0.0]  # test_fold_v2 와 같은 낮게 �
         ("기본 자세로", "both"),
         ("원위치", "both"),
         ("팔 제자리로", "both"),
+        ("팔 제자리로 옮겨 줘", "both"),
+        ("돌아가 줘", "both"),
         ("돌아가", "both"),
         ("팔 2 처음 자리로 가", "follower_2"),
         ("팔 2 접어 둬", "follower_2"),
+        ("팔로워 2 접어 줘", "follower_2"),
+        ("3번 팔 접어", br.ARM_UNSURE),
+        ("리더 접어 줘", br.ARM_UNSURE),
     ],
 )
 def test_many_ways_to_say_fold(text, arm):
@@ -353,6 +386,25 @@ def test_many_ways_to_say_fold(text, arm):
         "빨간 거 원래 자리에 놔 줘",
         "이거 원래 자리에 둬",
         "처음 자리가 어디야?",
+        "다 제자리에 정리해 줘",  # 조각 정리 → 계획기로
+        "원래 자리로 정리해 줘",
+        "그거 원위치",  # 무엇인지 모르는 조각 → 계획기가 되묻는다
+        "나사 제자리로 보내 줘",
+        "블록을 로봇팔로 원위치로 보내 줘",
+        "다 제자리로 보내 줘",
+        "다 제자리로 해 줘",
+        "다 원위치",
+        "접힌 자세? 왼팔.",
+        "팔 접었는지 확인해 줘",
+        "접힌 자세 기록해 줘",
+        "내가 팔 접어 줄게",
+        "팔 접을 수 있어?",
+        "팔 접었어?",
+        "팔 접힌 자세야?",
+        "팔 안 접어",
+        "다 끝났어?",
+        "조각들 제자리로 치워 줘",
+        "다 제자리로 옮겨 줘",
     ],
 )
 def test_other_words_are_not_fold(text):
@@ -416,3 +468,67 @@ def test_repo_config_folds_both_arms():
     c = cv.load()
     assert c.fold_joints("follower_1") and len(c.fold_joints("follower_1")) == 5
     assert c.fold_joints("follower_2") and len(c.fold_joints("follower_2")) == 5
+
+
+# ---------------- 말 판별 (Codex 12/13) ----------------
+def test_configured_wake_word_before_fold_words():
+    assert br.fold_request("도우미, 다 끝났어", WORLD, ("도우미",)) == "both"
+    # 호출어 속 숫자를 팔 번호로 읽지 않는다
+    assert br.fold_request("조수2, 다 끝났어", WORLD, ("조수2",)) == "both"
+    assert br.fold_request("조수 2, 왼팔 접어 줘", WORLD, ("조수2",)) == "follower_1"
+    assert br.standby_request("조수2 대기 자세로 가", WORLD, ("조수2",)) == "both"
+
+
+@pytest.mark.parametrize(
+    "text", ["다 제자리로 보내 줘", "다 제자리에 정리해 줘", "블록을 원위치로"]
+)
+def test_tidy_words_do_not_fold_even_without_the_catalog(text):
+    assert br.fold_request(text, None) is None
+
+
+def test_long_words_are_checked_quickly():
+    t0 = time.perf_counter()
+    for text in ("팔" * 40 + "가", "두팔" * 19 + "x", "다" * 39 + "x", "대기 자세로 " * 200):
+        assert br.standby_request(text, WORLD) is None
+        br._pose_command(text)
+    assert time.perf_counter() - t0 < 0.5
+
+
+def test_unknown_arm_asks_again_without_moving(tmp_path, clock):  # noqa: F811
+    said: list = []
+    hub = make_hub(tmp_path, joints=INSIDE_1)
+    try:
+        b = make_brain(hub, clock, said, confirm=False)
+        connect(b)
+        answer(b, clock, "3번 팔 대기 자세로 가")
+        assert not hub.busy() and "어느 팔인지" in said[-1]
+        assert hub.arms["follower_a"].read_joints() == INSIDE_1
+    finally:
+        hub.close()
+
+
+def test_configured_wake_word_that_starts_like_the_default(tmp_path, clock):  # noqa: F811
+    """호출어 "써스데이 2번" 의 2번을 팔로 읽지 않는다 (글자 칸)."""
+    hub, b = both_connected(tmp_path, clock, lambda _t: None)
+    try:
+        b.cfg = dataclasses.replace(b.cfg, wake_words=("써스데이 2번",))
+        clock.t += 0.5
+        u = br.Utterance("써스데이 2번, 대기 자세로 가", "text", started_at=clock.t)
+        assert b.hear(u) == "standby"
+        assert b.job["p"]["standby"] == ("follower_1", "follower_2")
+        finish(b, hub)
+    finally:
+        hub.close()
+
+
+def test_naming_one_arm_moves_only_that_arm(tmp_path, clock):  # noqa: F811
+    """ "팔로워 2" 라고 하면 팔 1 은 그 자리에 있다."""
+    hub, b = both_connected(tmp_path, clock, lambda _t: None)
+    try:
+        before = ts.tips(hub)["follower_1"]
+        assert answer(b, clock, "팔로워 2 대기 자세로 가") == "standby"
+        finish(b, hub)
+        np.testing.assert_allclose(ts.tips(hub)["follower_1"], before, atol=0.1)
+        np.testing.assert_allclose(ts.tips(hub)["follower_2"], ts.GOALS["follower_2"], atol=1.5)
+    finally:
+        hub.close()
