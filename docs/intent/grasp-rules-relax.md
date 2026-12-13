@@ -210,7 +210,11 @@
   - 2층을 잡은 조각이 미끄러지지 않나.
   - 40 · 30mm 만 들고 갈 때 옆 조각 위를 넉넉히 지나나.
   - 말로 시킨 S6 · S7 의 90° L 은 가는 길이 바뀌었다.
-- PR: #256 · #258 은 Draft 를 풀었고 팀원 승인을 기다림. #257 (큐브 판독) 은 이 커밋 push 뒤에 푼다.
-- 다음 할 일: main 과 충돌 풀기 (`brain.py` · `config_v2.py` · `standby.py` · `hanbang_v2.yaml` 과 시험 2개) → Draft PR.
+- PR: #256 · #257 · #258 은 Draft 를 풀었고 팀원 승인을 기다림 (#256 다음에 #258).
+- main (#248 말로 접기 · 대기 자세) 을 합침. 두 팔은 **같이** 움직인다 (재석 님 결정, #248 은 한 팔씩이었음).
+  전체 병렬 4520 통과 · 실패 0. Codex high 1번 (R15): 7개 중 6개 고침, 접기 시험 중복은 남김.
+- main 으로 Draft PR 을 올린다. 풀기 전에 할 것: 위 세 PR 합치기, 실물 확인, 팀 문서의 "펴기가 첫 걸음" 고치기
+  (`docs/plan/decisions.md` D-21 · `workspace.md` · `usecases.md`, `docs/architecture.md`, 팀에 알린 뒤).
+- 다음 할 일: 남은 결정. 나누는 안은 아직 정하지 않음 (맥북은 카메라 판단 1-6 · 7 · 8 부터, `feature/camera-judgment`).
 - 같은 때 나눠 하는 일: 집기 묶음 (5 · 10 · 15 · 17, 해석적 IK) 은 `C:\dev\Thursday-grasp`.
 - 시작 문장: "docs/intent/grasp-rules-relax.md 읽고 '진행 (12/13 집)' 절부터 이어서 해 줘"
