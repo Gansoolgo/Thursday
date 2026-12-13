@@ -30,6 +30,7 @@ class GraspConfig:
     ask_same: bool = True  # 조립 중 같은 조각이 둘로 보이면 어느 것인지 묻기 (결정 7)
     handover_margin_mm: float = 25.0  # 전달 칸 놓기 · 카메라 판정 여유 (결정 25). 0 = 칸 안만
     tilt_max_deg: float = 10.0  # 수직으로 못 잡으면 이만큼까지 기울여 잡기 (결정 14). 0 = 끔
+    trust_flat: bool = True  # 조각이 기본 자세라고 믿기 · 방향을 모르면 사진 더 보기 (결정 10)
     place_turn: bool = True  # 수납칸에 놓을 때 다음에 집기 쉬운 방향으로 돌림 (결정 29)
 
     def __post_init__(self) -> None:
@@ -55,6 +56,7 @@ class GraspConfig:
             "back_any_slot",
             "stop_one_arm",
             "ask_same",
+            "trust_flat",
             "place_turn",
         ):
             if not isinstance(getattr(self, name), bool):

@@ -785,6 +785,7 @@ class SideBuilder:
             timestamp=timestamp,
             sides=sides,
             moving_arms=moving_arms,
+            trust_flat=False,  # 여기서는 자세를 두 카메라로 확인하고 기본 자세가 아니면 막는다
         )
         if side_rgb is None or moving_arms:  # 움직이는 팔은 측면에서 반대쪽까지 가릴 수 있다
             res = vw.build_world_state(

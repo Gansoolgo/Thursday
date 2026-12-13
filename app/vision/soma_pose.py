@@ -481,6 +481,13 @@ def fit_piece_views(
 
 
 # ---------------- ③ 높이 (깊이 카메라) ----------------
+RING_PX = (6, 40)  # 조각 테두리에서 이만큼 (픽셀) 떨어진 띠를 매트로 본다 (가장자리 깊이는 흐림)
+RING_MIN = 300  # 매트로 볼 픽셀이 이보다 적으면 높이를 모름
+RING_TOL_MM = 6.0  # 매트 평면에서 이 안이면 매트 (빈 매트 잡음 ±2mm)
+# 기본 자세를 믿는 윤곽 점수 차. 그린 윤곽 2016가지에서 누운 조각의 99% 가 0.14 안
+FLAT_IOU_MARGIN = 0.15
+
+
 def depth_height_mm(depth_mm, empty_mm, mask, pct: float = 90.0, min_px: int = 20) -> float | None:
     """빈 매트 깊이 - 지금 깊이 = 매트 위 높이 (마스크 안 윗면 쪽 값). 깊이가 없으면 None.
 
@@ -504,6 +511,76 @@ def choose_by_height(
         return best
     close = [f for f in fits if f.iou >= best.iou - iou_margin]
     return min(close, key=lambda f: (abs(f.height_mm - height_mm), -f.iou))
+
+
+def mat_height_mm(
+    depth_mm, mask, skip, cam_z: float, pct: float = 90.0, min_px: int = 20
+) -> float | None:
+    """조각 둘레에 보이는 매트와 비교한 높이 (빈 매트 깊이 없이). 못 재면 None.
+
+    depth_mm: 사진과 같은 크기 · 같은 픽셀의 깊이 (카메라 Z mm, 0 = 없음). skip: 조각들이 있는 픽셀
+    (둘레 매트에서 뺀다). cam_z: 카메라의 매트 위 높이. 매트는 평면이라 1/Z 가 픽셀의 1차식이고,
+    한 시선 위의 높이는 cam_z * (1 - Z / 매트 Z) 다. 보정 H 만으로 구한 매트 거리는 40mm 가까이
+    틀릴 수 있어 (초점 거리 어림, 12/08 실측) 쓰지 않는다.
+    """
+    import cv2
+
+    mask = np.asarray(mask, bool)
+    if depth_mm is None or np.shape(depth_mm) != mask.shape or not mask.any():
+        return None
+    d = np.asarray(depth_mm, float)
+    ys, xs = np.nonzero(mask)
+    y0, x0 = max(ys.min() - RING_PX[1], 0), max(xs.min() - RING_PX[1], 0)
+    box = np.s_[y0 : ys.max() + RING_PX[1] + 1, x0 : xs.max() + RING_PX[1] + 1]
+    d, mask = d[box], mask[box]
+
+    def grow(m, r):
+        return cv2.dilate(m.astype(np.uint8), np.ones((2 * r + 1, 2 * r + 1), np.uint8)) > 0
+
+    top = mask & (d > 0)
+    ring = grow(mask, RING_PX[1]) & ~grow(mask | np.asarray(skip, bool)[box], RING_PX[0]) & (d > 0)
+    if top.sum() < min_px or ring.sum() < RING_MIN:
+        return None
+
+    def rows(m):
+        v, u = np.nonzero(m)
+        return np.c_[u, v, np.ones(len(u))]
+
+    A, b = rows(ring), 1.0 / d[ring]
+    rng, best = np.random.default_rng(0), None
+    for _ in range(60):  # 둘레에 팔 · 손 · 못 본 조각이 섞여도 매트 평면을 찾는다
+        i = rng.choice(len(b), 3, replace=False)
+        if abs(np.linalg.det(A[i])) < 1.0:
+            continue
+        ok = np.abs(1.0 - (A @ np.linalg.solve(A[i], b[i])) / b) * cam_z < RING_TOL_MM
+        if best is None or ok.sum() > best.sum():
+            best = ok
+    if best is None or best.sum() < max(RING_MIN, len(b) / 2):
+        return None  # 둘레 반 넘게가 한 평면이 아니다 — 무엇이 매트인지 모름
+    w = np.linalg.lstsq(A[best], b[best], rcond=None)[0]
+    return float(np.percentile(cam_z * (1.0 - d[top] * (rows(top) @ w)), pct))
+
+
+def choose_flat(
+    fits: Sequence[PieceFit], index: int, height_mm: float | None, cube_mm: float
+) -> PieceFit:
+    """기본 자세 (바닥 자세 번호 index) 라고 믿고 고른다 (결정 10).
+
+    높이 · 방향 · 위치가 모두 고른 자세 기준이라, 높이만 무시하지 않고 자세부터 기본으로 잡는다.
+    예외: 깊이로 잰 높이가 기본 자세보다 반 칸 넘게 높거나, 윤곽이 다른 자세와 분명히 더 잘 맞을 때
+    (FLAT_IOU_MARGIN 넘게). 깊이가 높지 않다고 하면 높이가 같은 자세하고만 견준다.
+    """
+    flat = next((f for f in fits if f.posture == index), None)
+    if flat is None:
+        return choose_by_height(fits, height_mm)
+    pool = list(fits)
+    if height_mm is not None:
+        tall = [f for f in fits if f.height_mm > flat.height_mm]
+        if height_mm > flat.height_mm + cube_mm / 2 and tall:
+            return max(tall, key=lambda f: f.iou)
+        pool = [f for f in fits if f.height_mm <= flat.height_mm]
+    best = max(pool, key=lambda f: f.iou)
+    return flat if best.iou - flat.iou <= FLAT_IOU_MARGIN else best
 
 
 # ---------------- ④ 좌표계 ----------------

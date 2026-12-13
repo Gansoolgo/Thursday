@@ -764,6 +764,8 @@ class _MoveSkill:
             obs: dict = {"stage": "precondition"}
             if bad == "OUT_OF_REACH" and not self._has_area_arm() and self._no_area_arms():
                 obs["no_area_arms"] = self._no_area_arms()
+            if bad == "GRASP_FAILED":  # 두뇌가 사진을 몇 장 더 보고 다시 한다 (결정 10)
+                obs["pose_unknown"] = True
             return self._result(self._status(bad), bad, obs, t0)
         obj = self._object(step, world)
         assert obj is not None

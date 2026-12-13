@@ -47,6 +47,7 @@ import numpy as np
 from app.core import grasp_config
 from app.core.types import ARM_IDS, WorldState
 from app.vision import soma_pose as sp
+from app.vision.wrist_ref import canonical_index
 
 ROOT = Path(__file__).resolve().parents[2]
 CUBE_MM = 25.0  # 소마큐브 한 칸 (pick_place.CUBE_MM 과 같음)
@@ -539,6 +540,7 @@ def build_world_state(
     sides: ArmSides | None = None,
     moving_arms: Iterable[str] = (),
     side_off: bool = False,
+    trust_flat: bool | None = None,
 ) -> VisionResult:
     """위 카메라 사진 한 장 → World State.
 
@@ -549,6 +551,9 @@ def build_world_state(
     moving: 로봇이 움직이는 중에 찍은 사진이면 True → valid=False (interfaces 1장).
         robots 에 state="MOVING" 인 팔이 있어도 같다.
     depth_mm · empty_depth_mm: 같은 크기 uint16 mm. 둘 다 있으면 높이로 자세를 고른다.
+        trust_flat 이면 depth_mm 만 있어도 조각 둘레 매트와 비교해 높이를 잰다.
+    trust_flat: 조각이 기본 자세라고 믿고 맞춘다 (soma_pose.choose_flat, 결정 10).
+        안 주면 grasp.yaml trust_flat.
     slot_filter: 연속 프레임에는 같은 것을 넘긴다 → 칸 상태를 3프레임 연속일 때만 바꾼다.
         이번 사진과 확정된 칸 상태가 다르면(바뀌는 중) valid=False 로 둔다 — 그동안은
         물건 위치와 칸이 어긋날 수 있어 계획 · 결과 확인에 쓰면 안 된다.
@@ -563,6 +568,9 @@ def build_world_state(
     """
     if pairs is None and slot_filter is not None:
         pairs = slot_filter.pairs
+    if trust_flat is None:
+        trust_flat = grasp_config.load().trust_flat
+    trust_flat = trust_flat and shapes is None  # 기본 자세는 팀 조각 모양에만 있다
     t = time.time() if timestamp is None else timestamp
     notes: list[str] = []
     slot_map = {s["id"]: s for s in (_slot_dict(x) for x in slots)}
@@ -634,7 +642,15 @@ def build_world_state(
                 height = None
                 if got and depth_mm is not None and empty_depth_mm is not None:
                     height = sp.depth_height_mm(depth_mm, empty_depth_mm, mask)
-                fitted[key] = sp.choose_by_height(got, height) if got else None
+                elif got and depth_mm is not None and trust_flat:
+                    skip = np.any([np.asarray(d[2], bool) for d in dets], axis=0)
+                    height = sp.mat_height_mm(depth_mm, mask, skip, float(cam.center()[2]))
+                if not got:
+                    fitted[key] = None
+                elif trust_flat:
+                    fitted[key] = sp.choose_flat(got, canonical_index(cls), height, cube_mm)
+                else:
+                    fitted[key] = sp.choose_by_height(got, height)
             return fitted[key]
 
         pieces: list[dict] = []

@@ -59,6 +59,7 @@ WS_UNKNOWN = "작업대 칸 상태를 몰라 다음 조각을 집지 못해요."
 WS_UNKNOWN_AGAIN_S = 20.0
 # 계획에서 거절된 조각을 다시 집어 볼 만큼 옮겼나 (비전 흔들림보다 크게)
 MOVED_MM, MOVED_DEG = 5.0, 5.0
+LOOK_MORE = 3  # 방향을 모르는 조각은 사진을 이만큼 더 본 뒤에 못 집는다고 한다 (결정 10)
 # 되돌리기 직전 칸을 다시 볼 때, 작업을 시작한 뒤 찍힌 화면을 이만큼까지 기다린다 (Codex F4-1).
 # 조각 하나 인식에 2~9초 걸린 기록이 있다 (docs/guide/camgrasp-1209.md) — 그보다 넉넉히.
 # 기다리는 동안 팔은 쥔 채 서 있고, 정지되면 바로 그만둔다
@@ -283,6 +284,7 @@ class Assembly(EndFlow):
         self.same_yes: dict[str, tuple[tuple[float, float], str | None]] = {}  # 자리 · 칸
         self.same_no: dict[str, list[tuple[float, float]]] = {}
         self.same_again: dict[str, float] = {}
+        self.looks: dict[str, tuple[float, int]] = {}  # 방향을 모르는 조각 → (본 사진 시각, 장수)
         self.pick_z: dict[str, float | None] = {}  # 집기 시작한 조각 → 그때 본 높이 (pose z)
         self.pick_pose: dict[str, tuple[float, float, float | None]] = {}  # 집기 시작한 조각 자리
         self.pick_slot: dict[str, str] = {}  # 집기 시작한 조각 → 그 수납칸 id
@@ -382,7 +384,7 @@ class Assembly(EndFlow):
             if self.cube is not None:
                 getattr(self.bench, "seen", {}).clear()
         self.fails, self.excluded = {}, set()  # 사람이 조각을 다시 놓았을 수 있다
-        self.unpickable = {}
+        self.unpickable, self.looks = {}, {}
         self.same_yes, self.same_no, self.same_again = {}, {}, {}
         self.missed = {}
         self.unfold_failed = {}  # 사람이 팔을 옮겼을 수 있다
@@ -1876,6 +1878,9 @@ class Assembly(EndFlow):
                     f"({self.unpickable[p][3]}). 조각을 옮기거나 돌려 주세요."
                 )
             for p in pick:
+                if self._look_more(p, here[p], side[arm]):
+                    asked = True  # 곧 새 사진이 온다 — 그동안 다른 조각을 본다
+                    continue
                 if self._ask_same(p, side[arm]):
                     asked = True  # 사람이 정할 때까지 이 조각은 두고 다른 조각을 본다
                     continue
@@ -1894,7 +1899,7 @@ class Assembly(EndFlow):
             self.waiting = None
             return []
         if asked:
-            return []  # 질문이 곧 나간다 (두뇌 take_ask) — 기다리는 말을 겹쳐 하지 않는다
+            return []  # 질문이 곧 나간다 (두뇌 take_ask) · 사진을 더 본다 — 기다리는 말은 안 한다
         if self.jobs or set(self.holding) - set(getattr(self.hub, "arm_holds", {})):
             return []  # 하던 일 · 쥔 조각이 있다 — 기다리는 말은 되풀이하지 않는다
         left = [p for p in cand if p not in busy and p not in self.excluded]
@@ -1918,6 +1923,19 @@ class Assembly(EndFlow):
             f"{arm_name(arm)}을 지금 못 써요. {names} 은 직접 가져가시거나 "
             f"{arm_name(other)} 쪽 {where} 옮겨 주세요."
         ]
+
+    def _look_more(self, piece: str, obj: dict, ws: dict) -> bool:
+        """방향을 모르는 조각인데 아직 사진을 더 볼 차례인가 (결정 10). 새 사진 LOOK_MORE 장까지."""
+        at = _pose(obj)
+        if not self.rules.trust_flat or at is None or at[2] is not None:
+            self.looks.pop(piece, None)
+            return False
+        t = float(ws.get("timestamp") or 0.0)
+        seen, n = self.looks.get(piece, (None, 0))
+        if t != seen:
+            n += 1
+            self.looks[piece] = (t, n)
+        return n <= LOOK_MORE
 
     def _still_unpickable(self, piece: str, obj: dict) -> bool:
         """계획에서 거절된 그 자리 · 방향 그대로인가 (옮기거나 돌렸으면 잊고 다시 집어 본다)."""

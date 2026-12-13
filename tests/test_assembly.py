@@ -307,7 +307,10 @@ def test_a_piece_with_unknown_direction_is_not_counted_as_a_failed_grip(two):
     world = {"ws": unknown}
     a = flow(two, sk, lambda: world["ws"])
     a.start()
-    a.tick(True, set())
+    for n in range(1, asm.LOOK_MORE + 2):  # 사진을 몇 장 더 본 뒤에 집어 본다 (결정 10)
+        assert sk.calls == []
+        unknown["timestamp"] = float(n)
+        a.tick(True, set())
     said = settle(a, two)
     assert "못 집어요" in said[0] and a.fails == {} and a.excluded == set()
     for _ in range(3):  # 계속 모르면 다시 집지도, 빼지도 않는다
