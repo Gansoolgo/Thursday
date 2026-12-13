@@ -9,8 +9,10 @@ import pytest
 from app.core import grasp_config
 from app.core.layout import load_soma_slots
 from app.core.types import ObjectInfo, PlanStep, Slot
+from app.skills import band_handover as bh
 from app.skills import grasp, ik, motion
 from app.skills import pick_place as pk
+from tests.scenario import rig as rg
 from tests.test_pick_place_skill import OPEN, MockJointArm, fake_kin, world
 
 ARMS = {"follower_1": (175.0, 325.0), "follower_2": (430.0, 330.0)}
@@ -47,7 +49,9 @@ def test_tilted_ik_keeps_the_point_and_closing_direction(arm_id, tilt, yaw):
     assert got == pytest.approx(tilt, abs=base + 0.5) and toward_base
     # 닫히는 축 (집게 y) 이 매트 위에서 가리키는 방향은 수직일 때와 같다
     a, b = (motion.grip_axes(arm_id, v)[1] for v in (up, q))
-    assert float(a @ b) > math.cos(math.radians(1.0))
+    assert float(a @ b) > 0.99
+    turned = math.degrees(math.atan2(a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]))
+    assert abs(turned) < 0.2  # 집게 x 축을 맞추면 10° 기울 때 1° 가까이 돈다
 
 
 def test_zero_tilt_is_the_old_solver():
@@ -227,3 +231,159 @@ def test_hand_over_slot_pick_can_tilt_too(monkeypatch, piece, yaw):
         assert choose()[0] is None
     use(monkeypatch, tilt_max_deg=0)
     assert choose()[0] is None
+
+
+# ---------------- 조립 집기 (BandHandover.pick_hold) ----------------
+def _hold(slot, piece, yaw, others=(), start="standby", **kw):
+    """수납칸 slot 의 조각을 집어 든다 → (장치, Skill, 팔, 결과)."""
+    a = rg.storage_arm(slot)
+    r = rg.Rig()
+    r.set_start(a, start)
+    sk = r.handover()
+    return r, sk, a, sk.pick_hold(a, rg.storage_piece(slot, piece, yaw), others=others, **kw)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(("slot", "piece", "yaw"), [("S2", "soma_v", 0.0), ("S6", "soma_l", 0.0)])
+def test_pick_hold_tilts_only_when_upright_fails(monkeypatch, slot, piece, yaw):
+    r, _sk, a, got = _hold(slot, piece, yaw)
+    assert got.status == "SUCCESS", got.observations
+    held = got.observations["held"]
+    assert held["tilt_deg"] == 5.0
+    assert any("5° 기울여" in n for n in got.observations["notes"])
+    assert tilt_of(a, held["q_grasp"])[0] == pytest.approx(5.0, abs=2.5)
+    assert r.check_basic() == []
+    use(monkeypatch, tilt_max_deg=0)
+    assert _hold(slot, piece, yaw)[3].failure_code == "OUT_OF_REACH"
+
+
+@pytest.mark.slow
+def test_pick_hold_does_not_tilt_when_neighbours_are_unknown(monkeypatch):
+    tried = []
+    real = pk.tilt_kin
+    monkeypatch.setattr(pk, "tilt_kin", lambda k, t: tried.append(t) or real(k, t))
+    assert _hold("S2", "soma_v", 0.0, others=None)[3].failure_code == "OUT_OF_REACH"
+    assert tried and set(tried) == {0.0}  # 기울인 계산은 시작도 하지 않는다
+
+
+@pytest.mark.slow
+def test_pick_hold_refuses_a_tilt_that_touches(monkeypatch):
+    seen = []
+    monkeypatch.setattr(pk, "tilt_problem", lambda *a: seen.append(a) or "닿음")
+    near = [rg.storage_piece("S1", "soma_t")]
+    assert _hold("S2", "soma_v", 0.0, others=near)[3].failure_code == "OUT_OF_REACH"
+    assert seen and all(ob.name == near[0].id for ob in seen[0][5])  # 칸 안의 옆 조각도 본다
+    assert motion.lean_of(seen[0][6]) != (0.0, 0.0)
+
+
+@pytest.mark.slow
+def test_upright_pick_hold_is_unchanged(monkeypatch):
+    new = _hold("S1", "soma_t", 0.0)[3].observations["held"]
+    assert new["tilt_deg"] == 0.0
+    use(monkeypatch, tilt_max_deg=0)
+    assert _hold("S1", "soma_t", 0.0)[3].observations["held"] == new
+
+
+@pytest.mark.slow
+def test_folded_arm_unfolds_before_trying_to_tilt(monkeypatch):
+    """접힌 자리에서 바로 못 간 것이면 (펴면 세워서 될 수 있다) 기울이지 않는다."""
+
+    def refuse(*_a):
+        raise motion.StartOutsideArea("시험: 길 없음", (0.0, 0.0, 0.0), (0.0, 0.0))
+
+    tilted = []
+    real = pk.tilt_kin
+    monkeypatch.setattr(pk, "tilt_kin", lambda k, t: tilted.append(t) or real(k, t))
+    monkeypatch.setattr(motion, "join_approach", refuse)
+    got = _hold("S1", "soma_t", 0.0, start="fold")[3]
+    assert "start_outside" in got.observations
+    assert tilted and set(tilted) == {0.0}
+
+
+@pytest.mark.slow
+def test_a_missed_grasp_is_tried_again_only_after_the_tilted_ones(monkeypatch):
+    """앞서 빗나간 잡는 법은 세우든 기울이든 맨 뒤 (결정 17)."""
+    order = []
+    real = pk.tilt_kin
+
+    def tag(kin, tilt):
+        return real(kin, tilt)._replace(solve=lambda *_a: order.append(tilt))
+
+    monkeypatch.setattr(pk, "tilt_kin", tag)
+    _hold("S3", "soma_l", 0.0)
+    n = len(order) // 3
+    assert n >= 2 and order == [0.0] * n + [5.0] * n + [10.0] * n
+    order.clear()
+    obj = rg.storage_piece("S3", "soma_l", 0.0)
+    g = grasp.lower_first(
+        grasp.plan_grasps(
+            grasp.SHAPES["soma_l"], obj.pose_mm[:2], 0.0, pk.CUBE_MM, rg_setup("S3").max_open_mm
+        )
+    )[0]
+    _hold("S3", "soma_l", 0.0, avoid=[bh.grasp_key(g)])
+    assert order == [t for k in (n - 1, 1) for t in (0.0, 5.0, 10.0) for _ in range(k)]
+
+
+def rg_setup(slot):
+    return pk.DEFAULT_SETUPS[rg.storage_arm(slot)]
+
+
+# ---------------- 기울여 쥔 조각을 다른 칸에 되돌리기 ----------------
+def _center(slot):
+    return rg.storage_piece(slot).pose_mm[:2]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(("home", "piece", "to"), [("S2", "soma_v", "S1"), ("S6", "soma_l", "S7")])
+def test_tilted_piece_goes_flat_into_another_slot(home, piece, to):
+    r, sk, a, got = _hold(home, piece, 0.0)
+    held = got.observations["held"]
+    assert held["tilt_deg"] == 5.0
+    n = len(r.log.moves)
+    res = sk.place_back(a, held, lambda: "", at_mm=_center(to))
+    assert res.status == "SUCCESS", res.observations
+    s = pk.DEFAULT_SETUPS[a]
+    put = next(m.q for m in r.log.moves[n:] if math.isclose(m.q[motion.GRIPPER], s.open_pct))[:5]
+    kin = pk.real_kinematics(a)
+    pts = np.asarray(
+        motion.held_points(kin.tip, kin.frame, held["q_grasp"], held["corners"])(put), float
+    )
+    assert math.dist(np.mean(pts, axis=0)[:2], _center(to)) <= bh.SHIFT_TOL_MM
+    assert pts[:, 2].min() >= 0.0  # 기운 채 매트를 누르지 않는다
+    assert tilt_of(a, put)[0] == pytest.approx(5.0, abs=2.5)
+    assert r.check_basic() == []
+
+
+def _shift_fingers(monkeypatch, tilt, others=(), hit=False):
+    """S5 에서 집은 조각을 S7 로 옮길 때 _shift_held 가 본 손가락 자리들 (가운데)."""
+    home, piece, yaw, to = ("S6", "soma_l", 0.0, "S7") if tilt else ("S5", "soma_l", 90.0, "S7")
+    _r, sk, a, got = _hold(home, piece, yaw)
+    held = got.observations["held"]
+    assert (held["tilt_deg"] > 0) == tilt
+    seen = []
+    real = motion.finger_polys
+    monkeypatch.setattr(
+        motion, "finger_polys", lambda x, y, *k: seen.append((x, y)) or real(x, y, *k)
+    )
+    if hit:
+        monkeypatch.setattr(motion, "polys_overlap", lambda *_: True)
+    res = sk.place_back(a, held, lambda: "", others=others, at_mm=_center(to))
+    mid = np.mean(np.asarray(held["corners"], float), axis=0)[:2]
+    move = np.asarray(_center(to), float) - mid
+    return seen[0], np.asarray(held["center_mm"], float) + move, res
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("tilt", [False, True])
+def test_release_fingers_are_checked_where_they_really_are(monkeypatch, tilt):
+    """계산 손끝이 아니라 잡은 칸 가운데를 옮긴 자리 (팔 2 는 둘이 약 25mm 다르다)."""
+    seen, want, _ = _shift_fingers(monkeypatch, tilt)
+    assert seen == pytest.approx(tuple(want), abs=0.1)
+
+
+@pytest.mark.slow
+def test_leaning_fingers_look_at_neighbours_when_putting_back(monkeypatch):
+    """기울여 놓을 때는 칸 안에 든 옆 조각도 손가락이 닿는지 본다."""
+    near = [replace(rg.storage_piece("S5", "soma_b"), slot_id="S5")]
+    _seen, _want, res = _shift_fingers(monkeypatch, True, near, hit=True)
+    assert res.status == "FAILED" and "손가락" in res.observations["reason"]
