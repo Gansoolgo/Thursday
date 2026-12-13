@@ -111,7 +111,8 @@ class V2Config:
     asr_prompt: str | None = ASR_PROMPT
     asr_prompt_max_diff: float = 0.45
 
-    # ((팔 id, (손끝 x, y, z) 또는 (관절 5개)), ...) — 값을 넣은 팔만. 비어 있으면 접기 꺼짐
+    # ((팔 id, (손끝 x, y, z) 또는 (관절 5개)), ...) — 값을 넣은 팔만. 비어 있으면 접기 꺼짐.
+    # 두뇌는 관절 5개 값으로만 접는다 (손끝 값은 가르친 모양과 달라 부딪힘, 12/09)
     fold: tuple[tuple[str, tuple[float, ...]], ...] = ()
     confirm_commands: bool = True
     connect_at_start: bool = False  # 앱을 켤 때 장치를 다 연결 (12/09 재석 결정, 준비 상태 R)

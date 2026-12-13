@@ -31,6 +31,8 @@ v1 파일은 고치지 않는다 (같은 로직이 두 벌, 설계 7절 위험 2
      예외: "조립 시작" (D-01 · D-14) — 이 말이 확인이고, 그 뒤 조각마다 묻지 않는다
      (app/core/assembly.py, 조각마다 Gate 는 거친다).
      대기 자세로 옮기기(config standby)도 로봇 계획 질문과 같은 자리 · 같은 "응" 으로만 움직인다.
+     예외: 사람이 말로 시킨 "대기 자세로 가" · "팔 접어 줘" (D-18 확인 규칙: 사람이 시킨 일은
+     바로 실행) — 그 말이 확인이다. ■ 정지 · 손 정지 · 작업대 상태 검사는 그대로 거친다.
 
 로봇 계획의 "응" 은 말(또는 설정 탭 글자 칸)로만 받는다.
 화면 버튼으로 승인하는 함수는 만들지 않는다.
@@ -303,6 +305,90 @@ def _robot_arms(views: list[dict] | None) -> set[str | None]:
 
 def _arm_name(arm_id: str) -> str:
     return "팔 " + arm_id.rsplit("_", 1)[-1] if arm_id.startswith("follower_") else arm_id
+
+
+def _left_note(left) -> str:
+    """시켰지만 지금 못 써서 그대로 두는 팔 안내. 없으면 ""."""
+    names = ", ".join(_arm_name(a) for a in left)
+    return f"{names}는 지금 쓸 수 없어 그대로 둬요. " if left else ""
+
+
+# ---------- 말로 대기 자세 (12/11) ----------
+# 설정 탭 [대기 자세로] 버튼과 같은 길이다: 사람이 시킨 일이라 바로 움직인다 (D-18).
+# 설정 confirm_commands 가 true 면 먼저 묻고 "응" 뒤에만 움직인다.
+# LLM 을 거치지 않는다 — 정해 둔 말만 알아듣는다.
+# 대기 자세 = 집기 직전 자세 · 접힌 자세 = 맨 처음 시작할 때 자세 (12/11 팀 뜻).
+# 그래서 "처음 자리 · 원위치 · 제자리 · 돌아가" 는 접힌 자세(_HOME_SAY) 로 간다
+_STANDBY_SAY = re.compile(
+    r"대[기개게]\s*(?:자\s*[세새셰]|상태|위치)|대기\s*(?:해|하자|할래|해\s*줘|시켜)|"
+    r"준비\s*자\s*[세새셰]|집기\s*전\s*(?:자\s*[세새셰]|자리|위치)|"
+    r"팔\S{0,3}\s*(?:쭉\s*)?펴|일어나"
+)
+_HOME_SAY = re.compile(
+    r"(?:처음|원래|시작|기본|맨\s*처음)\s*(?:자\s*[세새셰]|자리|위치)|원\s*위치|"
+    r"홈\s*(?:자세|위치|포지션)|제\s*자리|"
+    r"^\s*돌아\s*가(?:\s*줘|\s*주세요|자|라)?[.!]?\s*$"
+)
+# 묻는 말 · 하지 말라는 말 · 조각을 놓으라는 말은 대기 자세가 아니다
+_STANDBY_NOT = re.compile(
+    r"뭐|뭔|무슨|어떻게|왜|설명|어디|지\s*마|지\s*말|말고|않|안\s*(?:가|해)|못\s*가|"
+    r"놔|놓|둬|두어|넣|집어|가져"
+)
+_ARM_SAID = (
+    ("follower_1", re.compile(r"왼|1\s*번|팔\s*1|일\s*번|첫\s*번째")),
+    ("follower_2", re.compile(r"오른|2\s*번|팔\s*2|이\s*번\s*팔|두\s*번째")),
+)
+
+
+def standby_request(text: str, world: dict | None = None) -> str | None:
+    """'대기 자세로 가' 류의 말이면 팔 ("follower_1" · "follower_2" · "both"), 아니면 None.
+
+    조각 · 칸 이름이 있으면 ("빨간 거 원래 자리로 가져가") 조각 옮기기라 None.
+    """
+    t = strip_wake(text or "").strip()
+    if not t or not _STANDBY_SAY.search(t) or _STANDBY_NOT.search(t):
+        return None
+    if world:
+        from app.core import planner
+
+        p = planner.parse_utterance(t, world)
+        if p.get("objects") or p.get("slots"):
+            return None
+    arms = [a for a, pat in _ARM_SAID if pat.search(t)]
+    return arms[0] if len(arms) == 1 else "both"
+
+
+# 접힌 자세 (신재석 12/09 실측 값 · standby.go_fold). 정한 문구(standby.FOLD_WORDS) 에 더해
+# "팔 좀 접어 줄래" · "두 팔 다 접자" · "접힌 자세로 가" 처럼 팔 + 접 / 접힌 자세 를 알아듣는다
+_FOLD_SAY = re.compile(
+    r"팔\S{0,3}(?:\s+(?:좀|다|모두|전부|둘\s*다))?\s*(?:다\s*)?접[어자을]|"
+    r"접힌\s*자\s*[세새셰]|접어\s*(?:둬|놔|줘|주세요)"
+)
+_FOLD_NOT = re.compile(
+    r"뭐|뭔|무슨|어떻게|왜|설명|어디|지\s*마|지\s*말|말고|않|안\s*접|못\s*접|조각|칸|종이|상자|박스"
+)
+
+
+def fold_request(text: str, world: dict | None = None) -> str | None:
+    """'팔 접어 줘' 류의 말이면 팔 ("follower_1" · "follower_2" · "both"), 아니면 None."""
+    from app.skills import standby as sb
+
+    t = strip_wake(text or "").strip()
+    if not t:
+        return None
+    if not sb.is_fold_request(t):
+        fold_say = _FOLD_SAY.search(t) and not _FOLD_NOT.search(t)
+        home_say = _HOME_SAY.search(t) and not _STANDBY_NOT.search(t)
+        if not (fold_say or home_say):
+            return None
+        if world:
+            from app.core import planner
+
+            p = planner.parse_utterance(t, world)
+            if p.get("objects") or p.get("slots"):
+                return None
+    arms = [a for a, pat in _ARM_SAID if pat.search(t)]
+    return arms[0] if len(arms) == 1 else "both"
 
 
 def _human_todo(r) -> str:
@@ -924,10 +1010,16 @@ class Brain:
                 self.thinking = None
                 self._start_assembly(text)
                 return "assembly"
-            if self.cfg.fold and self._is_fold_request(text):
+            which = fold_request(text, self._catalog())
+            if which is not None:
                 self.thinking = None
-                self.offer_fold()
+                self._voice_pose(which, fold=True)
                 return "fold"
+            which = standby_request(text, self._catalog())
+            if which is not None:
+                self.thinking = None
+                self._voice_pose(which)
+                return "standby"
             cmd = self.app.parse(text)
             if cmd is not None:
                 self.thinking = None
@@ -2867,6 +2959,107 @@ class Brain:
             self._ask_standby((arm_id,), prompt)
             return {"ok": True, "msg": f"{prompt} 말이나 글자 칸으로 '응' 하면 움직여요."}
 
+    def _catalog(self) -> dict | None:
+        """조각 이름 목록 (말에 조각 · 칸 이름이 있는지 볼 때). 못 읽으면 None."""
+        if getattr(self, "_catalog_cache", None) is None:
+            try:
+                from app.core import planner
+
+                self._catalog_cache = planner.load_world(self.cfg.world)
+            except Exception:
+                return None
+        return self._catalog_cache
+
+    def _voice_pose(self, which: str, fold: bool = False) -> None:
+        """말로 '대기 자세로 가' · '팔 접어 줘'. 두 팔이면 같이 간다 (_start_pose).
+
+        사람이 시킨 일이라 바로 저속 이동한다 (D-18). 설정 confirm_commands 가 true 면 먼저 묻는다.
+        두 팔이라고 했는데 한 팔을 못 쓰면 (연결 안 됨 · 정지 · 조립 중 조각을 쥠) 쓸 수 있는
+        팔만 옮긴다. 이 말을 받은 뒤 정지가 있었으면 (풀렸어도) 움직이지 않는다 (Codex R15-F1).
+        """
+        seq = self._stop_seq()
+        table = dict(self.cfg.fold if fold else self.cfg.standby)
+        what = "접힌 자세" if fold else "대기 자세"
+        arms = list(table) if which == "both" else [which]
+        ready = [a for a in arms if table.get(a) is not None]
+        if not ready:
+            names = " · ".join(_arm_name(a) for a in arms) or "팔"
+            self._say(
+                f"{names} {what}가 아직 정해지지 않았어요. 설정 파일에 {what}를 먼저 넣어 주세요."
+            )
+            return
+        msg = _fold_tip_only([(a, table[a]) for a in ready]) if fold else ""
+        if msg:
+            self._say(msg)
+            return
+        here = set(self.hub.skill_arms())
+        if self.assembly is not None:
+            here -= self.assembly.holding_arms()
+        can = [a for a in ready if a in here]
+        left = [a for a in ready if a not in here] if can else []
+        ready = can or ready  # 다 못 쓰면 시작 검사가 이유를 말한다
+        ready = [a for a in ready if not self._already_there(a, fold)]
+        if not ready:
+            self._say(f"{_left_note(left)}이미 {what}예요.")
+            return
+        self.t_active = self.clock()
+        if self.question is not None:
+            self._drop_question()
+        self.gen += 1
+        self.thinking = None
+        self._go_or_ask("fold" if fold else "standby", tuple(ready), left, seq)
+
+    def _go_or_ask(self, kind: str, arm_ids: tuple, left=(), seq: int | None = None) -> dict:
+        """접힌 자세 · 대기 자세로: 사람이 시킨 일이라 바로 (D-18), confirm_commands 면 묻는다.
+
+        left: 시켰지만 지금 못 써서 빼는 팔 (그렇다고 말한다).
+        seq: 말을 받은 때의 정지 번호 (없으면 지금). 말하는 사이 정지가 있었으면 시작하지 않는다.
+        """
+        seq = self._stop_seq() if seq is None else seq
+        names = ", ".join(_arm_name(a) for a in arm_ids)
+        what = "접힌 자세" if kind == "fold" else "대기 자세"
+        together = " 같이" if len(arm_ids) > 1 else ""
+        skip = _left_note(left)
+        if not self.cfg.confirm_commands:
+            self._say(f"{skip}{names}을 {what}로{together} 천천히 옮길게요.")
+            if not self._go_now(kind, arm_ids, f"{names} {what}로", seq=seq):
+                return {"ok": False, "msg": "지금은 움직이지 않아요 (이유는 말로 알려요)."}
+            return {"ok": True, "msg": f"{what}로 옮겨요."}
+        prompt = f"{skip}{names}을 {what}로{together} 천천히 옮길까요?"
+        lat = {"asr": None, "plan": None, "gate": None}
+        self.question = self._new_q(
+            "plan", prompt, text=f"{names} {what}로", plan=None, lat=lat, **{kind: arm_ids}
+        )
+        self.question["stop_seq"] = seq
+        self._ask(prompt)
+        return {"ok": True, "msg": f"{prompt} 말이나 글자 칸으로 '응' 하면 움직여요."}
+
+    def _already_there(self, arm_id: str, fold: bool) -> bool:
+        """그 팔이 이미 접힌 · 대기 자세인가 (다시 옮기지 않게). 연결 안 됨 · 모르면 False.
+
+        손목이 돌아 있거나 빈 집게가 열려 있으면 아직 아니다 — 옮기는 길이 그것도 맞춘다.
+        """
+        from app.skills import motion
+        from app.skills import standby as sb
+
+        arm = self.hub.skill_arms().get(arm_id)
+        if arm is None:
+            return False
+        if fold:
+            return arm_id not in self._fold_arms()
+        try:
+            q = arm.read_joints()
+            if q is None or sb.roll_off(q, self.cfg.roll_deg(arm_id)):
+                return False
+            # 빈 집게로 확인된 팔만 집게를 본다 (모르면 _start_pose 도 닫지 않는다)
+            empty = motion.grip_state(arm) == motion.GRIP_EMPTY
+            if empty and sb.grip_open(q, sb.empty_close_pct(arm_id)):
+                return False
+            goal = self.cfg.standby_mm(arm_id)
+            return math.dist(self._standby_kin(arm_id).tip(q)[:3], goal) <= sb.ARRIVE_TOL_MM
+        except Exception:
+            return False
+
     def _standby_outside(self, arm_id: str) -> tuple[float, float, float] | None:
         """대기 자세가 있는 팔의 지금 손끝이 Skill 출발 범위 밖이고 복귀 범위 안이면 그 손끝.
 
@@ -3075,11 +3268,6 @@ class Brain:
         self._job_started(p, asked, steps, started, m, blocked)
 
     # ---------- 접힌 자세 (config fold, 12/08) ----------
-    def _is_fold_request(self, text: str) -> bool:
-        from app.skills import standby as sb
-
-        return sb.is_fold_request(text, self.cfg.wake_words)
-
     def _fold_arms(self) -> list[str]:
         """접을 팔: 접힌 자세가 있고 · 쓸 수 있고 (연결 · 정지 아님) · 아직 안 접힌 팔."""
         from app.skills import motion
@@ -3126,20 +3314,7 @@ class Brain:
                 msg = "접을 팔이 없어요 (연결 안 됨 · 원격조작 중 · 정지 · 이미 접힘)."
                 self._say(msg)
                 return {"ok": False, "msg": msg}
-            names = ", ".join(_arm_name(a) for a in arms)
-            together = " 같이" if len(arms) > 1 else ""
-            if not self.cfg.confirm_commands:  # 사람이 시킨 일 — 바로 (D-18)
-                self._say(f"{names}을 접힌 자세로{together} 천천히 옮길게요.")
-                if not self._go_now("fold", tuple(arms), f"{names} 접힌 자세로"):
-                    return {"ok": False, "msg": "지금은 움직이지 않아요 (이유는 말로 알려요)."}
-                return {"ok": True, "msg": "접힌 자세로 옮겨요."}
-            prompt = f"{names}을 접힌 자세로{together} 천천히 옮길까요?"
-            lat = {"asr": None, "plan": None, "gate": None}
-            self.question = self._new_q(
-                "plan", prompt, text=f"{names} 접힌 자세로", plan=None, lat=lat, fold=tuple(arms)
-            )
-            self._ask(prompt)
-            return {"ok": True, "msg": f"{prompt} 말이나 글자 칸으로 '응' 하면 움직여요."}
+            return self._go_or_ask("fold", tuple(arms))
 
     def _go_now(
         self, kind: str, arm_ids: tuple, text: str, rest: bool = False, seq: int | None = None

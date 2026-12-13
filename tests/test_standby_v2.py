@@ -59,6 +59,23 @@ def test_standby_next_to_slots_within_skill_start_margin_loads():
         cv.from_dict({"standby": {"follower_2": [x1 + m + 0.5, (y0 + y1) / 2, 100]}})
 
 
+def test_repo_config_has_measured_standby_inside_area_with_margin():
+    """12/08 신재석 실측 값 (칸을 가리지 않게 칸 바로 옆) — 확인 범위 ± AREA_MARGIN_MM 안."""
+    c = cv.load()
+    assert c.standby_mm("follower_1") == (107.2, 313.8, 83.8)
+    assert c.standby_mm("follower_2") == (497.3, 305.7, 82.6)
+    for arm_id, (x, y, _z) in c.standby:
+        area = motion.CHECKED_AREA[arm_id]
+        assert motion.inside(area, x, y, motion.AREA_MARGIN_MM)
+
+
+def test_standby_just_outside_margin_is_refused():
+    (x0, x1), (y0, y1) = motion.CHECKED_AREA["follower_2"]
+    x = x1 + motion.AREA_MARGIN_MM + 1
+    with pytest.raises(ValueError, match="확인 범위 밖"):
+        cv.from_dict({"standby": {"follower_2": [x, (y0 + y1) / 2, 120]}})
+
+
 def test_standby_value_loads():
     c = cv.from_dict({"standby": {"follower_1": [175, 317.5, 120], "follower_2": None}})
     assert c.standby_mm("follower_1") == GOAL_1
@@ -290,8 +307,10 @@ def clock():
     return Clock()
 
 
-def make_brain(hub, clock, said, standby=GOAL_1, world=None):
-    cfg = {"standby": {"follower_1": list(standby)}} if standby else None
+def make_brain(hub, clock, said, standby=GOAL_1, world=None, confirm=True):
+    cfg = {"confirm_commands": confirm}
+    if standby:
+        cfg["standby"] = {"follower_1": list(standby)}
     b = br.Brain(
         hub,
         (world or World()).parts(),
@@ -1073,19 +1092,20 @@ def test_fold_words_ask_then_yes_folds(tmp_path, clock):
         # 이미 접힌 팔은 다시 묻지 않는다
         clock.t += 0.5
         b.hear(br.Utterance("다 끝났어", "voice", started_at=clock.t))
-        assert b.question is None and "접을 팔이 없어요" in said[-1]
+        assert b.question is None and "이미 접힌 자세" in said[-1]
     finally:
         hub.close()
 
 
-def test_without_fold_value_words_go_the_robot_way(tmp_path, clock):
+def test_without_fold_value_it_says_so_and_stays(tmp_path, clock):
     said: list = []
     hub = make_hub(tmp_path, joints=standby_q1())
     try:
         b = fold_brain(hub, clock, said, fold=False)
         assert connect(b).ok
         clock.t += 0.5
-        assert b.hear(br.Utterance("팔 접어 줘", "voice", started_at=clock.t)) != "fold"
+        assert b.hear(br.Utterance("팔 접어 줘", "voice", started_at=clock.t)) == "fold"
+        assert b.question is None and not hub.busy() and "정해지지 않았어요" in said[-1]
     finally:
         hub.close()
 
