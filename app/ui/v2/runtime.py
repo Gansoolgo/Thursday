@@ -1167,6 +1167,12 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
         side = side_assist.SideBuilder(lambda: _cam_frame(hub, "side"))
 
     sides = vw.load_sides() if cfg.world_by_arm else None  # 팔 쪽별 믿음 (기본 꺼짐)
+    shot: dict = {}  # 마지막으로 넘긴 화면의 시각 · 깊이 — 조각 높이를 잰다 (결정 10)
+
+    def top_frame() -> tuple:
+        rgb, t, shot["depth"] = _cam_shot(hub, "top")
+        shot["t"] = t
+        return rgb, t
 
     def build(rgb, *, timestamp, slot_filter, moving_arms=()):
         H, size, why = calib["top"]
@@ -1196,6 +1202,7 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
             timestamp=timestamp,
             sides=sides,
             moving_arms=moving_arms,
+            depth_mm=shot.get("depth") if shot.get("t") == timestamp else None,
         )
 
     def make(brain) -> WorldLoop:
@@ -1207,7 +1214,7 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
 
         loop = WorldLoop(
             on_reason=None if log is None else on_reason,
-            frame=lambda: _top_frame(hub),
+            frame=top_frame,
             build=build,
             extras=lambda: world_extras(hub, brain, calib["top"][0], calibrated, motion),
             moving=motion.poll,  # 움직인 팔들. 작업 중이어도 팔이 멈췄으면 본다 (R6-F1)

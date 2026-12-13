@@ -4890,7 +4890,19 @@ class Brain:
             time.sleep(self.WAIT_POLL_S)
         return None
 
-    def _recheck_after_unfold(self, p: dict, i: int, src: list | None, after: dict):
+    def _look_again(self, r) -> bool:
+        """조각의 방향을 몰라 움직이기 전에 거절된 단계인가 — 새 사진으로 다시 본다 (결정 10)."""
+        obs = getattr(r, "observations", None) or {}
+        return (
+            grasp_config.load().trust_flat
+            and r.failure_code == "GRASP_FAILED"
+            and obs.get("stage") == "precondition"
+            and bool(obs.get("pose_unknown"))
+        )
+
+    def _recheck_after_unfold(
+        self, p: dict, i: int, src: list | None, after: dict, when: str = "펴는 사이"
+    ):
         """편 뒤 i 번째 단계부터를 새 작업대로 Gate 에 다시 묻는다 (Codex R3-F1 재검토).
 
         계획기가 낸 원래 계획(p["plan"])의 남은 단계를 그 모양 그대로 넘긴다 — 시작 때
@@ -4905,12 +4917,12 @@ class Brain:
         except Exception as e:
             return f"작업대를 다시 검사하지 못했어요 ({type(e).__name__})"
         if g.get("v") != "OK" or g.get("checked") is None:
-            return f"펴는 사이 작업대가 바뀌어 다시 검사했더니 {g.get('v')}: {g.get('msg', '')}"
+            return f"{when} 작업대가 바뀌어 다시 검사했더니 {g.get('v')}: {g.get('msg', '')}"
         new = list(g["checked"]["steps"])
         if not rest or _step_sig(rest) != _step_sig(new):
-            return "펴는 사이 작업대가 바뀌어 동작이 달라졌어요. 다시 말해 주세요"
+            return f"{when} 작업대가 바뀌어 동작이 달라졌어요. 다시 말해 주세요"
         if not _same_sources(src, _sources(new, after)):
-            return "펴는 사이 조각 자리가 바뀌어 하지 않았어요. 다시 말해 주세요"
+            return f"{when} 조각 자리가 바뀌어 하지 않았어요. 다시 말해 주세요"
         return new
 
     def _unfold_first(self, steps, ws, run_steps, p=None):
@@ -4936,6 +4948,7 @@ class Brain:
             out: list = []
             todo, src = list(steps), _sources(steps, ws)  # 집을 조각이 Gate 때 있던 자리
             start, world, tried, unfolded = 0, ws, set(), None
+            looks = 0  # 방향을 몰라 사진을 더 본 횟수
             while True:
                 rest = list(run_steps(todo[start:], world, arms, cancelled))
                 if rest and unfolded:
@@ -4945,6 +4958,19 @@ class Brain:
                 if not rest or cancelled():
                     return out
                 i = len(out) - 1
+                if p is not None and looks < asm.LOOK_MORE and self._look_again(out[i]):
+                    looks += 1
+                    after = self._fresh_world(cancelled)
+                    if after is None:
+                        return out
+                    tail = None if src is None else src[i:]
+                    new = self._recheck_after_unfold(p, i, tail, after, "다시 보는 사이")
+                    if isinstance(new, str):
+                        out[i] = held(cancelled, new)
+                        return out
+                    todo = [*todo[:i], *new]
+                    out, start, world = out[:i], i, after
+                    continue
                 targets = [] if i in tried else self._unfold_targets(out[i], arms)
                 if not targets:
                     return out
