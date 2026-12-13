@@ -54,6 +54,9 @@ VAGUE_MIN = 0.5  # 이 점수 ~ MIN_CONFIDENCE 는 '애매한 검출': 남은 �
 SAME_PLACE = 0.5  # 두 마스크가 작은 쪽 넓이의 이만큼 겹치면 같은 자리를 본 것
 # 같은 종류가 둘일 때 (점수 + 실루엣 겹침) / 2 가 이만큼 차이 나면 높은 쪽이 진짜 (처음 값)
 SAME_MARGIN = 0.1
+# 한 번 정한 판단(하나로 좁힘 · 묻기)은 차이가 기준에서 이만큼 더 벗어나야 바꾼다. 안 그러면 기준
+# 근처에서 화면마다 판단이 바뀌어 칸 상태가 계속 '바뀌는 중' 이 된다 (처음 값)
+SAME_HOLD = 0.05
 # occupied_by 에 적는 '정체 모를 물건'. 찬 칸으로 읽혀 아무것도 놓지 않는다. 물건 ID 는 끝의 _숫자를
 # 떼어 조각 종류로 읽는데 (used_watch), 이 값은 떼면 빈 글이라 어떤 조각으로도 세지 않는다.
 UNKNOWN_OBJECT = "_0"
@@ -184,6 +187,7 @@ class SlotFilter:
         self.stable: dict[str, str | None] = {}
         self._cand: dict[str, tuple[str | None, int]] = {}
         self._clear: dict[str, int] = {}  # 모르던 칸(UNKNOWN_OBJECT)이 연속으로 비어 보인 횟수
+        self.pairs: dict[str, str] = {}  # 둘로 보이는 종류 → 지난 판단 "one" · "ask" (narrow_same)
 
     def update(self, raw: Mapping[str, str | None]) -> dict[str, str | None]:
         out = {}
@@ -303,11 +307,13 @@ def confirm_vague(
 
 
 def narrow_same(
-    pieces: Sequence[dict], notes: list[str]
+    pieces: Sequence[dict], notes: list[str], pairs: dict[str, str] | None = None
 ) -> tuple[list[dict], list[Detection], dict[str, list[dict]]]:
     """같은 종류가 둘 이상이면 점수 · 실루엣으로 좁힌다 → (남긴 것, 뺀 검출, 비슷해서 물을 것).
 
     비슷한 것은 남긴다 (Gate 가 같은 종류가 여럿이면 되묻는다).
+    pairs: 종류마다 지난 판단 (SlotFilter.pairs). 점수가 조금 흔들려 판단이 오가지 않게 하고, 이번
+    판단으로 고쳐 쓴다.
     """
 
     def quality(p: dict) -> float:
@@ -317,11 +323,11 @@ def narrow_same(
     ask: dict[str, list[dict]] = {}
     for cls in dict.fromkeys(p["cls"] for p in pieces):
         group = sorted((p for p in pieces if p["cls"] == cls), key=lambda p: -quality(p))
+        last = None if pairs is None else pairs.pop(cls, None)
+        margin = SAME_MARGIN + {"one": -SAME_HOLD, "ask": SAME_HOLD}.get(last, 0.0)
         best, close = group[0], [group[0]]
         for p in group[1:]:
-            if quality(best) - quality(p) >= SAME_MARGIN or _same_place(
-                best["det"][2], p["det"][2]
-            ):
+            if quality(best) - quality(p) >= margin or _same_place(best["det"][2], p["det"][2]):
                 drop.append(id(p))
                 notes.append(
                     f"{cls} 가 둘로 보임: 점수 · 모양 {quality(best):.2f} 쪽으로 봄, "
@@ -329,9 +335,13 @@ def narrow_same(
                 )
             else:
                 close.append(p)
+        if pairs is not None and len(group) > 1:
+            pairs[cls] = "ask" if len(close) > 1 else "one"
         if len(close) > 1:
             ask[cls] = close
             notes.append(f"{cls} 가 {len(close)}곳에 비슷하게 보임 → 어느 것인지 물어야 함")
+    for cls in set(pairs or ()) - {p["cls"] for p in pieces}:
+        del pairs[cls]  # 안 보이면 잊는다
     kept = [p for p in pieces if id(p) not in drop]
     return kept, [p["det"] for p in pieces if id(p) in drop], ask
 
@@ -441,6 +451,7 @@ def build_world_state(
     cube_mm: float = CUBE_MM,
     step_deg: float = 6.0,
     shapes: Mapping | None = None,
+    pairs: dict[str, str] | None = None,
 ) -> VisionResult:
     """위 카메라 사진 한 장 → World State.
 
@@ -455,7 +466,11 @@ def build_world_state(
         이번 사진과 확정된 칸 상태가 다르면(바뀌는 중) valid=False 로 둔다 — 그동안은
         물건 위치와 칸이 어긋날 수 있어 계획 · 결과 확인에 쓰면 안 된다.
         안 넘기면 사진 한 장만 본 결과다 (새 필터의 첫 프레임과 같음).
+    pairs: 같은 조각이 둘로 보일 때의 지난 판단. 안 주면 slot_filter 의 것 (slot_filter 를 따로 쓰는
+        측면 도움만 넘긴다).
     """
+    if pairs is None and slot_filter is not None:
+        pairs = slot_filter.pairs
     t = time.time() if timestamp is None else timestamp
     notes: list[str] = []
     slot_map = {s["id"]: s for s in (_slot_dict(x) for x in slots)}
@@ -528,7 +543,7 @@ def build_world_state(
                 continue
             pieces.append({"cls": cls, "score": score, "fit": got, "det": det})
         more, lost = confirm_vague(vague, certain, fit_mask, notes)
-        pieces, dropped, ask = narrow_same([*pieces, *more], notes)
+        pieces, dropped, ask = narrow_same([*pieces, *more], notes, pairs)
         lost += dropped
         # 애매한 것끼리 비슷하면 어느 쪽도 확정하지 않는다 (확실한 것과는 섞이지 않는다)
         open_ = [p["score"] < min_confidence and p["cls"] in ask for p in pieces]

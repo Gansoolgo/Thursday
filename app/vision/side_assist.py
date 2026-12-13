@@ -780,7 +780,9 @@ class SideBuilder:
             note = "측면 도움 없음: 측면 카메라 화면 없음 (연결 확인)"
             return _top_canonical_only(replace(res, notes=[*res.notes, note]), self.cfg)
         rec = RecordingSegmenter(segment)
-        res = vw.build_world_state(rgb, segment=rec, **top)  # 3프레임 규칙은 apply 에서
+        pairs = slot_filter.pairs if slot_filter is not None else None
+        # 3프레임 규칙은 apply 에서
+        res = vw.build_world_state(rgb, segment=rec, pairs=pairs, **top)
         try:
             side = self.load_camera(side_rgb=side_rgb)
         except Exception as e:  # 측면 보정 파일이 망가져도 위 카메라로는 계속 본다

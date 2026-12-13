@@ -560,3 +560,25 @@ def test_similar_vague_pair_needs_asking_and_confirms_neither():
     assert {(a["id"], a["slot_id"]) for a in r.ask["soma_v"]} == {(None, "S1"), (None, "S2")}
     for sid in ("S1", "S2"):
         assert r.world["slots"][sid]["occupied_by"] == vw.UNKNOWN_OBJECT
+
+
+def test_pair_judgment_does_not_flip_when_scores_wobble():
+    """둘의 차이가 기준 근처에서 흔들려도 처음 판단을 지킨다. 뚜렷이 달라지면 바꾼다."""
+    a, b, t = det("soma_v", 0.93, S2), det("soma_v", 0.9, S1), det("soma_t", 0.9, S4)
+
+    def asks(f, scores):
+        out = []
+        for score in scores:
+            r = build([a, (b[0], score, b[2]), t], slot_filter=f)
+            out.append((bool(r.ask), r.world["valid"]))
+        return out
+
+    wobble = [0.76, 0.70, 0.75, 0.69, 0.77, 0.71]  # 점수 · 모양 차이 0.08 ~ 0.12
+    f = vw.SlotFilter(3)
+    assert asks(f, [0.9, *wobble]) == [(True, True)] * 7  # 묻기로 시작 → 묻기 그대로
+    assert [q for q, _ in asks(f, [0.61, 0.7])] == [False, False]  # 뚜렷이 벌어지면 좁힌다
+    f = vw.SlotFilter(3)
+    assert asks(f, [0.65, *wobble]) == [(False, True)] * 7  # 좁힌 채로 그대로
+    assert [q for q, _ in asks(f, [0.9, 0.75])] == [True, True]  # 비슷해지면 묻는다
+    build([a, t], slot_filter=f)  # 하나만 보이면 잊고 처음 기준으로
+    assert asks(f, [0.70])[0][0] is False
