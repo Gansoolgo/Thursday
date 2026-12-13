@@ -3,8 +3,9 @@
 계산은 `app/vision/table_calib.py` (check · recalibrate · swap_check · save_local) 를 그대로 쓴다.
 이 파일은 언제 부르고, 결과를 어디에 남기고, 바뀐 값을 누구에게 알릴지만 한다. 팔은 움직이지 않는다.
 
-- 카메라가 (다시) 연결되고 첫 화면이 들어오면 한 번 저절로 검사한다. 틀어져도 작업을 막지 않는다
-  (알림만).
+- 카메라가 (다시) 연결되고 첫 화면이 들어오면 한 번 저절로 검사한다. 틀어진 것은 알리기만 한다.
+  정면 카메라가 **분명히** 틀어졌을 때만 block_reason() 이 까닭을 내고 두뇌가 팔을 막는다
+  (결정 2-3).
 - 다시 맞추기는 코너 마커 4개가 보일 때만 이 PC 값(logs/hanbang/camera_calibration.yaml)에
   저장한다. 팀 값 config/ 는 쓰지 않는다.
 - 검사 · 다시 맞추기마다 calibration_history.jsonl 에 한 줄.
@@ -27,6 +28,8 @@ SLOTS = ("top", "side")
 NAMES = {"top": "정면 카메라", "side": "측면 카메라"}
 HISTORY_NAME = "calibration_history.jsonl"
 HISTORY_ROWS = 20
+# 정면 카메라 마커 이 수 이상이 크게 틀어져야 "분명히" (하나만이면 그 마커 쪽 문제일 수 있음)
+BLOCK_MARKERS = 2
 SETTLE_S = 1.0  # 첫 화면이 온 뒤 이만큼 지나 검사 (켜자마자는 밝기가 흔들린다)
 MIN_FRESH_FRAMES = 3  # 다시 맞추기에 필요한 새 화면 수 (v1 보정 창과 같음)
 # 새 값을 받아들이는 한도 (mm). 12/07 팀 값: 맞춘 오차 최대 2.0 · 마커 빼고 평균 4.11 · 최대 8.55.
@@ -101,6 +104,10 @@ class CalibMonitor:
         self._seen: dict[str, tuple[object, float]] = {}  # 자리 → (카메라, 첫 화면 본 시각)
         self._done: dict[str, object] = {}  # 자리 → 자동 검사를 마친 카메라
         self._swap_seen: dict[str, object] = {}  # 자리 → 바뀜 경고를 보여 준 카메라
+        # 팔을 막는 기준 (mm, 앱이 config calib_block_mm 을 넣는다). None = 막지 않음
+        self.block_mm: float | None = None
+        self._blocked: tuple[object, str] | None = None  # (저절로 검사한 정면 카메라, 까닭)
+        self._not_applied = False  # 다시 맞춘 값을 앱에 적용하지 못함 — 앱은 아직 옛 값으로 돈다
         self.seq = 0  # 기록이 늘 때마다 (화면이 다시 받게)
         self.error: str | None = None
         self._stop = threading.Event()
@@ -143,8 +150,33 @@ class CalibMonitor:
             if seen is None or seen[0] is not cam:
                 seen = self._seen[slot] = (cam, time.monotonic())
             if time.monotonic() - seen[1] >= self.settle_s:
-                self._done[slot] = cam  # 실패해도 되풀이하지 않는다 ([다시 검사] 로)
-                self.check(slot)
+                try:
+                    self.check(slot, auto=True)
+                finally:  # 실패해도 되풀이하지 않는다 ([다시 검사] 로)
+                    self._done[slot] = cam
+
+    # ---------- 팔 막기 (결정 2-3) ----------
+    def _far_off(self, r: dict) -> str | None:
+        """정면 카메라가 분명히 틀어졌으면 그 까닭. 가려서 모름 · 화면 없음 · 보정 없음은 None."""
+        if self.block_mm is None or r.get("no_frame") or r.get("status") != "warn":
+            return None
+        off = [v for v in (r.get("err_mm") or {}).values() if v > self.block_mm]
+        if len(off) < BLOCK_MARKERS:
+            return None
+        return (
+            f"정면 카메라 보정이 {max(off):.0f}mm 틀어져서 팔을 막았어요. "
+            "설정 탭에서 보정을 다시 맞춰 주세요."
+        )
+
+    def block_reason(self) -> str | None:
+        """켤 때 · 다시 연결될 때 검사에서 분명히 틀어졌으면 까닭. 카메라가 바뀌면 새로 검사한다."""
+        b = self._blocked
+        return None if b is None or self.hub.cam("top") is not b[0] else b[1]
+
+    def checking(self) -> bool:
+        """정면 카메라가 연결됐는데 첫 검사가 아직인가 (저절로 움직이는 일은 이걸 기다린다)."""
+        cam = self.hub.cam("top")
+        return cam is not None and self._done.get("top") is not cam
 
     # ---------- 화면 읽기 ----------
     def _grab(self, slot: str) -> tuple[dict, tuple[int, int] | None, int]:
@@ -183,8 +215,12 @@ class CalibMonitor:
         return cam, cfg, detected, size, frames, r
 
     # ---------- 검사 ----------
-    def check(self, slot: str) -> dict:
-        """[다시 검사] · 자동 검사. 돌려주는 값은 ack 에 합쳐진다."""
+    def check(self, slot: str, auto: bool = False) -> dict:
+        """[다시 검사] · 자동 검사. 돌려주는 값은 ack 에 합쳐진다.
+
+        auto: 켤 때 · 다시 연결될 때 검사 — 정면 카메라가 분명히 틀어졌으면 팔을 막는다.
+        [다시 검사] 는 막힌 것을 풀 수만 있다 (맞거나, 마커가 다 보이는데 막을 만큼이 아닐 때).
+        """
         if self.hub.cam(slot) is None:
             return {"ok": False, "msg": f"{NAMES[slot]}가 연결돼 있지 않아요"}
         with self._op:
@@ -192,6 +228,19 @@ class CalibMonitor:
             if cam is None or self.hub.cam(slot) is not cam:
                 return {"ok": False, "msg": f"{NAMES[slot]} 연결이 검사 중에 바뀌었어요"}
             self._keep(slot, cam, r)
+            if slot == "top":
+                why = self._far_off(r)
+                old = self._blocked
+                if self._not_applied and old is not None:
+                    # 파일은 새 값이라 검사는 맞게 나오지만 앱은 옛 값으로 움직인다 — 풀지 않는다
+                    self._blocked = (cam, old[1])
+                elif auto:
+                    self._blocked = None if why is None else (cam, why)
+                elif not r["no_frame"] and (
+                    r["status"] == "ok"
+                    or (r["status"] == "warn" and why is None and not r["missing"])
+                ):
+                    self._blocked = None  # 다시 검사해 보니 맞다 · 막을 만큼은 아니다
             self._log(slot, "check", r["status"], r)
         word = {
             "ok": f"보정이 맞아요 (최대 {r['max_mm']}mm)",
@@ -278,6 +327,10 @@ class CalibMonitor:
             after.update(no_frame=False, time=time.strftime("%H:%M:%S"))
             after["problem"] = vw.calibration_problem(after_cfg) if slot == "top" else None
             self._keep(slot, cam, after)
+            if slot == "top":
+                self._not_applied = bool(applied)
+                if not applied:
+                    self._blocked = None  # 다시 맞췄고 앱도 새 값으로 돈다
             # 어긋남 · 쓴 값은 다시 맞추기 전 기준
             self._log(
                 slot,

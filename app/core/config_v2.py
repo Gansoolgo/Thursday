@@ -46,8 +46,14 @@ DEFAULTS: dict = {
     "confirm_commands": True,
     # 앱(화면 서버)을 켤 때 장치를 다 연결할지 ("다 연결해 줘" 와 같음). 연결만 — 팔은 안 움직임
     "connect_at_start": False,
-    # 할 일이 끝나고 이 초 동안 아무 일이 없으면 접힌 자세(fold)로 (R5). null = 끔
+    # 할 일이 끝나고 이 초 동안 아무 일이 없으면 접힌 자세(fold)로 (R5). 0 = 바로, null = 끔
     "rest_fold_s": None,
+    # 앱을 켜고 팔이 연결되면 묻지 않고 접힌 자세로 (12/11 결정)
+    "start_fold": False,
+    # 사람 구역 · 건넴 띠 · 다른 팔 쪽에 있어도 그 자리에서 들어 스스로 돌아오기 (12/11 결정)
+    "fold_anywhere": False,
+    # 켤 때 · 정면 카메라가 다시 연결될 때 마커가 이 mm 넘게 틀어졌으면 팔을 막기. null = 끔
+    "calib_block_mm": None,
     "gate": {"max_steps": 12},
     "safety": {
         "heartbeat_s": 3.0,
@@ -116,7 +122,10 @@ class V2Config:
     fold: tuple[tuple[str, tuple[float, ...]], ...] = ()
     confirm_commands: bool = True
     connect_at_start: bool = False  # 앱을 켤 때 장치를 다 연결 (12/09 재석 결정, 준비 상태 R)
-    rest_fold_s: float | None = None  # 끝난 뒤 이 초 조용하면 접힌 자세로 (R5, 12/09 결정)
+    rest_fold_s: float | None = None  # 끝난 뒤 이 초 조용하면 접힌 자세로 (R5). 0 = 바로
+    start_fold: bool = False  # 켜고 연결되면 묻지 않고 접기 (12/11 결정)
+    fold_anywhere: bool = False  # 제 구역 밖에서도 들어서 돌아오기 (standby.far_plan)
+    calib_block_mm: float | None = None  # 켤 때 마커가 이만큼 넘게 틀어졌으면 팔 막기 (결정 2-3)
     # ((팔 id, 손목 돌림 도), ...) — 값을 넣은 팔만. 없는 팔은 대기 · 접기 때 손목 그대로
     wrist_roll: tuple[tuple[str, float], ...] = ()
     # 손목 맞추기를 켠 팔 id. 비어 있으면 어느 팔도 맞추지 않음
@@ -298,7 +307,10 @@ def from_dict(data: dict | None) -> V2Config:
         raise ValueError(f"voice.asr_prompt 는 글자 또는 null 이어야 합니다: {prompt!r}")
     rest = c["rest_fold_s"]
     if rest is not None:
-        rest = _num(rest, "rest_fold_s", 5, 3600)
+        rest = _num(rest, "rest_fold_s", 0, 3600)
+    calib_mm = c["calib_block_mm"]
+    if calib_mm is not None:
+        calib_mm = _num(calib_mm, "calib_block_mm", 5, 100)  # 5 = 알림 기준 (table_calib.WARN_MM)
     pico = c["pico"]["port"]
     if pico is not None and (not isinstance(pico, str) or not pico.strip()):
         raise ValueError(f"pico.port 는 포트 이름 또는 null 이어야 합니다: {pico!r}")
@@ -345,6 +357,9 @@ def from_dict(data: dict | None) -> V2Config:
         confirm_commands=_yes_no(c["confirm_commands"], "confirm_commands"),
         connect_at_start=_yes_no(c["connect_at_start"], "connect_at_start"),
         rest_fold_s=rest,
+        start_fold=_yes_no(c["start_fold"], "start_fold"),
+        fold_anywhere=_yes_no(c["fold_anywhere"], "fold_anywhere"),
+        calib_block_mm=calib_mm,
     )
     if cfg.eyes_period_s * 2 > cfg.hand_fresh_s:
         # 손 감지 주기가 신선한 시간의 절반을 넘으면, 멀쩡히 돌아도 작업이 늘 멈춘다

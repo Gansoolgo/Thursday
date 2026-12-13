@@ -76,8 +76,10 @@ def test_config_key():
     assert cv.from_dict(None).rest_fold_s is None  # 기본은 꺼짐
     assert cv.from_dict({"rest_fold_s": 45}).rest_fold_s == 45
     assert cv.load().rest_fold_s is not None  # config/hanbang_v2.yaml 에서 켬
-    with pytest.raises(ValueError, match="rest_fold_s"):
-        cv.from_dict({"rest_fold_s": 1})
+    assert cv.from_dict({"rest_fold_s": 0}).rest_fold_s == 0  # 0 = 끝나면 바로 (12/11 결정)
+    for bad in (-1, 3601, "바로"):
+        with pytest.raises(ValueError, match="rest_fold_s"):
+            cv.from_dict({"rest_fold_s": bad})
 
 
 def test_after_a_job_it_folds_once_the_table_is_quiet(tmp_path, clock):
@@ -307,7 +309,10 @@ def test_p1_a_torque_off_arm_is_never_auto_folded(tmp_path, clock):
 
 
 def test_p1_a_rest_fold_stopped_by_a_hand_is_not_resumed(tmp_path, clock):
-    """손 때문에 멈춘 쉬는 자세 접기는 이어 가기로 다시 하지 않는다 (P1-3)."""
+    """손 때문에 멈춘 쉬는 자세 접기는 이어 가기 (resume) 로 다시 하지 않는다 (P1-3).
+
+    12/13 부터는 따로 (fold_todo) 다시 말하고 이어 접는다 — test_start_end_fold.
+    """
     said: list = []
     hub = make_hub(tmp_path, joints=standby_q1())
     world = SkillWorld()

@@ -293,6 +293,9 @@ class ScreenServer:
         self._side_streamed = float("-inf")
         if calib is not None:
             calib.on_change = self.apply_calibration
+            # 켤 때 · 다시 연결될 때 분명히 틀어졌으면 두뇌가 팔을 막는다 (결정 2-3, calib_block_mm)
+            calib.block_mm = getattr(getattr(brain, "cfg", None), "calib_block_mm", None)
+            brain.calib = calib
         self.pico = pico  # start() · close() · status() 가 있는 것 (Pico 비상 정지 상태, 읽기만)
         self._model_status = model_status
         self._models: dict = {}
@@ -371,7 +374,8 @@ class ScreenServer:
 
     def _connect_at_start(self, then: Callable[[], None] | None) -> None:
         """앱을 켤 때 장치를 다 연결한다 (config connect_at_start). "다 연결해 줘" 와 같은 길 —
-        결과를 말하고 기록한다. 연결만 하고 팔은 움직이지 않는다. 끝나면 준비 점검을 시작한다.
+        결과를 말하고 기록한다. 연결 뒤 접기는 두뇌 시계가 한다 (config start_fold). 끝나면 준비
+        점검을 시작한다.
         끄기 시작한 뒤에는 연결 · 준비 점검을 하지 않는다 (hub.closed 가 남은 장치 열기를 막는다).
         """
         if self.closing.is_set():

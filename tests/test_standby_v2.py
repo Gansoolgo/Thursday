@@ -1420,14 +1420,14 @@ def test_two_arms_fold_together_in_parallel(tmp_path, clock, monkeypatch):
 def test_if_one_arm_cannot_go_neither_arm_moves(tmp_path, clock, monkeypatch):
     said: list = []
     hub = two_arm_hub(tmp_path, "standby")
-    real = sb.dry_run
-    monkeypatch.setattr(
-        sb,
-        "dry_run",
-        lambda kind, arm, a, *x, **kw: (
-            "막힘" if a == "follower_2" else real(kind, arm, a, *x, **kw)
-        ),
-    )
+    real = sb.plan_for
+
+    def blocked(kind, arm, a, *x, **kw):
+        if a == "follower_2":
+            raise ValueError("막힘")
+        return real(kind, arm, a, *x, **kw)
+
+    monkeypatch.setattr(sb, "plan_for", blocked)
     try:
         b = two_arm_brain(hub, clock, said)
         b.run_app(ac.AppCommand("connect_all"))

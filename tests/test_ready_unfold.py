@@ -205,11 +205,15 @@ def test_no_standby_value_keeps_old_refusal(tmp_path, clock):
 
 
 def test_unfold_path_refused_moves_nothing(tmp_path, clock, monkeypatch):
-    """펴는 길이 안 서면(dry_run 거절) 팔은 움직이지 않고 이유를 말한다."""
+    """펴는 길이 안 서면(plan_for 거절) 팔은 움직이지 않고 이유를 말한다."""
     said: list = []
     hub = make_hub(tmp_path, joints=FOLDED_1)
     world = SkillWorld()
-    monkeypatch.setattr(sb, "dry_run", lambda *a, **kw: "길이 매트 위 조각에 닿아요")
+
+    def refused(*a, **kw):
+        raise ValueError("길이 매트 위 조각에 닿아요")
+
+    monkeypatch.setattr(sb, "plan_for", refused)
     try:
         b = brain(hub, clock, said, world)
         connect(b)

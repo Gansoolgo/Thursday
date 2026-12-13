@@ -387,6 +387,8 @@ class Hub:
     # 작업이 팔에 움직이라는 명령을 보내기 직전 (작업 스레드) 부른다: 그 팔 가까이 이미 위험한
     # 손이 보였으면 부르는 쪽(두뇌)이 그 팔을 세운다 → 명령은 정지 상태라 나가지 않는다 (D-20)
     command_check: Callable[[str], None] | None = None
+    # 새 작업을 모두 막는 까닭 (두뇌가 끼운다, 예: 정면 카메라 보정이 크게 틀어짐). None = 안 막음
+    start_block: Callable[[], str | None] | None = None
     estop: bool = False
     closed: bool = (
         False  # close() 를 시작함 — 이 뒤로는 장치를 새로 열지 않는다 (켤 때 다 연결 경합)
@@ -837,7 +839,9 @@ class Hub:
             # 보므로, guard 가 손을 못 봤으면 eyes() 는 busy 를 보고 팔을 세운다 (틈 없음).
             prev, self.motion = self.motion, m
             self.jobs = [*(x for x in self.jobs if not x["done"]), m]
-            if guard is not None and guard():
+            # start_block: 작업을 시킨 쪽과 상관없이 모든 작업을 막는 까닭 (보정이 크게 틀어짐)
+            block = self.start_block
+            if (guard is not None and guard()) or (block is not None and block()):
                 self.motion = prev
                 self.jobs = [x for x in self.jobs if x is not m]
                 return "BLOCKED", None
