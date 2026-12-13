@@ -89,6 +89,8 @@ class WorldState:
     hands: list[HandInfo]           # 보이는 손. 없으면 빈 목록
     safety: SafetyState
     valid: bool           # 카메라·보정이 정상이라 믿을 수 있는 상태인지
+    trusted_arms: list[str] | None = None   # 이 화면을 믿을 수 있는 팔 쪽. None = 이 값을 내지 않음
+    unsettled_slots: list[str] = field(default_factory=list)   # 상태가 바뀌는 중이라 아직 못 믿는 칸
 ```
 
 > `robots`는 팔 2대(D-18 7번), `hands`는 보이는 손(9번), `Slot.size_mm`는 칸 크기(18번)다.
@@ -108,8 +110,14 @@ class WorldState:
 - **칸 상태(`occupied_by`, `slot_id`)는 3프레임 연속 같은 결과일 때만 바꿉니다** (3번). 손이 칸을 잠깐 가린 것을 사건으로 착각하지 않게 하려는 것입니다.
 - 같은 종류가 여러 개면 `id` 끝에 `_0`, `_1`을 붙입니다.
 - 로봇이 움직이는 중에 찍은 프레임은 `valid=False`로 둡니다. 계획과 결과 확인에는 `valid=True`만 씁니다.
-- **멈춘 손(`still`)** = 0.5초 동안 20mm 이내로 움직인 손. 시작값이며 시험하면서 조정합니다 (`config/handover_band.yaml` 의 `still`, 9번).
-  - 손 감지는 손마다 번호를 주지 않습니다. 그래서 0.5초를 덮는 지난 손 감지마다 그 손에서 20mm 안에 손이 있어야 멈춘 손입니다. 막 보이기 시작한 손 · 손 감지가 2초 넘게 끊겼다 다시 돈 뒤의 손은 0.5초가 지나야 멈춘 손이 됩니다.
+- **팔 쪽별 믿음** (`config/hanbang_v2.yaml` `safety.world_by_arm`, 기본 꺼짐 — 노트북 부하와 실물 확인 전): 한 팔만 움직일 때 다른 팔 쪽을 계속 쓰기 위한 값입니다. `valid`의 뜻은 바뀌지 않습니다.
+  - `trusted_arms`: `valid=False`여도 그 팔 쪽 작업대는 믿을 수 있는 팔 ID 목록입니다. 팔 쪽은 x 300(`handover_band.yaml` `split_x_mm`)으로 나눕니다. `None`이면 `valid`만 봅니다. 빈 목록이면 어느 쪽도 믿지 않습니다.
+  - `unsettled_slots`: 3프레임 규칙으로 상태가 바뀌는 중이거나, 비었는지 아직 모르는 칸입니다. `trusted_arms`에 든 팔 쪽이어도, `valid=True`여도 이 칸은 쓰지 않습니다. `trusted_arms`가 `None`이면 읽지 않습니다.
+  - 한 팔이 움직이는 동안의 화면은 `WorldLoop.latest(by_arm=True)`로 물을 때만 나옵니다. 인자가 없으면 기능을 껐을 때와 같습니다: `None`이거나, 읽는 순간 움직임이 보이면 `valid=False`입니다.
+  - 믿지 못하는 쪽의 물건과 칸은 목록에 남아 있어도 계획과 결과 확인에 쓰지 않습니다.
+  - 지금은 **조립 흐름만** 이 값을 읽습니다. `app/core/arm_view.arm_view(ws, arm)`이 그 팔 몫의 World State(`valid` · 칸)로 바꿔 예전 코드에 넘깁니다. 말로 시킨 일 · 정리 · 접기는 아직 `valid`만 봅니다.
+- **멈춘 손(`still`)** = 0.5초 동안 40mm 이내로 움직인 손. 시작값이며 시험하면서 조정합니다 (`config/handover_band.yaml` 의 `still`, 9번).
+  - 손 감지는 손마다 번호를 주지 않습니다. 그래서 0.5초를 덮는 지난 손 감지마다 그 손에서 40mm 안에 손이 있어야 멈춘 손입니다. 막 보이기 시작한 손 · 손 감지가 2초 넘게 끊겼다 다시 돈 뒤의 손은 0.5초가 지나야 멈춘 손이 됩니다.
   - 계산하는 곳: `app/core/hand_zone.StillTracker` (한방 v2 두뇌의 손 감지마다).
 - 팔이 쥔 것(`RobotState.holding`)은 지금 조립 흐름이 쥐고 기다리는 조각만 채웁니다 (그 밖은 `null`).
 - 팔 하나만 세운 팔(5장 "손이 보일 때")의 `state`는 `"HOLD"`입니다. `"ESTOP"`은 모두 정지일 때만 씁니다 (팔 하나라도 `"ESTOP"`이면 가드레일이 모든 계획을 거절하기 때문). 가드레일은 `HOLD` 팔도 쓸 수 있는 팔로 셉니다. 그 팔을 작업에 넣지 않는 것은 두뇌가 합니다.
@@ -180,7 +188,7 @@ shared: []           # 두 팔이 같이 들어갈 수 있는 공유 구역 (사
 ```yaml
 split_x_mm: 300            # 띠를 나누는 x: 이하 = 왼쪽 팔, 초과 = 오른쪽 팔
 arms: {left: follower_1, right: follower_2}
-still: {window_s: 0.5, tol_mm: 20}   # 멈춘 손 (1장 HandInfo.still)
+still: {window_s: 0.5, tol_mm: 40}   # 멈춘 손 (1장 HandInfo.still)
 release_frames: 3          # 팔 하나만 세운 뒤, 위험한 손이 이만큼 연속 안 보이면 풂
 hand_z_mm: 130             # 손 위에 놓는 손끝 높이 (매트 위 mm). 손 높이를 몰라 여유를 둠 (12/11 빈 집게 실측 60~90). 2층 칸을 잡은 조각은 손끝보다 더 아래로 나온 만큼 (25) 높여 놓음
 release_near_mm: 40        # 건네는 동안 받을 손이 놓을 곳에서 이만큼 넘게 벗어나면 열지 않고 섬
@@ -188,6 +196,7 @@ wait_mm: {follower_1: [150, 235, 150], follower_2: [450, 235, 150]}  # 쥐고 �
 path_y_mm: [130, 270]      # 손 위로 가는 길이 지나도 되는 y 범위 (x 는 그 팔 쪽 띠)
 palm_offset_mm: {follower_1: [-15, 69], follower_2: [15, 69]}  # 위 카메라 손바닥 → 놓을 곳 (없으면 보정 안 함)
 arrival: {grip_near_mm: 100, xy_mm: 40, z_mm: 30, wait_s: 1.5, hold_s: 1.0}  # 손바닥 위 그리퍼 도착으로 놓기 (hand3_v3)
+hand_height: {use: false, side_still: false, clear_mm: 20, min_z_mm: 100, max_z_mm: 190}  # 잰 손 높이에 맞춰 놓기 · 가려진 손을 측면으로 확인
 ```
 
 - `palm_offset_mm` 만 빼도 됩니다 (보정 없이). 손이 매트에서 떠 있어 바닥 기준 위 카메라 보정으로 본 손바닥은 놓을 곳보다 사용자 쪽에 찍힙니다 (12/11 실측: 토크 끈 팔을 받는 손 위에 대고 12번). 어느 팔 값을 쓸지는 손바닥 x 로 정합니다 (`split_x_mm` 이하 = 왼쪽 팔).
@@ -196,6 +205,10 @@ arrival: {grip_near_mm: 100, xy_mm: 40, z_mm: 30, wait_s: 1.5, hold_s: 1.0}  # �
   - 열기: 손끝이 놓을 곳의 수평 `xy_mm` · 높이 `z_mm` 안에 오고 그리퍼 도착이 보여야 집게를 엽니다. `wait_s` 안에 안 되면 놓지 않고 섭니다. 첫 열기 명령을 보내기 바로 직전에 한 번 더 봅니다.
   - 여는 중: `hold_s` 규칙은 같습니다 (그리퍼가 손을 가림). 다만 도착이 안 보이는데 받던 손이 놓을 곳 밖에 새로 보이면 기다리지 않고 바로 섭니다.
   - v2 모델이거나 모델이 없으면 예전처럼 받을 손이 `release_near_mm` 안이면 엽니다 (v2 는 그 팔 쪽 띠에 손이 둘 이상이면 열지 않음).
+- `hand_height` 를 빼면 둘 다 끕니다. 넣으면 다섯 값이 모두 있어야 합니다.
+  - `use`: 조각 바닥이 잰 손 윗면보다 `clear_mm` 위에 오는 높이에서 놓습니다. `min_z_mm` 아래로는 안 내려가고, `max_z_mm` 보다 높아야 하면 놓지 않고 손을 낮춰 달라고 합니다. 높이를 못 재면 `hand_z_mm` 를 씁니다.
+  - `side_still`: 위 카메라에서 손이 안 보일 때만, 측면 카메라가 손이 그대로라고 확인하면 이어 갑니다. 다른 자리에 보이거나 측면도 모르면 예전처럼 섭니다.
+  - 둘 중 하나라도 켜면 조립하는 동안 측면 화면에서도 손바닥을 찾습니다 (`app/vision/side_give.py`, `app/ui/v2/runtime.py`). 건네기를 시작할 때 잰 높이나 못 잰 이유를 사건 기록에 "손 높이" 로 남깁니다.
 - 모든 숫자는 시작값입니다 (실제 팔로 아직 확인하지 않음). 빠진 값 · 모르는 키 · 틀린 값은 기본값 없이 실패하고, 한방 v2는 조립 흐름 없이 켜집니다 ("준비 안 됨"에 이유).
 - 읽는 곳: `app/skills/band_handover.py` (`load_settings`). 쓰는 곳: 조립 흐름 `app/core/assembly.py` · 두뇌.
 
@@ -486,6 +499,9 @@ class TaskProgress:
   - 쥐기 전이면 손이 비킨 뒤 찍힌 화면으로 다시 고릅니다. 쥔 채면 그 자리에서 들어 대기 자리로 간 뒤 잇습니다 (`band_handover.carry_back`). 쥐는 중이었으면 그 자리에서 집게를 열고 들어 다시 집습니다.
 - 조립의 집기 · 건네기 · 되돌리기 중 모터 부하(85%) · 온도(65°C)로 선 팔은 **그 팔만** 세웁니다 (`stop_one_arm`, `hub.hold_arm`). 손이 비켜도 풀리지 않고, 사람이 팔을 확인한 뒤 화면 [정지 풀기]를 눌러야 풀립니다 (`hub.arm_holds`, 이 팔은 `arm_stops` 에도 있음). 대기 자세로 펴는 중이면 아직 모두 세웁니다.
 - 그 밖의 까닭으로 팔이 멈추면 (모터를 못 읽음 · 확인 범위 밖 · 통신 · 집게가 안 열림 · 물러나다 멈춤) 모든 팔을 세우고 조립을 멈춥니다. 사람이 확인한 뒤 정지를 풉니다 (화면 또는 말).
+- 화면 [종료] 는 하던 일을 바로 멈추고 팔마다 쥔 것을 놓은 뒤 접습니다 (`Brain.finish`, `app/core/finish.py`). ■ 정지와 달리 사람이 풀 것이 없습니다.
+  - 쥔 조각은 원래 칸에, 차 있으면 가까운 빈 칸에 놓습니다. 놓을 길이 없으면 말하고 그 자리에 수직으로 내려놓습니다 (`band_handover.set_down`). 그것도 안 되면 쥔 채 까닭을 말하고 그 팔은 움직이지 않습니다.
+  - 정지 중에는 시작하지 않습니다. 종료하는 중에는 다른 로봇 일을 받지 않고, ■ 정지나 원격조작이 있으면 그만둡니다.
 - ■ 정지(모두 정지)가 있으면 조립을 멈추고, "조립 시작"으로 이어 갑니다 (건넨 조각은 기억, 뺀 조각 · 실패 횟수는 잊음). 정지를 풀어도 "조립 시작" 전에는 움직이지 않습니다 (`hub.stop_seq`로 정지가 있었는지 봄).
 - 쥔 조각이 지금 순서에 안 맞고 쉬는 팔도 집을 것이 없으면, 쥔 조각을 집은 자리에 되돌리고(`band_handover.place_back`) 새 후보를 집습니다. 그 칸이 찼으면 가장 가까운 빈 수납칸에 놓고 (`back_any_slot`), 놓을 칸이 없으면 쥔 채 이유를 말합니다.
 - 쓴 조각은 두 가지로 셉니다: 전달 칸에서 사라진 조각, 사람이 수납칸에서 직접 가져간 조각(`app/core/used_watch.py`). 수납칸 조각은 연속 3번 안 보이고 로봇이 집지 않았을 때만 셉니다. 손에 가린 것은 세지 않습니다. 전달 칸에 놓은 조각을 카메라가 한 번도 못 본 채 5초(`taken_after_s`)가 지나고 칸이 연속 3번 비어 있으면 가져간 것으로 셉니다.
@@ -584,6 +600,7 @@ class LayoutResult:
 | 두뇌 `app/core/brain.py` | `Brain.hear(utt)` | 말 한 마디 → 갈래 이름 (`"stop"` · `"answer"` · `"app"` · `"robot"` · `"ignored"` 등) |
 | 두뇌 | `Brain.eyes(hands)` | 손 감지 결과 → 없음 (손 정지 판단) |
 | 두뇌 | `Brain.stop(source)` · `Brain.release(stop_seen)` | ■ 정지 · 정지 풀기 |
+| 두뇌 | `Brain.finish()` | [종료]: 멈추고, 쥔 것을 놓고, 팔 접기 |
 | 작업대 보기 `app/core/world_loop.py` | `WorldLoop.latest()` | 없음 → 믿을 수 있는 World State(dict) 또는 `None` |
 | 작업대 보기 | `WorldLoop.observe()` | 없음 → 놓은 뒤 찍힌 새 World State 또는 `None` |
 | 계획기 `app/core/planner.py` | `plan_hybrid(text, task, world, skills, slots, generate)` | 말 · 물건 목록 · Skill · 칸 → (계획, 모델 원문, `"rule"` 또는 `"llm"`) |

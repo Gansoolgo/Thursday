@@ -501,7 +501,9 @@ def _fill_slots(
     """
     slots = world["slots"]
     raw, _ = vw.assign_slots(world["objects"], slots)  # 위에서 본 것이 앞, 측면만 본 것이 뒤
-    closed = vw.close_unknown(slots, unknown, world["objects"], slot_filter, world["valid"])
+    counted = list(slots) if world["valid"] else []
+    closed = vw.close_unknown(slots, unknown, world["objects"], slot_filter, counted)
+    unsettled = vw.clearing(closed, unknown, counted)
     raw = {sid: oid for sid, oid in raw.items() if sid not in closed}
     if slot_filter is None:
         occupied = raw
@@ -512,7 +514,10 @@ def _fill_slots(
         pending = [sid for sid in raw if occupied[sid] != raw[sid]]
         if pending:
             world["valid"] = False
+            unsettled |= set(pending)
             notes.append(f"칸 상태 바뀌는 중 {pending} (3프레임 규칙) → 확정될 때까지 valid=False")
+    if world.get("trusted_arms") is not None:
+        world["unsettled_slots"] = [sid for sid in slots if sid in unsettled]
     for sid, oid in occupied.items():
         slots[sid]["occupied_by"] = oid
     where = {oid: sid for sid, oid in occupied.items() if oid}
@@ -767,13 +772,27 @@ class SideBuilder:
         segment: vw.Segmenter,
         slot_filter: vw.SlotFilter | None,
         timestamp: float,
+        sides: vw.ArmSides | None = None,
+        moving_arms: Iterable[str] = (),
     ) -> vw.VisionResult:
         # 위 분할보다 먼저 읽는다: 분할하는 동안 두 화면의 시각 차이가 벌어지지 않게
         side_rgb, side_time = self.side_frame()
-        top = dict(H=H, slots=slots, image_size=image_size, timestamp=timestamp)
-        if side_rgb is None:
-            res = vw.build_world_state(rgb, segment=segment, slot_filter=slot_filter, **top)
-            note = "측면 도움 없음: 측면 카메라 화면 없음 (연결 확인)"
+        moving_arms = set(moving_arms)
+        top = dict(
+            H=H,
+            slots=slots,
+            image_size=image_size,
+            timestamp=timestamp,
+            sides=sides,
+            moving_arms=moving_arms,
+        )
+        if side_rgb is None or moving_arms:  # 움직이는 팔은 측면에서 반대쪽까지 가릴 수 있다
+            res = vw.build_world_state(
+                rgb, segment=segment, slot_filter=slot_filter, side_off=bool(moving_arms), **top
+            )
+            note = "측면 도움 없음: " + (
+                "팔이 움직이는 중" if moving_arms else "측면 카메라 화면 없음 (연결 확인)"
+            )
             return _top_canonical_only(replace(res, notes=[*res.notes, note]), self.cfg)
         rec = RecordingSegmenter(segment)
         pairs = slot_filter.pairs if slot_filter is not None else None

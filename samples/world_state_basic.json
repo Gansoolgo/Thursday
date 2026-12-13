@@ -18,5 +18,7 @@
   },
   "hands": [],
   "safety": {"estop": false, "human_in_zone": false},
-  "valid": true
+  "valid": true,
+  "trusted_arms": null,
+  "unsettled_slots": []
 }

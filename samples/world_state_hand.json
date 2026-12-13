@@ -18,5 +18,7 @@
     {"pose_mm": [220.0, -60.0, 80.0], "still": true, "zone": "handover_band"}
   ],
   "safety": {"estop": false, "human_in_zone": false},
-  "valid": false
+  "valid": false,
+  "trusted_arms": null,
+  "unsettled_slots": []
 }

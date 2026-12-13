@@ -105,12 +105,16 @@ class Data:
         if not isinstance(data, dict):
             raise TypeError(f"{cls.__name__}: dict 가 아님: {data!r}")
         names = [f.name for f in dataclasses.fields(cls)]
-        missing = [n for n in names if n not in data]
+        none = dataclasses.MISSING  # 기본값이 있는 칸은 없어도 된다
+        need = [f.name for f in dataclasses.fields(cls) if f.default is f.default_factory is none]
+        missing = [n for n in need if n not in data]
         unknown = [k for k in data if k not in names]
         if missing or unknown:
             raise ValueError(f"{cls.__name__}: 빠진 칸 {missing} · 모르는 칸 {unknown}")
         hints = typing.get_type_hints(cls)
-        return cls(**{n: _convert(data[n], hints[n], f"{cls.__name__}.{n}") for n in names})
+        return cls(
+            **{n: _convert(data[n], hints[n], f"{cls.__name__}.{n}") for n in names if n in data}
+        )
 
 
 # ---------------- 1장 World State ----------------
@@ -163,6 +167,9 @@ class WorldState(Data):
     hands: list[HandInfo]  # 보이는 손. 없으면 빈 목록
     safety: SafetyState
     valid: bool  # 카메라 · 보정이 정상이라 믿을 수 있는 상태인지
+    # valid=False 여도 그 팔 쪽은 믿을 수 있는 팔. None = 이 값을 안 냄 (valid 만 본다), [] = 없음
+    trusted_arms: list[str] | None = None
+    unsettled_slots: list[str] = dataclasses.field(default_factory=list)  # 상태가 바뀌는 중인 칸
 
 
 # ---------------- 3장 Plan ----------------

@@ -50,6 +50,7 @@ PALM_LOOK_MAX_AGE_S = 0.6
 PALM_VIEW_MAX_AGE_S = 0.5
 PALM_SIDE_MAX_AGE_S = 1.0
 PALM_SIDE_PERIOD_S = 0.2  # 측면 손바닥은 화면용이라 천천히 (위 카메라 손바닥 추론을 덜 방해하게)
+GIVE_TOP_KEEP = 20  # 손 높이 재기용으로 들고 있는 위 카메라 손바닥 결과 수 (약 1초)
 PALM_SIDE_IDLE_S = 3.0  # 이만큼 아무도 측면 그림을 안 찾으면 측면 추론을 쉰다
 
 
@@ -246,6 +247,9 @@ def build_brain(
         brain.eyes_loop = eyes(brain)
     if world is not None:
         brain.world_loop = holder["world"] = world(brain)
+        if cfg.world_by_arm and getattr(brain, "assembly", None) is not None:
+            # 한 팔이 움직여도 다른 팔은 자기 쪽 화면으로 이어 간다 (결정 1-3)
+            brain.assembly.world_by_arm = lambda: holder["world"].latest(by_arm=True)
     if cube is not None:
         brain.cube_loop = cube(brain)
         attach_cube(brain)
@@ -396,12 +400,14 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
             if not t or t == done:
                 time.sleep(0.02)
                 continue
-            rgb, _ = hub.frame("top")
+            rgb, depth = hub.frame("top")
             if rgb is None:
                 time.sleep(0.02)
                 continue
             out = find_palms(rgb)
             done = t
+            if "give" in palm:  # 손 높이 재기를 켰을 때만 (결정 20) — 사진과 같은 때의 깊이
+                palm["top"] = [*palm.get("top", ())[-(GIVE_TOP_KEEP - 1) :], (t, out, depth)]
             palm["last"] = (t, out)
             _keep(palm.setdefault("hist", []), t, out)  # 칸 가림 판단이 판독 화면 때 결과를 찾게
             if out is None:
@@ -524,14 +530,27 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
 
     def side_loop() -> None:
         """누가 측면 그림을 찾는 동안만 측면 화면에서 손바닥을 찾아 palm["side"] 에 둔다.
-        위 카메라 손바닥 스레드와 모델을 따로 쓴다 (cache_tag)."""
+        위 카메라 손바닥 스레드와 모델을 따로 쓴다 (cache_tag).
+        손 높이 재기를 켰으면 (결정 20 · 22) 조립하는 동안에는 쉬지 않고 돌며 그쪽에도 넘긴다."""
         done = 0.0
+        fed = False
         while True:
-            if time.monotonic() - palm.get("side_want", 0.0) > PALM_SIDE_IDLE_S:
+            give = palm.get("give")
+            try:
+                giving = give is not None and give.wants()
+                if fed and not giving:
+                    give.reset()
+            except Exception as e:
+                palm["give_error"], giving = f"{type(e).__name__}: {e}", False
+            fed = giving
+            if (
+                not giving
+                and time.monotonic() - palm.get("side_want", float("-inf")) > PALM_SIDE_IDLE_S
+            ):
                 palm.pop("side", None)
                 time.sleep(0.2)
                 continue
-            rgb, t = _cam_frame(hub, "side")
+            rgb, t, depth = _cam_shot(hub, "side")
             if rgb is None or t == done:
                 time.sleep(0.05)
                 continue
@@ -542,7 +561,65 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
                 out = None
             done = t
             palm["side"] = (t, out, (int(rgb.shape[1]), int(rgb.shape[0])))
-            time.sleep(PALM_SIDE_PERIOD_S)
+            if not giving:
+                time.sleep(PALM_SIDE_PERIOD_S)
+            elif out is None:
+                time.sleep(0.2)  # 깨진 모델을 쉬지 않고 다시 부르지 않게
+            else:
+                try:
+                    give.feed(rgb, t, depth, out)
+                except Exception as e:  # 못 재면 '모름' — 정한 높이로 놓거나 놓지 않는다
+                    palm["give_error"] = f"{type(e).__name__}: {e}"
+
+    side_lock = threading.Lock()  # 화면 서버와 두뇌가 같이 불러도 스레드는 하나만
+
+    def start_side() -> bool:
+        """측면 손바닥 스레드를 띄운다 (이미 돌면 그대로). 모델이 없으면 False."""
+        with side_lock:
+            if "side_thread" not in palm:
+                from app.vision.palm import default_palm_finder
+
+                palm["side_run"] = default_palm_finder(cache_tag="side")
+                if palm["side_run"] is None:
+                    return False
+                palm["side_thread"] = threading.Thread(
+                    target=side_loop, name="palm-side", daemon=True
+                )
+                palm["side_thread"].start()
+        return True
+
+    def attach_side_give(brain) -> None:
+        """측면으로 손 높이 재기 · 가려진 손 확인을 조립에 끼운다 (결정 20 · 22).
+        config/handover_band.yaml hand_height 의 use · side_still 이
+        모두 꺼져 있으면 (기본) 안 한다."""
+        a = getattr(brain, "assembly", None)
+        rule = getattr(getattr(a, "settings", None), "hand_height", None)
+        if rule is None or not (rule.use or rule.side_still):
+            return
+        from app.skills import ik
+        from app.vision.side_give import SideGive
+
+        def to_mm(h: dict):
+            # palm_look 과 같은 길 (보정할 팔은 손 중심 x 로 고른다)
+            views = brain.judge_hands([h]) if brain.judge_hands is not None else None
+            return views[0].get("palm_mm") if views else None
+
+        palm["give"] = SideGive(
+            ik.CALIB_MAT,
+            rule,
+            a.settings.release_near_mm,
+            running=lambda: a.active,
+            palms=lambda: list(palm.get("top", ())),
+            to_mm=to_mm,
+            note=lambda d: brain.log.note("손 높이", d),
+        )
+        a.hand_top, a.side_still = palm["give"].hand_top, palm["give"].still
+        try:
+            ok = start_side()
+        except Exception as e:  # 모델이 깨져도 조립은 그대로 (높이를 모름)
+            ok, palm["side_error"] = False, f"{type(e).__name__}: {e}"
+        if not ok:
+            brain.log.note("손 높이", {"why": "측면 손바닥 모델이 없음"})
 
     def palm_side_view() -> tuple[list[dict], tuple[int, int]] | None:
         """측면 화면에 그릴 (손바닥 모델 손, 화면 크기). 없으면 None. 판단에는 안 쓴다.
@@ -550,14 +627,8 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
         palm["side_want"] = time.monotonic()
         if "run" not in palm or palm.get("missing"):
             return None
-        if "side_thread" not in palm:
-            from app.vision.palm import default_palm_finder
-
-            palm["side_run"] = default_palm_finder(cache_tag="side")
-            if palm["side_run"] is None:
-                return None
-            palm["side_thread"] = threading.Thread(target=side_loop, name="palm-side", daemon=True)
-            palm["side_thread"].start()
+        if not start_side():
+            return None
         side = palm.get("side")
         t = hub.frame_time("side")
         if side is None or side[1] is None or not t or abs(t - side[0]) > PALM_SIDE_MAX_AGE_S:
@@ -607,6 +678,7 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
                 brain.slot_covered = slot_covered
                 # 손 위 건네기: 그리퍼 도착(hand3_v3)이 보여야 집게를 연다
                 brain.palm_look = lambda: palm_look(brain.judge_hands)
+                attach_side_give(brain)
             brain.moving_arms = lambda: motion.poll() | motion.recent(HAND_MOVING_S)
         find = (lambda _rgb: []) if mock else detect
 
@@ -636,6 +708,8 @@ def build_eyes(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
                 top_h["gen"] += 1
                 top_h.pop("H", None)
                 top_h.pop("size", None)
+            if "give" in palm:
+                palm["give"].reset()
             with loop.report_lock:
                 brain.judge_hands = judge
                 brain.hand_at = float("-inf")
@@ -855,12 +929,17 @@ def load_hand_judge(frame_size: Callable | None = None) -> Callable[[list], list
 
 def _cam_frame(hub: hb.Hub, slot: str) -> tuple:
     """카메라 마지막 화면과 그 화면을 받은 시각. 읽는 사이 새 화면이 오면 다시 읽는다."""
+    return _cam_shot(hub, slot)[:2]
+
+
+def _cam_shot(hub: hb.Hub, slot: str) -> tuple:
+    """_cam_frame 에 같은 화면의 깊이까지: (화면, 시각, 깊이)."""
     for _ in range(3):
         t1 = hub.frame_time(slot)
-        rgb, _ = hub.frame(slot)
+        rgb, depth = hub.frame(slot)
         if t1 and rgb is not None and hub.frame_time(slot) == t1:
-            return rgb, t1
-    return None, None
+            return rgb, t1, depth
+    return None, None, None
 
 
 def _top_frame(hub: hb.Hub) -> tuple:
@@ -1087,7 +1166,9 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
 
         side = side_assist.SideBuilder(lambda: _cam_frame(hub, "side"))
 
-    def build(rgb, *, timestamp, slot_filter):
+    sides = vw.load_sides() if cfg.world_by_arm else None  # 팔 쪽별 믿음 (기본 꺼짐)
+
+    def build(rgb, *, timestamp, slot_filter, moving_arms=()):
         H, size, why = calib["top"]
         if H is None:
             raise Unavailable(why)
@@ -1102,6 +1183,8 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
                 segment=seg["run"],
                 slot_filter=slot_filter,
                 timestamp=timestamp,
+                sides=sides,
+                moving_arms=moving_arms,
             )
         return vw.build_world_state(
             rgb,
@@ -1111,6 +1194,8 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
             segment=seg["run"],
             slot_filter=slot_filter,
             timestamp=timestamp,
+            sides=sides,
+            moving_arms=moving_arms,
         )
 
     def make(brain) -> WorldLoop:
@@ -1125,7 +1210,8 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
             frame=lambda: _top_frame(hub),
             build=build,
             extras=lambda: world_extras(hub, brain, calib["top"][0], calibrated, motion),
-            moving=lambda: bool(motion.poll()),  # 작업 중이어도 팔이 멈췄으면 본다 (R6-F1)
+            moving=motion.poll,  # 움직인 팔들. 작업 중이어도 팔이 멈췄으면 본다 (R6-F1)
+            sides=sides,
             source=lambda: hub.cam("top"),  # 끊기거나 다시 연결하면 앞 결과를 안 씀 (R6-F4)
             period_s=cfg.world_period_s,
             max_age_s=cfg.world_fresh_s,
