@@ -153,6 +153,7 @@ class VoiceLoop:
         self._speaking = False
         # 소리 내기에 실패한 횟수 — 두뇌가 로봇이 먼저 움직이기 전 경고가 정말 나왔는지 본다
         self.say_failures = 0
+        self.say_cuts = 0  # 끼어들기로 말을 다 못 한 횟수 (자동 정리가 본다)
         self._thinking = False
         self._seen_qid: int | None = None
         self._spoken_q: deque[int] = deque(maxlen=SPOKEN_KEEP)
@@ -310,6 +311,7 @@ class VoiceLoop:
     def interrupt(self) -> None:
         """끼어들기: 하던 말과 남은 말을 모두 멈춘다."""
         with self._lock:
+            self.say_cuts += bool(self._queue) or self._speaking
             self._queue.clear()
         stop = getattr(self.speaker, "stop", None)
         if stop is not None:

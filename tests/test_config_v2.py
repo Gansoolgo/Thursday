@@ -24,9 +24,14 @@ def test_repo_config_loads_and_matches_defaults():
     assert c.wrist_roll and not d.wrist_roll
     # 사람이 시킨 일 바로 실행 (D-18): 기본값은 예전대로 묻기, 저장소 파일은 바로 (12/08)
     assert d.confirm_commands and not c.confirm_commands
-    # 준비 상태 (12/09 결정): 기본값은 끔, 저장소 파일은 켤 때 자동 연결 · 60초 뒤 쉬는 자세
+    # 준비 상태 (12/09 · 12/11 결정): 기본값은 끔, 저장소 파일은 켤 때 자동 연결 · 바로 접기 ·
+    # 끝나면 바로 접기 (0초) · 어디서든 돌아오기 · 보정이 크게 틀어지면 막기
     assert c.connect_at_start and not d.connect_at_start
-    assert c.rest_fold_s == 60 and d.rest_fold_s is None
+    assert c.rest_fold_s == 0 and d.rest_fold_s is None
+    assert c.start_fold and not d.start_fold
+    assert c.fold_anywhere and not d.fold_anywhere
+    assert c.calib_block_mm == 10 and d.calib_block_mm is None
+    assert c.auto_tidy_s == 5 and d.auto_tidy_s is None  # 칸 밖 조각 자동 정리 (12/11 결정)
     assert (
         dataclasses.replace(
             c,
@@ -36,6 +41,10 @@ def test_repo_config_loads_and_matches_defaults():
             confirm_commands=True,
             connect_at_start=False,
             rest_fold_s=None,
+            start_fold=False,
+            fold_anywhere=False,
+            calib_block_mm=None,
+            auto_tidy_s=None,
         )
         == d
     )

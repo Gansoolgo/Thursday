@@ -181,7 +181,7 @@ def _until_step(eb, hub, world, clock, n=10):
     assert hub.busy()
 
 
-def _hand_stops_first_step(eb, hub, world, clock, obs=None):
+def _hand_stops_first_step(eb, hub, world, clock, obs=None, tell=ERRAND):
     """첫 단계가 도는 중 로봇 구역 손 → 그 팔만 멈춤 → 그 단계가 ESTOP 으로 끝난 데까지."""
     plain = world.run_steps
     block = {"on": True}
@@ -198,7 +198,8 @@ def _hand_stops_first_step(eb, hub, world, clock, obs=None):
         return plain(steps, ws, arms, cancelled)
 
     eb.parts = dataclasses.replace(eb.parts, run_steps=run_steps)  # 두뇌가 쥔 부품을 바꿈
-    voice(eb, ERRAND, clock)
+    if tell:
+        voice(eb, tell, clock)
     _until_step(eb, hub, world, clock)
     clock.t += br.HAND_START_S + 0.1
     _zones(eb, ROBOT_HAND)

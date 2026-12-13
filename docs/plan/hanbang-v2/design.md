@@ -217,7 +217,7 @@ intent에 적힌 대로 호출 장면 애니메이션 때문에 Streamlit은 쓰
 ## 5. 설정
 
 - `config/hanbang_v2.yaml`: 작업대 종류(`world`: soma), 음성(`voice`: 호출어 `wake_words`, 대답 대기 8초 `answer_timeout_s`, 이어 듣기 10초 `follow_up_s`, 끼어들기 `barge_in`), 확인 창 10초(`confirm_timeout_s`), 안전(`safety`: 화면 소식 3초 · 손 감지 4초 · 눈 주기 · 작업대 보기 주기), 손짓 카메라(`gesture`), Pico 포트(`pico`), 서버 포트(`server`), 녹화 fps · 최대 길이 · 디스크 하한(`record`).
-- 준비 · 쉬는 자세 · 확인 키: `standby`(대기 자세 손끝 좌표), `fold`(접힌 자세 관절 5개), `rest_fold_s`(일이 끝나고 접기까지 60초), `wrist_roll`(쉬는 자리 손목 돌림), `confirm_commands`(사람이 시킨 일을 묻고 실행할지, 기본 false), `connect_at_start`(앱을 켜면 팔 · 카메라 연결, 기본 true), `camera_assist`(측면 · 손목 카메라로 집기 돕기, 기본 꺼짐). 값 · 기본값은 파일의 주석을 따른다.
+- 준비 · 쉬는 자세 · 확인 키: `standby`(대기 자세 손끝 좌표), `fold`(접힌 자세 관절 5개), `rest_fold_s`(일이 끝나고 접기까지 초, 0 = 바로), `start_fold`(켜면 접기), `fold_anywhere`(범위 밖에서도 스스로 돌아오기), `calib_block_mm`(보정이 이만큼 틀어지면 팔 막기), `auto_tidy_s`(칸 밖 조각을 손이 이 초 없으면 스스로 정리), `wrist_roll`(쉬는 자리 손목 돌림), `confirm_commands`(사람이 시킨 일을 묻고 실행할지, 기본 false), `connect_at_start`(앱을 켜면 팔 · 카메라 연결, 기본 true), `camera_assist`(측면 · 손목 카메라로 집기 돕기, 기본 꺼짐). 값 · 기본값은 파일의 주석을 따른다.
 - 기존 `config/devices.yaml`은 읽기만 하고 고치지 않는다.
 - 비밀값은 없다. 외부 서비스와 통신하지 않는다.
 

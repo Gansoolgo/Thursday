@@ -733,8 +733,15 @@ def test_wake_word_over_the_robots_voice_cuts_it_off_and_is_obeyed(rig):
         r.loop._queue.append(("아직 남은 말", None))
     r.loop._handle_segment([1000] * 400, 501.0, 501.5)
     assert r.speaker.stops == 1 and not r.loop._queue  # 하던 말 · 남은 말 모두 멈춤
+    assert r.loop.say_cuts == 1  # 다 못 한 말이 있다 — 자동 정리가 다시 말한 뒤 움직이게
     assert wait_until(lambda: r.brain.tab == "settings")
     assert r.loop.dropped_echo == 0
+
+
+def test_interrupting_silence_does_not_count_as_a_cut(rig):
+    r = rig("", barge_in=True)
+    r.loop.interrupt()
+    assert r.loop.say_cuts == 0
 
 
 def test_long_echo_with_the_wake_word_is_still_dropped(rig):

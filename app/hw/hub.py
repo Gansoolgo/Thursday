@@ -380,6 +380,9 @@ class Hub:
     stop_seq: int = 0  # ■ 정지를 시작한 횟수 — 풀기가 그 사이 정지를 덮지 않게
     last_beat: float | None = None  # 마지막 화면 신호(beat) 시각 — 작업이 없어도 적는다
     stop_done_seq: int = 0  # ■ 정지를 끝낸 횟수 (stop_seq 와 다르면 정지 중)
+    # 사람이 팔로워를 손으로 다뤘을 수 있는 횟수 (토크 끔 · 원격조작 켬 · 연결을 끊음) — 그 뒤로는
+    # 집게에 조각이 있을 수 있어 두뇌가 저절로 정리하지 않는다
+    touched: int = 0
     teleop: dict = field(default_factory=dict)
     motion: dict | None = None  # 마지막으로 시작한 작업 (화면 · 기록이 보는 것)
     jobs: list = field(default_factory=list)  # 시작한 작업들 (끝난 것은 다음 시작 때 치움)
@@ -389,6 +392,8 @@ class Hub:
     # 작업이 팔에 움직이라는 명령을 보내기 직전 (작업 스레드) 부른다: 그 팔 가까이 이미 위험한
     # 손이 보였으면 부르는 쪽(두뇌)이 그 팔을 세운다 → 명령은 정지 상태라 나가지 않는다 (D-20)
     command_check: Callable[[str], None] | None = None
+    # 새 작업을 모두 막는 까닭 (두뇌가 끼운다, 예: 정면 카메라 보정이 크게 틀어짐). None = 안 막음
+    start_block: Callable[[], str | None] | None = None
     estop: bool = False
     closed: bool = (
         False  # close() 를 시작함 — 이 뒤로는 장치를 새로 열지 않는다 (켤 때 다 연결 경합)
@@ -472,6 +477,7 @@ class Hub:
             self.teleop_epoch += 1
         old = self.arms.pop(slot, None)
         if old is not None:
+            self.touched += ARM_SLOTS[slot][1] == "follower"
             with contextlib.suppress(Exception):
                 old.close()
 
@@ -636,6 +642,7 @@ class Hub:
             if not on and a.role == "follower" and self.teleop.get(pair):
                 self.teleop[pair] = False  # 풀린 팔로워로 원격조작을 계속하지 않게
                 self.teleop_epoch += 1
+            self.touched += not on and a.role == "follower"
             ok = a.torque(on)
         return Done(ok, "" if ok else (a.error or "토크 바꾸기 실패"))
 
@@ -708,6 +715,7 @@ class Hub:
                     self.teleop[pair] = False
                     return Done(False, why)
             self.teleop[pair] = on
+            self.touched += bool(on)
         if not on:
             return Done(True, "꺼짐")
         lead_slot, fol_slot = PAIRS[pair]
@@ -854,7 +862,9 @@ class Hub:
             # 보므로, guard 가 손을 못 봤으면 eyes() 는 busy 를 보고 팔을 세운다 (틈 없음).
             prev, self.motion = self.motion, m
             self.jobs = [*(x for x in self.jobs if not x["done"]), m]
-            if guard is not None and guard():
+            # start_block: 작업을 시킨 쪽과 상관없이 모든 작업을 막는 까닭 (보정이 크게 틀어짐)
+            block = self.start_block
+            if (guard is not None and guard()) or (block is not None and block()):
                 self.motion = prev
                 self.jobs = [x for x in self.jobs if x is not m]
                 return "BLOCKED", None

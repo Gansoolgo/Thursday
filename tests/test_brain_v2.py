@@ -1512,13 +1512,20 @@ def test_r_resume_f15_screen_release_racing_the_auto_release(
 
 
 def test_r_resume_f16_pose_with_a_halted_companion_arm_does_not_resume(b, clock):
-    """F16: 같이 가던 팔이 halt 로 멈췄으면 (저절로 안 풀림) 대기 · 접기를 이어 가지 않는다."""
+    """F16: 같이 가던 팔도 못 갔는데 따라 멈춘 것인지 모르면 대기 · 접기를 이어 가지 않는다."""
     p = {"fold": ("follower_1", "follower_2"), "text": "접기", "lat": {}}
     b.arm_cause = {"follower_2": (True, clock.t)}
     m = {"arms": frozenset({"follower_1", "follower_2"})}
     job = {"p": p, "m": m, "asked": 1, "steps": [], "t0": clock.t - 1,
            "gen": b.gen, "seq": b._stop_seq()}  # fmt: skip
     assert not b._keep_resume(job, ["ESTOP", "ESTOP"])
+    # 따라 멈춘 것이면 (halted) 그 팔도 손이 비킬 때 같이 풀리므로 둘 다 이어 간다 (12/13)
+    t = time.time()
+    own = SkillResult("HOLD", "ESTOP", {"arm": "follower_2"}, t, t)
+    other = SkillResult("HOLD", "ESTOP", {"arm": "follower_1", "halted": True}, t, t)
+    job["m"]["out"] = [other, own]
+    assert b._keep_resume(job, ["ESTOP", "ESTOP"])
+    assert b.resume["p"]["fold"] == ("follower_1", "follower_2")
 
 
 def _stopped_at(run_at, status="HOLD", code="ESTOP"):
