@@ -1,6 +1,7 @@
 # ruff: noqa: F811, F401
 """조립 중 같은 조각이 둘로 보이면 어느 것인지 묻는다 (결정 7). 팔은 움직이지 않는다."""
 
+import time
 from dataclasses import replace
 
 from test_assembly import STORAGE, Skills, flow, two, ws
@@ -117,3 +118,35 @@ def test_a_candidate_that_vanishes_while_asking_does_not_free_the_other(two):
     a.answer(a.take_ask()["piece"], True)
     a.tick(True, set())
     assert len(sk.calls) == 1
+
+
+def test_the_chosen_one_is_not_asked_again_when_it_slips_inside_its_slot(two):
+    """집다 빗나가 같은 칸 안에서 밀린 것은 고른 그것이다 — 다시 묻지 않는다."""
+    sk = Skills(ok_arms=("follower_1",))
+    now = {"w": many(("soma_p", "S1", 0.8), ("soma_p", "S2", 0.82))}
+    a = flow(two, sk, lambda: now["w"], gate=gate([]))
+    a.start()
+    a.tick(True, set())
+    a.answer(a.take_ask()["piece"], True)
+    w = many(("soma_p", "S1", 0.8), ("soma_p", "S2", 0.82))
+    w["objects"][1]["pose_mm"][0] += 12.0
+    now["w"] = w
+    a.tick(True, set())
+    assert a.ask is None and len(sk.calls) == 1
+
+
+def test_a_picked_choice_is_forgotten(two):
+    """고른 것을 집은 뒤 다른 빈 칸에 되돌리면, 하나만 보일 때 다시 묻지 않는다."""
+    sk = Skills(ok_arms=("follower_1",))
+    a = flow(two, sk, lambda: many(("soma_p", "S1", 0.8), ("soma_p", "S2", 0.82)), gate=gate([]))
+    a.start()
+    a.tick(True, set())
+    a.answer(a.take_ask()["piece"], True)
+    a.tick(True, set())
+    for _ in range(50):
+        if a.holding:
+            break
+        a.tick(True, set())
+        time.sleep(0.01)
+    assert a.holding and a.same_yes == {}
+    assert a._ask_same("soma_p", many(("soma_p", "S1", 0.8))) is False

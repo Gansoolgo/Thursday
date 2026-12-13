@@ -280,7 +280,7 @@ class Assembly(EndFlow):
         self.unpickable: dict[str, tuple[float, float, float | None, str]] = {}
         # 같은 조각이 둘로 보일 때 (결정 7): 사람이 맞다고 한 자리 · 아니라고 한 자리들 (x, y),
         # 대답을 못 들어 다시 물을 시각
-        self.same_yes: dict[str, tuple[float, float]] = {}
+        self.same_yes: dict[str, tuple[tuple[float, float], str | None]] = {}  # 자리 · 칸
         self.same_no: dict[str, list[tuple[float, float]]] = {}
         self.same_again: dict[str, float] = {}
         self.pick_z: dict[str, float | None] = {}  # 집기 시작한 조각 → 그때 본 높이 (pose z)
@@ -794,21 +794,22 @@ class Assembly(EndFlow):
         팔이 집지 않는 곳(전달 칸 · 건넴 띠 · 사람 쪽)의 것과 사람이 아니라고 한 자리는 뺀다.
         사람이 맞다고 한 자리의 것이 있으면 그것만.
         """
-
-        def near(o, at) -> bool:
-            p = _pose(o)
-            return p is not None and math.dist(p[:2], at) <= SAME_MM
-
         got = [
             o
             for o in ws.get("objects") or []
             if o.get("cls") == piece and self._pick_arm(o) is not None
-            if not any(near(o, at) for at in self.same_no.get(piece, ()))
+            if not any(_near(o, at) for at in self.same_no.get(piece, ()))
         ]
-        yes = self.same_yes.get(piece)
-        if yes is not None and any(near(o, yes) for o in got):
-            got = [o for o in got if near(o, yes)]
+        got = [o for o in got if self._is_yes(piece, o)] or got
         return sorted(got, key=lambda o: (o.get("slot_id") is None, -float(o["confidence"])))
+
+    def _is_yes(self, piece: str, obj: dict) -> bool:
+        """사람이 "그걸 집어" 라고 고른 것인가. 같은 칸 안에서 조금 밀린 것은 그대로 그것이다."""
+        yes = self.same_yes.get(piece)
+        if yes is None:
+            return False
+        at, slot = yes
+        return _near(obj, at) or (slot is not None and obj.get("slot_id") == slot)
 
     def _gate_one(self, obj: dict, ws: dict) -> str | None:
         """그 물건을 건네는 계획 검사. 같은 조각 후보가 하나로 정해졌으면 나머지는 빼고 본다."""
@@ -825,8 +826,8 @@ class Assembly(EndFlow):
         same = self._same(piece, ws)
         if not same:
             return False
-        yes = self.same_yes.get(piece)  # 고른 자리의 것이 안 보이면 다시 묻는다
-        gone = yes is not None and math.dist(_pose(same[0])[:2], yes) > SAME_MM
+        # 고른 자리의 것이 안 보이면 다시 묻는다
+        gone = piece in self.same_yes and not self._is_yes(piece, same[0])
         open_ = any(
             q is not None and q.get("kind") == "same" and q["piece"] == piece
             for q in (self.ask, self.asking)
@@ -840,6 +841,7 @@ class Assembly(EndFlow):
                     "kind": "same",
                     "piece": piece,
                     "at": _pose(same[0])[:2],
+                    "slot": same[0].get("slot_id"),
                     "prompt": f"{piece_name(piece)}이 {' · '.join(where)}에 "
                     f"{'같이 ' if len(same) > 1 else ''}보여요. {where[0]} 것을 집을까요?",
                 }
@@ -848,7 +850,7 @@ class Assembly(EndFlow):
     def _same_answer(self, q: dict, yes: bool) -> str:
         piece, at = q["piece"], tuple(q["at"])
         if yes:
-            self.same_yes[piece] = at
+            self.same_yes[piece] = (at, q.get("slot"))
             return "알겠어요. 그걸 집을게요."
         self.same_no.setdefault(piece, []).append(at)
         return "알겠어요. 그건 집지 않을게요."
@@ -1756,8 +1758,9 @@ class Assembly(EndFlow):
     def _pick_arm(self, obj: dict) -> str | None:
         """이 물건을 집을 팔. 수납칸이면 그 칸 팔, 칸 밖 로봇 쪽이면 x 로 나눈 팔 (결정 5-b).
 
-        전달 칸 · 건넴 띠 · 사람 쪽 물건은 None (집지 않는다). 칸 밖 자리가 정말 닿는지는 조각마다
-        Gate (checked_area_mm) 와 집기 계획이 본다.
+        전달 칸 · 건넴 띠 · 사람 쪽 물건과 아직 못 믿는 물건 (arm_view.UNSURE_SLOT) 은 None
+        (집지 않는다). 칸 밖 자리가 정말 닿는지는 조각마다 Gate (checked_area_mm) 와 집기 계획이
+        본다.
         """
         slot = obj.get("slot_id")
         if slot is not None:
@@ -2108,6 +2111,7 @@ class Assembly(EndFlow):
     def _hold(self, arm: str, j: Job, obs: dict) -> None:
         """그 팔이 조각을 쥐었다고 적는다."""
         self.holding[arm] = (j.piece, j.oid)
+        self.same_yes.pop(j.piece, None)  # 고른 것을 집었다 — 되돌려 놓으면 새 자리로 본다
         self.held_t[arm] = self.clock()
         if j.piece in self.pick_slot:
             self.held_from[arm] = self.pick_slot[j.piece]
@@ -2532,6 +2536,12 @@ def _where_word(obj: dict) -> str:
         return f"{slot} 칸"
     x, y = _pose(obj)[:2]
     return f"칸 밖 (x {x:.0f} · y {y:.0f})"
+
+
+def _near(obj: dict, at) -> bool:
+    """물건이 그 자리 (x, y) 에서 SAME_MM 안인가. 자리를 모르면 아니다."""
+    p = _pose(obj)
+    return p is not None and math.dist(p[:2], at) <= SAME_MM
 
 
 def _pose(obj: dict) -> tuple[float, float, float | None] | None:

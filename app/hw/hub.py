@@ -665,8 +665,9 @@ class Hub:
         if seq != done:
             return Done(False, "정지 명령을 보내는 중입니다. 끝난 뒤 다시 풀어 주세요")
         with self.lock:
+            more = "누르는 사이 다른 팔도 섰습니다. 확인한 뒤 다시 풀어 주세요"
             if holds_seen is not None and set(self.arm_holds) - set(holds_seen):
-                return Done(False, "누르는 사이 다른 팔도 섰습니다. 확인한 뒤 다시 풀어 주세요")
+                return Done(False, more)
             if not self.estop and self.arm_holds:
                 # 모두 정지는 아님: 다른 팔은 일하는 중일 수 있다. 사람 확인만 지우고, 그 팔은
                 # 가까이 손이 없을 때 두뇌가 푼다 (release_arm)
@@ -684,6 +685,9 @@ class Hub:
                 if self.stop_seq != seq:
                     why = "풀기를 누른 뒤 정지가 다시 눌렸습니다. 확인한 뒤 다시 풀어 주세요"
                     return Done(False, why)
+                # hold_arm 은 estop_lock 만 잡는다 — 위 확인 뒤에 선 팔이 없는지 잠근 채 다시 본다
+                if holds_seen is not None and set(self.arm_holds) - set(holds_seen):
+                    return Done(False, more)
                 for a in list(self.arms.values()):
                     with contextlib.suppress(Exception):
                         a.release_stop()

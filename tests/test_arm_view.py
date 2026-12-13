@@ -10,7 +10,7 @@ from test_assembly import STORAGE, Skills, flow, two, ws
 from test_brain_v2 import hub
 
 from app.core import assembly as asm
-from app.core.arm_view import UNKNOWN_OBJECT, arm_view
+from app.core.arm_view import UNKNOWN_OBJECT, UNSURE_SLOT, arm_view
 from app.vision import world_state as vw
 
 
@@ -104,4 +104,19 @@ def test_a_new_piece_in_an_unsettled_slot_is_not_a_loose_piece():
     w = side_ws(("soma_p", "S1"), ("soma_t", "S2"), trusted=["follower_1"], unsettled=["S1"])
     w["objects"][0].update(slot_id=None, pose_mm=[150.0, 330.0, 12.5])
     w["objects"][1].update(slot_id=None, pose_mm=[150.0, 230.0, 12.5])  # 정말 칸 밖
-    assert [o["cls"] for o in arm_view(w, "follower_1")["objects"]] == ["soma_t"]
+    got = {o["cls"]: o["slot_id"] for o in arm_view(w, "follower_1")["objects"]}
+    assert got == {"soma_p": UNSURE_SLOT, "soma_t": None}
+
+
+def test_a_new_piece_in_an_unsettled_slot_still_blocks_its_neighbours(two):
+    """집지 않을 뿐 장애물로는 남는다 — 칸 밖으로 뻗은 몫은 '모르는 물건' 네모가 못 덮는다."""
+    w = side_ws(("soma_p", "S1"), ("soma_t", "S2"), trusted=["follower_1"], unsettled=["S1"])
+    w["objects"][0].update(slot_id=None, pose_mm=[188.0, 330.0, 12.5])
+    v = arm_view(w, "follower_1")
+    things = asm.Assembly._objects(v)
+    assert {o.cls for o in things if o.pose_mm[0] == 188.0} == {"soma_p"}
+    assert len(things) == 3  # 그 조각 · T · S1 의 모르는 물건
+    a = flow(two, Skills(), lambda: None)
+    a.loose_above_y = 210.0
+    assert a._pick_arm(w["objects"][0]) is not None  # 표시가 없으면 칸 밖 조각으로 집는다
+    assert "soma_p" not in a._in_reach(v)

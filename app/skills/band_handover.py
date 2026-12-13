@@ -839,8 +839,9 @@ def plan_set_down(
     low: 쥔 것까지 본 가장 낮은 점 (held_low). 그 점이 매트 위 PLACE_LIFT_MM 이 될 때까지 손끝을
     수직으로 내린다. tilt(q): 바로 놓일 자세에서 조각이 기운 각도. shape_at: 쥔 칸 + 벌린 손가락.
     finger: 벌린 손가락의 가장 낮은 끝 (finger_low_tip).
-    조각 · 손가락이 매트에 SET_FLOOR_MM 보다 가까워지거나, 아래에 다른 물체가 있거나,
-    범위 밖이거나, 기울면 ValueError (팔은 움직이지 않는다).
+    내려가다 조각 · 손가락이 매트에 SET_FLOOR_MM 보다 가까워지거나, 아래에 다른 물체가 있거나,
+    범위 밖이거나, 기울면 ValueError (팔은 움직이지 않는다). 처음부터 그보다 낮으면 (집은 높이
+    그대로 · 모양을 몰라 깊게 본 것) 더 내려가지 않고 그 자리에서 연다.
     올라온 뒤 빈 집게를 닫는다 — away 가 이유를 주는 곳 (건넴 띠 안) 이면 연 채로 둔다.
     """
     if len(start) < 6:
@@ -849,6 +850,7 @@ def plan_set_down(
     if grip >= open_pct or grip < close_pct + motion.HOLD_MARGIN_PCT:
         raise ValueError(f"집게 {grip:.1f} — 쥔 조각 없음")
     t0 = np.asarray(tip(q0), float)
+    floor = min(SET_FLOOR_MM, float(low(q0)[2]))
     qs = [q0]
     try:
         for _ in range(40):
@@ -856,19 +858,27 @@ def plan_set_down(
             if rest <= 1.0:
                 break
             # 처음 자리 바로 아래로 — 걸음마다 생긴 작은 어긋남이 쌓이지 않게
-            down = np.asarray(tip(qs[-1]), float)[2] - min(rest, SET_STEP_MM)
-            goal = (float(t0[0]), float(t0[1]), float(down))
-            qs.append(_joints5(motion.reach_pose(tip, qs[-1], goal, limits), "내려갈"))
+            z, step = float(np.asarray(tip(qs[-1]), float)[2]), min(rest, SET_STEP_MM)
+            while True:
+                goal = (float(t0[0]), float(t0[1]), z - step)
+                q = _joints5(motion.reach_pose(tip, qs[-1], goal, limits), "내려갈")
+                # 손목이 같이 돌아 모서리가 더 내려가면 덜 내려간다 (끝까지 안 되면 아래서 거절)
+                if step <= 1.0 or min(float(low(p)[2]) for p in motion.path_qs(qs[-1], q)) >= floor:
+                    break
+                step /= 2
+            qs.append(q)
         else:
             raise ValueError("높이가 안 줄어듦")
     except ValueError as e:
         raise ValueError(f"그 자리에서 매트까지 내려갈 수 없음 ({e})") from e
     path = [q for a, b in zip(qs, qs[1:], strict=False) for q in motion.path_qs(a, b)] or [q0]
     bottom = min(float(low(q)[2]) for q in path)
+    if not bottom >= floor:  # 손목이 같이 돌면 손끝보다 조각 모서리가 더 내려갈 수 있다
+        raise ValueError(f"내려놓기: 조각이 매트 위 {bottom:.1f}mm 까지 내려감")
     if finger is not None:  # 연 손가락은 조각 옆으로 벌어진다 — 여는 자리에서 본다
-        bottom = min(bottom, float(finger(qs[-1])[2]))
-    if not bottom >= SET_FLOOR_MM:  # 손목이 같이 돌면 손끝보다 조각 모서리가 더 내려갈 수 있다
-        raise ValueError(f"내려놓기: 조각 · 손가락이 매트 위 {bottom:.1f}mm 까지 내려감")
+        bottom = float(finger(qs[-1])[2])
+        if not bottom >= SET_FLOOR_MM:
+            raise ValueError(f"내려놓기: 연 손가락이 매트 위 {bottom:.1f}mm 까지 내려감")
     pts = [np.asarray(tip(q), float) for q in path]
     bad = motion.area_problem(pts, box)
     drift = max(math.hypot(p[0] - t0[0], p[1] - t0[1]) for p in pts)

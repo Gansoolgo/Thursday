@@ -12,6 +12,8 @@ from collections.abc import Mapping
 from app.core import grasp_config
 
 UNKNOWN_OBJECT = "_0"  # app/vision/world_state.py 와 같은 값 (core 는 vision 을 import 하지 않는다)
+# 아직 못 믿는 칸 자리에 새로 보인 조각의 slot_id. 없는 칸이라 어느 팔도 집지 않고, 장애물로만 쓴다
+UNSURE_SLOT = "_unsure"
 
 
 def arm_view(ws, arm: str):
@@ -21,7 +23,8 @@ def arm_view(ws, arm: str):
     - arm 이 믿을 수 있는 팔이 아니면 valid=False.
     - 믿을 수 있으면 valid=True 로 하고, 아직 못 믿는 칸(unsettled_slots)은 '모르는 물건이 있는
       칸' 으로 바꾼다 — 그 칸 조각은 집지 않고 놓지도 않지만, 장애물로는 피한다.
-    새로 놓인 조각은 3프레임 전까지 slot_id 가 없으므로, 못 믿는 칸 자리에 있으면 칸 조각으로 본다.
+    새로 놓인 조각은 3프레임 전까지 slot_id 가 없다. 못 믿는 칸 자리에 있으면 집지 않게
+    UNSURE_SLOT 으로 적고 장애물로는 남긴다 — 칸보다 넓게 뻗은 몫은 '모르는 물건' 네모가 못 덮는다.
     다른 팔 쪽 물건은 그대로 둔다 (옆 물체 검사가 본다). 어느 칸이 이 팔 것인지는 부르는 쪽이 안다.
     """
     if not isinstance(ws, Mapping) or ws.get("trusted_arms") is None:
@@ -38,10 +41,11 @@ def arm_view(ws, arm: str):
     }
     boxes = [s for sid, s in (ws.get("slots") or {}).items() if sid in off]
     out["objects"] = [
-        o
+        dict(o, slot_id=UNSURE_SLOT)
+        if o.get("slot_id") is None and any(_over(o, s) for s in boxes)
+        else o
         for o in ws.get("objects") or []
         if o.get("slot_id") not in off
-        and not (o.get("slot_id") is None and any(_over(o, s) for s in boxes))
     ]
     return out
 

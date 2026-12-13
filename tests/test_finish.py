@@ -447,6 +447,23 @@ def test_releasing_one_overloaded_arm_does_not_free_another(make, clock, said):
     assert b.release(hub.stop_seq, holds_seen=list(hub.arm_holds)).ok and hub.arm_holds == {}
 
 
+def test_an_arm_that_stops_while_releasing_everything_stays_stopped(make, clock, said, monkeypatch):
+    """모두 정지를 푸는 확인과 지우기 사이에 선 팔도 지우지 않는다."""
+    b, hub, _ = make(both(standby_q("follower_1"), standby_q("follower_2")), start_fold=False)
+    connect(b)
+    hub.hold_arm("follower_1", "부하")
+    hub.stop_all()
+    seen, busy = list(hub.arm_holds), hub._busy
+
+    def late():
+        hub.hold_arm("follower_2", "온도")
+        return busy()
+
+    monkeypatch.setattr(hub, "_busy", late)
+    assert not hub.release_all(hub.stop_seq, seen).ok
+    assert hub.estop and set(hub.arm_holds) == {"follower_1", "follower_2"}
+
+
 def test_a_twin_that_takes_the_held_id_is_still_an_obstacle(two):
     """집은 조각이 화면에서 사라지면 같은 종류 옆 물체가 그 번호를 받는다 (Codex F5)."""
     a, _sk = holding(two)

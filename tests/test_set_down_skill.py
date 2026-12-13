@@ -107,3 +107,30 @@ def test_set_down_is_refused_when_the_piece_would_press_the_mat(monkeypatch):
     res = sk.set_down(a, held, lambda: "")
     assert res.status == "FAILED" and "매트 위 -" in res.observations["reason"], res.observations
     assert len(r.log.moves) == n
+
+
+LOW = [0.0, 1.0, 3.0, 20.0, 40.0, 50.0, 60.0, 70.0, 80.0]
+
+
+@pytest.mark.parametrize(
+    ("slot", "piece", "yaw"),
+    [("S1", "soma_t", 0.0), ("S2", "soma_l", 0.0), ("S5", "soma_l", 90.0), ("S1", "soma_v", 0.0)],
+)
+@pytest.mark.parametrize("known", [True, False])
+def test_set_down_works_from_the_height_it_was_picked_at(slot, piece, yaw, known):
+    """들어 올리기 전에 선 팔도 그 자리에서 놓는다. 이미 매트에 닿은 조각은 더 내리지 않는다."""
+    for up in LOW:
+        r, sk, a, held = _held(slot, piece, yaw)
+        arm, kin = r.arms[a], pk.real_kinematics(a)
+        q = [float(v) for v in held["q_grasp"][:5]]
+        if up:
+            q = motion.lift_pose(kin.tip, q, up, kin.limits)
+        arm.joints = [*q, arm.read_joints()[motion.GRIPPER]]
+        n, z0 = len(r.log.moves), _tip(a, q)[2]
+        res = sk.set_down(a, held if known else None, lambda: "")
+        assert res.status == "SUCCESS", (up, res.observations)
+        moves = [m.q for m in r.log.moves[n:]]
+        low = motion.held_low(kin.tip, kin.frame, held["q_grasp"], held["corners"])
+        floor = min(1.0, float(low(q)[2]))
+        assert min(float(low(m[:5])[2]) for m in moves) >= floor - 0.1, up  # 매트를 누르지 않음
+        assert _tip(a, moves[-1])[2] >= z0 - 1.0  # 놓은 것을 치지 않게 올라왔다
