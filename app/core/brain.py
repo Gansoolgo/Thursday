@@ -1410,7 +1410,7 @@ class Brain:
             # 앱을 켠 뒤 처음 연결된 팔은 묻지 않고 접는다 (tick 의 _maybe_todo_fold, 12/11 결정)
             new = self._todo_start_fold()
             left = [a for a, _ in self.cfg.standby if a not in new] if new else None
-            # 접힌 자세는 준비 자세다 — 묻지 않는다. 시키면 펴기부터 한다 (R3, 12/09)
+            # 접힌 자세도 준비된 자세다 — 묻지 않는다. 시키면 펴기부터 한다 (R3, 12/09)
             self._offer_standby_outside(left, skip_folded=True)
         return r
 
@@ -1923,7 +1923,7 @@ class Brain:
             unfolded = (r.observations or {}).get("unfolded")
             if unfolded:  # 접힌 팔을 먼저 편 뒤 이 단계를 했다 (R3)
                 names = ", ".join(_arm_name(a) for a in unfolded)
-                self._step("act", "EXECUTE", f"펴기: {names}을 대기 자세로 편 뒤 이 단계를 함")
+                self._step("act", "EXECUTE", f"펴기: {names}을 준비 자세로 편 뒤 이 단계를 함")
             self._note_moved(step["skill"], args.get("object_id"), r)
             statuses.append(status)
             why = _skill_why(r, step.get("skill"))
@@ -3315,7 +3315,7 @@ class Brain:
         arm_ids: 팔 id 튜플 — 여럿이면 "응" 한 번에 같이 움직인다.
         """
         arm_ids = tuple(arm_ids)
-        text = f"{', '.join(_arm_name(a) for a in arm_ids)} 대기 자세로"
+        text = f"{', '.join(_arm_name(a) for a in arm_ids)} 준비 자세로"
         lat = {"asr": None, "plan": None, "gate": None}
         self.question = self._new_q("plan", prompt, text=text, plan=None, lat=lat, standby=arm_ids)
         self._ask(prompt)
@@ -3328,7 +3328,7 @@ class Brain:
             if goal is None:
                 return {
                     "ok": False,
-                    "msg": f"{_arm_name(arm_id)} 대기 자세가 설정에 없어요 "
+                    "msg": f"{_arm_name(arm_id)} 준비 자세가 설정에 없어요 "
                     "(config/hanbang_v2.yaml 의 standby).",
                 }
             self.t_active = self.clock()
@@ -3338,12 +3338,12 @@ class Brain:
             self.thinking = None
             x, y, z = goal
             if not self.cfg.confirm_commands:  # 사람이 누른 버튼 — 바로 (D-18)
-                self._say(f"{_arm_name(arm_id)}을 대기 자세로 천천히 옮길게요.")
-                if not self._go_now("standby", (arm_id,), f"{_arm_name(arm_id)} 대기 자세로"):
+                self._say(f"{_arm_name(arm_id)}을 준비 자세로 천천히 옮길게요.")
+                if not self._go_now("standby", (arm_id,), f"{_arm_name(arm_id)} 준비 자세로"):
                     return {"ok": False, "msg": "지금은 움직이지 않아요 (이유는 말로 알려요)."}
-                return {"ok": True, "msg": "대기 자세로 옮겨요."}
+                return {"ok": True, "msg": "준비 자세로 옮겨요."}
             prompt = (
-                f"{_arm_name(arm_id)}을 대기 자세 ({x:.0f}, {y:.0f}, 높이 {z:.0f})로 "
+                f"{_arm_name(arm_id)}을 준비 자세 ({x:.0f}, {y:.0f}, 높이 {z:.0f})로 "
                 "천천히 옮길까요?"
             )
             self._ask_standby((arm_id,), prompt)
@@ -3369,7 +3369,7 @@ class Brain:
         """
         seq = self._stop_seq()
         table = dict(self.cfg.fold if fold else self.cfg.standby)
-        what = "접힌 자세" if fold else "대기 자세"
+        what = "접힌 자세" if fold else "준비 자세"
         arms = list(table) if which == "both" else [which]
         ready = [a for a in arms if table.get(a) is not None]
         if not ready:
@@ -3407,7 +3407,7 @@ class Brain:
         """
         seq = self._stop_seq() if seq is None else seq
         names = ", ".join(_arm_name(a) for a in arm_ids)
-        what = "접힌 자세" if kind == "fold" else "대기 자세"
+        what = "접힌 자세" if kind == "fold" else "준비 자세"
         together = " 같이" if len(arm_ids) > 1 else ""
         skip = _left_note(left)
         if not self.cfg.confirm_commands:
@@ -3482,7 +3482,7 @@ class Brain:
     def _offer_standby_outside(self, arm_ids=None, why: str = "", skip_folded=False) -> None:
         """대기 자세가 있는 팔이 출발 범위 밖이면 묻는다. 여럿이면 한 질문으로 (같이 움직임).
 
-        skip_folded: 접힌 자세인 팔은 묻지 않는다 — 준비 자세이고, 시키면 펴기부터 한다 (R3).
+        skip_folded: 접힌 자세인 팔은 묻지 않는다 — 준비된 자세이고, 시키면 펴기부터 한다 (R3).
         """
         if self.question is not None or self.hub.busy() or self.hub.estop:
             return
@@ -3503,7 +3503,7 @@ class Brain:
         together = " 같이" if len(out) > 1 else ""
         self._ask_standby(
             tuple(a for a, _ in out),
-            f"{why}{where}이 매트 확인 범위 밖에 있어요. 대기 자세로{together} 천천히 옮길까요?",
+            f"{why}{where}이 매트 확인 범위 밖에 있어요. 준비 자세로{together} 천천히 옮길까요?",
         )
 
     def _offer_standby_after(self, job: dict) -> None:
@@ -3512,7 +3512,7 @@ class Brain:
         for r in job["m"].get("out") or []:
             arms |= set((getattr(r, "observations", None) or {}).get("start_outside") or {})
         if arms:
-            # 접힌 팔은 묻지 않는다 — 준비 자세이고 다음에 시키면 펴기부터 한다 (R3)
+            # 접힌 팔은 묻지 않는다 — 준비된 자세이고 다음에 시키면 펴기부터 한다 (R3)
             self._offer_standby_outside(arms, skip_folded=True)
 
     def _start_standby(self, p: dict, asked: int, known: set) -> None:
@@ -3520,7 +3520,7 @@ class Brain:
         arm_ids = p["standby"] if isinstance(p["standby"], tuple) else (p["standby"],)
         goals = {a: self.cfg.standby_mm(a) for a in arm_ids}
         if any(v is None for v in goals.values()):
-            self._hold(p, asked, "대기 자세가 설정에 없어요.")
+            self._hold(p, asked, "준비 자세가 설정에 없어요.")
             return
         self._start_pose(p, asked, known, "standby", goals)
 
@@ -4101,7 +4101,7 @@ class Brain:
         go = self._go_now(
             "fold",
             tuple(arms),
-            f"{names} 쉬는 자세로 접기",
+            f"{names} 접힌 자세로",
             rest=True,
             seq=pend["seq"],
             todo=None if todo is None else todo["tries"],
@@ -4276,7 +4276,7 @@ class Brain:
         gen0, seq0, m = self.gen, self._stop_seq(), job["m"]
         if job["p"].get("rest"):
             what, wait_s = "접기", self.REST_WAIT_S
-            step = "쉬는 자세로 접는 중 — 다 접은 뒤 시작"
+            step = "팔 접는 중 — 다 접은 뒤 시작"
             words = "팔을 접는 중이에요. 다 접으면 바로 시작할게요."
             late = "팔을 접는 데 오래 걸려 시작하지 않았어요. 다시 말해 주세요."
             bad = "팔을 다 접지 못해서 시작하지 않았어요. 다시 말해 주세요."

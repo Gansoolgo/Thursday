@@ -366,9 +366,9 @@ READINESS_PATTERNS = (
     r"손 감지가 안 돌아",
     r"매트 확인 범위 밖에 있어요",
     r"확인 범위 밖",
-    r"대기 자세로 .*옮길까요",
+    r"준비 자세로 .*옮길까요",
     r"카메라나 로봇 보정 상태를 믿을 수 없어서",
-    r"대기 자리 쪽 길 밖",
+    r"기다리는 자리 쪽 길 밖",
 )
 _READINESS = re.compile("|".join(READINESS_PATTERNS))
 

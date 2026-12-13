@@ -73,7 +73,9 @@ def test_p1_2_a_refused_way_back_keeps_the_mark_unless_away_from_the_slot(two):
     a.active, a.astray = True, {"follower_1"}
     a.tick(True, set())
     said = settle(a, two)
-    assert a.astray == {"follower_1"} and not a.active and "대기 자리로 돌리지 못했어요" in said[0]
+    assert (
+        a.astray == {"follower_1"} and not a.active and "기다리는 자리로 돌리지 못했어요" in said[0]
+    )
     away = {"stage": "plan", "reason": "x", "away_from_slot": True}
     sk.back = lambda arm, hand_ok: ("FAILED", "OUT_OF_REACH", away)
     a.start()
@@ -176,7 +178,7 @@ def test_p1_2_recheck_place_held_checks_that_the_arm_came_back():
 def test_p1_2_recheck_assembly_keeps_the_away_mark_when_the_arm_did_not_arrive(two):
     clock = Clock()
     sk = DropSkills(ok_arms=("follower_1",))
-    short = {"stage": "run", "reason": "대기 자리에서 90mm 떨어져 멈췄어요"}
+    short = {"stage": "run", "reason": "기다리는 자리에서 90mm 떨어져 멈췄어요"}
     sk.back = lambda arm, hand_ok: ("HOLD", "STATE_INVALID", short)
     a = flow(two, sk, wsh(("soma_p", "S1")), clock)
     a.active, a.astray = True, {"follower_1"}

@@ -175,11 +175,11 @@ def test_i8_readiness_refusal_caught():
 
 
 def test_i8_folded_arm_refusal_words_caught_even_if_outcome_unclear():
-    """접힌 자세에서 시켰더니 "범위 밖 · 대기 자세로 옮길까요?" 로 되물음 (12/09 사용자)."""
+    """접힌 자세에서 시켰더니 "범위 밖 · 준비 자세로 옮길까요?" 로 되물음 (12/09 사용자)."""
     cmds = [inv.Command("T 조각 줘", 0.0, "asked"), inv.Command("응", 5.0, "started")]
     says = [
         inv.Say(
-            "팔 1이 매트 확인 범위 밖에 있어요 (지금 손끝 237, 473). 대기 자세로 천천히 옮길까요?",
+            "팔 1이 매트 확인 범위 밖에 있어요 (지금 손끝 237, 473). 준비 자세로 천천히 옮길까요?",
             1.0,
         )
     ]
@@ -201,7 +201,7 @@ def test_readiness_patterns_match_refusal_table_words():
         "작업대 칸 상태를 아직 몰라요.",
         "작업대 칸 상태를 몰라 다음 조각을 집지 못해요.",
         "손 감지가 안 돌아서 조립을 시작하지 않았어요.",
-        "팔 2이 대기 자리 쪽 길 밖에 있어요 (x).",
+        "팔 2이 기다리는 자리 쪽 길 밖에 있어요 (x).",
     ):
         assert inv.readiness_refusal(text), text
     for text in ("정지 상태라 움직이지 않아요.", "로봇 구역이나 전달 칸에 손이 보여요."):

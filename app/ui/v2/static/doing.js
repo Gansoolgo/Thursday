@@ -32,7 +32,7 @@
     if (skill === "hand_over") return [`${what}을 건네고 있어요.`, `${what}을 건넸어요.`, `${what}을 건네지 못했어요.`];
     if (skill === "pick_place") return [`${what}을 ${to}옮기고 있어요.`, `${what}을 ${to}옮겼어요.`, `${what}을 옮기지 못했어요.`];
     if (skill === "fold") return ["팔을 접고 있어요.", "팔을 접었어요.", "팔을 접지 못했어요."];
-    if (skill === "standby") return ["팔을 대기 자세로 옮기고 있어요.", "팔을 대기 자세로 옮겼어요.", "팔을 대기 자세로 옮기지 못했어요."];
+    if (skill === "standby") return ["팔을 준비 자세로 옮기고 있어요.", "팔을 준비 자세로 옮겼어요.", "팔을 준비 자세로 옮기지 못했어요."];
     return null;
   }
 
@@ -68,8 +68,8 @@
       return m ? stepWords("pick_place", { object_id: m[1], slot_id: m[2] })[0] : "맡긴 정리를 하고 있어요.";
     }
     if (/ \(정리 제안\)$/.test(said)) return "조각을 정리하고 있어요.";
-    if (/^팔 .*(?:접힌 자세로|쉬는 자세로 접기)$/.test(said)) return stepWords("fold", {})[0];
-    if (/^팔 .*대기 자세로$/.test(said)) return stepWords("standby", {})[0];
+    if (/^팔 .*접힌 자세로$/.test(said)) return stepWords("fold", {})[0];
+    if (/^팔 .*준비 자세로$/.test(said)) return stepWords("standby", {})[0];
     const steps = planOf(rows, said);
     // 여러 단계면 그중 어느 단계를 하는 중인지 화면은 모른다
     if (steps.length > 1) return `시키신 일 ${steps.length}가지를 차례로 하고 있어요.`;
@@ -82,7 +82,7 @@
     pick: (p) => `${p}을 집고 있어요`,
     give: (p) => `${p}을 손 위에 놓고 있어요`,
     drop: (p) => `${p}을 전달 칸에 놓고 있어요`,
-    back: () => "대기 자리로 돌아가고 있어요",
+    back: () => "기다리는 자리로 돌아가고 있어요",
     putback: (p) => `${p}을 제자리에 되돌려 놓고 있어요`,
   };
 
@@ -195,7 +195,7 @@
     if (s.job) return jobText(rows, s.job.label);
     if (working(s)) return assemblyText(s);
     if (s.thinking) return "무엇을 할지 생각하고 있어요.";
-    if (last.startsWith("기다림: 쉬는 자세로 접는 중")) return "팔을 접고 있어요. 다 접으면 시작할게요.";
+    if (last.startsWith("기다림: 팔 접는 중")) return "팔을 접고 있어요. 다 접으면 시작할게요.";
     if (last.startsWith("기다림: ")) return "작업대를 보고 있어요. 보이면 시작할게요.";
     if (s.assembly && s.assembly.active) return assemblyText(s);
     switch (s.fsm) {

@@ -38,6 +38,7 @@ WORLD = planner.load_world("soma")
 @pytest.mark.parametrize(
     ("text", "arm"),
     [
+        ("준비 자세로 가", "both"),  # 화면 · 말의 이름. 옛 이름도 알아듣는다
         ("대기 자세로 가", "both"),
         ("써스데이, 대기 자세로 가 줘", "both"),
         ("대기 자세", "both"),
@@ -47,6 +48,7 @@ WORLD = planner.load_world("soma")
         ("준비 자세 해 줘", "both"),
         ("집기 전 자세로 가", "both"),
         ("오른팔 집기 전 자세", "follower_2"),
+        ("왼팔 준비 자세로 가", "follower_1"),
         ("왼팔 대기 자세로 가", "follower_1"),
         ("1번 팔 대기 자세", "follower_1"),
         ("오른팔 대기 자세로", "follower_2"),
@@ -93,7 +95,7 @@ def test_saying_standby_moves_right_away(tmp_path, clock):  # noqa: F811
         np.testing.assert_allclose(arm_tip(hub), GOAL_1, atol=1.5)
         # 이미 대기 자세면 다시 움직이지 않는다
         answer(b, clock, "대기 자세로 가")
-        assert "이미 대기 자세" in said[-1] and not hub.busy()
+        assert "이미 준비 자세" in said[-1] and not hub.busy()
     finally:
         hub.close()
 
@@ -147,7 +149,7 @@ def test_both_arms_moves_the_connected_one_and_says_the_other_is_left(tmp_path, 
         b = two_arm_brain(hub, clock, said)
         connect(b)
         answer(b, clock, "대기 자세로 가")
-        assert "팔 2는 지금 쓸 수 없어" in said[-1] and "팔 1을 대기 자세로" in said[-1]
+        assert "팔 2는 지금 쓸 수 없어" in said[-1] and "팔 1을 준비 자세로" in said[-1]
         assert b.job["p"]["standby"] == ("follower_1",)
         finish(b, hub)
         np.testing.assert_allclose(arm_tip(hub), GOAL_1, atol=1.5)
@@ -298,7 +300,7 @@ def test_says_the_missing_arm_even_when_the_other_is_already_there(tmp_path, clo
         b = two_arm_brain(hub, clock, said)
         connect(b)
         answer(b, clock, "대기 자세로 가")
-        assert "팔 2는 지금 쓸 수 없어" in said[-1] and "이미 대기 자세" in said[-1]
+        assert "팔 2는 지금 쓸 수 없어" in said[-1] and "이미 준비 자세" in said[-1]
         assert not hub.busy()
     finally:
         hub.close()

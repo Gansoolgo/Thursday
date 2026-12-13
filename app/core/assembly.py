@@ -1490,7 +1490,7 @@ class Assembly(EndFlow):
                 arm, hand_ok=lambda: self.slot_ok(arm), slot_id=slot, held=held
             )
 
-        return self._start(arm, "back", piece, f"조립: {arm_name(arm)} 대기 자리로", work)
+        return self._start(arm, "back", piece, f"조립: {arm_name(arm)} 기다리는 자리로", work)
 
     # ---------- 막혔을 때 쥔 조각 되돌리기 (F4) ----------
     def _put_back(self, ws, blocked: set) -> list[str]:
@@ -1741,7 +1741,7 @@ class Assembly(EndFlow):
             if got is True:
                 return SkillResult("HOLD", None, dict(base, unfolded=[arm]), t, time.time())
             if got is None or got is False:
-                why = "이어 펼 대기 자세가 없어요"
+                why = "이어 펼 준비 자세가 없어요"
                 return SkillResult("HOLD", "OUT_OF_REACH", dict(base, reason=why), t, time.time())
             return got  # 못 폈음 · 다시 섰음 (observations["unfold"])
 
@@ -2345,7 +2345,7 @@ class Assembly(EndFlow):
             if self.hub.stop_arm(arm, str(obs["hand_gone"])):
                 return [
                     f"{where} 가까이 손이 보여서 {arm_name(arm)}을 세웠어요. "
-                    f"손을 빼면 {name}을 들고 대기 자리로 돌아갈게요."
+                    f"손을 빼면 {name}을 들고 기다리는 자리로 돌아갈게요."
                 ]
             return self._halt(f"손이 보였는데 {arm_name(arm)} 하나만 세우지 못했어요.")
         if latched or moved:
@@ -2383,7 +2383,7 @@ class Assembly(EndFlow):
                 return [f"손이 보여서 {arm_name(arm)}을 세웠어요. 손을 빼면 돌아갈게요."]
             return self._halt(f"손이 보였는데 {arm_name(arm)} 하나만 세우지 못했어요.")
         if latched or obs.get("stage") == "run":
-            return self._halt(f"{arm_name(arm)}이 대기 자리로 돌아가다 멈췄어요 ({why}).")
+            return self._halt(f"{arm_name(arm)}이 기다리는 자리로 돌아가다 멈췄어요 ({why}).")
         if self.ending:
             self.end_noback.add(arm)  # 선 자리에서 바로 놓을 길을 본다
             return []
@@ -2392,11 +2392,11 @@ class Assembly(EndFlow):
             # 손끝이 전달 칸에서 멀다 (사람이 옮겨 둠) — 전달 칸 쪽에 선 팔이 아니다 (P1-2)
             self.astray.discard(arm)
             return [
-                f"{arm_name(arm)}이 대기 자리 쪽 길 밖에 있어요 ({why}). "
-                "팔을 대기 자리 쪽으로 옮긴 뒤 조립 시작이라고 말해 주세요."
+                f"{arm_name(arm)}이 기다리는 자리 쪽 길 밖에 있어요 ({why}). "
+                "팔을 기다리는 자리 쪽으로 옮긴 뒤 조립 시작이라고 말해 주세요."
             ]
         return [
-            f"{arm_name(arm)}을 대기 자리로 돌리지 못했어요 ({why}). "
+            f"{arm_name(arm)}을 기다리는 자리로 돌리지 못했어요 ({why}). "
             "팔을 확인한 뒤 조립 시작이라고 말해 주세요."
         ]
 

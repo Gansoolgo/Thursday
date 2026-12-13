@@ -622,11 +622,11 @@ def plan_standby(
         return far_plan(tip, start, near, limits, env, arm_id, obstacle_top_mm, frame)
     x, y, z = (float(v) for v in goal_mm[:3])
     if not all(math.isfinite(v) for v in (x, y, z)):
-        raise ValueError("대기 자세: 숫자가 아닙니다")
+        raise ValueError("준비 자세: 숫자가 아닙니다")
     if area is not None and not motion.inside(area, x, y, motion.AREA_MARGIN_MM):
-        raise ValueError(f"대기 자세 ({x:.0f}, {y:.0f}) 가 확인 범위 밖")
+        raise ValueError(f"준비 자세 ({x:.0f}, {y:.0f}) 가 확인 범위 밖")
     if env is None:
-        raise ValueError("이 팔은 대기 자세로 옮길 복귀 범위가 없습니다")
+        raise ValueError("이 팔은 준비 자세로 옮길 복귀 범위가 없습니다")
     p0 = [float(v) for v in tip(start)[:3]]
     fold = arm_id is not None and folded(tip, start, arm_id)
     if start_env is not None:
@@ -664,7 +664,7 @@ def plan_standby(
             floor = min(need, float(pts[0][2])) if rel else need
         bad = motion.area_problem(pts, env) or motion.floor_problem(pts, floor)
         if bad:
-            raise ValueError(f"지금 자세→대기 자세: {bad}")
+            raise ValueError(f"지금 자세→준비 자세: {bad}")
         lows.append(min(float(p[2]) for p in motion.path_tips(tip, a, b)))
         steps.append(
             motion.Step(
@@ -680,7 +680,7 @@ def plan_standby(
     shut = shut_steps(start, steps[-1], close_pct, open_g, tip, ARRIVE_TOL_MM)
     steps += shut
     notes = [
-        f"지금 손끝 ({p0[0]:.0f}, {p0[1]:.0f}, {p0[2]:.0f}) → 대기 자세 ({x:.0f}, {y:.0f}, {z:.0f})"
+        f"지금 손끝 ({p0[0]:.0f}, {p0[1]:.0f}, {p0[2]:.0f}) → 준비 자세 ({x:.0f}, {y:.0f}, {z:.0f})"
         f" · 가장 낮은 곳 {min(lows):.0f}mm (기준 {need:.1f}mm)"
         + (" · 접힌 자세에서 출발" if fold else "")
         + (f" · 먼저 {need + FOLD_LIFT_MM:.0f}mm 까지 들어 올림" if up is not None else "")
@@ -762,7 +762,7 @@ def go_standby(
         if path_ok is not None and (bad := path_ok(start, plan)):
             raise ValueError(bad)
     except ValueError as e:
-        return result("FAILED", "OUT_OF_REACH", reason=f"대기 자세로 못 감: {e}")
+        return result("FAILED", "OUT_OF_REACH", reason=f"준비 자세로 못 감: {e}")
     return _run(
         arm,
         k,
@@ -773,7 +773,7 @@ def go_standby(
         cancelled,
         danger,
         speed_pct,
-        "대기 자세",
+        "준비 자세",
         roll=roll,
         close_pct=close_pct,
     )
@@ -1450,7 +1450,7 @@ def plan_for(
                 frame=getattr(k, "frame", None),
             )
     except ValueError as e:
-        where = "대기 자세" if kind == "standby" else "접힌 자세"
+        where = "준비 자세" if kind == "standby" else "접힌 자세"
         raise ValueError(f"{arm_id}: {where}로 못 감: {e}") from e
     return [float(v) for v in start], plan
 

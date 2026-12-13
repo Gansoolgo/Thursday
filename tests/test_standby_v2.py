@@ -141,7 +141,7 @@ def test_unreachable_goal_fails_without_moving():
     arm = MockJointArm(START_OUT, piece_grip=None)
     r = sb.go_standby(arm, "follower_1", (175.0, 317.5, 900.0), danger=lambda _a: lambda: "")
     assert (r.status, r.failure_code) == ("FAILED", "OUT_OF_REACH")
-    assert "대기 자세로 못 감" in r.observations["reason"] and arm.sent == []
+    assert "준비 자세로 못 감" in r.observations["reason"] and arm.sent == []
 
 
 def test_path_below_floor_is_refused():
@@ -366,7 +366,7 @@ def test_connect_outside_asks_and_yes_moves_to_standby(tmp_path, clock):
         assert connect(b).ok
         q = b.question
         assert q is not None and q["standby"] == ("follower_1",) and q["kind"] == "plan"
-        assert "확인 범위 밖" in q["prompt"] and "대기 자세로" in q["prompt"]
+        assert "확인 범위 밖" in q["prompt"] and "준비 자세로" in q["prompt"]
         assert b.snapshot()["question"]["voice_only"] is True  # 화면 버튼으로 대답하지 않음
         assert not hub.busy()  # 묻기만 — 아직 안 움직임
         assert answer(b, clock) == "answer"
@@ -509,7 +509,7 @@ def test_skill_start_outside_offers_standby(tmp_path, clock):
         b.job = {"m": m, "p": q, "asked": 1, "steps": job_steps, "t0": clock.t}
         finish(b, hub)
         assert b.question is not None and b.question["standby"] == ("follower_1",)
-        assert "대기 자세로" in said[-1]
+        assert "준비 자세로" in said[-1]
     finally:
         hub.close()
 
@@ -567,7 +567,7 @@ def test_settings_screen_has_standby_card_without_approve_button():
     ops = set(re.findall(r'act\(\w+, "(\w+)"', js))
     assert ops == {"standby_go", "standby_note"} and ops <= server.OPS
     labels = re.findall(r'button\("([^"]+)"', js)
-    assert labels == ["대기 자세로", "지금 자세 기록"]
+    assert labels == ["준비 자세로", "지금 자세 기록"]
     for label in labels:
         assert not re.search(r"승인|실행|응\b|예\b|허락", label)
 
@@ -763,7 +763,7 @@ def test_pose_wait_stops_on_screen_stop(tmp_path, clock, monkeypatch):
 
 
 def test_d18_standby_button_moves_without_asking(tmp_path, clock):
-    """confirm_commands: false — 사람이 누른 [대기 자세로] 는 묻지 않고 바로 (D-18)."""
+    """confirm_commands: false — 사람이 누른 [준비 자세로] 는 묻지 않고 바로 (D-18)."""
     said: list = []
     hub = make_hub(tmp_path)
     try:
@@ -951,8 +951,8 @@ def test_folded_start_path_still_checks_the_floor():
 
 
 def test_connect_with_folded_arm_does_not_ask(tmp_path, clock):
-    """12/09 (R3): 접힌 자세는 준비 자세다. 연결해도 "대기 자세로 옮길까요?" 를 묻지 않고,
-    시키면 그 일의 첫 걸음으로 편다 (tests/test_ready_unfold.py). 설정 탭 [대기 자세로] 는 그대로.
+    """12/09 (R3): 접힌 자세도 준비된 자세다. 연결해도 "준비 자세로 옮길까요?" 를 묻지 않고,
+    시키면 그 일의 첫 걸음으로 편다 (tests/test_ready_unfold.py). 설정 탭 [준비 자세로] 는 그대로.
     """
     said: list = []
     hub = make_hub(tmp_path, joints=FOLDED_1)
@@ -1944,7 +1944,7 @@ def test_at_fold_with_open_gripper_is_not_folded():
 
 
 def test_app_standby_closes_the_gripper(tmp_path, clock):
-    """앱 [대기 자세로] (묻기 → "응") 도 빈 집게를 닫는다.
+    """앱 [준비 자세로] (묻기 → "응") 도 빈 집게를 닫는다.
 
     12/09 (R3): 접힌 팔은 연결해도 묻지 않으므로 설정 탭 버튼(offer_standby)으로 묻는다.
     """
