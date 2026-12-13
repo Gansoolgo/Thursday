@@ -6,6 +6,8 @@
     got = hand_height(top_cam, hand["mask"], palm_px, side, side_masks, gap_s, depth_mm)
     if got.z_mm is None: ...  # 모름 (got.why) → 높게 고정
 
+측면 화면을 모아 두고 부르는 묶음은 side_hand.SideHandWatcher.
+
 - 측면: 위 카메라 손 윤곽을 높이 h 의 평평한 판으로 보고 측면 화면에 옮겨, 측면 손 윤곽과 가장
   잘 겹치는 h 를 고른다. 한 점의 시선만 쓰면 손 폭만큼 높이가 흐려져서 윤곽 전체를 쓴다.
 - 손바닥 모델(hand3)은 위 카메라 사진으로만 학습했다. 측면 손 윤곽을 무엇으로 얻을지는 부르는
@@ -47,6 +49,7 @@ class HandHeight:
     hi_mm: float | None  # 손 윗면이 이보다 높지 않다고 보는 값 — 놓는 높이는 이 값 위로 잡는다
     source: str  # "side" | "depth" | "none"
     why: str
+    hand: int | None = None  # 측면으로 쟀을 때 짝이 된 측면 손 번호 (side_masks 의 순서)
 
 
 @dataclass(frozen=True)
@@ -127,7 +130,8 @@ def side_height(
     if hi - lo > MAX_SPREAD_MM:
         return _unknown(f"높이가 안 갈림 ({lo:.0f}~{hi:.0f}mm)")
     z = float(zs[int(score[i].argmax())])
-    return HandHeight(z, hi + CLEAR_MM, "side", f"측면 겹침 {best[i]:.2f} · {lo:.0f}~{hi:.0f}mm")
+    why = f"측면 겹침 {best[i]:.2f} · {lo:.0f}~{hi:.0f}mm"
+    return HandHeight(z, hi + CLEAR_MM, "side", why, i)
 
 
 def depth_height(
