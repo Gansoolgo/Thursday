@@ -72,6 +72,7 @@ class Finish:
 
     def _end(self, words: str) -> None:
         self.run = None
+        self.b.waiting = None  # 손이 비키길 기다리던 접기가 그만둔 뒤에 시작되지 않게
         if self.b.assembly is not None:
             self.b.assembly.ending = False
         self.b.tidy.blocked = True  # 종료한 뒤 저절로 정리를 시작하지 않는다
@@ -167,11 +168,24 @@ class Finish:
                     asm.end_drop(a)  # 말로 시킨 일 중 쥔 채 섰다 — 그 자리에 내려놓는다
             elif a not in todo:
                 r["arms"].discard(a)
+            elif motion.grip_state(arms[a]) is None and self._maybe_held(a, arms[a]):
+                self._leave(a, "집게가 반쯤 닫혀 있어요. 쥔 것이 있는지 봐 주세요.")
             elif r["tries"].get(a, 0) >= TRIES:
                 self._leave(a, "팔을 매트 로봇 쪽으로 옮긴 뒤 종료를 다시 눌러 주세요.")
             else:
                 out.append(a)
         return out
+
+    @staticmethod
+    def _maybe_held(arm_id: str, arm) -> bool:
+        """쥐었는지 적힌 것이 없는 팔의 집게가 반쯤 닫혀 있나 (다 닫힘 · 다 열림은 빈 집게)."""
+        from app.skills import standby as sb
+
+        q = arm.read_joints()
+        if q is None:
+            return False  # 접기가 관절을 다시 읽고, 못 읽으면 시작하지 않는다
+        half = sb.half_closed(q, sb.empty_open_pct(arm_id))
+        return half and sb.grip_open(q, sb.empty_close_pct(arm_id))
 
     def _fold(self, free: list[str], now: float) -> None:
         from app.core.brain import _arm_name

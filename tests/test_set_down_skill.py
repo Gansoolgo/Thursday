@@ -54,6 +54,17 @@ def test_set_down_is_refused_when_something_is_below():
     assert len(r.log.moves) == n
 
 
+def test_set_down_is_refused_over_an_unknown_thing():
+    """손끝 바로 아래의 모르는 물건을 '팔이 가린 자리' 로 보고 지나치지 않는다."""
+    r, sk, a, held = _held()
+    x, y, _ = _tip(a, r.arms[a].read_joints())
+    thing = ObjectInfo("?", pk.UNKNOWN_CLS, 0.0, (float(x), float(y), 12.5), None, None)
+    n = len(r.log.moves)
+    res = sk.set_down(a, held, lambda: "", others=[thing])
+    assert res.status == "FAILED" and "아래에 물체" in res.observations["reason"]
+    assert len(r.log.moves) == n
+
+
 def test_set_down_with_an_open_gripper_has_nothing_to_put_down():
     r, sk, a, held = _held()
     arm = r.arms[a]

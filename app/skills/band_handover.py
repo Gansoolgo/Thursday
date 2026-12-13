@@ -2142,14 +2142,9 @@ class BandHandover:
                 up = float((np.asarray(kin.frame(q), float) @ r_ref.T)[2][2])
                 return math.degrees(math.acos(max(-1.0, min(1.0, up))))
 
-            # 팔이 가린 자기 자리는 카메라에 모르는 물건으로 보일 수 있다 — carry_back 과 같은 기준
-            here = _square(kin.tip(start[:5]), 1.0)
-            near = [
-                ob
-                for o in others
-                for ob in self._obstacles([o])
-                if o.cls != pk.UNKNOWN_CLS or not motion.polys_overlap(here, ob.poly, 0.0)
-            ]
+            # 바로 아래로 내려가므로 손끝 아래의 모르는 물건도 빼지 않는다 (위로 가는 carry_back 과
+            # 다름). 팔이 가려 그렇게 보인 것일 수도 있지만, 그때는 쥔 채 사람에게 맡긴다
+            near = self._obstacles(others)
             plan = plan_set_down(
                 kin.tip,
                 start,

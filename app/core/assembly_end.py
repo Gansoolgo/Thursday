@@ -59,6 +59,8 @@ class EndFlow:
             return []
         if not fresh or None in danger or self.hands() is None:
             return []  # 손을 모르면 새로 움직이지 않는다
+        if any(self.hub.teleop.values()):
+            return []  # 사람이 팔을 움직이는 중 — 종료는 Finish 가 그만둔다
         side = self._views(self.world_state())
         say: list[str] = []
         for arm in sorted(self._end_arms()):
@@ -146,20 +148,19 @@ class EndFlow:
 
     # ---------- 그 자리에 내려놓기 ----------
     def _under_ok(self, arm: str) -> str:
-        """그 팔이 아래로 내려가도 되면 "", 아니면 이유. 수납칸 쪽 손에 더해, 건넴 띠에서 그 팔
-        쪽에 손이 있어도 안 된다 — 받으려고 내민 손 위로 내려가지 않게."""
-        bad = self.zone_ok(arm)
-        if bad:
-            return bad
+        """그 팔이 아래로 내려가도 되면 "", 아니면 이유. 손이 하나라도 보이면 안 된다.
+
+        떠 있는 손은 화면 자리와 실제 자리가 수십 mm 어긋난다 (palm_offset_mm). 구역 · 팔 쪽
+        경계로 거르면 바로 아래의 손을 사람 쪽 · 다른 팔 쪽으로 잘못 볼 수 있다.
+        """
         views = self.hands()
         if views is None:
             return "손 위치를 모름"
-        for v in views:
-            if v.get("zone") != "human" and self._side(v.get("x_mm")) in (arm, None):
-                return "팔 아래쪽에 손이 보임"
-        return ""
+        return "작업대에 손이 보임" if views else ""
 
     def _start_set_down(self, arm: str) -> bool:
+        from app.core.assembly import _valid
+
         piece, mine = self.holding.get(arm, ("", None))
         geom = self.held_geom.get(arm) if piece else None
 
@@ -170,8 +171,12 @@ class EndFlow:
             now = self._fresh_ws(t, cancelled, arm)  # 내려갈 자리를 움직이기 직전 화면으로 본다
             if cancelled():
                 return SkillResult("HOLD", "ESTOP", {"reason": "정지 — 실행 안 함"}, t, t)
-            if now is None:
-                obs = {"stage": "plan", "reason": "새 작업대 화면이 오지 않음", "recheck": True}
+            if not _valid(now):  # 새 화면이 없거나, 왔어도 믿을 수 없다
+                obs = {
+                    "stage": "plan",
+                    "reason": "믿을 작업대 화면이 안 옴",
+                    "recheck": True,
+                }
                 return SkillResult("FAILED", "STATE_INVALID", obs, t, time.time())
             others = [o for o in self._objects(now) if o.id != mine]
             return self.make_skill(arms).set_down(

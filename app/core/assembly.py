@@ -1375,7 +1375,9 @@ class Assembly(EndFlow):
             elif gone:
                 return "여는 중 받을 손이 놓을 곳에서 빠짐"
             if self.clock() - seen["t"] > a.hold_s:
-                if self._still_from_side(self._side(target[0]), target):
+                arm = self._side(target[0])
+                moved = any(self._side(p[0]) in (arm, None) for p in hands_away(views))
+                if not moved and self._still_from_side(arm, target):
                     return ""  # 위에서 가려졌지만 측면에서 그대로 있다 (결정 22)
                 return f"받을 손바닥이 놓을 곳에서 {a.hold_s:.0f}초 넘게 안 보임"
             return ""

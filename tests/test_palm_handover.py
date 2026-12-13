@@ -726,6 +726,17 @@ def test_arrival_hand_ok_survives_a_short_gap_but_not_a_long_one():
     assert "안 보임" in hand_ok()
 
 
+def test_the_side_camera_does_not_excuse_a_palm_seen_elsewhere():
+    """가려진 손만 측면 확인으로 넘긴다 — 손이 옮겨 간 것이 보이면 놓지 않는다 (결정 22)."""
+    a, t, _look = arrival_flow()
+    a.side_still = lambda _a, _h: True
+    hand_ok, _arrived = a._arrival_checks(TARGET)
+    t["now"] += 1.1
+    assert hand_ok() == ""  # 위에서 안 보임 · 측면에서 그대로
+    a.seen["views"] = [dict(LEFT_HAND, x_mm=245.0, y_mm=205.0, palm_mm=(245.0, 205.0))]
+    assert "안 보임" in hand_ok()
+
+
 def test_reading_the_same_picture_again_does_not_extend_the_gap():
     """1초는 손바닥이 찍힌 시각부터 잰다 — 추론이 멈춰 같은 화면을 다시 읽은 것은 아니다 (R9-F3)."""
     a, t, look = arrival_flow()

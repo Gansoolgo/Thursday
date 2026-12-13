@@ -31,11 +31,11 @@ from tests.test_start_end_fold import (
     make,
     said,
     see,
-    standby_q,
     view,
     wait_for,
 )
 from tests.test_start_end_fold import settle as bsettle
+from tests.test_start_end_fold import standby_q as _standby_q
 
 
 # ================ 조립 흐름 쪽 ================
@@ -128,9 +128,45 @@ def test_a_hand_in_the_band_below_holds_the_set_down(two):
     turn(a, two)
     assert len(calls(sk, "down")) == 1
     a.seen["views"] = [dict(LEFT_HAND)]
-    assert sk.downs[0]["hand"]() == "팔 아래쪽에 손이 보임"  # 움직이는 동안에도 본다
+    assert sk.downs[0]["hand"]() == "작업대에 손이 보임"  # 움직이는 동안에도 본다
     a.seen["views"] = None
     assert sk.downs[0]["hand"]() != ""
+
+
+@pytest.mark.parametrize(
+    ("x", "y", "zone"),
+    [(120, 105, "human"), (120, 100, "human"), (301, 180, "handover_band"), (305, 180, "human")],
+)
+def test_a_hand_the_camera_puts_elsewhere_still_holds_the_set_down(two, x, y, zone):
+    """떠 있는 손은 화면 자리가 어긋난다 — 다른 쪽으로 보여도 팔 바로 아래일 수 있다."""
+    a, sk = holding(two)
+    sk.put = lambda arm, held, ok: ("FAILED", "OUT_OF_REACH", {"stage": "plan", "reason": "길"})
+    a.begin_end(direct=True)
+    other = "follower_2" if x > 300 else ARM
+    a.seen["views"] = [dict(LEFT_HAND, x_mm=float(x), y_mm=float(y), zone=zone, arm=other)]
+    turn(a, two)
+    assert calls(sk, "down") == []
+    a.seen["views"] = []
+    turn(a, two)
+    assert len(calls(sk, "down")) == 1
+
+
+def test_an_unreliable_view_just_before_moving_does_not_set_down(two):
+    a, sk = holding(two)
+    a.begin_end(direct=True)
+    a.fresh_wait_s = 0.05
+    a.seen["ws"] = wss(valid=False, ts=time.time() + 5)
+    assert a._start_set_down(ARM)
+    settle(a, two)
+    assert calls(sk, "down") == [] and a.holding and not two.estop
+
+
+def test_nothing_starts_while_a_person_drives_an_arm(two):
+    a, sk = holding(two)
+    a.begin_end(direct=True)
+    two.teleop["2"] = True
+    turn(a, two)
+    assert calls(sk, "putback") == [] and calls(sk, "down") == []
 
 
 def test_without_a_table_view_it_does_not_move_and_gives_up(two):
@@ -211,6 +247,11 @@ def test_something_the_flow_did_not_pick_is_set_down_there(two):
 
 
 # ================ 두뇌 쪽 ================
+def standby_q(arm_id):
+    """대기 자세 · 다 닫힌 빈 집게 (반쯤 닫힌 집게는 쥔 것이 있을 수 있어 접지 않는다)."""
+    return [*_standby_q(arm_id)[:5], 5.0]
+
+
 def test_finish_folds_every_arm_and_stays_quiet_after(make, clock, said):
     b, hub, _ = make(both(standby_q("follower_1"), standby_q("follower_2")), start_fold=False)
     connect(b)
@@ -322,3 +363,29 @@ def test_an_arm_holding_something_unknown_is_not_folded(make, clock, said):
         bsettle(b, hub, clock)
     assert sent == [] and not b.fin.on  # 조립 흐름이 없으면 사람에게 맡긴다
     assert_folded(hub, "follower_2")
+
+
+def test_a_half_closed_gripper_with_no_record_is_left_for_the_person(make, clock, said):
+    """앱을 새로 켜 쥐었는지 적힌 것이 없는데 집게가 반쯤 닫혀 있으면 접지 않는다."""
+    q = [*standby_q("follower_1")[:5], 30.0]
+    b, hub, _ = make(both(q, standby_q("follower_2")), start_fold=False)
+    connect(b)
+    see(b, clock)
+    assert motion.grip_state(hub.skill_arms()["follower_1"]) is None
+    sent = count_moves(hub, "follower_1")
+    b.finish()
+    for _ in range(4):
+        see(b, clock)
+        bsettle(b, hub, clock)
+    assert sent == [] and not b.fin.on and any("반쯤 닫혀" in s for s in said)
+    assert_folded(hub, "follower_2")
+
+
+def test_a_fold_still_waiting_is_dropped_when_the_finish_ends(make, clock, said):
+    b, _hub, _ = make(both(standby_q("follower_1")), start_fold=False)
+    connect(b)
+    see(b, clock)
+    b.finish()
+    b.waiting = {"token": 1}  # 손이 비키길 기다리던 접기
+    b.fin._end("그만")
+    assert b.waiting is None and not b.fin.on
