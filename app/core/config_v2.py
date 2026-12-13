@@ -134,7 +134,7 @@ class V2Config:
     auto_tidy_s: float | None = None  # 칸 밖 조각 + 로봇 쪽 손이 이 초 없음 → 묻지 않고 정리
     # ((팔 id, 손목 돌림 도), ...) — 값을 넣은 팔만. 없는 팔은 대기 · 접기 때 손목 그대로
     wrist_roll: tuple[tuple[str, float], ...] = ()
-    # 손목 맞추기를 켠 팔 id. 비어 있으면 어느 팔도 맞추지 않음
+    # 손목 맞추기를 켠 것: "팔" (모든 조각) 또는 "팔:조각" (그 조각만). 비어 있으면 맞추지 않음
     wrist_align_arms: tuple[str, ...] = ()
     side_assist: bool = False  # 측면 카메라 보조 (가림 · 칸 확인 · 각도)
 
@@ -272,6 +272,26 @@ def _wrist_roll(table: dict) -> tuple[tuple[str, float], ...]:
     return tuple(out)
 
 
+def _wrist_align(table: dict) -> tuple[str, ...]:
+    """camera_assist.wrist_align 묶음 → ("팔", "팔:조각", ...).
+
+    팔마다 true (모든 조각) · false · 조각 이름 목록 ([soma_l, soma_v]). 모르는 조각 이름은 오타일
+    수 있으므로 멈춘다.
+    """
+    from app.skills.grasp import SHAPES
+
+    out = []
+    for arm, on in table.items():
+        name = f"camera_assist.wrist_align.{arm}"
+        if not isinstance(on, list):
+            out += [arm] if _bool(on, name) else []
+            continue
+        if bad := [p for p in on if p not in list(SHAPES)]:
+            raise ValueError(f"{name} 에 모르는 조각: {bad} — {', '.join(SHAPES)} 중에서 고르세요")
+        out += [f"{arm}:{piece}" for piece in dict.fromkeys(on)]
+    return tuple(out)
+
+
 def _yes_no(v, name: str) -> bool:
     if not isinstance(v, bool):
         raise ValueError(f"{name} 는 true 또는 false 여야 합니다: {v!r}")
@@ -347,11 +367,7 @@ def from_dict(data: dict | None) -> V2Config:
         standby=_standby(c["standby"]),
         fold=_fold(c["fold"]),
         wrist_roll=_wrist_roll(c["wrist_roll"]),
-        wrist_align_arms=tuple(
-            arm
-            for arm, on in c["camera_assist"]["wrist_align"].items()
-            if _bool(on, f"camera_assist.wrist_align.{arm}")
-        ),
+        wrist_align_arms=_wrist_align(c["camera_assist"]["wrist_align"]),
         side_assist=_bool(c["camera_assist"]["side"], "camera_assist.side"),
         pre_roll_s=_num(c["voice"]["pre_roll_s"], "voice.pre_roll_s", 0, 1),
         tail_s=_num(c["voice"]["tail_s"], "voice.tail_s", 0, 0.48),

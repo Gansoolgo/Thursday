@@ -317,7 +317,7 @@ def test_without_held_box_it_aligns_then_holds_before_grasping(tmp_path):
 
 
 def test_piece_gone_after_a_miss_stops_without_looking_again_from_above(tmp_path):
-    """놓친 뒤 조각이 손목 화면에서 사라지면 위 카메라로 다시 보지 않고 멈춘다 (가이드 3-4)."""
+    """놓친 뒤 조각이 손목 화면에서 사라지면 위 카메라로 다시 보지 않고 멈춘다 (가이드 3-5)."""
     save_ref_set(tmp_path)
     arm = MockJointArm(START, piece_grip=None)  # 빈 집게 → 다 닫힘 (MISSED)
     first = render_for(arm, (4, -3))
@@ -374,6 +374,21 @@ def test_factory_off_arm_and_missing_camera(tmp_path):
     assert off("follower_1", arm, piece(), cells, **kw) is None
     blind = make_factory(tmp_path, arm, render=lambda name: None)
     assert "손목 카메라 화면 없음" in blind("follower_1", arm, piece(), cells, **kw)
+
+
+def test_factory_on_for_listed_pieces_only(tmp_path):
+    """팔:조각 으로 켜면 그 조각만 맞춘다. 다른 조각 · 다른 팔은 지금 방식 (None)."""
+    save_ref_set(tmp_path)
+    arm = MockJointArm(START)
+    cells = pk.canonical_posture(piece())
+    kw = {"setup": None, "kin": fake_kin("follower_1")}
+
+    def got(*on):
+        return make_factory(tmp_path, arm, arms_on=on)("follower_1", arm, piece(), cells, **kw)
+
+    assert isinstance(got("follower_1:soma_l", "follower_1:soma_t"), wg.WristAligner)
+    assert got("follower_1:soma_l") is None
+    assert got("follower_2:soma_t") is None
 
 
 def test_posture_index_matches_the_default_pose_of_every_piece():

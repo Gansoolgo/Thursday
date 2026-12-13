@@ -178,36 +178,97 @@ cd "C:\Users\lenovo\Desktop\인텔교육\11_최종 프로젝트\Thursday-camgras
 
 ## 3-3. 손목 정답 세트 찍기
 
-팔이 움직인다. 도구가 놓을 자리를 알려 준다. 먼저 `--plan-only` 로 본다.
+팔 1 의 L 하나만 먼저 끝까지 해 보고, 오차 표를 본 뒤 조각을 늘린다. 팔이 움직이므로 사람이 실행한다.
+
+1. 한방에서 팔을 대기 자세로 옮기고 한방을 끈다. E-stop 을 손 닿는 곳에 둔다.
+2. 앱을 돌리는 폴더에서 PowerShell 을 열고, 놓을 자리를 본다. 이 명령은 팔을 움직이지 않는다.
 
 ```powershell
-..\Thursday-v2int\.venv\Scripts\python.exe -X utf8 spikes\wrist_ref_capture.py j --arm follower_1 --piece soma_l --plan-only
+.venv\Scripts\python.exe -X utf8 spikes\wrist_ref_capture.py j --arm follower_1 --piece soma_l --plan-only
 ```
+
+3. 화면에 나온 칸 가운데 자리에 조각을 놓고 손을 뺀다. 같은 명령에서 `--plan-only` 를 빼고 실행한다.
 
 ```powershell
-..\Thursday-v2int\.venv\Scripts\python.exe -X utf8 spikes\wrist_ref_capture.py j --arm follower_1 --piece soma_l
+.venv\Scripts\python.exe -X utf8 spikes\wrist_ref_capture.py j --arm follower_1 --piece soma_l
 ```
+
+4. 오차 표를 본다. 이 명령도 팔을 움직이지 않는다.
 
 ```powershell
-..\Thursday-v2int\.venv\Scripts\python.exe -X utf8 spikes\wrist_ref_capture.py ref --arm follower_1 --piece soma_v
+.venv\Scripts\python.exe -X utf8 spikes\wrist_ref_table.py
 ```
 
-- 다른 눕는 자세는 `--posture <번호>` 를 붙인다 (아래 4장 표). 2층 이하 자세는 두 팔 모두 계획이 선다 (계산). 3층은 안 된다.
-- 결과는 `config\calibration\wrist_ref\` 에 남는다.
+5. 숫자가 괜찮으면 같은 팔의 나머지 조각을 찍는다. `j` 는 팔 · 층마다 한 번만 하고, 다른 조각은 `ref` 로 한다.
 
-## 3-4. 손목 맞추기를 앱에서 켜 보기 (정답 세트를 찍은 뒤)
+| 층 | `j` 로 찍는 조각 | `ref` 로 찍는 조각 |
+|---|---|---|
+| 1층 | `soma_l` | `soma_v` · `soma_t` · `soma_z` |
+| 2층 | `soma_p` | `soma_a` · `soma_b` |
+
+6. 팔 2 는 `--arm follower_2` 로 같은 순서를 한다.
+
+- 조각은 늘 화면에 나온 자리에 놓는다. 자리는 조각마다 다르다.
+- 두 팔 · 조각 7개 모두 계획까지는 선다 (12/13 맥에서 `--plan-only` 로 계산). 실물 확인은 전이다.
+- 다른 눕는 자세는 `--posture <번호>` 를 붙인다 (아래 4장 표). 3층 자세는 안 된다.
+- `j` 를 다시 재면 같은 팔 · 층 조각의 오차가 바뀐다. 표의 비고에 나오면 그 조각을 `ref --overwrite` 로 다시 찍는다.
+- 결과는 `config\calibration\wrist_ref\` 에, 사진과 숫자는 `logs\wrist_ref\` 에 남는다.
+
+표를 읽는 법:
+
+- **옮김 오차**: 팔을 5mm 씩 옮겨, 실제로 간 거리와 손목으로 잰 거리의 차이다. 작을수록 좋다.
+- **겹침 최소**: 정답 사진과 모양이 겹친 정도다. 1 에 가까울수록 좋다.
+- **비고**: 못 찾은 횟수, 파일이 없는 경우처럼 다시 볼 것이 나온다.
+- 합격 선은 없다. 어느 조각을 켤지는 숫자를 보고 팀이 정한다.
+
+## 3-4. 잡힘 네모 재기
+
+**순서는 정답 사진(3-3) → 잡힘 네모(3-4) → 켜기(3-5) 다.** 잡힘 네모는 손목 사진에서 조각이 집게에 있는지 보는 자리다. 이 값이 없는 조각은 켜도 맞추기만 하고 집기 전에 멈춘다.
+
+도구는 팔을 움직이지 않는다. 팔은 사람이 한방 원격조작(리더암)으로 움직인다.
+
+1. 한방을 켜고 팔 · 손목 카메라를 연결한다. E-stop 을 손 닿는 곳에 둔다.
+2. 원격조작으로 조각을 집어 위로 50mm 쯤 들고 멈춘다. 앱이 집을 때처럼 수직으로, 같은 칸을 쥔다.
+3. 다른 PowerShell 창에서 찍는다. 손은 사진에 안 보이게 뺀다.
+
+```powershell
+.venv\Scripts\python.exe -X utf8 spikes\wrist_held_box.py shoot --arm follower_1 --piece soma_l --kind held
+```
+
+4. 내려놓고 다시 집어 든 뒤 또 찍는다. **5번** 한다. 같은 자세를 그대로 여러 번 찍지 않는다.
+5. 놓친 모습을 찍는다. 조각을 매트에 둔 채 집게를 닫고 같은 높이로 든다. **3번** 하고, 조각을 조금씩 옮긴다.
+
+```powershell
+.venv\Scripts\python.exe -X utf8 spikes\wrist_held_box.py shoot --arm follower_1 --piece soma_l --kind empty
+```
+
+6. 네모를 구한다. 숫자와 그림을 보고, 초록 네모가 쥔 조각 위에 있으면 `y` 를 누른다.
+
+```powershell
+.venv\Scripts\python.exe -X utf8 spikes\wrist_held_box.py make --arm follower_1 --piece soma_l
+```
+
+- 사진이 모자라거나, 쥔 자리가 들쭉날쭉하거나, 놓친 사진과 구별이 안 되면 저장하지 않고 이유를 말한다.
+- 이유에 사진 이름이 나오면 `logs\wrist_held\follower_1_soma_l\` 에서 그 사진을 지우고 다시 찍는다.
+- 값은 `config\calibration\wrist_held.yaml` 에 팔 · 조각마다 따로 남는다. 조각마다 잰다.
+- 장수와 문턱은 시작값이다. 실물로 확인하지 않았다.
+
+## 3-5. 손목 맞추기를 앱에서 켜 보기
 
 앱의 "집어 들고 기다리기" (조립 건네기) 에만 연결했다. 가짜 팔 · 가짜 사진으로만 확인했다. 팔이 움직인다.
 
-1. 앱을 돌리는 폴더에 이 브랜치 코드와 `config\calibration\wrist_ref\` 파일이 있어야 한다.
-2. `config\hanbang_v2.yaml` 의 `camera_assist.wrist_align.follower_1` 을 `true` 로 바꾸고 앱을 켠다.
-3. 처음에는 잡힘 네모 파일 없이 한다. 팔이 조각 위로 가서 손목으로 맞춘 뒤, **집기 전에 멈춘다** ("잡힘 네모 없음"). 맞춘 자리가 맞는지 본다.
-4. 잡힘 네모를 `config\calibration\wrist_held.yaml` 에 넣으면 집기 · 잡힘 확인 · 다시 잡기까지 한다. 네모를 재는 도구는 아직 없다.
+1. 앱을 돌리는 폴더에 `config\calibration\wrist_ref\` 파일이 있어야 한다.
+2. `config\hanbang_v2.yaml` 에 켤 조각만 적고 앱을 켠다. 적지 않은 조각은 지금 방식으로 집는다.
 
 ```yaml
-follower_1: {held_box_px: [x0, y0, x1, y1], held_min_frac: 0.3}
+camera_assist:
+  wrist_align:
+    follower_1: [soma_l]
+    follower_2: false
 ```
 
+3. 잡힘 네모를 재지 않은 조각은 맞춘 뒤 **집기 전에 멈춘다** ("잡힘 네모 없음"). 맞춘 자리만 보고 싶을 때는 이렇게 먼저 해도 된다.
+4. 잡힘 네모를 잰 조각은 집기 · 잡힘 확인 · 다시 잡기까지 한다.
 5. 다 본 뒤 `false` 로 돌려 둔다.
 
 - 정답 세트가 없는 조각 · 손목이 못 보는 자리는 맞추기 없이 위 카메라 값으로 집는다.
