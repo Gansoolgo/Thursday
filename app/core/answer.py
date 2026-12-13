@@ -1048,6 +1048,8 @@ def _visible_line(here: dict, world: dict) -> str:
     seen = {_cls(i) for i in here}
     stored = all((s or "").startswith("S") for s in here.values())
     gone = [_letter(k, world) for k in pieces if k not in seen]
+    if not gone and len(here) > len(pieces):  # 같은 종류가 둘 이상 — 본 수를 그대로 센다
+        return f"조각 {len(here)}개 보여요. 빠진 조각은 없어요."
     if not gone:
         return f"조각 {len(pieces)}개 다 {'수납칸에 ' if stored else ''}있어요."
     return f"조각 {len(here)}개 보여요. {', '.join(gone)} 조각은 안 보여요."
