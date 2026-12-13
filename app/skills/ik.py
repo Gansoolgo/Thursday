@@ -21,6 +21,8 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from app.core import grasp_config
+
 # (부모 → 자식 관절 위치 m, rpy rad) — so101.urdf, 관절은 모두 자식 쪽 z 축 회전
 _JOINTS = (
     ((0.0388353, 0.0, 0.0624), (3.14159, 0.0, -3.14159)),  # shoulder_pan
@@ -129,7 +131,19 @@ def _solve_from(q0, target, yaw, tcp, off=None, iters=200, w_rot=200.0, lo=QMIN,
     return q
 
 
-def solve_ik(
+def solve_ik(target_mm, closing_yaw_deg: float, *args, **kw) -> IKResult | None:
+    """집게를 수직 아래로 두는 관절 각도. 인자 · 답 고르는 규칙은 solve_numeric 과 같다.
+
+    config/grasp.yaml `ik`: analytic (기본, 공식) | numeric (예전 최적화). 못 풀면 None.
+    """
+    if grasp_config.load().ik == "numeric":
+        return solve_numeric(target_mm, closing_yaw_deg, *args, **kw)
+    from app.skills import analytic_ik  # 서로 import 하므로 여기서
+
+    return analytic_ik.solve_ik(target_mm, closing_yaw_deg, *args, **kw)
+
+
+def solve_numeric(
     target_mm,
     closing_yaw_deg: float,
     tcp_mm=TCP_MM,
