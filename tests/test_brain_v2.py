@@ -647,6 +647,30 @@ def test_assembly_hand_gives_are_recorded_as_used(b, hub, world, clock, said):
     assert b.used_pieces() == ["soma_l"]
 
 
+def test_returned_piece_does_not_replay_assembly_gives(b, hub, world, clock, said):
+    """건넨 조각 하나가 수납칸에 돌아와 `given` 이 줄어도 나머지를 다시 적지 않는다."""
+
+    class Returns(Gives):
+        def returned(self, piece):
+            self.given = [g for g in self.given if g[0] != piece]
+
+    b.assembly = Returns()
+    b.assembly.given = [("soma_t", "hand", 0), ("soma_z", "H1", 1), ("soma_l", "hand", 2)]
+    b.tick()
+    assert b.used_pieces() == ["soma_t", "soma_l"]
+    b._on_handover.clear()  # 전달 칸 조각은 사람이 이미 가져갔다
+    used = list(b.used)
+    b._unuse("soma_t")
+    b.tick()
+    assert b.used == [u for u in used if u["piece"] != "soma_t"]
+    assert b._on_handover == {}
+    # 하나 빠지고 하나 새로 건네 개수가 같아도 새것을 적는다
+    b._unuse("soma_l")
+    b.assembly.given = [*b.assembly.given, ("soma_" + "t", "hand", 1)]
+    b.tick()
+    assert b.used_pieces() == ["soma_t"]
+
+
 def _soma_table(ts, on_h1=None, valid=True):
     oid = f"{on_h1}_0" if on_h1 else None
     return {

@@ -981,7 +981,7 @@ class Brain:
         self.used_watch = UsedWatch(misses=USED_MISSES, hand_near_mm=USED_HAND_NEAR_MM)
         # 로봇이 전달 칸에 놓고 사라지기를 기다리는 조각: 종류 → 보는 중인 값
         self._on_handover: dict[str, dict] = {}
-        self._assembly_given = 0  # 조립이 손에 건넨 조각 중 쓴 것으로 적은 개수
+        self._assembly_noted: list = []  # 조립이 건넨 기록(given) 중 이미 적은 항목
         # 전달 칸이 지금 손에 가렸나 (손바닥 모델 윤곽, 실장비에서 runtime 이 붙임):
         # (칸 dict, World State 시각) → True 가림 · False 안 가림 · None 모름 (→ 손 거리로 판단)
         self.slot_covered: Callable[[dict, float | None], bool | None] | None = None
@@ -2831,9 +2831,11 @@ class Brain:
         for piece, _oid in self.assembly.holding.values():
             self._forget_piece(piece)
         given = self.assembly.given
-        if len(given) < self._assembly_given:  # 조립을 새로 시작함
-            self._assembly_given = 0
-        for piece, where, _n in given[self._assembly_given :]:
+        # 개수가 아니라 항목으로 센다 — 돌아온 조각이 빠져도(returned) 나머지를 다시 적지 않는다
+        for entry in given:
+            if any(entry is n for n in self._assembly_noted):
+                continue
+            piece, where, _n = entry
             if where == "hand":
                 self._mark_used(piece, None, "hand")
                 continue
@@ -2848,7 +2850,7 @@ class Brain:
                 "at": self.clock(),
                 "assembly": True,
             }
-        self._assembly_given = len(given)
+        self._assembly_noted = list(given)
         waiting = getattr(self.assembly, "slot_wait", {})
         for w in self._on_handover.values():
             if w.get("assembly") and not w["seen"] and w["slot"] not in waiting:

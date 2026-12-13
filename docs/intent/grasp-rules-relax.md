@@ -146,8 +146,8 @@
     (12/13 재석 님 결정). 실물 첫 실행은 저속으로, 내려올 때 옆 조각과 손가락 사이를 볼 것.
   - PR 전에 할 것: 팀 문서가 아직 "접힌 자세에서 시키면 펴기가 첫 걸음" 이라고 적음 (`docs/plan/decisions.md` ·
     `workspace.md` · `usecases.md`, `docs/architecture.md`). D-21 에 걸린 내용이라 팀에 알리고 고친다.
-  - 후속 (`brain.py`, 아직 안 함): `assembly.returned()` 가 `given` 을 줄이면 `_note_assembly` (2263 부근) 가 조립을 새로
-    시작한 것으로 보고 건넨 기록을 다시 셈.
+  - 후속 (`brain.py`, 12/13 고침): `assembly.returned()` 가 `given` 을 줄이면 `_note_assembly` 가 조립을 새로 시작한
+    것으로 보고 건넨 기록을 다시 셌다. 이제 개수가 아니라 이미 적은 항목으로 센다.
   - 같은 때 나눠 한 일: 정지 화면 점검은 `chore/ui-stop-screen-safety` 에 커밋 4개 (`ae8f8d1` 까지, push 전).
     큐브 판독 연결 (7번, 결정 6) 은 `C:\dev\Thursday-cube` 의 `feature/cube-read-assembly`. 이 작업과 둘 다 `assembly.py` 를
     고쳤고, 그 파일은 충돌 없이 합쳐진다 (임시로 합쳐 확인). 합친 코드의 시험은 아직 안 돌림.
