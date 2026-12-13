@@ -63,6 +63,7 @@ STEP_NAME = "대기 자세로"
 # 복귀 범위(매트 쪽) 밖이지만 사람 쪽이 아니라 로봇 뒤쪽이다. 손끝이 받침 축에서 이 거리 안이고
 # 복귀 범위 밖이면 "접힌 자세" 로 보고, 출발 · 지나는 길 범위를 복귀 범위 + 받침 둘레
 # (fold_envelope) 로 넓혀 대기 자세로 옮긴다. 실측 194mm + 여유.
+FOLD_BACK_Y_MM = 435.0  # 손끝이 이보다 로봇 쪽 (매트 y) 이어야 접힌 자리. 확인 범위를 넓혀도 그대로
 FOLD_RADIUS_MM = 230.0
 
 
@@ -185,12 +186,15 @@ def envelope(arm_id: str, zones: hz.Zones | None = None):
     else:
         x0 = max(x0, ARM_SPLIT_X_MM + gap)
     y0 = max(y0 - m, z.band_y_mm[1] + gap + BAND_GAP_MM)
-    return ((x0, x1), (y0, y1 + m))
+    # 뒤쪽 끝은 접힌 자리 앞까지만 — 확인 범위를 넓혀도 매트 뒤의 낮은 길 규칙이 밀리지 않게
+    return ((x0, x1), (y0, min(y1 + m, FOLD_BACK_Y_MM - gap)))
 
 
 def folded(tip: Callable, q: Sequence[float], arm_id: str, zones: hz.Zones | None = None) -> bool:
-    """지금 손끝이 접힌 자리인가: 받침 축에서 FOLD_RADIUS_MM 안 (가로 거리) 이고 복귀 범위 뒤 끝
-    (y1) + AREA_MARGIN_MM 보다 뒤쪽 (매트 뒤 · 받침 쪽). 매트 위 대기 자세는 접힌 자세가 아니다.
+    """지금 손끝이 접힌 자리인가: 받침 축에서 FOLD_RADIUS_MM 안 (가로 거리) 이고 FOLD_BACK_Y_MM
+    보다 뒤쪽 (매트 뒤 · 받침 쪽). 매트 위 대기 자세는 접힌 자세가 아니다.
+    집는 범위 (motion.CHECKED_AREA) 의 y 끝 + AREA_MARGIN_MM 은 FOLD_BACK_Y_MM 을 넘지 않아야 한다
+    (넘으면 집던 팔을 접힌 것으로 본다 — tests/test_fold_v2.py 가 확인).
     """
     try:
         bx, by = pk._pan_xy(arm_id)
@@ -201,7 +205,7 @@ def folded(tip: Callable, q: Sequence[float], arm_id: str, zones: hz.Zones | Non
         return False
     p = tip(q)
     x, y = float(p[0]), float(p[1])
-    return y > env[1][1] + motion.AREA_MARGIN_MM and math.hypot(x - bx, y - by) <= FOLD_RADIUS_MM
+    return y > FOLD_BACK_Y_MM and math.hypot(x - bx, y - by) <= FOLD_RADIUS_MM
 
 
 def fold_envelope(arm_id: str, env):
