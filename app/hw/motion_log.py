@@ -7,7 +7,7 @@ logs/hanbang2/motion-YYYY-MM-DD.jsonl. 팔이 튄 까닭을 나중에 보려고 
        "step"  이동 한 걸음 명령 (i · cmd · late_ms 예정보다 늦게 보낸 ms · gap_ms 앞 걸음과 사이)
        "end"   이동 끝 (result · ms 걸린 시간)
        "teleop" 원격조작 한 박자 명령 (cmd)
-       "stop"  정지 (hold 그 자리 목표, 없으면 null)
+       "stop"  정지 (hold 그 자리 목표, 없으면 null · skip 위치를 못 믿어 목표를 안 쓴 모터)
        "pos"   허브 일꾼이 읽은 실제 관절값 (q) — 0.3° 넘게 바뀔 때만
        "motors" 모터 부하 · 온도 (load · temp, 허브 일꾼이 temp 주기마다)
 관절 순서: 어깨 돌림 · 어깨 들기 · 팔꿈치 · 손목 굽힘 · 손목 돌림 (도) · 집게 (%).
