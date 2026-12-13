@@ -49,7 +49,7 @@ def test_an_unsure_piece_at_the_edge_makes_the_slot_unknown():
     mask = np.zeros((SIZE[1], SIZE[0]), bool)
     mask[round(v / w), round(u / w)] = True
     cam, _ = vw._camera(H, SIZE)
-    assert ("L?", "S1") in vw._unsure_in_slots([("L?", mask)], H, cam, {"S1": raw["S1"]}, 0.0)
+    assert ("L?", "S1") in vw._unsure_in_slots([("L?", 0.3, mask)], H, cam, {"S1": raw["S1"]}, 0.0)
 
 
 # ---------------- F3: 칸 밖 조각은 내려갈 때 연 손가락도 본다 ----------------

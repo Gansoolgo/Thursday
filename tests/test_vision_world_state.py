@@ -108,17 +108,17 @@ def test_low_confidence_dropped_and_same_kind_numbered():
     a = piece_mask("soma_v", 0.0, (135.0, 365.0))
     b = piece_mask("soma_v", 90.0, (215.0, 365.0))
     c = piece_mask("soma_p", 0.0, (300.0, 250.0), layers=2)
-    r = build([("soma_v_0", 0.7, a), ("soma_v_0", 0.9, b), ("soma_p_0", 0.55, c)])
+    r = build([("soma_v_0", 0.8, a), ("soma_v_0", 0.9, b), ("soma_p_0", 0.45, c)])
     objs = {o["id"]: o for o in r.world["objects"]}
     assert set(objs) == {"soma_v_0", "soma_v_1"}  # 자리 순 (x 작은 쪽이 _0)
     assert objs["soma_v_0"]["slot_id"] == "S1"
     assert objs["soma_v_1"]["slot_id"] == "S2"
-    assert any("soma_p_0" in n and "0.55" in n for n in r.notes)
+    assert any("soma_p_0" in n and "0.45" in n for n in r.notes)
 
 
-@pytest.mark.parametrize(("raw_id", "score"), [("soma_z_0", 0.55), ("cup_0", 0.9)])
+@pytest.mark.parametrize(("raw_id", "score"), [("soma_z_0", 0.45), ("cup_0", 0.9)])
 def test_dropped_detection_in_slot_makes_frame_invalid(raw_id, score):
-    """점수 미달 · 모르는 종류를 빼면 찬 칸이 빈칸으로 보인다 → valid=False, 필터도 안 셈."""
+    """점수 0.5 미만 · 모르는 종류를 빼면 찬 칸이 빈칸으로 보인다 → valid=False, 필터도 안 셈."""
     z = piece_mask("soma_z", 0.0, (135.0, 365.0))
     f = vw.SlotFilter(3)
     assert build([("soma_z_0", 0.9, z)], slot_filter=f).world["valid"] is True
@@ -388,3 +388,207 @@ def test_slot_dataclass_accepted():
     s = Slot("S9", "storage", (300.0, 300.0, 0.0), (50.0, 50.0), "x")
     r = build([], slots=[s])
     assert r.world["slots"]["S9"]["occupied_by"] is None  # 들어온 값이 아니라 본 것으로 채움
+
+
+# ---- 애매한 검출 (점수 0.5~0.6): 남은 조각 · 모양으로 확정, 안 되면 그 칸만 모름 (결정 8) ----
+S1, S2, S4 = (135.0, 365.0), (215.0, 365.0), (215.0, 285.0)
+
+
+def det(cls, score, xy, yaw=0.0, shape=None):
+    return (f"{cls}_0", score, piece_mask(shape or cls, yaw, xy))
+
+
+def by_id(r):
+    return {o["id"]: o for o in r.world["objects"]}
+
+
+def test_vague_piece_that_is_left_and_fits_is_confirmed():
+    """확실한 조각들 + 애매한 둘 (서로 다른 남은 조각) → 둘 다 확정, 화면도 그대로 쓴다."""
+    r = build([det("soma_t", 0.9, S4), det("soma_z", 0.55, S1), det("soma_l", 0.5, S2)])
+    objs = by_id(r)
+    assert r.world["valid"] is True and r.unsure == 0 and r.unknown == set() and r.ask == {}
+    assert {k: o["slot_id"] for k, o in objs.items()} == {
+        "soma_t_0": "S4",
+        "soma_z_0": "S1",
+        "soma_l_0": "S2",
+    }
+    assert objs["soma_z_0"]["confidence"] == vw.MIN_CONFIDENCE  # Gate 가 "보임" 으로 읽게
+    assert objs["soma_z_0"]["yaw_deg"] is not None
+    assert any("soma_z_0" in n and "0.55" in n and "확정" in n for n in r.notes)
+    assert_consistent(r.world)
+
+
+def blob_at(xy, half=40):
+    """칸 가운데를 덮는 네모 덩어리 (손 · 그림자처럼 조각 모양이 아닌 것)."""
+    px = np.linalg.inv(H) @ np.array([*xy, 1.0])
+    u, v = (px[:2] / px[2]).astype(int)
+    m = np.zeros((SIZE[1], SIZE[0]), bool)
+    m[v - 4 : v + 4, u - half : u + half] = True
+    return m
+
+
+@pytest.mark.parametrize(
+    "dets",
+    [
+        [det("soma_z", 0.9, S4), det("soma_z", 0.55, S1)],  # 확실한 Z 가 이미 다른 칸에 있음
+        [det("soma_z", 0.55, S1), det("soma_p", 0.52, S1, shape="soma_z")],  # 한 자리에 두 이름
+        [("soma_l_0", 0.55, blob_at(S1))],  # 모양이 안 맞음
+    ],
+    ids=["already-seen", "two-names", "bad-shape"],
+)
+def test_vague_detection_closes_only_its_slot(dets):
+    t = det("soma_t", 0.9, S2)
+    r = build([t, *dets])
+    w = r.world
+    assert w["valid"] is True
+    assert w["slots"]["S1"]["occupied_by"] == vw.UNKNOWN_OBJECT  # 빈칸이 아님 → 놓지 않는다
+    assert w["slots"]["S2"]["occupied_by"] == "soma_t_0"
+    assert w["slots"]["H1"]["occupied_by"] is None
+    assert all(o["slot_id"] != "S1" for o in w["objects"])
+    assert r.unsure == len([d for d in dets if d[1] < 0.6])  # 확정 못 한 것은 계속 센다
+    assert "S1" in r.unknown
+
+
+def test_impossible_name_does_not_block_the_left_piece():
+    """한 자리에 Z 0.55 · P 0.52 인데 P 는 이미 다른 칸에 있다 → 남은 조각 Z 로 확정."""
+    dets = [
+        ("soma_p_0", 0.9, piece_mask("soma_p", 0.0, S4, layers=2)),
+        det("soma_z", 0.55, S1),
+        det("soma_p", 0.52, S1, shape="soma_z"),
+    ]
+    r = build(dets)
+    assert by_id(r)["soma_z_0"]["slot_id"] == "S1"
+    assert r.unsure == 1 and r.world["slots"]["S1"]["occupied_by"] == "soma_z_0"
+
+
+def test_vague_ghost_on_a_certain_piece_leaves_the_slot_alone():
+    r = build([det("soma_z", 0.9, S1), det("soma_p", 0.55, S1, shape="soma_z")])
+    assert r.world["slots"]["S1"]["occupied_by"] == "soma_z_0"
+    assert by_id(r)["soma_z_0"]["yaw_deg"] is not None and r.unsure == 1
+
+
+def test_unknown_slot_keeps_the_name_of_the_piece_that_was_there():
+    """칸의 Z 가 흐려지거나 다른 이름으로 읽혀도 '사라짐' 이 아니다 (다른 곳에 보이면 지움)."""
+    blur = [det("soma_z", 0.55, S1), det("soma_p", 0.52, S1, shape="soma_z")]
+    wrong = [det("soma_t", 0.9, S4), det("soma_t", 0.55, S1, shape="soma_z")]
+    for dets in (blur, wrong):
+        f = vw.SlotFilter(3)
+        build([det("soma_t", 0.9, S4), det("soma_z", 0.9, S1)], slot_filter=f)
+        for _ in range(4):
+            r = build(dets, slot_filter=f)
+            assert r.world["slots"]["S1"]["occupied_by"] == "soma_z_0"
+    f = vw.SlotFilter(3)
+    build([det("soma_z", 0.9, S1)], slot_filter=f)
+    r = build([det("soma_z", 0.9, S4), det("soma_z", 0.55, S1)], slot_filter=f)
+    assert r.world["slots"]["S1"]["occupied_by"] == vw.UNKNOWN_OBJECT
+
+
+def test_unknown_slot_opens_only_after_three_clear_frames_in_a_row():
+    """한 화면에서 안 잡혔다고 빈칸이 되지 않는다. 그동안 다른 칸은 쓸 수 있다 (Codex F1)."""
+    from app.core.world_loop import _restart_chain
+
+    t = det("soma_t", 0.9, S4)
+    ghost = [t, det("soma_t", 0.55, S1)]
+    f = vw.SlotFilter(3)
+    build([t], slot_filter=f)
+
+    def s1(dets, **kw):
+        r = build(dets, slot_filter=f, **kw)
+        assert r.world["valid"] is not bool(kw)
+        return r.world["slots"]["S1"]["occupied_by"]
+
+    U = vw.UNKNOWN_OBJECT
+    broken = (ghost, [t], [t], ghost, [t], [t])  # 이어지지 않으면 다시 센다
+    assert [s1(d) for d in broken] == [U] * 6
+    assert s1([t], moving=True) == U  # 못 믿는 화면은 세지 않는다
+    f = _restart_chain(f)  # 화면이 끊겨도 닫힌 채로, 처음부터 센다 (world_loop)
+    assert [s1([t]) for _ in range(4)] == [U, U, None, None]
+
+
+def test_unknown_frame_breaks_a_run_of_empty_frames():
+    f = vw.SlotFilter(3)
+    z, t = det("soma_z", 0.9, S1), det("soma_t", 0.9, S4)
+    build([z, t], slot_filter=f)
+    seen = [
+        build(d, slot_filter=f).world["slots"]["S1"]["occupied_by"]
+        for d in ([t], [t], [t, det("soma_t", 0.55, S1)], [t], [t], [t])
+    ]
+    assert seen == ["soma_z_0"] * 5 + [None]
+
+
+def test_used_watch_does_not_count_unknown_slots_as_pieces():
+    """모르는 칸 때문에 '사람이 가져간 조각' 이 생기지 않는다 (흐려진 조각 · 모르는 물건)."""
+    from app.core.used_watch import UsedWatch
+
+    f, watch, t = vw.SlotFilter(3), UsedWatch(), 1000.0
+    clear = [det("soma_z", 0.9, S1), det("soma_t", 0.9, S4)]
+    blur = [
+        det("soma_z", 0.55, S1),
+        det("soma_p", 0.52, S1, shape="soma_z"),
+        det("soma_t", 0.9, S4),
+        det("soma_t", 0.55, S2),  # 확실한 T 가 있으니 정체 모를 물건
+    ]
+    wrong = [det("soma_t", 0.9, S4), det("soma_t", 0.55, S1, shape="soma_z")]  # Z 를 T 로 읽음
+    for dets in [clear] + [blur] * 5 + [clear] * 5 + [wrong] * 5:
+        t += 1.0
+        w = build(dets, slot_filter=f, timestamp=t).world
+        assert watch.update(w, hand_fresh=True) == []
+    assert set(watch.watching()) == {"soma_z", "soma_t"}
+
+
+# ---- 같은 조각이 둘로 보임 (결정 7) ----
+def test_same_piece_twice_is_narrowed_by_score_and_shape():
+    r = build([det("soma_v", 0.95, S2), det("soma_v", 0.62, S1)])
+    assert {k: o["slot_id"] for k, o in by_id(r).items()} == {"soma_v_0": "S2"}
+    assert r.ask == {} and r.unsure == 1 and r.world["valid"] is True
+    assert r.world["slots"]["S1"]["occupied_by"] == vw.UNKNOWN_OBJECT
+
+
+def test_similar_certain_pair_needs_asking_and_keeps_both():
+    r = build([det("soma_v", 0.9, S2), det("soma_v", 0.88, S1)])
+    assert set(by_id(r)) == {"soma_v_0", "soma_v_1"} and r.unsure == 0
+    assert {(a["id"], a["slot_id"]) for a in r.ask["soma_v"]} == {
+        ("soma_v_0", "S1"),
+        ("soma_v_1", "S2"),
+    }
+
+
+def test_similar_vague_pair_needs_asking_and_confirms_neither():
+    r = build([det("soma_v", 0.55, S2), det("soma_v", 0.54, S1), det("soma_t", 0.9, S4)])
+    assert set(by_id(r)) == {"soma_t_0"} and r.unsure == 2
+    assert {(a["id"], a["slot_id"]) for a in r.ask["soma_v"]} == {(None, "S1"), (None, "S2")}
+    for sid in ("S1", "S2"):
+        assert r.world["slots"][sid]["occupied_by"] == vw.UNKNOWN_OBJECT
+
+
+def test_pair_judgment_does_not_flip_when_scores_wobble():
+    """둘의 차이가 기준 근처에서 흔들려도 처음 판단을 지킨다. 뚜렷이 달라지면 바꾼다."""
+    a, b, t = det("soma_v", 0.93, S2), det("soma_v", 0.9, S1), det("soma_t", 0.9, S4)
+
+    def asks(f, scores):
+        out = []
+        for score in scores:
+            r = build([a, (b[0], score, b[2]), t], slot_filter=f)
+            out.append((bool(r.ask), r.world["valid"]))
+        return out
+
+    wobble = [0.76, 0.70, 0.75, 0.69, 0.77, 0.71]  # 점수 · 모양 차이 0.08 ~ 0.12
+    f = vw.SlotFilter(3)
+    assert asks(f, [0.9, *wobble]) == [(True, True)] * 7  # 묻기로 시작 → 묻기 그대로
+    assert [q for q, _ in asks(f, [0.61, 0.7])] == [False, False]  # 뚜렷이 벌어지면 좁힌다
+    f = vw.SlotFilter(3)
+    assert asks(f, [0.65, *wobble]) == [(False, True)] * 7  # 좁힌 채로 그대로
+    assert [q for q, _ in asks(f, [0.9, 0.75])] == [True, True]  # 비슷해지면 묻는다
+    build([a, t], slot_filter=f)  # 하나만 보이면 잊고 처음 기준으로
+    assert asks(f, [0.70])[0][0] is False
+
+
+@pytest.mark.parametrize("off", [0.0, 35.0])  # 칸 가운데, 칸 경계 (25mm) 에서 10mm 밖
+def test_vague_detection_in_the_slot_margin_closes_it_and_is_an_obstacle(off):
+    """여유 안의 애매한 물건도 그 칸을 닫고, 집기가 모르는 물건으로 피한다 (#261 + #264)."""
+    from app.skills import pick_place as pk
+
+    at = (S1[0] - off, S1[1])
+    w = build([det("soma_t", 0.9, S2), det("soma_z", 0.9, S4), det("soma_z", 0.55, at)]).world
+    assert w["valid"] is True and w["slots"]["S1"]["occupied_by"] == vw.UNKNOWN_OBJECT
+    assert pk.unknown_slots(w["slots"], {o["id"] for o in w["objects"]}) == ["S1"]

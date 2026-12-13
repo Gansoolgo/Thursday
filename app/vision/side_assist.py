@@ -30,7 +30,8 @@ table_calib.load() (팀 값 + 이 PC 값) 에서 읽는다.
 한계
   - 문턱 값(SideConfig)은 합성 데이터로 정한 처음 값이다. 실사진으로 확인하지 않았다.
   - 팀 분할 모델이 측면 사진에서 조각을 잘 알아보는지 확인하지 않았다.
-  - 위 점수가 낮아 world_state 가 뺀 검출이 칸 안에 있으면 valid=False 는 그대로 둔다.
+  - 위에서 확정하지 못한 검출이 있는 칸(VisionResult.unknown)은 측면이 그 칸에서 조각을 찾지 못하면
+    그대로 '모름' 이다. 위에서 둘로 보여 물어야 하는 종류(ask)는 측면으로 정하지 않는다.
 """
 
 from __future__ import annotations
@@ -436,7 +437,7 @@ def _top_canonical_only(res: vw.VisionResult, cfg: SideConfig) -> vw.VisionResul
         o["yaw_deg"] = None
         fits.pop(o["id"])
         notes.append(f"{o['id']}: 기본 자세가 아님 ({fit.posture}번) — 집지 않음")
-    return vw.VisionResult(world, fits, notes, res.unsure)
+    return replace(res, world=world, fits=fits, notes=notes)
 
 
 def _slot_of(xy, slots: Mapping) -> str | None:
@@ -488,10 +489,20 @@ def _cached(cache: dict | None, key, masks, extra, make):
     return value
 
 
-def _fill_slots(world: dict, notes: list[str], slot_filter: vw.SlotFilter | None) -> None:
-    """build_world_state 의 칸 배정 · 3프레임 규칙을 측면을 반영한 물건으로 다시 한다."""
+def _fill_slots(
+    world: dict,
+    notes: list[str],
+    slot_filter: vw.SlotFilter | None,
+    unknown: Iterable[str] = (),
+) -> None:
+    """build_world_state 의 칸 배정 · 3프레임 규칙을 측면을 반영한 물건으로 다시 한다.
+
+    unknown: 위에서 정체 모를 물건이 보인 칸 (VisionResult.unknown). 조각이 없으면 '모름' 으로 둔다.
+    """
     slots = world["slots"]
     raw, _ = vw.assign_slots(world["objects"], slots)  # 위에서 본 것이 앞, 측면만 본 것이 뒤
+    closed = vw.close_unknown(slots, unknown, world["objects"], slot_filter, world["valid"])
+    raw = {sid: oid for sid, oid in raw.items() if sid not in closed}
     if slot_filter is None:
         occupied = raw
     elif not world["valid"]:
@@ -507,6 +518,8 @@ def _fill_slots(world: dict, notes: list[str], slot_filter: vw.SlotFilter | None
     where = {oid: sid for sid, oid in occupied.items() if oid}
     for o in world["objects"]:
         o["slot_id"] = where.get(o["id"])
+    for sid, name in closed.items():
+        slots[sid]["occupied_by"] = name
 
 
 def apply(
@@ -547,9 +560,10 @@ def apply(
     assists: list[Assist] = []
 
     def finish() -> Assisted:
-        _fill_slots(world, notes, slot_filter)
+        _fill_slots(world, notes, slot_filter, result.unknown)
         alerts = [a.message for a in assists if a.decision.blocked]
-        return Assisted(vw.VisionResult(world, fits, alerts + notes, result.unsure), assists)
+        out = replace(result, world=world, fits=fits, notes=alerts + notes)
+        return Assisted(out, assists)
 
     if not world["valid"]:  # 못 믿는 화면은 계산하지 않는다
         return finish()
@@ -566,8 +580,9 @@ def apply(
     elif side_rgb is None:
         notes.append("측면 도움 없음: 측면 사진 없음")
 
-    good = [d for d in top_dets if d[1] >= vw.MIN_CONFIDENCE]
     objects = list(world["objects"])
+    accepted = {id(m) for m in result.masks.values()}  # 버린 검출은 짝짓지 않는다
+    good = [d for d in top_dets if id(d[2]) in accepted]
     top_cam = None
     if good:
         shape = np.asarray(good[0][2]).shape
@@ -678,7 +693,7 @@ def apply(
         if side_pair is None:
             side_pair = _pair(objects, found, side.H, side.model)
         used = set(side_pair.values())
-        seen_cls = {o["cls"] for o in objects}
+        seen_cls = {o["cls"] for o in objects} | set(result.ask)
         for i, (raw, score, mask) in enumerate(found):
             piece = vw._cls(raw)
             if i in used or piece in seen_cls or piece not in (shapes or sp.SHAPES):
@@ -759,11 +774,11 @@ class SideBuilder:
         if side_rgb is None:
             res = vw.build_world_state(rgb, segment=segment, slot_filter=slot_filter, **top)
             note = "측면 도움 없음: 측면 카메라 화면 없음 (연결 확인)"
-            return _top_canonical_only(
-                vw.VisionResult(res.world, res.fits, [*res.notes, note], res.unsure), self.cfg
-            )
+            return _top_canonical_only(replace(res, notes=[*res.notes, note]), self.cfg)
         rec = RecordingSegmenter(segment)
-        res = vw.build_world_state(rgb, segment=rec, **top)  # 3프레임 규칙은 apply 에서
+        pairs = slot_filter.pairs if slot_filter is not None else None
+        # 3프레임 규칙은 apply 에서
+        res = vw.build_world_state(rgb, segment=rec, pairs=pairs, **top)
         try:
             side = self.load_camera(side_rgb=side_rgb)
         except Exception as e:  # 측면 보정 파일이 망가져도 위 카메라로는 계속 본다

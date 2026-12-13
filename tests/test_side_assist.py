@@ -413,3 +413,56 @@ def test_apply_keeps_three_frame_rule():
         _, out, _ = run([t], [s], slot_filter=filt)
         assert out.result.world["valid"] is expect
     assert one(out, "soma_t_0")["slot_id"] == "S1"
+
+
+# ---- 위에서 애매한 검출 (world_state 의 '모름' 칸 · 묻기, 결정 7 · 8) ----
+def scored(det, score):
+    return (det[0], score, det[2])
+
+
+def test_apply_checks_a_vague_piece_that_world_state_confirmed():
+    """점수 0.55 로 확정한 조각도 측면과 맞춰 본다 (0.6 미만이라고 건너뛰지 않는다)."""
+    t, s = pair("soma_t", 0, 10.0, (135.0, 365.0))
+    _, out, _ = run([scored(t, 0.55)], [s], always=True)
+    assert [a.object_id for a in out.assists] == ["soma_t_0"]
+    assert out.assists[0].decision.source == "top+side"
+    assert one(out, "soma_t_0")["slot_id"] == "S1" and out.result.unsure == 0
+
+
+def test_apply_keeps_unknown_slot_until_side_finds_the_piece():
+    """위에서 이름이 갈린 칸: 측면도 못 보면 그 칸만 모름, 측면이 조각을 찾으면 그 조각의 칸."""
+    z, side_z = pair("soma_z", 0, 10.0, (135.0, 365.0))
+    t, side_t = pair("soma_t", 0, 10.0, (215.0, 365.0))
+    top = [scored(z, 0.55), ("soma_p_0", 0.52, z[2]), t]
+    filt = vw.SlotFilter()
+    _, out, _ = run(top, [side_t], always=True, slot_filter=filt)
+    w = out.result.world
+    assert w["valid"] is True and w["slots"]["S1"]["occupied_by"] == vw.UNKNOWN_OBJECT
+    assert w["slots"]["S2"]["occupied_by"] == "soma_t_0" and out.result.unsure == 2
+    for expect in (False, False, True):  # 모름 → 조각도 3프레임 규칙을 지킨다
+        _, out, _ = run(top, [side_t, side_z], always=True, slot_filter=filt)
+        assert out.result.world["valid"] is expect
+    assert out.result.world["slots"]["S1"]["occupied_by"] == "soma_z_0"
+    assert out.result.unsure == 2  # 위에서 확정 못 한 것은 그대로 센다
+
+
+def test_apply_does_not_settle_a_pair_that_needs_asking():
+    a, side_a = pair("soma_t", 0, 10.0, (135.0, 365.0))
+    b, _ = pair("soma_t", 0, 10.0, (215.0, 365.0))
+    _, out, _ = run([scored(a, 0.55), scored(b, 0.54)], [side_a], always=True)
+    assert out.result.world["objects"] == [] and len(out.result.ask["soma_t"]) == 2
+    for sid in ("S1", "S2"):
+        assert out.result.world["slots"][sid]["occupied_by"] == vw.UNKNOWN_OBJECT
+
+
+def test_apply_uses_the_mask_world_state_accepted():
+    """같은 종류의 버린 마스크가 물건 자리에 더 가까워도 확정한 마스크를 쓴다 (Codex F3)."""
+    t, s = pair("soma_t", 0, 10.0, (135.0, 365.0))
+    res, _, _ = run([scored(t, 0.55)], [s], always=True)
+    c = TOP.K @ (TOP.R @ np.array(res.world["objects"][0]["pose_mm"]) + TOP.t)
+    u, v = (c[:2] / c[2]).round().astype(int)
+    tiny = np.zeros(SHAPE, bool)
+    tiny[v, u] = True
+    _, out, _ = run([scored(t, 0.55), ("soma_t_0", 0.51, tiny)], [s], always=True)
+    assert [a.object_id for a in out.assists] == ["soma_t_0"]
+    assert out.assists[0].decision.source == "top+side"

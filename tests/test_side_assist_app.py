@@ -84,6 +84,7 @@ def test_on_adds_the_side_view_and_moves_the_slot_rule_to_it(calls, monkeypatch)
         assert isinstance(calls["top"][0]["segment"], sa.RecordingSegmenter)
         kw = calls["apply"][0]
         assert kw["slot_filter"] is not None and kw["always"] is True
+        assert calls["top"][0]["pairs"] is kw["slot_filter"].pairs  # 둘일 때의 판단도 이어 간다
         assert kw["side_rgb"] is not None and kw["side_time"] > 0
         assert loop.status()["notes"][0] == "측면까지"
     finally:

@@ -2,8 +2,12 @@
 
 흐름 (사진 한 장)
   1. 소마 조각 분할: 팀 YOLO26n-seg (backend.soma_segmentation, #7) → (조각 ID, 점수, 마스크)
-  2. 점수가 기준(0.6, interfaces 1장) 미만이면 뺀다. 뺀 검출이 칸 안에 있으면 그 칸이 빈지
-     몰라 valid=False (빈칸으로 보고 Gate 가 그 칸에 놓지 않게).
+  2. 점수가 기준(0.6, interfaces 1장) 이상이면 그 조각으로 본다. 애매한 검출(0.5~0.6)은 남은
+     조각(확실한 것이 없는 종류)이고 실루엣이 그 조각과 맞으면 확정하고 (confirm_vague), 안 되면
+     빼고 그 칸만 '모름' 으로 둔다 (close_unknown: 빈칸으로 보고 그 칸에 놓지 않게 찬 칸으로).
+     소마 조각은 종류마다 하나다. 같은 종류가 둘로 보이면 점수 · 실루엣으로 좁히고 (narrow_same),
+     그래도 비슷하면 VisionResult.ask 에 담는다 (사람에게 물어야 함 — 묻는 말은 두뇌가 한다).
+     그 밖에 뺀 검출(0.5 미만 · 모르는 종류 · 위치를 못 구함)이 칸 안에 있으면 valid=False.
   3. 조각마다 자세 · 각도 · 위치: soma_pose.fit_piece_image (3D 실루엣 맞춤, 높이까지 계산)
      깊이 + 빈 매트 깊이가 있으면 choose_by_height 로 비슷한 자세 중 고른다.
      같은 종류가 여럿이면 자리 순(x, 다음 y)으로 _0, _1 (점수 순은 프레임마다 바뀔 수 있음).
@@ -48,6 +52,16 @@ ROOT = Path(__file__).resolve().parents[2]
 CUBE_MM = 25.0  # 소마큐브 한 칸 (pick_place.CUBE_MM 과 같음)
 MIN_CONFIDENCE = 0.6  # interfaces.md 1장 '임시 0.6' = config/safety.yaml confidence_min
 STABLE_FRAMES = 3  # 칸 상태를 바꾸려면 몇 프레임 연속 같아야 하나 (interfaces.md 1장)
+VAGUE_MIN = 0.5  # 이 점수 ~ MIN_CONFIDENCE 는 '애매한 검출': 남은 조각 · 모양으로 확정해 본다
+SAME_PLACE = 0.5  # 두 마스크가 작은 쪽 넓이의 이만큼 겹치면 같은 자리를 본 것
+# 같은 종류가 둘일 때 (점수 + 실루엣 겹침) / 2 가 이만큼 차이 나면 높은 쪽이 진짜 (처음 값)
+SAME_MARGIN = 0.1
+# 한 번 정한 판단(하나로 좁힘 · 묻기)은 차이가 기준에서 이만큼 더 벗어나야 바꾼다. 안 그러면 기준
+# 근처에서 화면마다 판단이 바뀌어 칸 상태가 계속 '바뀌는 중' 이 된다 (처음 값)
+SAME_HOLD = 0.05
+# occupied_by 에 적는 '정체 모를 물건'. 찬 칸으로 읽혀 아무것도 놓지 않는다. 물건 ID 는 끝의 _숫자를
+# 떼어 조각 종류로 읽는데 (used_watch), 이 값은 떼면 빈 글이라 어떤 조각으로도 세지 않는다.
+UNKNOWN_OBJECT = "_0"
 FIT_IOU_MIN = 0.5  # 실루엣이 이보다 안 맞으면 각도를 모른다고 둔다 (yaw_deg=None → 집지 않음)
 # 12/03 작업대 좌표의 마커 중심 (PR #141 config/camera_calibration.yaml, D-16)
 D16_MARKERS = {0: (555.0, 395.0), 1: (25.0, 395.0), 2: (25.0, 25.0), 3: (555.0, 25.0)}
@@ -213,6 +227,8 @@ class SlotFilter:
         self.frames = frames
         self.stable: dict[str, str | None] = {}
         self._cand: dict[str, tuple[str | None, int]] = {}
+        self._clear: dict[str, int] = {}  # 모르던 칸(UNKNOWN_OBJECT)이 연속으로 비어 보인 횟수
+        self.pairs: dict[str, str] = {}  # 둘로 보이는 종류 → 지난 판단 "one" · "ask" (narrow_same)
 
     def update(self, raw: Mapping[str, str | None]) -> dict[str, str | None]:
         out = {}
@@ -241,6 +257,13 @@ class VisionResult:
     notes: list[str] = field(default_factory=list)  # 사람이 볼 이유 (valid=False · 뺀 조각 등)
     # 무엇인지 확실하지 않아 objects 에서 뺀 검출 수 (칸 밖 포함) — 0 이 아니면 거기 물체가 더 있다
     unsure: int = 0
+    # 정체 모를 물건이 있을 수 있는 칸 (확정한 조각이 있는 칸도 들어 있다)
+    unknown: set[str] = field(default_factory=set)
+    # 물건 ID → 그 물건으로 확정한 마스크 (측면 확인이 버린 마스크를 쓰지 않게)
+    masks: dict[str, np.ndarray] = field(default_factory=dict)
+    # 같은 종류가 둘 이상 비슷하게 보여 사람에게 물어야 하는 것:
+    # 종류 → [{"id": 물건 ID 또는 None(확정 안 함), "pose_mm", "slot_id", "confidence"}]
+    ask: dict[str, list[dict]] = field(default_factory=dict)
 
     def posture(self, obj) -> tuple | None:
         """pick_place 의 posture 자리: 물건(ObjectInfo · dict) → 맞춘 자세의 칸. 모르면 None."""
@@ -280,8 +303,134 @@ def _number(pieces: list[dict]) -> None:
             p["id"] = f"{p['cls']}_{n}"
 
 
+def _same_place(a: np.ndarray, b: np.ndarray) -> bool:
+    a, b = np.asarray(a, bool), np.asarray(b, bool)
+    return bool((a & b).sum() >= SAME_PLACE * max(min(a.sum(), b.sum()), 1))
+
+
+def confirm_vague(
+    vague: Sequence[Detection],
+    certain: Sequence[Detection],
+    fit: Callable[[np.ndarray, str], sp.PieceFit | None],
+    notes: list[str],
+) -> tuple[list[dict], list[Detection]]:
+    """애매한 검출을 남은 조각 · 모양으로 확정한다 → (확정한 조각, 확정 못 한 검출).
+
+    남은 조각 = 확실한 검출(certain)에 없는 종류. 남은 조각끼리 같은 자리에서 이름이 갈리거나,
+    확실한 검출과 같은 자리이거나, 실루엣이 그 조각과 안 맞으면 확정하지 않는다.
+    """
+    seen = {_cls(d[0]) for d in certain}
+    left = [d for d in vague if _cls(d[0]) not in seen]
+    pieces, lost = [], []
+    for d in vague:
+        raw_id, score, mask = d
+        cls = _cls(raw_id)
+        got, why = None, None
+        if cls in seen:
+            why = "확실한 같은 조각이 이미 있음"
+        elif any(_same_place(mask, c[2]) for c in certain):
+            why = "확실한 다른 검출과 같은 자리"
+        elif any(_cls(o[0]) != cls and _same_place(mask, o[2]) for o in left):
+            why = "같은 자리를 다른 조각으로도 봄"
+        else:
+            got = fit(mask, cls)
+            if got is None:
+                why = "마스크가 너무 작음"
+            elif got.iou < FIT_IOU_MIN:
+                why = f"실루엣 겹침 {got.iou:.2f} < {FIT_IOU_MIN}"
+        if why:
+            notes.append(f"{raw_id} 점수 {score:.2f} 애매함 · {why} → 뺌")
+            lost.append(d)
+        else:
+            notes.append(f"{raw_id} 점수 {score:.2f} 애매함 · 남은 조각이고 모양이 맞음 → 확정")
+            pieces.append({"cls": cls, "score": float(score), "fit": got, "det": d})
+    return pieces, lost
+
+
+def narrow_same(
+    pieces: Sequence[dict], notes: list[str], pairs: dict[str, str] | None = None
+) -> tuple[list[dict], list[Detection], dict[str, list[dict]]]:
+    """같은 종류가 둘 이상이면 점수 · 실루엣으로 좁힌다 → (남긴 것, 뺀 검출, 비슷해서 물을 것).
+
+    비슷한 것은 남긴다 (Gate 가 같은 종류가 여럿이면 되묻는다).
+    pairs: 종류마다 지난 판단 (SlotFilter.pairs). 점수가 조금 흔들려 판단이 오가지 않게 하고, 이번
+    판단으로 고쳐 쓴다.
+    """
+
+    def quality(p: dict) -> float:
+        return (p["score"] + p["fit"].iou) / 2
+
+    drop: list[int] = []
+    ask: dict[str, list[dict]] = {}
+    for cls in dict.fromkeys(p["cls"] for p in pieces):
+        group = sorted((p for p in pieces if p["cls"] == cls), key=lambda p: -quality(p))
+        last = None if pairs is None else pairs.pop(cls, None)
+        margin = SAME_MARGIN + {"one": -SAME_HOLD, "ask": SAME_HOLD}.get(last, 0.0)
+        best, close = group[0], [group[0]]
+        for p in group[1:]:
+            if quality(best) - quality(p) >= margin or _same_place(best["det"][2], p["det"][2]):
+                drop.append(id(p))
+                notes.append(
+                    f"{cls} 가 둘로 보임: 점수 · 모양 {quality(best):.2f} 쪽으로 봄, "
+                    f"{quality(p):.2f} 쪽은 뺌"
+                )
+            else:
+                close.append(p)
+        if pairs is not None and len(group) > 1:
+            pairs[cls] = "ask" if len(close) > 1 else "one"
+        if len(close) > 1:
+            ask[cls] = close
+            notes.append(f"{cls} 가 {len(close)}곳에 비슷하게 보임 → 어느 것인지 물어야 함")
+    for cls in set(pairs or ()) - {p["cls"] for p in pieces}:
+        del pairs[cls]  # 안 보이면 잊는다
+    kept = [p for p in pieces if id(p) not in drop]
+    return kept, [p["det"] for p in pieces if id(p) in drop], ask
+
+
+def close_unknown(
+    slots: Mapping[str, Mapping],
+    unknown: Iterable[str],
+    objects: Iterable[Mapping],
+    slot_filter: SlotFilter | None,
+    valid: bool,
+) -> dict[str, str]:
+    """정체 모를 물건 때문에 닫을 칸 → occupied_by 에 적을 값. 이 칸은 칸 배정에서 뺀다.
+
+    - 확정한 조각이 있는 칸은 닫지 않는다 (그 조각의 칸이다).
+    - 바로 앞까지 있던 조각이 다른 곳에 안 보이면 그 이름을 둔다 — 지우면 사람이 가져간 것으로
+      센다 (used_watch).
+    - 모르던 칸은 연속 frames 번 비어 보여야 빈칸이 된다 (interfaces 1장 3프레임 규칙). 기다리는
+      동안 그 칸만 닫고 화면은 쓴다. 못 믿는 화면(valid=False)은 세지 않는다.
+    """
+    unknown, objects = set(unknown), list(objects)
+    here = {o["id"] for o in objects}
+    filled = {slot_of(o["pose_mm"], slots) for o in objects}
+    f = slot_filter if slot_filter is not None else SlotFilter()
+    closed: dict[str, str] = {}
+    for sid in slots:
+        last = f.stable.get(sid)
+        if sid in filled:
+            if valid:
+                f._clear.pop(sid, None)
+        elif sid in unknown:
+            closed[sid] = last if last and last not in here else UNKNOWN_OBJECT
+            if valid:
+                f.stable[sid] = closed[sid]
+                f._cand.pop(sid, None)
+                f._clear.pop(sid, None)
+        elif last == UNKNOWN_OBJECT:
+            if valid:
+                f._clear[sid] = f._clear.get(sid, 0) + 1
+                if f._clear[sid] >= f.frames:
+                    f.stable[sid] = None
+                    del f._clear[sid]
+                    continue
+            closed[sid] = UNKNOWN_OBJECT
+    return closed
+
+
 def _unsure_in_slots(
-    unsure: Iterable[tuple[str, np.ndarray]],
+    unsure: Iterable[Detection],
     H,
     cam: sp.CameraModel,
     slot_map: Mapping[str, Mapping],
@@ -297,7 +446,7 @@ def _unsure_in_slots(
     h = np.asarray(H, float)
     center = -cam.R.T @ np.asarray(cam.t, float).reshape(3)  # 카메라 위치 (mm)
     out = []
-    for raw_id, mask in unsure:
+    for raw_id, _, mask in unsure:
         vs, us = np.nonzero(np.asarray(mask, bool))
         if not len(us):
             continue
@@ -344,6 +493,7 @@ def build_world_state(
     cube_mm: float = CUBE_MM,
     step_deg: float = 6.0,
     shapes: Mapping | None = None,
+    pairs: dict[str, str] | None = None,
 ) -> VisionResult:
     """위 카메라 사진 한 장 → World State.
 
@@ -358,7 +508,11 @@ def build_world_state(
         이번 사진과 확정된 칸 상태가 다르면(바뀌는 중) valid=False 로 둔다 — 그동안은
         물건 위치와 칸이 어긋날 수 있어 계획 · 결과 확인에 쓰면 안 된다.
         안 넘기면 사진 한 장만 본 결과다 (새 필터의 첫 프레임과 같음).
+    pairs: 같은 조각이 둘로 보일 때의 지난 판단. 안 주면 slot_filter 의 것 (slot_filter 를 따로 쓰는
+        측면 도움만 넘긴다).
     """
+    if pairs is None and slot_filter is not None:
+        pairs = slot_filter.pairs
     t = time.time() if timestamp is None else timestamp
     notes: list[str] = []
     slot_map = {s["id"]: s for s in (_slot_dict(x) for x in slots)}
@@ -383,7 +537,11 @@ def build_world_state(
         valid = False
         notes.append(f"로봇이 움직이는 중에 찍은 사진 {arm_moving or ''}".rstrip())
 
-    unsure: list[tuple[str, np.ndarray]] = []  # 뺀 검출 (objects 에는 안 넣음)
+    blind: list[Detection] = []  # 뺀 검출 중 칸 안이면 이 사진을 못 쓰는 것
+    lost: list[Detection] = []  # 뺀 검출 중 그 칸만 '모름' 으로 두는 것 (애매함 · 둘 중 진 것)
+    unknown: set[str] = set()
+    masks: dict[str, np.ndarray] = {}
+    ask: dict[str, list[dict]] = {}
     if cam is not None:
         try:
             dets = (segment or default_segmenter())(rgb)
@@ -391,29 +549,52 @@ def build_world_state(
             dets = []
             valid = False
             notes.append(f"조각 분할 실패: {type(e).__name__}: {e}")
-        pieces: list[dict] = []
-        for raw_id, score, mask in sorted(dets, key=lambda d: -d[1]):
-            cls, score = _cls(raw_id), float(score)
-            if score < min_confidence:
-                notes.append(f"{raw_id} 점수 {score:.2f} < {min_confidence} → 뺌")
-                unsure.append((raw_id, mask))
-                continue
-            if cls not in (shapes or sp.SHAPES):
-                notes.append(f"{raw_id}: 모양을 모르는 종류 → 뺌")
-                unsure.append((raw_id, mask))
-                continue
+
+        def fit_mask(mask, cls: str) -> sp.PieceFit | None:
             got = sp.fit_piece_image(mask, cls, cam, cube_mm, shapes, step_deg)
             if not got:
-                notes.append(f"{raw_id}: 마스크가 너무 작아 위치를 못 구함 → 뺌")
-                unsure.append((raw_id, mask))
-                continue
+                return None
             height = None
             if depth_mm is not None and empty_depth_mm is not None:
                 height = sp.depth_height_mm(depth_mm, empty_depth_mm, mask)
-            pieces.append({"cls": cls, "score": score, "fit": sp.choose_by_height(got, height)})
+            return sp.choose_by_height(got, height)
+
+        pieces: list[dict] = []
+        certain: list[Detection] = []  # 점수가 기준 이상 (위치를 못 구했거나 모르는 종류도)
+        vague: list[Detection] = []
+        for det in sorted(dets, key=lambda d: -d[1]):
+            raw_id, score, mask = det
+            cls, score = _cls(raw_id), float(score)
+            if score < min(VAGUE_MIN, min_confidence):
+                notes.append(f"{raw_id} 점수 {score:.2f} < {min_confidence} → 뺌")
+                blind.append(det)
+                continue
+            if cls not in (shapes or sp.SHAPES):
+                notes.append(f"{raw_id}: 모양을 모르는 종류 → 뺌")
+                blind.append(det)
+                certain.append(det)
+                continue
+            if score < min_confidence:
+                vague.append(det)
+                continue
+            certain.append(det)
+            got = fit_mask(mask, cls)
+            if got is None:
+                notes.append(f"{raw_id}: 마스크가 너무 작아 위치를 못 구함 → 뺌")
+                blind.append(det)
+                continue
+            pieces.append({"cls": cls, "score": score, "fit": got, "det": det})
+        more, lost = confirm_vague(vague, certain, fit_mask, notes)
+        pieces, dropped, ask = narrow_same([*pieces, *more], notes, pairs)
+        lost += dropped
+        # 애매한 것끼리 비슷하면 어느 쪽도 확정하지 않는다 (확실한 것과는 섞이지 않는다)
+        open_ = [p["score"] < min_confidence and p["cls"] in ask for p in pieces]
+        lost += [p["det"] for p, x in zip(pieces, open_, strict=True) if x]
+        pieces = [p for p, x in zip(pieces, open_, strict=True) if not x]
         _number(pieces)
         for p in pieces:  # 점수 높은 순 그대로 (칸 하나에 둘이면 높은 쪽)
             fit, oid = p["fit"], p["id"]
+            masks[oid] = p["det"][2]
             yaw = fit.yaw_deg
             if fit.iou < FIT_IOU_MIN:
                 yaw = None
@@ -424,17 +605,37 @@ def build_world_state(
                 {
                     "id": oid,
                     "cls": p["cls"],
-                    "confidence": round(p["score"], 3),
+                    # 확정한 애매한 검출은 기준값으로 적는다 (원래 점수는 notes). 낮은 값 그대로면
+                    # Gate · 정리가 "안 보임" 으로 읽는다.
+                    "confidence": round(max(p["score"], min_confidence), 3),
                     "pose_mm": [float(v) for v in fit.pose_mm],
                     "yaw_deg": yaw,
                     "slot_id": None,
                 }
             )
-        # 뺀 검출이 칸 안에 있으면 그 칸이 빈칸으로 보여 Gate 가 목적지로 고를 수 있다
-        # → objects 에는 넣지 않되 (interfaces 1장) 이 사진은 계획에 쓰지 않는다.
-        for raw_id, sid in _unsure_in_slots(unsure, H, cam, slot_map, 3 * cube_mm):
+        # 뺀 검출이 칸 안에 있으면 그 칸이 빈칸으로 보여 Gate 가 목적지로 고를 수 있다.
+        # 애매해서 뺀 것은 그 칸만 모름으로, 그 밖의 것은 이 사진을 계획에 쓰지 않는다.
+        for raw_id, sid in _unsure_in_slots(blind, H, cam, slot_map, 3 * cube_mm):
             valid = False
             notes.append(f"{sid} 칸에 확실하지 않은 검출 {raw_id} → 칸이 빈지 몰라 valid=False")
+        unknown = {sid for _, sid in _unsure_in_slots(lost, H, cam, slot_map, 3 * cube_mm)}
+        ask = {
+            cls: [
+                {
+                    "id": p.get("id"),  # 확정하지 않은 것은 번호가 없다
+                    "pose_mm": [float(v) for v in p["fit"].pose_mm],
+                    "slot_id": slot_of(p["fit"].pose_mm, slot_map),
+                    "confidence": round(p["score"], 3),
+                }
+                for p in group
+            ]
+            for cls, group in ask.items()
+        }
+
+    # 모르는 칸은 칸 배정 · 3프레임 규칙에서 뺀다 (빈칸으로 세지 않게). 확정한 조각이 있으면 그대로.
+    all_slots = slot_map
+    closed = close_unknown(slot_map, unknown, objects, slot_filter, valid)
+    slot_map = {sid: q for sid, q in all_slots.items() if sid not in closed}
 
     # 칸 배정 (이번 사진 그대로) → 3프레임 규칙
     raw, two = assign_slots(objects, slot_map)
@@ -455,6 +656,12 @@ def build_world_state(
     for o in objects:
         o["slot_id"] = where.get(o["id"])
 
+    slot_map = all_slots
+    for sid, name in closed.items():
+        slot_map[sid]["occupied_by"] = name
+    if closed:
+        notes.append(f"정체 모를 물건이 있는 칸 {sorted(closed)} → 그 칸만 찬 것으로 둠")
+
     world = {
         "scene_id": scene_id or f"frame_{int(t * 1000) % 1_000_000_000:09d}",
         "timestamp": float(t),
@@ -470,4 +677,4 @@ def build_world_state(
         "valid": bool(valid),
     }
     WorldState.from_dict(world)  # interfaces 1장 형식인지 여기서 확인 (틀리면 바로 에러)
-    return VisionResult(world, fits, notes, len(unsure))
+    return VisionResult(world, fits, notes, len(blind) + len(lost), unknown, masks, ask)
