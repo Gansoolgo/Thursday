@@ -3,6 +3,7 @@
 "응" 이면 대기 자세까지 마저 편 뒤 집는다 (12/10 사용자 결정 — 묻고 이어 펴기).
 
 묻기 전 · 대답 뒤에 본다: 토크가 켜져 있나, 관절이 멈춘 자리 그대로인가 (손이 팔을 밀지 않았나).
+기본은 묻지 않고 이어 간다 (결정 3-2, tests/test_assembly_flow.py). 여기는 묻는 쪽(resume_auto 끔).
 하나라도 아니면, 또는 "아니" 면 예전처럼 모든 팔을 세우고 조립을 멈춘다 (Codex R3-F5). 길 검사는
 이어 펼 때 펴기(dry_run) 가 지금 관절에서 다시 한다. 팔은 가짜 Skill · mock 팔로만.
 """
@@ -16,9 +17,12 @@ from test_assembly import OUTSIDE, Skills, flow, folded_once, fresh, settle, two
 from test_brain_v2 import hub
 
 from app.core import assembly as asm
+from app.core import grasp_config
 from app.core.types import SkillResult
 
 CUT = {"unfold": True, "run_status": "ESTOP", "reason": "정지", "stop_cause": "cancel"}
+
+ASK = grasp_config.GraspConfig(resume_auto=False)
 
 
 def _arm(two, arm_id="follower_1"):
@@ -37,6 +41,7 @@ def _cut_while_unfolding(two, world, run_status="ESTOP"):
     sk = Skills(ok_arms=("follower_1",))
     folded_once(sk)
     a = flow(two, sk, lambda: world["ws"])
+    a.rules = ASK
     calls = []
 
     def unfold(r, arms, w, cancelled, resume=None):
@@ -273,6 +278,7 @@ def test_resumed_arm_finishes_unfolding_before_it_picks(two):
 
     sk.pick = pick
     a = flow(two, sk, lambda: world["ws"])
+    a.rules = ASK
     calls = []
 
     def unfold(r, arms, w, cancelled, resume=None):

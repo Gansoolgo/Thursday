@@ -816,7 +816,7 @@ def test_taught_plan_guards_carry_height_and_slot():
     assert st[4].name == "쥔 채 더 들어 올리기" and st[4].spot_xy is not None
     assert st[4].joints[2] == pytest.approx(st[3].joints[2] + motion.LIFT_MM, abs=1.0)
     st = st[:4] + st[5:]  # 아래는 들어 올린 뒤 걸음들
-    h1 = pk.slot_box(w.slots["H1"])
+    h1 = pk.place_box(w.slots["H1"])
     wide = motion.cover_area(CHECKED, h1)
     # 쥐고 옮기기 · 쥔 채 내리기는 쥔 조각까지 넣은 가장 낮은 점으로 본다
     assert (st[4].guard_area, st[4].guard_floor_mm) == (wide, motion.CARRY_CLEAR_MM)
@@ -952,7 +952,7 @@ def test_arm1_wrist_roll_limit_applies_to_taught_poses(tmp_path):
 @pytest.mark.parametrize(
     "place, why",
     [
-        (motion.TaughtPlace((45, 160, 70, 0, 0), (100, 150, 30, 0, 0)), "고른 칸 밖"),
+        (motion.TaughtPlace((45, 160, 70, 0, 0), (120, 150, 30, 0, 0)), "고른 칸 밖"),
         (motion.TaughtPlace((45, 240, 70, 0, 0), (45, 150, 30, 0, 0)), "넘게 벗어납니다"),
     ],
 )
@@ -1393,7 +1393,7 @@ def test_taught_release_keeps_held_piece_center_inside_slot(cls, x):
     dn = _step(c.plan, "A 로 내려감").joints
     rel = _step(c.plan, "놓는 자세 (가르친 자세)").joints
     center = (o.pose_mm[0] + rel[0] - dn[0], o.pose_mm[1] + rel[1] - dn[1])
-    assert motion.inside(pk.slot_box(c.dest), *center), (cls, x, center)
+    assert motion.inside(pk.place_box(c.dest), *center), (cls, x, center)
 
 
 def test_off_center_grasp_is_refused_when_piece_center_leaves_slot():
@@ -2096,3 +2096,28 @@ def test_sagged_arm_can_still_open_gripper_at_slot():
     # 상대 기준이 없으면 막힌다 (전과 같음) · 옮기는 걸음은 상대 기준을 쓰지 않는다
     assert guard(sag, opened.joints, None, opened.guard_area, 0.0, opened.guard_tip) != ""
     assert not _step(c.plan, "전달 칸 위 (가르친 자세)").guard_floor_rel
+
+
+# ---------------- 놓은 칸에 모르는 물건 (결정 1-6) ----------------
+def _unknown_after():
+    slots = {"2": Slot("2", "storage", (215.0, 365.0, 0.0), (50.0, 50.0), "_0")}
+    return world(objs=[piece(oid="다른 것")], slots=slots)
+
+
+def test_an_unknown_thing_in_the_place_slot_is_not_called_a_mismatch():
+    r = skill(observe=_unknown_after).execute(PICK, world())
+    assert (r.status, r.failure_code) == ("HOLD", "STATE_INVALID")
+    assert r.observations["verified"] is False and r.observations["dest_unknown"] is True
+
+
+def test_an_unknown_thing_in_the_place_slot_is_fine_when_unverified_is_allowed():
+    r = skill(observe=_unknown_after, allow_unverified=True).execute(PICK, world())
+    assert r.status == "SUCCESS" and r.observations["verified"] is False
+
+
+@pytest.mark.parametrize(("d", "near"), [(59.0, True), (61.0, False)])
+def test_hand_near_the_handover_slot_is_sixty_mm(d, near):
+    from app.core.types import HandInfo
+
+    w = world(hands=[HandInfo((60.0 + d, 130.0, 0.0), True, "human")])
+    assert pk.HandOverSkill._hand_near(w, w.slots["H1"]) is near

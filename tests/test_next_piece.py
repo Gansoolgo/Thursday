@@ -556,6 +556,61 @@ BOX = SETTINGS.side_box("follower_1", (0.0, 600.0))
 PLACE = motion.TaughtPlace(above=(60.0, 130.0, 80.0, 0.0, 0.0), release=(60.0, 130.0, 25.0, 0, 0))
 
 
+def _dropped_unseen(two, world, clock, said):
+    """P 를 H1 에 놓았는데 카메라가 H1 에서 한 번도 못 본 채로."""
+    b = make(two, world, clock, said)
+    sk = DropSkills(ok_arms=("follower_1",))
+    a = b.attach_assembly(sk.make, SETTINGS, STORAGE, {"follower_1": "H1"})
+    a.next_pieces = next_pieces
+    stamp = {"t": 1.0}
+
+    def look(ws=None):
+        if ws is not None:
+            stamp["t"] += 1.0
+            world.ws = dict(ws, timestamp=stamp["t"])
+        b.eyes([], t=clock.t)
+        b.tick()
+
+    look(wsh(("soma_p", "S1")))
+    assert start_voice(b, clock) == "answer"
+    look()
+    for wait in (asm.DROP_WAIT_S, 0.0):  # 집기 → 놓기
+        assert wait_until(lambda: not two.busy())
+        look()
+        clock.t += wait
+        look()
+    assert wait_until(lambda: not two.busy())
+    look()
+    assert a.given == [("soma_p", "H1", 0)]
+    return b, a, look
+
+
+def test_a_piece_taken_before_the_camera_saw_it_counts_after_five_seconds(
+    two, world, clock, said
+):
+    """놓고 5초 안에 한 번도 못 보고 칸이 비면 가져간 것으로 본다 (결정 23)."""
+    b, a, look = _dropped_unseen(two, world, clock, said)
+    for _ in range(br.USED_MISSES + 1):
+        look(wsh())
+    assert b.used == []  # 아직 5초가 안 됐다
+    clock.t += 5.0
+    for _ in range(br.USED_MISSES - 1):
+        look(wsh())
+    assert b.used == []
+    look(wsh())
+    assert b.used_pieces() == ["soma_p"]
+    look(wsh())
+    assert "H1" not in a.slot_wait  # 그 칸을 다시 쓸 수 있다
+
+
+def test_an_unknown_thing_in_the_slot_is_not_a_taken_piece(two, world, clock, said):
+    b, _a, look = _dropped_unseen(two, world, clock, said)
+    clock.t += 10.0
+    for _ in range(br.USED_MISSES + 2):
+        look(wsh(h1="_0"))
+    assert b.used == []
+
+
 def test_plan_place_held_goes_over_the_slot_releases_and_returns():
     start = (150.0, 235.0, 150.0, 0.0, 0.0, 20.0)
     plan = bh.plan_place_held(tip, start, PLACE, SLOT, 50.0, low, (150, 235, 150), BOX, limits=None)

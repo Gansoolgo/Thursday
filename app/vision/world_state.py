@@ -169,16 +169,19 @@ def _slot_gap(xy: Sequence[float], slot: Mapping) -> float:
 def slot_of(xy: Sequence[float], slots: Mapping[str, Mapping]) -> str | None:
     """이 자리 조각이 든 칸. 없으면 None. pick_place.in_slot 과 같은 규칙.
 
-    수납칸은 경계에서 grasp.yaml slot_margin_mm 밖까지 가장 가까운 칸으로 본다 (결정 5-a).
-    전달 칸은 칸 안만.
+    수납칸은 경계에서 grasp.yaml slot_margin_mm (결정 5-a), 전달 칸은 handover_margin_mm 밖까지
+    (결정 25) 가장 가까운 칸으로 본다.
     """
     near = [(_slot_gap(xy, s), sid) for sid, s in slots.items() if _near_slot(xy, s)]
     return min(near)[1] if near else None  # 거리가 같으면 칸 ID 순 (pick_place.in_slot 도 같음)
 
 
 def _near_slot(xy: Sequence[float], slot: Mapping) -> bool:
-    """칸 안이거나, 수납칸이면 여유 안까지."""
-    margin = grasp_config.load().slot_margin_mm if slot["zone"] == "storage" else 0.0
+    """칸 안이거나, 그 칸 여유 안까지 (pick_place.slot_margin 과 같은 값)."""
+    rules = grasp_config.load()
+    margin = {"storage": rules.slot_margin_mm, "handover": rules.handover_margin_mm}.get(
+        slot["zone"], 0.0
+    )
     return _slot_gap(xy, slot) <= margin
 
 

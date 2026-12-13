@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import math
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
@@ -36,8 +36,7 @@ from app.skills import grasp, ik, motion
 CUBE_MM = 25.0  # 소마큐브 한 칸
 # 전달 칸 가운데에서 이 거리 안에 손이 보이면 (구역 상관없이) 그 칸에 놓지 않고 기다린다.
 # 전달 칸은 빨간 선 사람 쪽이라 interfaces 5장 "사람 구역 손은 무시" 를 여기에는 쓰지 않는다.
-# 100mm 는 임시 값.
-HAND_CLEAR_MM = 100.0
+# 거리는 config/grasp.yaml hand_clear_mm (결정 24, 12/13: 100 → 60).
 # 가르친 놓는 자세에 더해 볼 손목 돌리기 (도, 앞에서부터). 가르친 자세는 집게가 43~48° 기울어
 # 잡은 칸 옆으로 뻗은 조각은 끝이 매트 아래로 계산된다 → 돌려서 뻗은 쪽을 들어 올린다 (12/04 계산).
 RELEASE_ROLLS = (0.0, 90.0, -90.0, 45.0, -45.0)
@@ -312,6 +311,19 @@ def slot_box(slot: Slot):
     return ((cx - w / 2, cx + w / 2), (cy - h / 2, cy + h / 2))
 
 
+def place_box(slot: Slot):
+    """전달 칸에 놓을 때 조각 가운데가 들어와야 하는 네모: 칸 + handover_margin_mm (결정 25)."""
+    m = slot_margin(slot.zone) if slot.zone == "handover" else 0.0
+    (x0, x1), (y0, y1) = slot_box(slot)
+    return ((x0 - m, x1 + m), (y0 - m, y1 + m))
+
+
+def slot_margin(zone: str) -> float:
+    """칸 경계에서 이만큼 밖까지 그 칸 조각으로 본다. world_state 와 같은 규칙."""
+    rules = grasp_config.load()
+    return {"storage": rules.slot_margin_mm, "handover": rules.handover_margin_mm}.get(zone, 0.0)
+
+
 def _slot_gap(obj: ObjectInfo, slot: Slot) -> float:
     """물건 가운데가 칸 경계에서 얼마나 밖인가 (mm). 안이면 0."""
     return math.hypot(
@@ -322,17 +334,18 @@ def _slot_gap(obj: ObjectInfo, slot: Slot) -> float:
 def in_slot(obj: ObjectInfo, slot: Slot, slots: Mapping[str, Slot]) -> bool:
     """물건 가운데가 그 칸 (위에서 봐서). world_state.slot_of 와 같은 규칙.
 
-    수납칸은 경계에서 grasp.yaml slot_margin_mm 밖까지, 여유가 겹치면 더 가까운 칸만 (결정 5-a).
+    수납칸은 경계에서 grasp.yaml slot_margin_mm (결정 5-a), 전달 칸은 handover_margin_mm 밖까지
+    (결정 25). 여유가 겹치면 더 가까운 칸만.
     """
     gap = _slot_gap(obj, slot)
     if gap <= 0.0:
         return True
-    if slot.zone != "storage" or gap > grasp_config.load().slot_margin_mm:
+    if gap > slot_margin(slot.zone):
         return False
     return all(  # 거리가 같으면 칸 ID 순 — 한 물건이 두 칸에 든 것으로 보지 않게
         (gap, slot.id) < (g, s.id)
         for s in slots.values()
-        if s.id != slot.id and ((g := _slot_gap(obj, s)) <= 0.0 or s.zone == "storage")
+        if s.id != slot.id and (g := _slot_gap(obj, s)) <= slot_margin(s.zone)
     )
 
 
@@ -451,6 +464,52 @@ def _measured(
     )
 
 
+UNKNOWN_CLS = "_unknown_thing"  # 칸은 찼는데 무엇인지 모르는 물건 (world 의 물건 종류가 아님)
+# 그 물건이 차지하는 네모의 절반: 칸 (50mm) + 사방 5mm. 조각이 칸 밖으로 뻗은 몫은 덮지 못한다 —
+# 가장 큰 조각(47.6)까지 덮으면 옆 칸 집기의 93% 가 막힌다 (12/13 계산, 30 이면 41%)
+UNKNOWN_R_MM = 30.0
+UNKNOWN_TOP_MM = 75.0  # 그 물건의 꼭대기: 가장 높이 세운 조각 (세 칸)
+UNKNOWN_NAME = "모르는 물건"
+
+
+def unknown_slots(slots: Mapping[str, object], ids: Collection[str]) -> list[str]:
+    """찼다고 적혔는데 (occupied_by) 그 물건이 물건 목록에 없는 칸. slots 는 dict · Slot 둘 다.
+
+    카메라가 무엇인지 확정하지 못한 칸이다. 적힌 이름은 "_0" 일 수도, 마지막에 본 조각일 수도
+    있어 이름으로 가르지 않는다 (docs/intent/grasp-rules-relax.md 결정 1-6).
+    """
+    out = []
+    for sid, s in slots.items():
+        oid = s.get("occupied_by") if isinstance(s, Mapping) else getattr(s, "occupied_by", None)
+        if oid and oid not in ids:
+            out.append(sid)
+    return out
+
+
+def unknown_things(slots: Mapping[str, Slot], objects: Sequence[ObjectInfo]) -> list[ObjectInfo]:
+    """모르는 물건이 있는 칸마다 가짜 물건 하나 — 장애물로만 쓴다 (집을 대상이 아님)."""
+    return [
+        ObjectInfo(
+            id=f"{sid} {UNKNOWN_NAME}",
+            cls=UNKNOWN_CLS,
+            confidence=0.0,
+            pose_mm=(
+                float(slots[sid].center_mm[0]),
+                float(slots[sid].center_mm[1]),
+                UNKNOWN_TOP_MM / 2.0,
+            ),
+            yaw_deg=None,
+            slot_id=sid,
+        )
+        for sid in unknown_slots(slots, {o.id for o in objects})
+    ]
+
+
+def only_unknown(others: Sequence[motion.Obstacle] | None) -> list[motion.Obstacle]:
+    """장애물 중 모르는 물건만. 칸 안 조각을 집을 때도 연 손가락이 닿는지 본다."""
+    return [ob for ob in others or () if ob.name.endswith(UNKNOWN_NAME)]
+
+
 def unknown_box(o: ObjectInfo) -> motion.Obstacle:
     """자세를 모르는 물체: 무게중심에서 가장 먼 칸 모서리까지를 반지름으로 한 네모.
 
@@ -469,6 +528,8 @@ def unknown_box(o: ObjectInfo) -> motion.Obstacle:
             for du in (-0.5, 0.5)
             for dv in (-0.5, 0.5)
         )
+    elif o.cls == UNKNOWN_CLS:
+        r = UNKNOWN_R_MM
     else:
         r = CUBE_MM / 2 * math.sqrt(2)
     x, y = float(o.pose_mm[0]), float(o.pose_mm[1])
@@ -691,7 +752,8 @@ class _MoveSkill:
             return None, {"code": "GRASP_FAILED", "reasons": ["자세 · 방향 모름"]}
         arms = sorted(self._free_arms(world), key=lambda a: _dist(_pan_xy(a), obj.pose_mm))
         # 다른 물체 중 가장 높은 꼭대기 (pose_mm z = 높이 절반) — 쥐고 지나가는 높이 기준
-        top = max((2.0 * float(o.pose_mm[2]) for o in world.objects if o.id != obj.id), default=0.0)
+        things = [*world.objects, *unknown_things(world.slots, world.objects)]
+        top = max((2.0 * float(o.pose_mm[2]) for o in things if o.id != obj.id), default=0.0)
         others = self._obstacles(world, obj)  # 칸 사이 옮기기에서 옆 물체 검사 (#16)
         if not arms:
             return None, {"code": "ARM_CONFLICT", "reasons": ["쉬는 팔 없음"]}
@@ -968,6 +1030,9 @@ class _MoveSkill:
         cells = self._cells(obj)
         assert cells is not None and obj.yaw_deg is not None  # choose 가 먼저 확인
         corners = grasp.piece_corners(cells, obj.pose_mm[:2], obj.yaw_deg, CUBE_MM)
+        bad = spot_problem(obj, cells, corners, g, gz, only_unknown(others))
+        if bad:
+            raise ValueError(bad)
 
         def held_at(q_grasp):  # 집는 자세가 정해지면 → 쥔 조각의 가장 낮은 점 함수
             return motion.held_low(tip, frame, q_grasp, corners)
@@ -986,7 +1051,7 @@ class _MoveSkill:
                 start if ap is None else None,
                 aim.tip,
                 taught,
-                slot_box(dest),
+                place_box(dest),
                 s.open_pct,
                 s.close_pct,
                 gz,
@@ -1020,7 +1085,7 @@ class _MoveSkill:
         어느 방향으로 놓여도 덮도록 넉넉한 네모 (unknown_box) — 덜 정확하지만 덜 위험하다.
         """
         out: list[motion.Obstacle] = []
-        for o in world.objects:
+        for o in [*world.objects, *unknown_things(world.slots, world.objects)]:
             if o.id == obj.id:
                 continue
             cells = self._cells(o)
@@ -1107,6 +1172,12 @@ class _MoveSkill:
             return self._result("HOLD", "STATE_INVALID", obs, t0)  # 놓았지만 확인 못 함
         o = next((x for x in after.objects if x.id == obj_id), None)
         if o is None:
+            if dest.id in unknown_slots(after.slots, {x.id for x in after.objects}):
+                # 놓은 칸에 무엇이 있는데 그 조각인지 모른다 — 안 놓였다고 말하지 않는다
+                obs.update(verified=False, dest_unknown=True)
+                if self.allow_unverified:
+                    return self._result("SUCCESS", None, obs, t0)
+                return self._result("HOLD", "STATE_INVALID", obs, t0)
             return self._result("FAILED", "PLACE_MISMATCH", {**obs, "verified": True}, t0)
         obs.update(verified=True, seen_at=list(o.pose_mm))
         if in_slot(o, dest, after.slots):
@@ -1185,8 +1256,9 @@ class HandOverSkill(_MoveSkill):
 
     @staticmethod
     def _hand_near(world: WorldState, slot: Slot) -> bool:
-        """그 전달 칸 가운데에서 HAND_CLEAR_MM 안에 손이 보이나 (구역 상관없이).
+        """그 전달 칸 가운데에서 hand_clear_mm 안에 손이 보이나 (구역 상관없이).
 
         시작 전 확인만 한다. 움직이는 도중 들어오는 손은 [R6-hand] 보류 (danger · 비상 정지).
         """
-        return any(_dist(h.pose_mm, slot.center_mm) < HAND_CLEAR_MM for h in (world.hands or []))
+        clear = grasp_config.load().hand_clear_mm
+        return any(_dist(h.pose_mm, slot.center_mm) < clear for h in (world.hands or []))

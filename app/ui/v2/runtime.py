@@ -797,19 +797,22 @@ def hand_judge(
 
 def load_hand_judge(frame_size: Callable | None = None) -> Callable[[list], list[dict] | None]:
     """실장비용 hand_judge: 위 카메라 보정 · config/zones.yaml · 팔 받침 위치 ·
-    config/slots_soma.yaml 전달 칸(HAND_CLEAR_MM 안 손, Skill 의 _hand_near 와 같은 거리)을 읽는다.
+    config/slots_soma.yaml 전달 칸(config/grasp.yaml hand_clear_mm 안 손, Skill 의 _hand_near 와
+    같은 거리)을 읽는다.
 
     "가까운 팔"은 Skill 과 같은 계산(pick_place._pan_xy, 받침 회전축)을 쓴다 — 두뇌와 Skill 이
     같은 손을 두고 다른 팔을 가까운 팔로 보지 않게. 하나라도 못 읽으면 늘 None 을 돌려준다.
     """
     try:
+        from app.core import grasp_config
         from app.core import hand_zone as hz
         from app.core.layout import load_soma_slots
         from app.skills import ik
-        from app.skills.pick_place import HAND_CLEAR_MM, _pan_xy
+        from app.skills.pick_place import _pan_xy
         from app.vision import world_state as vw
 
         H, size, _ = vw.load_top_h()
+        clear_mm = grasp_config.load().hand_clear_mm
         zones = hz.load()
         arms = {a: _pan_xy(a) for a in ik.CALIB_MAT}
         handover = {
@@ -831,7 +834,7 @@ def load_hand_judge(frame_size: Callable | None = None) -> Callable[[list], list
         size=size,
         frame_size=frame_size,
         handover=handover,
-        clear_mm=HAND_CLEAR_MM,
+        clear_mm=clear_mm,
         palm_target=palm_target,
     )
 

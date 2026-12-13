@@ -384,6 +384,8 @@ class Hub:
     motion: dict | None = None  # 마지막으로 시작한 작업 (화면 · 기록이 보는 것)
     jobs: list = field(default_factory=list)  # 시작한 작업들 (끝난 것은 다음 시작 때 치움)
     arm_stops: dict = field(default_factory=dict)  # 팔 하나만 세운 팔로워 {보정 id: 이유} (D-20)
+    # 그중 사람이 화면에서 풀어야 하는 팔 {보정 id: 이유} (모터 부하 · 온도, 결정 19)
+    arm_holds: dict = field(default_factory=dict)
     # 작업이 팔에 움직이라는 명령을 보내기 직전 (작업 스레드) 부른다: 그 팔 가까이 이미 위험한
     # 손이 보였으면 부르는 쪽(두뇌)이 그 팔을 세운다 → 명령은 정지 상태라 나가지 않는다 (D-20)
     command_check: Callable[[str], None] | None = None
@@ -545,6 +547,12 @@ class Hub:
             except Exception:
                 return False
 
+    def hold_arm(self, arm_id: str, why: str) -> bool:
+        """stop_arm 과 같지만 사람이 '정지 풀기' 를 누를 때까지 손이 비켜도 풀리지 않는다."""
+        with self.estop_lock:
+            self.arm_holds[arm_id] = why
+        return self.stop_arm(arm_id, why)
+
     def release_arm(self, arm_id: str) -> Done:
         """팔 하나 정지 풀기 (D-20: 손이 비킨 뒤 두뇌가 부른다).
 
@@ -554,6 +562,8 @@ class Hub:
         with self.lock:
             if arm_id not in self.arm_stops:
                 return Done(True, "정지 상태가 아닙니다")
+            if arm_id in self.arm_holds:
+                return Done(False, "사람이 팔을 확인하고 화면에서 풀어야 합니다")
             if self.estop:
                 return Done(False, "모두 정지 상태입니다 (화면에서 정지 풀기)")
             if any(m.get("arms") is None or arm_id in m["arms"] for m in self._running()):
@@ -644,6 +654,12 @@ class Hub:
         if seq != done:
             return Done(False, "정지 명령을 보내는 중입니다. 끝난 뒤 다시 풀어 주세요")
         with self.lock:
+            if not self.estop and self.arm_holds:
+                # 모두 정지는 아님: 다른 팔은 일하는 중일 수 있다. 사람 확인만 지우고, 그 팔은
+                # 가까이 손이 없을 때 두뇌가 푼다 (release_arm)
+                with self.estop_lock:
+                    self.arm_holds.clear()
+                return Done(True, "확인했어요. 가까이 손이 없으면 그 팔 정지를 풀게요")
             if self._busy():
                 return Done(False, "작업이 아직 끝나지 않아 정지를 풀 수 없습니다")
             # 정지 명령을 보내는 중이면 기다리지 않고 거절
@@ -659,6 +675,7 @@ class Hub:
                         a.release_stop()
                 self.estop = False
                 self.stop_failed = {}
+                self.arm_holds.clear()
                 self.arm_stops.clear()  # 사람이 모두 풀었다 — 팔 하나 정지도 함께 풀림
             finally:
                 self.estop_lock.release()
@@ -1142,6 +1159,7 @@ class Hub:
             "busy": self.busy(),
             "busy_arms": sorted(self.busy_arms()),
             "arm_stops": dict(self.arm_stops),
+            "arm_holds": dict(self.arm_holds),
             "estop": self.estop,
         }
 

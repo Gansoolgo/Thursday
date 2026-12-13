@@ -210,7 +210,8 @@
 
   function render(s, server) {
     // 정지 중이면 안내 줄과 정지 풀기 버튼
-    $("#banner-estop").hidden = !s.estop;
+    // 팔 하나만 세웠어도 사람이 풀어야 하면 (모터 부하 · 온도) 같은 버튼을 보여 준다
+    $("#banner-estop").hidden = !s.estop && !Object.keys(s.arm_holds || {}).length;
     // 정지 명령이 실패한 팔 (멀티탭 경고)
     const failed = Object.keys(s.stop_failed || {});
     $("#banner-stopfail").hidden = failed.length === 0;

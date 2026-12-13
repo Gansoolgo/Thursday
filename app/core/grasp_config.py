@@ -19,6 +19,12 @@ class GraspConfig:
     wrist_again: bool = True  # 손목이 반대쪽으로 풀리면 그쪽 기준으로 다시 계산 (결정 15)
     pick_loose: bool = True  # 조립 중 칸 밖 (로봇 쪽) 조각도 집기 (결정 5-b)
     retry_other: bool = True  # 빗나가면 새 사진 · 다른 잡는 법으로 다시 (결정 17)
+    resume_auto: bool = True  # 손 정지가 풀리면 묻지 않고 이어 감 (결정 3-2)
+    back_any_slot: bool = True  # 집은 칸이 찼으면 가까운 빈 수납칸에 되돌림 (A3)
+    stop_one_arm: bool = True  # 부하 · 온도 정지는 그 팔만 (결정 19)
+    taken_after_s: float = 5.0  # 놓은 조각을 못 본 채 칸이 비면 이 뒤 가져간 것 (결정 23). 0 = 끔
+    hand_clear_mm: float = 60.0  # 전달 칸 가운데에서 손이 이 안이면 기다림 (결정 24)
+    handover_margin_mm: float = 25.0  # 전달 칸 놓기 · 카메라 판정 여유 (결정 25). 0 = 칸 안만
 
     def __post_init__(self) -> None:
         if self.ik not in IK_KINDS:
@@ -26,7 +32,22 @@ class GraspConfig:
         m = self.slot_margin_mm
         if isinstance(m, bool) or not isinstance(m, int | float) or not 0 <= m <= 15:
             raise ValueError(f"grasp.yaml slot_margin_mm: {m!r} — 0 ~ 15")
-        for name in ("wrist_again", "pick_loose", "retry_other"):
+        for name, lo, hi in (
+            ("taken_after_s", 0, 60),
+            ("hand_clear_mm", 60, 100),
+            ("handover_margin_mm", 0, 25),
+        ):
+            v = getattr(self, name)
+            if isinstance(v, bool) or not isinstance(v, int | float) or not lo <= v <= hi:
+                raise ValueError(f"grasp.yaml {name}: {v!r} — {lo} ~ {hi}")
+        for name in (
+            "wrist_again",
+            "pick_loose",
+            "retry_other",
+            "resume_auto",
+            "back_any_slot",
+            "stop_one_arm",
+        ):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"grasp.yaml {name}: {getattr(self, name)!r} — true | false")
 

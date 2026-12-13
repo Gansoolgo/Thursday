@@ -12,7 +12,10 @@ from test_assembly import STORAGE, two
 from test_brain_v2 import Clock, hub, wait_until
 from test_next_piece import DropSkills, flow, settle
 
+from app.core import grasp_config
 from app.core.types import SkillResult
+
+HOME_ONLY = grasp_config.GraspConfig(back_any_slot=False)  # 집은 칸에만 되돌림 (예전 규칙)
 
 GEOM = {
     "q_grasp": [1.0] * 5,
@@ -62,13 +65,15 @@ class BackSkills(DropSkills):
         self.pick = lambda arm, obj: ("SUCCESS", None, {"held": dict(GEOM)})
         self.put = lambda arm, held, hand_ok: ("SUCCESS", None, {"stage": "run", "released": True})
         self.put_hand_oks: list = []
+        self.put_at: list = []  # 다른 빈 칸이면 그 가운데, 집은 칸이면 None
         self.put_others: list = []  # place_back 에 넘긴 옆 물체 (물건 id)
 
     def make(self, arms):
         f = super().make(arms)
         box = self
 
-        def place_back(arm, held, hand_ok=None, others=()):
+        def place_back(arm, held, hand_ok=None, others=(), at_mm=None):
+            box.put_at.append(at_mm)
             box.calls.append(("putback", arm, held))
             box.put_hand_oks.append(hand_ok)
             box.put_others.append(sorted(o.id for o in others))
@@ -189,6 +194,7 @@ def test_b13_nothing_to_fetch_after_putting_back_keeps_holding(two):
 # ---------------- 완료 조건 2: 되돌릴 수 없으면 쥔 채 이유, 팔은 안 움직임 ----------------
 def _refused(two, sk, ws_after=None, why="", setup=None):
     a = blocked_left(two, sk, ws_after=ws_after)
+    a.rules = HOME_ONLY
     if setup is not None:
         setup(a)
     said = a.tick(True, set())
@@ -350,6 +356,7 @@ def test_b13_a_still_band_hand_does_not_make_two_alternating_messages(two):
 
     sk = BackSkills(ok_arms=("follower_1",))
     a = blocked_left(two, sk, ws_after=wss(("soma_t", "S2"), ("soma_z", "S1"), ts=2.0))
+    a.rules = HOME_ONLY
     a.seen["views"] = [dict(LEFT_HAND)]
     first = a.tick(True, set())
     assert len(first) == 1 and "S1 칸이 비어 있지 않음" in first[0]

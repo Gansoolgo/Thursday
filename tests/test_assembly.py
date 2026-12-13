@@ -207,7 +207,8 @@ def test_waits_and_says_why_when_only_an_unchecked_arm_can_reach(two):
     a = flow(two, sk, lambda: ws(("soma_l", "S4")))
     a.start()
     said = a.tick(True, set())
-    assert sk.calls == [] and "팔 2 확인 전이라 L 조각을 못 집어요" in said[0]
+    want = "팔 2을 지금 못 써요. L 은 직접 가져가시거나 팔 1 쪽 수납칸에 옮겨 주세요."
+    assert sk.calls == [] and want in said[0]
     assert a.tick(True, set()) == []  # 같은 말을 되풀이하지 않는다
 
 

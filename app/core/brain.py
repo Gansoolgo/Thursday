@@ -59,6 +59,7 @@ from dataclasses import dataclass, replace
 from app.core import app_control as ac
 from app.core import assembly as asm
 from app.core import errand as er
+from app.core import grasp_config
 from app.core import hand_zone as hz
 from app.core import readiness as rd
 from app.core import safety_gate as sg
@@ -2375,6 +2376,7 @@ class Brain:
                 "seen": False,
                 "misses": 0,
                 "ts": None,
+                "at": self.clock(),
                 "assembly": True,
             }
         self._assembly_given = len(given)
@@ -2426,12 +2428,25 @@ class Brain:
             here = [slot.get("occupied_by")] + [
                 o["id"] for o in ws.get("objects") or [] if o.get("slot_id") == w["slot"]
             ]
+            ids = {o["id"] for o in ws.get("objects") or []}
             if any(oid and _piece(oid) == piece for oid in here):
                 w["seen"], w["misses"] = True, 0
-            elif w["seen"]:
+            elif here[0] and here[0] not in ids:
+                w["misses"] = 0  # 칸에 무엇이 있는데 무엇인지 모른다 — 사라진 것이 아니다
+            elif w["seen"] or self._unseen_taken(w, here):
                 w["misses"] += 1
                 if w["misses"] >= USED_MISSES:
                     self._mark_used(piece, w["object_id"], w["slot"])
+
+    def _unseen_taken(self, w: dict, here: list) -> bool:
+        """조립이 놓은 조각을 카메라가 한 번도 못 본 채 시간이 지났고 칸이 비었나 (결정 23).
+
+        카메라가 보기 전에 사람이 바로 가져간 것으로 본다 (부르는 쪽이 여러 번 이어서 확인).
+        """
+        wait = grasp_config.load().taken_after_s
+        if not wait or any(here) or "at" not in w:
+            return False
+        return self.clock() - w["at"] >= wait
 
     # ---------- 정리 (optimize_layout, #16) ----------
     def _layout_compute(self, ws, world_name: str) -> tuple[str, int | None, dict]:
@@ -4333,6 +4348,7 @@ class Brain:
             else {"label": m["label"], "elapsed_s": round(time.time() - m["t0"], 1)},
             "estop": bool(self.hub.estop),
             "arm_stops": dict(getattr(self.hub, "arm_stops", {})),
+            "arm_holds": dict(getattr(self.hub, "arm_holds", {})),
             "assembly": None if self.assembly is None else self.assembly.status(),
             "used": [dict(u) for u in self.used],
             "stop_failed": dict(self.hub.stop_failed),

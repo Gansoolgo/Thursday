@@ -235,6 +235,7 @@ def obstacle_top(world: dict | None) -> float | None:
 
     pose_mm z 는 물체 가운데 높이 → 꼭대기 = 2z (pick_place.choose 와 같은 계산).
     높이를 못 읽는 물체는 세운 조각(STANDING_TOP_MM)으로 본다.
+    무엇인지 모르는 물건이 있는 칸은 가장 높이 세운 조각 (pick_place.UNKNOWN_TOP_MM) 으로 본다.
     """
     if not isinstance(world, dict) or world.get("valid") is False:
         return None  # 못 봤거나 믿을 수 없는 작업대 — 높이를 모름 (Codex 12/08 F1)
@@ -245,6 +246,9 @@ def obstacle_top(world: dict | None) -> float | None:
         except (AttributeError, IndexError, TypeError, ValueError):
             z = STANDING_TOP_MM
         top = max(top, z if math.isfinite(z) else STANDING_TOP_MM)
+    ids = {o.get("id") for o in world.get("objects") or [] if isinstance(o, dict)}
+    if pk.unknown_slots(world.get("slots") or {}, ids):
+        top = max(top, pk.UNKNOWN_TOP_MM)
     return top
 
 

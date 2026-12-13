@@ -68,14 +68,19 @@ def no_band_hand(fr: flow.FlowRig) -> None:
 
 
 def miss_grips(fr: flow.FlowRig, n: int) -> None:
-    """처음 n 번은 집게가 빈 채 닫힌다 (조각을 놓침, A8 · B10)."""
-    near, left = fr.table_piece_near, [n]
+    """처음 집는 조각을 n 번 놓친다 — 집게가 빈 채 닫힌다 (A8 · B10).
+
+    두 팔이 함께 집어도 놓침이 두 조각에 나뉘지 않게 처음 놓친 조각만 센다.
+    """
+    near, left, which = fr.table_piece_near, [n], [None]
 
     def missing(arm_id, q):  # 닫을 때만 부른다 (FlowArm.move_joints)
-        if left[0] > 0:
+        p = near(arm_id, q)
+        if p is not None and left[0] > 0 and which[0] in (None, p):
+            which[0] = p
             left[0] -= 1
             return None
-        return near(arm_id, q)
+        return p
 
     fr.table_piece_near = missing
 
