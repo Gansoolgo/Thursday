@@ -1066,7 +1066,9 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
 
         side = side_assist.SideBuilder(lambda: _cam_frame(hub, "side"))
 
-    def build(rgb, *, timestamp, slot_filter):
+    sides = vw.load_sides() if cfg.world_by_arm else None  # 팔 쪽별 믿음 (기본 꺼짐)
+
+    def build(rgb, *, timestamp, slot_filter, moving_arms=()):
         H, size, why = calib["top"]
         if H is None:
             raise Unavailable(why)
@@ -1081,6 +1083,8 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
                 segment=seg["run"],
                 slot_filter=slot_filter,
                 timestamp=timestamp,
+                sides=sides,
+                moving_arms=moving_arms,
             )
         return vw.build_world_state(
             rgb,
@@ -1090,6 +1094,8 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
             segment=seg["run"],
             slot_filter=slot_filter,
             timestamp=timestamp,
+            sides=sides,
+            moving_arms=moving_arms,
         )
 
     def make(brain) -> WorldLoop:
@@ -1104,7 +1110,8 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
             frame=lambda: _top_frame(hub),
             build=build,
             extras=lambda: world_extras(hub, brain, calib["top"][0], calibrated, motion),
-            moving=lambda: bool(motion.poll()),  # 작업 중이어도 팔이 멈췄으면 본다 (R6-F1)
+            moving=motion.poll,  # 움직인 팔들. 작업 중이어도 팔이 멈췄으면 본다 (R6-F1)
+            sides=sides,
             source=lambda: hub.cam("top"),  # 끊기거나 다시 연결하면 앞 결과를 안 씀 (R6-F4)
             period_s=cfg.world_period_s,
             max_age_s=cfg.world_fresh_s,
