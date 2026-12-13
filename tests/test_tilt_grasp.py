@@ -18,6 +18,12 @@ from tests.test_pick_place_skill import OPEN, MockJointArm, fake_kin, world
 ARMS = {"follower_1": (175.0, 325.0), "follower_2": (430.0, 330.0)}
 
 
+@pytest.fixture(autouse=True)
+def full_lift(monkeypatch):
+    """늘 50mm 를 든다 — 덜 들면 (결정 13) 세워서 되는 자리도 기울이기 시험에 쓰려고."""
+    monkeypatch.setattr(motion, "LOWER_LIFTS_MM", ())
+
+
 def use(monkeypatch, **kw):
     cfg = replace(grasp_config.load(), **kw)
     monkeypatch.setattr(grasp_config, "load", lambda: cfg)
@@ -81,7 +87,7 @@ def test_tilt_setting_range(bad):
 
 
 # ---------------- 계획 ----------------
-def _choose(piece, yaw, src, dst, posture=pk.canonical_posture, zone="storage"):
+def _choose(piece, yaw, src, dst, posture=pk.canonical_posture, zone="storage", sees=True):
     """팔 2 로 src 의 조각을 dst 칸으로 (그 칸 말고는 빈 작업대)."""
     x, y = ARMS["follower_2"]
     q = ik.mat_to_joints("follower_2", x, y, motion.ABOVE_MM, 0.0)
@@ -89,6 +95,7 @@ def _choose(piece, yaw, src, dst, posture=pk.canonical_posture, zone="storage"):
         {"follower_2": MockJointArm([*q.q_deg, OPEN])},
         {"follower_2": pk.DEFAULT_SETUPS["follower_2"]},
         posture=posture,
+        sees_all=lambda: sees,
     )
     storage, _, _ = load_soma_slots()
     slots = {s.id: s for s in storage}
@@ -205,6 +212,12 @@ def test_tilted_piece_must_not_press_the_mat(monkeypatch):
     assert choice is None or choice.tilt_deg == 0.0
 
 
+def test_no_tilt_when_something_unsure_was_seen():
+    """확실하지 않은 검출은 물건 목록에 없다 — 그쪽으로 손가락을 기울일 수 있다 (Codex F7)."""
+    assert _choose(*ONLY_TILTED)[0] is not None
+    assert _choose(*ONLY_TILTED, sees=False)[0] is None
+
+
 @pytest.mark.parametrize(("piece", "yaw"), [("soma_t", 270.0), ("soma_z", 135.0)])
 def test_hand_over_slot_pick_can_tilt_too(monkeypatch, piece, yaw):
     """전달 칸 (가르친 자세) 으로 옮길 때는 집는 쪽만 기울인다."""
@@ -216,6 +229,7 @@ def test_hand_over_slot_pick_can_tilt_too(monkeypatch, piece, yaw):
             {"follower_2": MockJointArm([*q.q_deg, OPEN])},
             {"follower_2": pk.DEFAULT_SETUPS["follower_2"]},
             posture=pk.canonical_posture,
+            sees_all=lambda: True,
         )
         obj = ObjectInfo("P", piece, 0.9, (385.0, 295.0, 12.5), yaw, "S6")
         slot = Slot("H2", "handover", (520.0, 130.0, 0.0), (50.0, 50.0), None)
@@ -264,6 +278,19 @@ def test_pick_hold_does_not_tilt_when_neighbours_are_unknown(monkeypatch):
     monkeypatch.setattr(pk, "tilt_kin", lambda k, t: tried.append(t) or real(k, t))
     assert _hold("S2", "soma_v", 0.0, others=None)[3].failure_code == "OUT_OF_REACH"
     assert tried and set(tried) == {0.0}  # 기울인 계산은 시작도 하지 않는다
+
+
+@pytest.mark.slow
+def test_pick_hold_does_not_tilt_when_something_unsure_was_seen(monkeypatch):
+    real = rg.Rig.handover
+
+    def unsure(self):
+        sk = real(self)
+        sk.sees_all = lambda: False
+        return sk
+
+    monkeypatch.setattr(rg.Rig, "handover", unsure)
+    assert _hold("S2", "soma_v", 0.0)[3].failure_code == "OUT_OF_REACH"
 
 
 @pytest.mark.slow

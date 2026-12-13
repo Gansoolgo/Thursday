@@ -28,15 +28,16 @@ class EndFlow:
         self.end_wait: dict[str, float] = {}  # 팔 → 화면을 기다리기 시작한 시각
         self.end_tries: dict[str, int] = {}
 
-    def begin_end(self, direct: bool = False) -> None:
+    def begin_end(self, direct: bool = False, seq: int | None = None) -> None:
         """조립을 그만두고 쥔 조각을 놓기 시작한다. 하던 작업은 부르는 쪽이 이미 세웠다.
 
         direct: 빈 팔은 대기 자리를 거치지 않고 선 자리에서 바로 접을 수 있다 (fold_anywhere).
+        seq: 종료를 받아들인 때의 정지 번호 (없으면 지금).
         """
         self._end_reset()
         self.ending, self.end_direct = True, direct
         self.active = False
-        self.stop_seq = self._seq()
+        self.stop_seq = self._seq() if seq is None else seq
         self.ask = self.asking = None
         self.keep, self.no_back = {}, {}
         self.wait_clear.clear()
@@ -161,7 +162,7 @@ class EndFlow:
     def _start_set_down(self, arm: str) -> bool:
         from app.core.assembly import _valid
 
-        piece, mine = self.holding.get(arm, ("", None))
+        piece = self.holding.get(arm, ("", None))[0]
         geom = self.held_geom.get(arm) if piece else None
 
         def work(cancelled, arms):
@@ -178,7 +179,7 @@ class EndFlow:
                     "recheck": True,
                 }
                 return SkillResult("FAILED", "STATE_INVALID", obs, t, time.time())
-            others = [o for o in self._objects(now) if o.id != mine]
+            others = self._not_held(self._objects(now), arm)
             return self.make_skill(arms).set_down(
                 arm, geom, hand_ok=lambda: self._under_ok(arm), others=others
             )

@@ -97,3 +97,11 @@ def test_a_changing_handover_slot_is_not_counted_as_seen(two):
     w["unsettled_slots"] = []
     a._note_slots(None, {"follower_1": arm_view(w, "follower_1")})
     assert a.slot_wait == {"H1": "seen"}
+
+
+def test_a_new_piece_in_an_unsettled_slot_is_not_a_loose_piece():
+    """3프레임 전에는 slot_id 가 없다 — 칸 밖 조각으로 보고 집지 않는다 (Codex F9)."""
+    w = side_ws(("soma_p", "S1"), ("soma_t", "S2"), trusted=["follower_1"], unsettled=["S1"])
+    w["objects"][0].update(slot_id=None, pose_mm=[150.0, 330.0, 12.5])
+    w["objects"][1].update(slot_id=None, pose_mm=[150.0, 230.0, 12.5])  # 정말 칸 밖
+    assert [o["cls"] for o in arm_view(w, "follower_1")["objects"]] == ["soma_t"]

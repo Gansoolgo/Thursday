@@ -980,11 +980,12 @@ class _MoveSkill:
         수납칸에 놓는 것이면 다음에 집기 쉬운 방향으로 돌려 놓는 계획을 먼저 찾고, 안 되면 돌리지
         않는다 (결정 29). 집게를 세워서 다 안 되면 조금 기울여 처음부터 다시 찾는다 (결정 14).
         """
+        sure = self.sees_all is not None and bool(self.sees_all())  # 모르는 물체 쪽으로 안 기울인다
         for dest in dests:
             turns = (*self._turns(arm_id, obj, dest), 0.0)
             for tilt, turn, g in (
                 (tilt, turn, g)
-                for tilt in tilts(self.kinematics(arm_id))
+                for tilt in (tilts(self.kinematics(arm_id)) if sure else (0.0,))
                 for turn in turns
                 for g in grasp.lower_first(grasps)
             ):

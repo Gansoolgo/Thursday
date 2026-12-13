@@ -329,6 +329,9 @@ class _Loop:
     def status(self) -> dict:
         return {"on": True, "reason": None}
 
+    def sees_all(self) -> bool:
+        return True  # 가짜 작업대는 적힌 물체가 전부다
+
 
 class FlowBrain(br.Brain):
     """한 말(자막 · 소리 모두)과 질문을 가짜 시계 시각과 함께 남긴다."""
@@ -443,7 +446,8 @@ class FlowRig:
             setups = pk.setups_with_standby(standby, rolls=rolls) if standby else None
             # build_brain: pick_place 만 비전 자세 (vision_posture — mock 에서는 None)
             posture = pk.canonical_posture if POSTURE == "known" else None
-            return registry.make_skill(name, arms, obs, setups=setups, posture=posture)
+            kw = {"sees_all": lambda: True}  # 가짜 작업대는 적힌 물체가 전부다
+            return registry.make_skill(name, arms, obs, setups=setups, posture=posture, **kw)
 
         def run_steps(steps, ws, arms, cancelled):
             return registry.run_steps(steps, ws, arms, cancelled, observe=self.truth_ws, make=make)

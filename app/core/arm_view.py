@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+from app.core import grasp_config
+
 UNKNOWN_OBJECT = "_0"  # app/vision/world_state.py 와 같은 값 (core 는 vision 을 import 하지 않는다)
 
 
@@ -19,6 +21,7 @@ def arm_view(ws, arm: str):
     - arm 이 믿을 수 있는 팔이 아니면 valid=False.
     - 믿을 수 있으면 valid=True 로 하고, 아직 못 믿는 칸(unsettled_slots)은 '모르는 물건이 있는
       칸' 으로 바꾼다 — 그 칸 조각은 집지 않고 놓지도 않지만, 장애물로는 피한다.
+    새로 놓인 조각은 3프레임 전까지 slot_id 가 없으므로, 못 믿는 칸 자리에 있으면 칸 조각으로 본다.
     다른 팔 쪽 물건은 그대로 둔다 (옆 물체 검사가 본다). 어느 칸이 이 팔 것인지는 부르는 쪽이 안다.
     """
     if not isinstance(ws, Mapping) or ws.get("trusted_arms") is None:
@@ -33,5 +36,25 @@ def arm_view(ws, arm: str):
         sid: dict(s, occupied_by=UNKNOWN_OBJECT) if sid in off else s
         for sid, s in (ws.get("slots") or {}).items()
     }
-    out["objects"] = [o for o in ws.get("objects") or [] if o.get("slot_id") not in off]
+    boxes = [s for sid, s in (ws.get("slots") or {}).items() if sid in off]
+    out["objects"] = [
+        o
+        for o in ws.get("objects") or []
+        if o.get("slot_id") not in off
+        and not (o.get("slot_id") is None and any(_over(o, s) for s in boxes))
+    ]
     return out
+
+
+def _over(o: Mapping, slot: Mapping) -> bool:
+    """조각 가운데가 칸 네모 (+ 칸 여유) 안인가. 자리를 읽지 못하면 안이라고 본다."""
+    try:
+        r = grasp_config.load()
+        gap = r.slot_margin_mm if slot.get("zone") == "storage" else r.handover_margin_mm
+        return all(
+            abs(float(o["pose_mm"][i]) - float(slot["center_mm"][i]))
+            <= float(slot["size_mm"][i]) / 2 + gap
+            for i in (0, 1)
+        )
+    except (KeyError, IndexError, TypeError, ValueError):
+        return True

@@ -322,6 +322,7 @@ class Rig:
             handover_slots=hand_slots,
             handover_poses=pk.load_handover_poses(),
             band_y=getattr(zones, "band_y_mm", None),
+            sees_all=lambda: True,  # 가짜 작업대는 적힌 물체가 전부다
         )
 
     def give_to_slot(self, obj: ObjectInfo, arms: Sequence[str] | None = None) -> SkillResult:
@@ -349,6 +350,7 @@ class Rig:
             clock=self.clock,
             posture=pk.canonical_posture,
             allow_unverified=True,
+            sees_all=lambda: True,  # 가짜 작업대는 적힌 물체가 전부다
         )
         r = sk.execute(PlanStep("hand_over", obj.id, None), voice_world([obj]))
         return self._note(str((r.observations or {}).get("arm") or ""), "hand_over", r)

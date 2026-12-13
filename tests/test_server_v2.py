@@ -1258,3 +1258,24 @@ def test_side_palm_view_runs_only_after_side_frames_were_sent(brain, hub):
         assert c.get("/cam/side.mjpg").status_code == 200
     srv.overlay_side_shapes()
     assert calls == [1]
+
+
+def test_finish_waiting_in_line_carries_the_stop_number(brain, hub, client, monkeypatch):
+    """종료도 받아들인 순간의 정지 번호를 싣는다 (Codex F1)."""
+    got = []
+    monkeypatch.setattr(brain, "finish", lambda seen=None: got.append(seen) or {"ok": True})
+    with connect(client) as ws:
+        assert call(ws, "finish")["ok"]
+    assert got == [hub.stop_seq]
+
+
+def test_release_passes_the_arms_the_person_saw(brain, hub, client, monkeypatch):
+    got = []
+    real = brain.release
+    monkeypatch.setattr(
+        brain, "release", lambda s, holds_seen=None: got.append(holds_seen) or real(s)
+    )
+    with connect(client) as ws:
+        call(ws, "release", {"stop_seq": hub.stop_seq, "holds": ["follower_1"]})
+        assert not call(ws, "release", {"stop_seq": hub.stop_seq, "holds": "follower_1"})["ok"]
+    assert got == [["follower_1"]]

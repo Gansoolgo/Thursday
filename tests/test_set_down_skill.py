@@ -92,3 +92,18 @@ def test_set_down_outside_the_arm_side_is_refused():
     n = len(r.log.moves)
     res = sk.set_down(a, held, lambda: "")
     assert res.status == "FAILED" and len(r.log.moves) == n
+
+
+def test_set_down_is_refused_when_the_piece_would_press_the_mat(monkeypatch):
+    """손목이 같이 돌아 조각 모서리가 손끝보다 더 내려가면, 도착으로 안 본다."""
+    r, sk, a, held = _held()
+    n, real = len(r.log.moves), motion.held_low
+
+    def dips(*args):
+        low = real(*args)
+        return lambda q: low(q) - ([0.0, 0.0, 30.0] if low(q)[2] < 25.0 else [0.0, 0.0, 0.0])
+
+    monkeypatch.setattr(motion, "held_low", dips)
+    res = sk.set_down(a, held, lambda: "")
+    assert res.status == "FAILED" and "매트 위 -" in res.observations["reason"], res.observations
+    assert len(r.log.moves) == n

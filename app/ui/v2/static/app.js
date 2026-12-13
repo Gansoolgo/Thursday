@@ -147,8 +147,9 @@
   // 사람이 풀어야 하는 팔들 — 누르는 사이 다른 팔이 새로 섰으면 그 팔까지 풀지 않는다
   const holdsNow = () => Object.keys((HB.state && HB.state.arm_holds) || {}).sort().join();
 
-  async function release(seq = null) {
-    const res = await HB.send("release", seq === null ? {} : { stop_seq: seq });
+  async function release(seq = null, holds = "") {
+    const seen = holds ? holds.split(",") : [];
+    const res = await HB.send("release", seq === null ? {} : { stop_seq: seq, holds: seen });
     if (!res.ok) note(res.msg || res.error || "정지를 풀지 못했어요", 6000);
   }
 
@@ -186,7 +187,7 @@
       timer = setTimeout(() => {
         timer = null;
         delete btn.dataset.holding;
-        if (canRelease(seenStops, seenHolds)) release(seenSeq);
+        if (canRelease(seenStops, seenHolds)) release(seenSeq, seenHolds);
       }, HOLD_MS);
     };
     const cancel = () => {
@@ -223,7 +224,7 @@
       if (atFirst && now - atFirst <= AT_CONFIRM_MS) {
         const seen = atSeenStops;
         atFirst = 0;
-        if (canRelease(seen, atHolds)) release(atSeq);
+        if (canRelease(seen, atHolds)) release(atSeq, atHolds);
       } else {
         atFirst = now;
         atSeenStops = stopCount;

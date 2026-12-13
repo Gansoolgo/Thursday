@@ -813,6 +813,7 @@ def plan_lift_wait(
 
 
 SET_STEP_MM = 20.0  # 내려놓을 때 한 걸음 높이 — 관절 길이 수직선에서 벗어나지 않게 나눈다
+SET_FLOOR_MM = 1.0  # 내려놓는 동안 조각 · 연 손가락이 매트 위로 남겨야 하는 높이
 SET_TILT_DEG = 35.0  # 내려놓을 자세에서 쥔 조각이 이보다 더 기울면 하지 않는다
 UNKNOWN_HALF_MM = 75.0  # 모르는 것을 쥐었을 때 손끝에서 옆으로 뻗을 수 있는 길이 (소마 세 칸)
 
@@ -829,12 +830,15 @@ def plan_set_down(
     obstacles: Sequence[motion.Obstacle] = (),
     shape_at: Callable[[Sequence[float]], list] | None = None,
     away: Callable[[Sequence[float]], str] | None = None,
+    finger: Callable[[Sequence[float]], np.ndarray] | None = None,
 ) -> motion.Plan:
     """쥔 것을 지금 자리 바로 아래 매트에 내려놓고 올라오는 자세 목록 ([종료], 결정 3).
 
     low: 쥔 것까지 본 가장 낮은 점 (held_low). 그 점이 매트 위 PLACE_LIFT_MM 이 될 때까지 손끝을
     수직으로 내린다. tilt(q): 바로 놓일 자세에서 조각이 기운 각도. shape_at: 쥔 칸 + 벌린 손가락.
-    아래에 다른 물체가 있거나, 범위 밖이거나, 기울면 ValueError (팔은 움직이지 않는다).
+    finger: 벌린 손가락의 가장 낮은 끝 (finger_low_tip).
+    조각 · 손가락이 매트에 SET_FLOOR_MM 보다 가까워지거나, 아래에 다른 물체가 있거나,
+    범위 밖이거나, 기울면 ValueError (팔은 움직이지 않는다).
     올라온 뒤 빈 집게를 닫는다 — away 가 이유를 주는 곳 (건넴 띠 안) 이면 연 채로 둔다.
     """
     if len(start) < 6:
@@ -858,6 +862,11 @@ def plan_set_down(
     except ValueError as e:
         raise ValueError(f"그 자리에서 매트까지 내려갈 수 없음 ({e})") from e
     path = [q for a, b in zip(qs, qs[1:], strict=False) for q in motion.path_qs(a, b)] or [q0]
+    bottom = min(float(low(q)[2]) for q in path)
+    if finger is not None:  # 연 손가락은 조각 옆으로 벌어진다 — 여는 자리에서 본다
+        bottom = min(bottom, float(finger(qs[-1])[2]))
+    if not bottom >= SET_FLOOR_MM:  # 손목이 같이 돌면 손끝보다 조각 모서리가 더 내려갈 수 있다
+        raise ValueError(f"내려놓기: 조각 · 손가락이 매트 위 {bottom:.1f}mm 까지 내려감")
     pts = [np.asarray(tip(q), float) for q in path]
     bad = motion.area_problem(pts, box)
     drift = max(math.hypot(p[0] - t0[0], p[1] - t0[1]) for p in pts)
@@ -1427,7 +1436,8 @@ class BandHandover:
 
         avoid 의 잡는 법은 맨 뒤로 미룬다 (앞서 빗나감).
         집게를 세워서 다 안 되면 조금 기울여 다시 찾는다 (결정 14). 옆 조각을 알 때만 — 기운 손가락
-        윗부분이 닿는지 봐야 한다. 접힌 자리에서 바로 못 간 것이면 기울이지 않고 먼저 편다.
+        윗부분이 닿는지 봐야 하므로, 확실하지 않은 검출이 있어도 (sees_all) 안 한다.
+        접힌 자리에서 바로 못 간 것이면 기울이지 않고 먼저 편다.
 
         출발 자세가 네모 밖이면 motion.StartOutsideArea (잡는 법을 바꿔도 같다).
         """
@@ -1455,7 +1465,7 @@ class BandHandover:
         cut_tilted = False
         order = [(t, g) for t in pk.tilts(upright) for g in grasp.lower_first(grasps)]
         for tilt, g in sorted(order, key=lambda tg: (grasp_key(tg[1]) in avoid, tg[0])):
-            if tilt and (near is None or (cut is not None and not cut_tilted)):
+            if tilt and (near is None or not less_ok or (cut is not None and not cut_tilted)):
                 break
             kin = pk.tilt_kin(upright, tilt)
             gz = float(g.center_mm[2])
@@ -2187,6 +2197,7 @@ class BandHandover:
                     kin.tip, kin.frame, q_ref, corners, finger_gap_mm=motion.OPEN_GAP_MM
                 ),
                 away=band_away(self.band_y),
+                finger=motion.finger_low_tip(kin.tip, kin.frame),
             )
         except Exception as e:
             return self._result("FAILED", "OUT_OF_REACH", {**obs, "reason": str(e)}, t0)

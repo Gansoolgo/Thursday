@@ -1167,7 +1167,9 @@ class Brain:
                 if self.hub.arm_stops:
                     self._app_say("팔별 정지 원인을 화면에서 확인해 주세요.")
                 else:
-                    self.release(q["stop_seq"], aloud=True)  # 말로 풀면 결과도 소리로
+                    self.release(
+                        q["stop_seq"], aloud=True, holds_seen=()
+                    )  # 말로 풀면 결과도 소리로
             else:
                 self._app_say("정지 상태를 유지할게요.")
             return
@@ -3863,8 +3865,8 @@ class Brain:
 
         seq: 그 일을 시작할 때 정지 번호 (없으면 지금). 그 뒤 정지가 있었으면 접지 않는다.
         """
-        if self.cfg.rest_fold_s is None or not self.cfg.fold:
-            return
+        if self.cfg.rest_fold_s is None or not self.cfg.fold or self.fin.on:
+            return  # 종료하는 중이면 접을 팔 · 두는 팔은 종료가 정한다
         self.rest_since = self.clock()
         self.rest_seq = self._stop_seq() if seq is None else seq
 
@@ -3878,6 +3880,7 @@ class Brain:
             self.fold_todo = None
             self.waiting = None  # 기다리는 스레드는 토큰이 바뀐 것을 보고 그냥 끝난다
             self.regrasp = None  # 놓친 집기 한 번 더도 버린다 (R-errand 3 N1)
+            self.fin.close()
             job = self.job
             if job is not None and self._own_job(job) and not job["m"]["done"]:
                 # 이미 guard 를 지난 접기 · 자동 정리도 다음 걸음(길 보기 · 첫 명령) 전에 멈춘다
@@ -4525,6 +4528,8 @@ class Brain:
 
     def _assembly_guard(self, arm: str) -> str | None:
         """조립 작업 시작 직전(hub 잠금 안) 막는 이유: 손 감지 안 돎 · 그 팔 가까이 로봇 구역 손."""
+        if self.closing:
+            return "앱을 끄는 중이에요."
         if not self._hand_fresh():
             return "손 감지가 안 돌아요."
         danger = _robot_arms(self.hand_seen[1])
@@ -4571,9 +4576,17 @@ class Brain:
             self._talk(self._stopped_words("멈췄어요.", failed))
         return failed
 
-    def finish(self) -> dict:
-        """[종료]: 하던 일을 바로 멈추고, 쥔 것을 놓은 뒤 팔을 접는다 (결정 3, finish.py)."""
+    def finish(self, stop_seen: int | None = None) -> dict:
+        """[종료]: 하던 일을 바로 멈추고, 쥔 것을 놓은 뒤 팔을 접는다 (결정 3, finish.py).
+
+        stop_seen: 종료를 받아들인 순간의 정지 횟수. 그 뒤 정지가 있었으면 풀렸어도 하지 않는다.
+        """
         with self._lock:
+            seq = self._stop_seq() if stop_seen is None else stop_seen
+            if seq != self._stop_seq():
+                msg = "종료를 누른 뒤 정지가 있었어요. 팔 주변을 확인하고 종료를 다시 눌러 주세요."
+                self._say(msg)
+                return {"ok": False, "msg": msg}
             if not (self.closing or self.hub.estop or self.fin.on):
                 self.gen += 1  # 생각 중이던 계획 · 기다리던 질문은 버린다
                 self.thinking = self.waiting = None
@@ -4584,14 +4597,15 @@ class Brain:
                 if self.question is not None:
                     self._drop_question()
                 self.t_active = self.clock()
-            return self.fin.begin()
+            return self.fin.begin(seq)
 
-    def release(self, stop_seen: int | None = None, aloud: bool = False):
+    def release(self, stop_seen: int | None = None, aloud: bool = False, holds_seen=None):
         """화면 요청이나 확인을 마친 음성 요청으로 정지를 푼다.
 
         stop_seen: 화면이 풀기를 받아들인 순간의 정지 횟수 (그 뒤 정지가 있었으면 풀지 않는다).
+        holds_seen: 사람이 보고 누른, 확인이 필요한 팔들 (그 밖의 팔이 또 섰으면 풀지 않는다).
         """
-        r = self.hub.release_all(stop_seen) if stop_seen is not None else self.hub.release_all()
+        r = self.hub.release_all(stop_seen, holds_seen)
         with self._lock:
             self._step("act", "IDLE" if r.ok else "ESTOP", f"정지 풀기: {r.msg}")
             self._talk(r.msg, aloud=aloud)

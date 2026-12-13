@@ -216,9 +216,9 @@ def build_brain(
         from app.skills import registry
 
         setups = pk.setups_with_standby(standby, rolls=rolls) if standby else None
-        posture = sees_all = None
-        if name == "hand_over":  # 확실히 모르는 물체가 있으면 쥔 조각을 덜 들지 않게 (결정 13)
-            sees_all = world_sees_all(holder.get("world"))
+        posture = None
+        # 확실히 모르는 물체가 있으면 쥔 조각을 덜 들지도, 기울여 집지도 않게 (결정 13 · 14)
+        sees_all = world_sees_all(holder.get("world"))
         if name == "pick_place":  # 비전이 맞춘 자세 → 그 조각을 집고, 옆 조각 모양도 안다 (#16)
             posture = vision_posture(holder.get("world"))
         kw = {"setups": setups, "posture": posture, "sees_all": sees_all}

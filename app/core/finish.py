@@ -25,8 +25,8 @@ class Finish:
     def on(self) -> bool:
         return self.run is not None
 
-    def begin(self) -> dict:
-        """두뇌 잠금 안에서 부른다."""
+    def begin(self, seq: int) -> dict:
+        """두뇌 잠금 안에서 부른다. seq: 종료를 받아들인 때의 정지 번호 — 바뀌면 그만둔다."""
         b, hub = self.b, self.b.hub
         if b.closing:
             return {"ok": False, "msg": "앱을 끄는 중이에요."}
@@ -46,9 +46,9 @@ class Finish:
             failed = b.stop("finish")  # 하나만 세우지 못함 — 모두 정지로 물러난다
             return {"ok": False, "msg": b._stopped_words("팔을 세우지 못해 멈췄어요.", failed)}
         if b.assembly is not None:
-            b.assembly.begin_end(direct=b.cfg.fold_anywhere)
+            b.assembly.begin_end(direct=b.cfg.fold_anywhere, seq=seq)
         self.run = {
-            "seq": b._stop_seq(),
+            "seq": seq,
             "arms": set(here) & {a for a, _ in b.cfg.fold},
             "left": set(),  # 접지 못하고 둔 팔
             "tries": {},
@@ -61,6 +61,15 @@ class Finish:
         b._say(SAY)
         return {"ok": True, "msg": SAY}
 
+    def close(self) -> None:
+        """앱을 끄기 시작함 (두뇌 잠금 안): 종료 흐름을 버리고 놓던 작업도 다음 걸음 전에 멈춘다."""
+        asm = self.b.assembly
+        if self.on and asm is not None:
+            asm.ending = False
+            for j in list(asm.jobs.values()):
+                j.m["cancel"] = True
+        self.run = None
+
     def _connected(self) -> dict[str, str]:
         """연결된 팔로워 {보정 id: 자리} (세워 둔 팔 · 원격조작 중인 팔도)."""
         out = {}
@@ -72,7 +81,8 @@ class Finish:
 
     def _end(self, words: str) -> None:
         self.run = None
-        self.b.waiting = None  # 손이 비키길 기다리던 접기가 그만둔 뒤에 시작되지 않게
+        # 그만둔 뒤에 시작되지 않게: 손이 비키길 기다리던 접기 · 예약된 쉬는 자세 접기
+        self.b.waiting = self.b.rest_since = self.b.rest_pending = None
         if self.b.assembly is not None:
             self.b.assembly.ending = False
         self.b.tidy.blocked = True  # 종료한 뒤 저절로 정리를 시작하지 않는다
@@ -95,7 +105,7 @@ class Finish:
         if r is None:
             return
         if b.closing:
-            self.run = None
+            self.close()
             return
         if hub.estop or r["seq"] != b._stop_seq():
             self._end("정지가 있어서 종료를 그만뒀어요. 정지를 푼 뒤 종료를 다시 눌러 주세요.")

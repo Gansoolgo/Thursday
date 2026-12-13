@@ -448,8 +448,8 @@ def test_release_carries_the_stop_number_seen_when_the_press_started():
         + "rel.click(); push(9); tick(100); rel.click();"
         + "out({ held, at: sentArgs.slice(1) });"
     )
-    assert r["held"] == [{"stop_seq": 7}]
-    assert r["at"] == [{"stop_seq": 8}]
+    assert r["held"] == [{"stop_seq": 7, "holds": []}]
+    assert r["at"] == [{"stop_seq": 8, "holds": []}]
 
 
 def test_release_without_a_stop_number_sends_no_number():

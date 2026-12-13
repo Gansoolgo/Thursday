@@ -646,13 +646,17 @@ class Hub:
             ok = a.torque(on)
         return Done(ok, "" if ok else (a.error or "토크 바꾸기 실패"))
 
-    def release_all(self, stop_seen: int | None = None) -> Done:
+    def release_all(
+        self, stop_seen: int | None = None, holds_seen: Collection[str] | None = None
+    ) -> Done:
         """정지 풀기 (사람이 화면에서만). 동작이 아직 끝나지 않았으면 풀지 않는다 (v1 #180).
 
         누른 순간 정지 중이었거나, 잠금을 기다리는 사이 ■ 정지가 또 눌렸으면 풀지 않는다
         (풀기를 누른 뒤에 일어난 정지를 풀기가 덮지 않게).
         stop_seen: 풀기를 받아들인 순간의 stop_seq. 서버가 줄 서 있다 늦게 부르는 경우,
         그 사이 정지가 있었으면 풀지 않는다.
+        holds_seen: 사람이 보고 누른 arm_holds 의 팔들. 그 밖의 팔이 또 섰으면 풀지 않는다
+        (부하 · 온도로 선 팔은 stop_seq 를 올리지 않는다). None 이면 보지 않는다.
         """
         done = self.stop_done_seq  # 끝낸 횟수를 먼저 읽는다 —
         seq = self.stop_seq  # 둘이 같으면 누른 순간 정지 중이 아니었다
@@ -661,11 +665,14 @@ class Hub:
         if seq != done:
             return Done(False, "정지 명령을 보내는 중입니다. 끝난 뒤 다시 풀어 주세요")
         with self.lock:
+            if holds_seen is not None and set(self.arm_holds) - set(holds_seen):
+                return Done(False, "누르는 사이 다른 팔도 섰습니다. 확인한 뒤 다시 풀어 주세요")
             if not self.estop and self.arm_holds:
                 # 모두 정지는 아님: 다른 팔은 일하는 중일 수 있다. 사람 확인만 지우고, 그 팔은
                 # 가까이 손이 없을 때 두뇌가 푼다 (release_arm)
                 with self.estop_lock:
-                    self.arm_holds.clear()
+                    for a in list(self.arm_holds) if holds_seen is None else holds_seen:
+                        self.arm_holds.pop(a, None)
                 return Done(True, "확인했어요. 가까이 손이 없으면 그 팔 정지를 풀게요")
             if self._busy():
                 return Done(False, "작업이 아직 끝나지 않아 정지를 풀 수 없습니다")

@@ -96,3 +96,24 @@ def test_turned_off_waits_like_before(two):
     a.start()
     said = a.tick(True, set())
     assert a.ask is None and sk.calls == [] and "같은 물건이 여러 개" in said[0]
+
+
+def test_a_candidate_that_vanishes_while_asking_does_not_free_the_other(two):
+    """묻는 중 · 고른 뒤에 그 자리 것이 안 보여도 남은 것으로 넘어가지 않는다 (Codex F10)."""
+    sk = Skills(ok_arms=("follower_1",))
+    both = many(("soma_p", "S1", 0.8), ("soma_p", "S2", 0.82))
+    only = many(("soma_p", "S1", 0.8))
+    now = {"w": both}
+    a = flow(two, sk, lambda: now["w"], gate=gate([]))
+    a.start()
+    a.tick(True, set())
+    q = a.take_ask()  # S2 것을 집을까요?
+    now["w"] = only
+    a.tick(True, set())
+    assert sk.calls == []
+    a.answer(q["piece"], True)  # 안 보이는 S2 를 골랐다
+    a.tick(True, set())
+    assert sk.calls == [] and a.ask["prompt"] == "P 조각이 S1 칸에 보여요. S1 칸 것을 집을까요?"
+    a.answer(a.take_ask()["piece"], True)
+    a.tick(True, set())
+    assert len(sk.calls) == 1

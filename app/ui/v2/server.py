@@ -103,6 +103,15 @@ def _need_int(args: dict, key: str, *, optional: bool = False) -> int | None:
     return v
 
 
+def _arm_list(args: dict, key: str) -> list[str] | None:
+    v = args.get(key)
+    if v is None:
+        return None
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        raise OpError(f"{key} 는 팔 이름 목록이어야 합니다")
+    return v
+
+
 def _json_default(o: Any) -> Any:
     """snapshot 에 JSON 으로 못 바꾸는 값이 섞여도 서버가 죽지 않게 글자로 바꾼다."""
     if hasattr(o, "item"):  # numpy 숫자
@@ -126,7 +135,7 @@ def run_op(brain: Brain, op: str, args: dict, *, stop_seen: int | None = None, c
     """조작 하나를 두뇌 · 장치 모음에 넘긴다 (동기 — 서버가 스레드에서 부른다).
 
     돌려주는 dict 는 ack 에 합쳐진다. 모양이 틀리면 OpError.
-    stop_seen: 풀기를 받아들인 순간의 ■ 정지 횟수 (그 뒤 정지가 있었으면 풀지 않는다).
+    stop_seen: 풀기 · 종료를 받아들인 순간의 ■ 정지 횟수 (그 뒤 정지가 있었으면 하지 않는다).
     """
     if op not in OPS:
         raise OpError(f"모르는 조작: {op!r}")
@@ -134,10 +143,10 @@ def run_op(brain: Brain, op: str, args: dict, *, stop_seen: int | None = None, c
         failed = brain.stop("screen")
         return {"ok": True, "failed": failed}
     if op == "release":
-        r = brain.release(stop_seen)
+        r = brain.release(stop_seen, holds_seen=_arm_list(args, "holds"))
         return {"ok": bool(r.ok), "msg": r.msg}
     if op == "finish":
-        return brain.finish()
+        return brain.finish(stop_seen)
     if op == "beat":
         brain.beat()
         return {"ok": True}
@@ -629,6 +638,8 @@ class ScreenServer:
                 }
         elif op == "beat":
             pool = self.beat_pool
+        elif op == "finish":  # 줄 서 있는 사이 ■ 정지가 있었으면, 풀린 뒤에도 시작하지 않는다
+            pool, stop_seen = self.op_pool, self.hub.stop_seq
         else:
             pool = self.op_pool
 

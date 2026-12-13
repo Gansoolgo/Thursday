@@ -823,8 +823,16 @@ class Assembly(EndFlow):
         if not self.rules.ask_same:
             return False
         same = self._same(piece, ws)
-        if len(same) < 2:
+        if not same:
             return False
+        yes = self.same_yes.get(piece)  # 고른 자리의 것이 안 보이면 다시 묻는다
+        gone = yes is not None and math.dist(_pose(same[0])[:2], yes) > SAME_MM
+        open_ = any(
+            q is not None and q.get("kind") == "same" and q["piece"] == piece
+            for q in (self.ask, self.asking)
+        )
+        if len(same) < 2 and not gone:
+            return open_  # 묻는 중에 하나가 사라져도 대답 전에는 집지 않는다
         if self.ask is None and self.asking is None:  # 질문은 하나씩
             if self.clock() >= self.same_again.get(piece, 0.0):
                 where = [_where_word(o) for o in same]
@@ -832,8 +840,8 @@ class Assembly(EndFlow):
                     "kind": "same",
                     "piece": piece,
                     "at": _pose(same[0])[:2],
-                    "prompt": f"{piece_name(piece)}이 {' · '.join(where)}에 같이 보여요. "
-                    f"{where[0]} 것을 집을까요?",
+                    "prompt": f"{piece_name(piece)}이 {' · '.join(where)}에 "
+                    f"{'같이 ' if len(same) > 1 else ''}보여요. {where[0]} 것을 집을까요?",
                 }
         return True
 
@@ -1462,11 +1470,11 @@ class Assembly(EndFlow):
         slot = self.handover_slot.get(arm)
         # 쥔 채면 쥔 조각 모양으로 길을 본다 (P1-3). 모양을 모르면 빈 집게로 보지 않고 거절되게
         held = (self.held_geom.get(arm) or {"q_grasp": None}) if piece else None
-        adrift, mine = arm in self.adrift, self.holding.get(arm, ("", None))[1]
+        adrift = arm in self.adrift
         reopen, near = arm in self.reopen, []
         if adrift:
             try:
-                near = [o for o in self._objects(ws) if o.id != mine]
+                near = self._not_held(self._objects(ws), arm)
             except Exception:  # World State 형식이 틀림 → 움직이지 않는다
                 return False
 
@@ -1616,9 +1624,21 @@ class Assembly(EndFlow):
             time.sleep(0.05)
         return None
 
+    def _not_held(self, objs: list, arm: str) -> list:
+        """그 팔이 쥔 조각을 뺀 물건들. 번호는 화면마다 자리 순으로 새로 붙으므로, 집을 때 옆에
+        있던 같은 종류가 집은 조각의 번호를 물려받을 수 있다 — 그때 자리에 그대로 있으면 안 뺀다."""
+        piece, mine = self.holding.get(arm, ("", None))
+        twins = [b for b in self.pick_scene.get(piece) or () if b.cls == piece]
+
+        def stays(o) -> bool:
+            return any(math.dist(o.pose_mm[:2], b.pose_mm[:2]) <= SAME_MM for b in twins)
+
+        return [o for o in objs if o.id != mine or stays(o)]
+
     @staticmethod
-    def _changed(objs: list, before: list | None, mine) -> list:
-        """지금 물건 중 집을 때 화면 (before) 에 없던 것 · 움직인 것 (쥔 조각 mine 은 뺀다).
+    def _changed(objs: list, before: list | None) -> list:
+        """지금 물건 중 집을 때 화면 (before) 에 없던 것 · 움직인 것. 쥔 조각은 부르기 전에 뺀다
+        (_not_held).
 
         집을 때 그대로 있던 물건 곁으로는 쥔 조각이 같은 길 (집은 길의 거꾸로) 로 빠져나왔다 —
         그 물건은 집을 때와 같은 조건이라 다시 보지 않는다. 새로 생기거나 움직인 물건만 Skill 이
@@ -1637,8 +1657,6 @@ class Assembly(EndFlow):
 
         out = []
         for o in objs:
-            if o.id == mine:
-                continue
             if before is not None and any(same(o, b) for b in before):
                 continue
             out.append(o)
@@ -1660,7 +1678,6 @@ class Assembly(EndFlow):
         geom = self.held_geom.get(arm)
         home = self.held_from.get(arm)
         before = self.pick_scene.get(piece)
-        mine = self.holding.get(arm, (piece, None))[1]
 
         def work(cancelled, arms):
             t = time.time()
@@ -1679,11 +1696,11 @@ class Assembly(EndFlow):
                     full = self._storage_full(slot, now)
                 more: dict = {}
                 try:
-                    objs = [] if full else self._objects(now)
+                    objs = [] if full else self._not_held(self._objects(now), arm)
                     if slot == home:
-                        others = self._changed(objs, before, mine)
+                        others = self._changed(objs, before)
                     else:  # 처음 가는 길이라 보이는 물건을 모두 본다
-                        others = [o for o in objs if o.id != mine]
+                        others = objs
                         if not full:
                             more["at_mm"] = tuple(now["slots"][slot]["center_mm"][:2])
                 except Exception:  # World State 형식이 틀림 → 움직이지 않는다

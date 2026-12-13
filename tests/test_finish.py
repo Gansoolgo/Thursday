@@ -389,3 +389,68 @@ def test_a_fold_still_waiting_is_dropped_when_the_finish_ends(make, clock, said)
     b.waiting = {"token": 1}  # 손이 비키길 기다리던 접기
     b.fin._end("그만")
     assert b.waiting is None and not b.fin.on
+
+
+def test_a_finish_queued_before_a_stop_does_not_start_after_the_release(make, clock, said):
+    """줄 서 있는 사이 ■ 정지와 풀기가 지나갔다 (Codex F1)."""
+    b, hub, _ = make(both(standby_q("follower_1")), start_fold=False)
+    connect(b)
+    see(b, clock)
+    seen = hub.stop_seq
+    b.stop()
+    assert b.release(hub.stop_seq).ok
+    sent = count_moves(hub, "follower_1")
+    res = b.finish(seen)
+    see(b, clock)
+    assert not res["ok"] and not b.fin.on and sent == []
+
+
+def test_closing_the_app_drops_the_finish(make, clock, said):
+    """끄는 사이 새로 내려놓거나 접지 않는다 (Codex F2)."""
+    b, hub, _ = make(both(standby_q("follower_1")), start_fold=False)
+    connect(b)
+    see(b, clock)
+    job = {"cancel": False}
+    b.assembly = SimpleNamespace(
+        ending=True, jobs={"follower_1": SimpleNamespace(m=job)}, begin_end=lambda **_kw: None
+    )
+    b.finish()
+    b.begin_close()
+    assert not b.fin.on and not b.assembly.ending and job["cancel"]
+    assert "끄는 중" in b._assembly_guard("follower_1")
+
+
+def test_a_job_collected_while_finishing_does_not_book_a_fold(make, clock, said):
+    """종료가 일부러 남긴 팔을 쉬는 자세 접기가 다시 움직이지 않게 (Codex F3)."""
+    b, _hub, _ = make(both(standby_q("follower_1")), start_fold=False)
+    connect(b)
+    see(b, clock)
+    b.finish()
+    b._rest_due()
+    assert b.rest_since is None
+    b.rest_since = clock.t
+    b.fin._end("그만")
+    assert b.rest_since is None and b.rest_pending is None
+    b._rest_due()
+    assert b.rest_since is not None  # 종료가 끝난 뒤의 일은 예전처럼
+
+
+def test_releasing_one_overloaded_arm_does_not_free_another(make, clock, said):
+    """사람이 본 팔만 푼다 — 누른 뒤 선 팔은 그대로 (Codex F4)."""
+    b, hub, _ = make(both(standby_q("follower_1"), standby_q("follower_2")), start_fold=False)
+    connect(b)
+    hub.hold_arm("follower_1", "부하")
+    seen = list(hub.arm_holds)
+    hub.hold_arm("follower_2", "온도")
+    r = b.release(hub.stop_seq, holds_seen=seen)
+    assert not r.ok and set(hub.arm_holds) == {"follower_1", "follower_2"}
+    assert b.release(hub.stop_seq, holds_seen=list(hub.arm_holds)).ok and hub.arm_holds == {}
+
+
+def test_a_twin_that_takes_the_held_id_is_still_an_obstacle(two):
+    """집은 조각이 화면에서 사라지면 같은 종류 옆 물체가 그 번호를 받는다 (Codex F5)."""
+    a, _sk = holding(two)
+    twin = a._objects(wss(("soma_p", "S1")))[0]
+    assert a._not_held([twin], ARM) == []  # 집을 때 옆에 없었다 — 쥔 조각으로 본다
+    a.pick_scene["soma_p"] = [twin]
+    assert a._not_held([twin], ARM) == [twin]
