@@ -36,3 +36,7 @@ hand_clear_mm: 60
 
 # 전달 칸에 놓을 때와 카메라가 전달 칸 조각으로 볼 때 칸 밖 여유(mm). 0 = 칸 안만 (예전)
 handover_margin_mm: 25
+
+# 수납칸에 놓을 때 (정리 · "S3 칸에 놔 줘") 다음에 다시 집기 쉬운 방향으로 조각을 돌려 놓는다.
+# 방향 표는 config/place_yaw.yaml. 지금 방향으로도 집기 쉬우면 돌리지 않는다. false = 안 돌림 (예전)
+place_turn: true

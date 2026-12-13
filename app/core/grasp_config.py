@@ -10,6 +10,9 @@ import yaml
 
 PATH = Path(__file__).resolve().parents[2] / "config" / "grasp.yaml"
 IK_KINDS = ("analytic", "numeric")
+# 칸 · 조각마다 다음에 집을 수 있는 방향 표 (spikes/place_yaw_table.py 가 만든다)
+YAW_PATH = PATH.with_name("place_yaw.yaml")
+YAW_STEP_DEG = 15
 
 
 @dataclass(frozen=True)
@@ -25,6 +28,7 @@ class GraspConfig:
     taken_after_s: float = 5.0  # 놓은 조각을 못 본 채 칸이 비면 이 뒤 가져간 것 (결정 23). 0 = 끔
     hand_clear_mm: float = 60.0  # 전달 칸 가운데에서 손이 이 안이면 기다림 (결정 24)
     handover_margin_mm: float = 25.0  # 전달 칸 놓기 · 카메라 판정 여유 (결정 25). 0 = 칸 안만
+    place_turn: bool = True  # 수납칸에 놓을 때 다음에 집기 쉬운 방향으로 돌림 (결정 29)
 
     def __post_init__(self) -> None:
         if self.ik not in IK_KINDS:
@@ -47,6 +51,7 @@ class GraspConfig:
             "resume_auto",
             "back_any_slot",
             "stop_one_arm",
+            "place_turn",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise ValueError(f"grasp.yaml {name}: {getattr(self, name)!r} — true | false")
@@ -68,3 +73,22 @@ def load() -> GraspConfig:
     if not PATH.exists():
         return GraspConfig()
     return from_dict(yaml.safe_load(PATH.read_text(encoding="utf-8")))
+
+
+def yaws_from_dict(d) -> dict[tuple[str, str], tuple[bool, ...]]:
+    """{칸: {조각: "OO.."}} → (칸, 조각) → 방향마다 다시 집을 수 있나. 모양이 다르면 ValueError."""
+    n, out = 360 // YAW_STEP_DEG, {}
+    for slot, rows in (d or {}).items():
+        for piece, row in (rows or {}).items():
+            if not isinstance(row, str) or len(row) != n or set(row) - {"O", "."}:
+                raise ValueError(f"place_yaw.yaml {slot} {piece}: O 와 . 으로 {n}글자여야 한다")
+            out[str(slot), str(piece)] = tuple(c == "O" for c in row)
+    return out
+
+
+@lru_cache(maxsize=1)
+def place_yaws() -> dict[tuple[str, str], tuple[bool, ...]]:
+    """다음에 집을 수 있는 방향 표. 파일이 없으면 빈 표 (돌리지 않고 놓는다)."""
+    if not YAW_PATH.exists():
+        return {}
+    return yaws_from_dict(yaml.safe_load(YAW_PATH.read_text(encoding="utf-8")))
