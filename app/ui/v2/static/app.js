@@ -323,6 +323,11 @@
     const stopText = s.estop ? "■ 정지됨" : "■ 정지";
     const stopLabel = $("#stop-label");
     if (stopLabel.textContent !== stopText) stopLabel.textContent = stopText;
+    // 종료: 정지 중에는 못 누른다 (먼저 정지를 풀어야 한다). 진행 중이면 글자가 바뀐다
+    const finishBtn = $("#finish-btn");
+    const finishText = s.finishing ? "종료하는 중" : "종료";
+    finishBtn.disabled = Boolean(s.estop || s.finishing);
+    if (finishBtn.textContent !== finishText) finishBtn.textContent = finishText;
     // 정지 걸림(소프트웨어 상태)만 말한다. 팔이 실제로 다 섰는지는 알 수 없다 (stop_failed 가 있을 수 있다).
     const stopFailedArms = Object.keys(s.stop_failed || {});
     stopBtn.setAttribute(
@@ -428,6 +433,12 @@
     wireTabs();
     trackTopbar();
     $("#stop-btn").addEventListener("click", () => HB.stop());
+    $("#finish-btn").addEventListener("click", async () => {
+      const btn = $("#finish-btn");
+      btn.disabled = true; // 두 번 누르지 않게 — 다음 상태 소식이 다시 정한다
+      const res = await HB.send("finish");
+      if (!res.ok) btn.disabled = false;
+    });
     $("#stopsend-retry").addEventListener("click", () => HB.stop());
     wireRelease();
     // Esc 키도 ■ 정지다 (손이 마우스에서 멀 때).

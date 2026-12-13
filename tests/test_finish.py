@@ -1,0 +1,324 @@
+# ruff: noqa: F811, F401  (다른 시험의 fixture 를 가져다 쓴다)
+"""[종료] 버튼 (결정 3): 멈추고 → 쥔 것을 놓고 → 접는다.
+
+조립 쪽 (assembly_end) 은 가짜 Skill 로, 두뇌 쪽 (finish) 은 가짜 팔 · 실제 FK 로 본다.
+실제 로봇은 움직이지 않는다.
+"""
+
+from __future__ import annotations
+
+import time
+from types import SimpleNamespace
+
+import pytest
+from test_assembly import LEFT_HAND, two
+from test_assembly_flow import ARM, FlowSkills, _arm, _centers, _cut, _flow, _see, _stopped_pick
+from test_brain_v2 import hub
+from test_next_piece import settle
+from test_put_back import GEOM, calls, wss
+
+from app.core import finish as fi
+from app.core.types import SkillResult
+from app.skills import motion
+from tests.test_start_end_fold import (
+    BOTH,
+    SLOT,
+    assert_folded,
+    both,
+    clock,
+    connect,
+    count_moves,
+    make,
+    said,
+    see,
+    standby_q,
+    view,
+    wait_for,
+)
+from tests.test_start_end_fold import settle as bsettle
+
+
+# ================ 조립 흐름 쪽 ================
+class EndSkills(FlowSkills):
+    """FlowSkills + set_down (그 자리에 내려놓기)."""
+
+    def __init__(self):
+        super().__init__()
+        self.down = lambda arm, held: ("SUCCESS", None, {"stage": "run", "released": True})
+        self.downs: list = []
+
+    def make(self, arms):
+        f, box = super().make(arms), self
+
+        def set_down(arm, held, hand_ok=None, others=()):
+            box.calls.append(("down", arm))
+            box.downs.append(
+                {"held": held, "hand": hand_ok, "others": sorted(o.id for o in others)}
+            )
+            t = time.time()
+            st, code, obs = box.down(arm, held)
+            return SkillResult(st, code, obs, t, t)
+
+        f.set_down = set_down
+        return f
+
+
+def holding(two, sk=None):
+    """팔 1 이 P 를 쥐고 기다리는 중."""
+    sk = sk or EndSkills()
+    a = _flow(two, sk, wss(("soma_p", "S1")))
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    assert a.holding == {ARM: ("soma_p", "soma_p_0")}
+    return a, sk
+
+
+def turn(a, two, *pieces, n=6, see=True):
+    said = []
+    for _ in range(n):
+        time.sleep(0.003)
+        if see:
+            _see(a, *pieces)
+            a.fresh_wait_s = 0.05
+            a.seen["ws"]["timestamp"] = time.time() + 5  # 작업이 시작한 뒤 찍힌 것으로 본다
+        said += settle(a, two)
+    return said
+
+
+def test_a_held_piece_goes_back_to_its_slot(two):
+    a, sk = holding(two)
+    a.begin_end(direct=True)
+    assert a.end_busy(ARM) and not a.active
+    said = turn(a, two)
+    assert len(calls(sk, "putback")) == 1 and calls(sk, "down") == []
+    assert a.holding == {} and not a.end_busy(ARM), said
+    assert len(calls(sk, "pick")) == 1  # 새로 집지 않는다
+
+
+def test_without_a_plan_it_says_so_and_sets_down_there(two):
+    a, sk = holding(two)
+    sk.put = lambda arm, held, ok: ("FAILED", "OUT_OF_REACH", {"stage": "plan", "reason": "길"})
+    a.begin_end(direct=True)
+    said = turn(a, two)
+    assert calls(sk, "down") == [("down", ARM)] and sk.downs[0]["held"] == GEOM
+    assert any("그 자리에 천천히 내려놓을게요" in s for s in said), said
+    assert a.holding == {} and not a.end_busy(ARM)
+
+
+def test_when_nothing_works_it_keeps_holding_and_says_why(two):
+    a, sk = holding(two)
+    bad = ("FAILED", "OUT_OF_REACH", {"stage": "plan", "reason": "아래에 물체"})
+    sk.put = lambda arm, held, ok: bad
+    sk.down = lambda arm, held: bad
+    a.begin_end(direct=True)
+    said = turn(a, two)
+    assert len(calls(sk, "down")) == 1 and a.holding and ARM in a.end_failed
+    assert sum("내려놓지 못했어요" in s for s in said) == 1  # 한 번만 말한다
+
+
+def test_a_hand_in_the_band_below_holds_the_set_down(two):
+    a, sk = holding(two)
+    sk.put = lambda arm, held, ok: ("FAILED", "OUT_OF_REACH", {"stage": "plan", "reason": "길"})
+    a.begin_end(direct=True)
+    a.seen["views"] = [dict(LEFT_HAND)]
+    turn(a, two)
+    assert calls(sk, "down") == []
+    a.seen["views"] = []
+    turn(a, two)
+    assert len(calls(sk, "down")) == 1
+    a.seen["views"] = [dict(LEFT_HAND)]
+    assert sk.downs[0]["hand"]() == "팔 아래쪽에 손이 보임"  # 움직이는 동안에도 본다
+    a.seen["views"] = None
+    assert sk.downs[0]["hand"]() != ""
+
+
+def test_without_a_table_view_it_does_not_move_and_gives_up(two):
+    a, sk = holding(two)
+    a.begin_end(direct=True)
+    a.seen["ws"] = wss(valid=False)
+    turn(a, two, see=False)
+    assert not calls(sk, "putback") and not calls(sk, "down")
+    t = time.time()
+    a.clock = lambda: t + 60
+    turn(a, two, see=False)
+    assert "작업대" in a.end_failed[ARM] and a.holding
+
+
+def test_an_arm_stopped_while_holding_lifts_back_first(two):
+    """집던 중 종료: 쥔 채 선 팔은 들어 돌아온 뒤 칸에 놓는다."""
+    sk = EndSkills()
+
+    def pick(arm, obj):
+        a.begin_end(direct=True)
+        return _cut(two, "쥔 채 더 들어 올리기", held=dict(GEOM))
+
+    sk.pick = pick
+    a = _flow(two, sk, wss(("soma_p", "S1")))
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    assert a.holding and ARM in a.astray and not calls(sk, "carry")  # 풀리기 전에는 안 움직임
+    assert two.release_arm(ARM).ok
+    turn(a, two)
+    order = [c[0] for c in sk.calls if c[0] in ("carry", "putback")]
+    assert order == ["carry", "putback"] and not a.end_busy(ARM)
+
+
+def test_an_empty_arm_stopped_on_the_way_is_free_at_once(two):
+    sk = EndSkills()
+
+    def pick(arm, obj):
+        a.begin_end(direct=True)
+        return _cut(two, "A 로 내려감")
+
+    sk.pick = pick
+    a = _flow(two, sk, wss(("soma_p", "S1")))
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    assert two.release_arm(ARM).ok
+    turn(a, two, ("soma_p", "S1"))
+    assert not a.end_busy(ARM) and len(calls(sk, "pick")) == 1 and not calls(sk, "carry")
+
+
+def test_a_pushed_arm_stops_everything(two):
+    a, sk = holding(two)
+    a.begin_end(direct=True)
+    a.cut[ARM] = {"q": [99.0] * 6, "state": "stopped", "clear": False, "kind": "give",
+                  "human": False}  # fmt: skip
+    turn(a, two)
+    assert two.estop and not calls(sk, "putback")
+
+
+def test_an_all_stop_ends_it(two):
+    a, sk = holding(two)
+    a.begin_end(direct=True)
+    two.stop_all()
+    assert two.release_all().ok
+    turn(a, two)
+    assert not a.ending and not calls(sk, "putback") and a.holding
+
+
+def test_something_the_flow_did_not_pick_is_set_down_there(two):
+    a, sk = holding(two)
+    a._let_go(ARM, "soma_p")
+    a.begin_end(direct=True)
+    a.end_drop(ARM)
+    said = turn(a, two)
+    assert sk.downs[0]["held"] is None and not a.end_busy(ARM)
+    assert "쥔 것을 그 자리에 내려놓았어요." in said
+
+
+# ================ 두뇌 쪽 ================
+def test_finish_folds_every_arm_and_stays_quiet_after(make, clock, said):
+    b, hub, _ = make(both(standby_q("follower_1"), standby_q("follower_2")), start_fold=False)
+    connect(b)
+    see(b, clock)
+    assert b.finish()["ok"] and b.snapshot()["finishing"]
+    for _ in range(4):
+        see(b, clock)
+        bsettle(b, hub, clock)
+    assert_folded(hub, *BOTH)
+    assert said[-1] == "팔을 접고 종료했어요." and not b.snapshot()["finishing"]
+    assert b.tidy.blocked and not hub.estop
+
+
+def test_finish_stops_a_running_move_without_the_big_stop(make, clock, said):
+    """움직이던 팔을 세우고, 저절로 풀린 뒤 접는다. 사람이 정지를 풀 일이 없다."""
+    b, hub, _ = make(both(standby_q("follower_1")), start_fold=False, step_s=0.004)
+    connect(b)
+    see(b, clock)
+    b.offer_fold()
+    assert hub.busy()
+    assert b.finish()["ok"]
+    assert "follower_1" in hub.arm_stops and not hub.estop
+    assert wait_for(lambda: not hub.busy())
+    for _ in range(b.release_frames + 3):
+        see(b, clock, dt=1)
+        bsettle(b, hub, clock)
+    assert not hub.arm_stops
+    assert_folded(hub, *BOTH)
+    assert not any("정지를 풀어" in s for s in said), said
+
+
+def test_finish_while_stopped_asks_to_release_first(make, clock, said):
+    b, hub, _ = make(both(standby_q("follower_1")), start_fold=False)
+    connect(b)
+    see(b, clock)
+    b.stop()
+    res = b.finish()
+    assert not res["ok"] and "정지를 푼 뒤" in res["msg"] and not b.fin.on
+
+
+def test_the_big_stop_ends_the_finish(make, clock, said):
+    b, hub, _ = make(both(standby_q("follower_1")), start_fold=False, step_s=0.004)
+    connect(b)
+    see(b, clock)
+    b.finish()
+    see(b, clock)
+    b.stop()
+    assert wait_for(lambda: not hub.busy())
+    see(b, clock)
+    assert not b.fin.on and hub.estop
+    assert b.release(hub.stop_seq).ok
+    sent = count_moves(hub, "follower_1")
+    for _ in range(5):
+        see(b, clock, dt=2)
+    assert sent == []  # 풀어도 저절로 이어 접지 않는다
+
+
+def test_a_hand_near_the_arm_holds_the_fold(make, clock, said):
+    b, hub, _ = make(both(standby_q("follower_1")), start_fold=False)
+    connect(b)
+    near = view(150, 300, arm="follower_1")
+    see(b, clock, near)
+    b.finish()
+    sent = count_moves(hub, "follower_1")
+    for _ in range(4):
+        see(b, clock, near, dt=5)
+    assert sent == [] and b.fin.on
+    assert said.count(fi.WAIT_SAY) == 1
+    for _ in range(4):
+        see(b, clock, dt=2)
+        bsettle(b, hub, clock)
+    assert_folded(hub, *BOTH)
+
+
+def test_commands_wait_while_finishing(make, clock, said):
+    b, hub, _ = make(both(standby_q("follower_1")), start_fold=False)
+    connect(b)
+    near = view(150, 300, arm="follower_1")
+    see(b, clock, near)
+    b.finish()
+    n = len(b.started)
+    b.offer_standby("follower_2")
+    assert len(b.started) == n and any(fi.BUSY_SAY in s for s in said)
+
+
+def test_an_overloaded_arm_is_left_for_the_person(make, clock, said):
+    b, hub, _ = make(both(standby_q("follower_1"), standby_q("follower_2")), start_fold=False)
+    connect(b)
+    see(b, clock)
+    hub.hold_arm("follower_1", "부하")
+    b.finish()
+    for _ in range(4):
+        see(b, clock)
+        bsettle(b, hub, clock)
+    assert_folded(hub, "follower_2")
+    assert not b.fin.on and "팔 1은 확인해 주세요" in said[-1]
+    assert "follower_1" in hub.arm_holds  # 저절로 풀지 않는다
+
+
+def test_an_arm_holding_something_unknown_is_not_folded(make, clock, said):
+    b, hub, _ = make(both(standby_q("follower_1"), standby_q("follower_2")), start_fold=False)
+    connect(b)
+    see(b, clock)
+    motion.note_grip(hub.skill_arms()["follower_1"], motion.GRIP_HELD)
+    sent = count_moves(hub, "follower_1")
+    b.finish()
+    for _ in range(4):
+        see(b, clock)
+        bsettle(b, hub, clock)
+    assert sent == [] and not b.fin.on  # 조립 흐름이 없으면 사람에게 맡긴다
+    assert_folded(hub, "follower_2")

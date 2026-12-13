@@ -497,6 +497,9 @@ class TaskProgress:
   - 쥐기 전이면 손이 비킨 뒤 찍힌 화면으로 다시 고릅니다. 쥔 채면 그 자리에서 들어 대기 자리로 간 뒤 잇습니다 (`band_handover.carry_back`). 쥐는 중이었으면 그 자리에서 집게를 열고 들어 다시 집습니다.
 - 조립의 집기 · 건네기 · 되돌리기 중 모터 부하(85%) · 온도(65°C)로 선 팔은 **그 팔만** 세웁니다 (`stop_one_arm`, `hub.hold_arm`). 손이 비켜도 풀리지 않고, 사람이 팔을 확인한 뒤 화면 [정지 풀기]를 눌러야 풀립니다 (`hub.arm_holds`, 이 팔은 `arm_stops` 에도 있음). 대기 자세로 펴는 중이면 아직 모두 세웁니다.
 - 그 밖의 까닭으로 팔이 멈추면 (모터를 못 읽음 · 확인 범위 밖 · 통신 · 집게가 안 열림 · 물러나다 멈춤) 모든 팔을 세우고 조립을 멈춥니다. 사람이 확인한 뒤 정지를 풉니다 (화면 또는 말).
+- 화면 [종료] 는 하던 일을 바로 멈추고 팔마다 쥔 것을 놓은 뒤 접습니다 (`Brain.finish`, `app/core/finish.py`). ■ 정지와 달리 사람이 풀 것이 없습니다.
+  - 쥔 조각은 원래 칸에, 차 있으면 가까운 빈 칸에 놓습니다. 놓을 길이 없으면 말하고 그 자리에 수직으로 내려놓습니다 (`band_handover.set_down`). 그것도 안 되면 쥔 채 까닭을 말하고 그 팔은 움직이지 않습니다.
+  - 정지 중에는 시작하지 않습니다. 종료하는 중에는 다른 로봇 일을 받지 않고, ■ 정지나 원격조작이 있으면 그만둡니다.
 - ■ 정지(모두 정지)가 있으면 조립을 멈추고, "조립 시작"으로 이어 갑니다 (건넨 조각은 기억, 뺀 조각 · 실패 횟수는 잊음). 정지를 풀어도 "조립 시작" 전에는 움직이지 않습니다 (`hub.stop_seq`로 정지가 있었는지 봄).
 - 쥔 조각이 지금 순서에 안 맞고 쉬는 팔도 집을 것이 없으면, 쥔 조각을 집은 자리에 되돌리고(`band_handover.place_back`) 새 후보를 집습니다. 그 칸이 찼으면 가장 가까운 빈 수납칸에 놓고 (`back_any_slot`), 놓을 칸이 없으면 쥔 채 이유를 말합니다.
 - 쓴 조각은 두 가지로 셉니다: 전달 칸에서 사라진 조각, 사람이 수납칸에서 직접 가져간 조각(`app/core/used_watch.py`). 수납칸 조각은 연속 3번 안 보이고 로봇이 집지 않았을 때만 셉니다. 손에 가린 것은 세지 않습니다. 전달 칸에 놓은 조각을 카메라가 한 번도 못 본 채 5초(`taken_after_s`)가 지나고 칸이 연속 3번 비어 있으면 가져간 것으로 셉니다.
@@ -595,6 +598,7 @@ class LayoutResult:
 | 두뇌 `app/core/brain.py` | `Brain.hear(utt)` | 말 한 마디 → 갈래 이름 (`"stop"` · `"answer"` · `"app"` · `"robot"` · `"ignored"` 등) |
 | 두뇌 | `Brain.eyes(hands)` | 손 감지 결과 → 없음 (손 정지 판단) |
 | 두뇌 | `Brain.stop(source)` · `Brain.release(stop_seen)` | ■ 정지 · 정지 풀기 |
+| 두뇌 | `Brain.finish()` | [종료]: 멈추고, 쥔 것을 놓고, 팔 접기 |
 | 작업대 보기 `app/core/world_loop.py` | `WorldLoop.latest()` | 없음 → 믿을 수 있는 World State(dict) 또는 `None` |
 | 작업대 보기 | `WorldLoop.observe()` | 없음 → 놓은 뒤 찍힌 새 World State 또는 `None` |
 | 계획기 `app/core/planner.py` | `plan_hybrid(text, task, world, skills, slots, generate)` | 말 · 물건 목록 · Skill · 칸 → (계획, 모델 원문, `"rule"` 또는 `"llm"`) |

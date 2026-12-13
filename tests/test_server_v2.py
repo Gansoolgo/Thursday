@@ -316,6 +316,7 @@ def test_no_screen_op_can_approve_a_robot_plan():
     assert server.OPS == {
         "stop",
         "release",
+        "finish",  # 멈추고 · 놓고 · 접기만 한다
         "beat",
         "say",
         "confirm_app",

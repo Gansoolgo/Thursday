@@ -812,6 +812,89 @@ def plan_lift_wait(
     raise ValueError(" / ".join(dict.fromkeys(errors)))
 
 
+SET_STEP_MM = 20.0  # 내려놓을 때 한 걸음 높이 — 관절 길이 수직선에서 벗어나지 않게 나눈다
+SET_TILT_DEG = 35.0  # 내려놓을 자세에서 쥔 조각이 이보다 더 기울면 하지 않는다
+UNKNOWN_HALF_MM = 75.0  # 모르는 것을 쥐었을 때 손끝에서 옆으로 뻗을 수 있는 길이 (소마 세 칸)
+
+
+def plan_set_down(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    start: Sequence[float],
+    low: Callable[[Sequence[float]], np.ndarray],
+    tilt: Callable[[Sequence[float]], float],
+    box: Box,
+    open_pct: float,
+    close_pct: float,
+    limits=motion.JOINT_LIMITS,
+    obstacles: Sequence[motion.Obstacle] = (),
+    shape_at: Callable[[Sequence[float]], list] | None = None,
+    away: Callable[[Sequence[float]], str] | None = None,
+) -> motion.Plan:
+    """쥔 것을 지금 자리 바로 아래 매트에 내려놓고 올라오는 자세 목록 ([종료], 결정 3).
+
+    low: 쥔 것까지 본 가장 낮은 점 (held_low). 그 점이 매트 위 PLACE_LIFT_MM 이 될 때까지 손끝을
+    수직으로 내린다. tilt(q): 바로 놓일 자세에서 조각이 기운 각도. shape_at: 쥔 칸 + 벌린 손가락.
+    아래에 다른 물체가 있거나, 범위 밖이거나, 기울면 ValueError (팔은 움직이지 않는다).
+    올라온 뒤 빈 집게를 닫는다 — away 가 이유를 주는 곳 (건넴 띠 안) 이면 연 채로 둔다.
+    """
+    if len(start) < 6:
+        raise ValueError("지금 관절값 6개 (집게 포함) 가 필요합니다")
+    q0, grip = _joints5(start, "지금"), float(start[motion.GRIPPER])
+    if grip >= open_pct or grip < close_pct + motion.HOLD_MARGIN_PCT:
+        raise ValueError(f"집게 {grip:.1f} — 쥔 조각 없음")
+    t0 = np.asarray(tip(q0), float)
+    qs = [q0]
+    try:
+        for _ in range(40):
+            rest = float(low(qs[-1])[2]) - motion.PLACE_LIFT_MM
+            if rest <= 1.0:
+                break
+            # 처음 자리 바로 아래로 — 걸음마다 생긴 작은 어긋남이 쌓이지 않게
+            down = np.asarray(tip(qs[-1]), float)[2] - min(rest, SET_STEP_MM)
+            goal = (float(t0[0]), float(t0[1]), float(down))
+            qs.append(_joints5(motion.reach_pose(tip, qs[-1], goal, limits), "내려갈"))
+        else:
+            raise ValueError("높이가 안 줄어듦")
+    except ValueError as e:
+        raise ValueError(f"그 자리에서 매트까지 내려갈 수 없음 ({e})") from e
+    path = [q for a, b in zip(qs, qs[1:], strict=False) for q in motion.path_qs(a, b)] or [q0]
+    pts = [np.asarray(tip(q), float) for q in path]
+    bad = motion.area_problem(pts, box)
+    drift = max(math.hypot(p[0] - t0[0], p[1] - t0[1]) for p in pts)
+    if bad or drift > motion.CORRIDOR_MM:
+        raise ValueError(f"그 자리에 내려놓기: {bad or f'수직선에서 {drift:.0f}mm 벗어남'}")
+    lean = float(tilt(qs[-1]))
+    if not lean <= SET_TILT_DEG:
+        raise ValueError(f"내려놓으면 조각이 {lean:.0f}° 기움")
+    near = tuple(obstacles)
+    if near and shape_at is not None:
+        bad = motion.shapes_problem(path, shape_at, near)
+        if bad:
+            raise ValueError(f"아래에 물체가 있음 ({bad})")
+    spot = {"spot_xy": (float(t0[0]), float(t0[1]))}
+    steps = [motion.Step("그 자리에서 내려감", (*q, grip), **spot) for q in qs[1:]]
+    steps.append(motion.Step("집게 열기", (*qs[-1], float(open_pct)), "open", **spot))
+    up = qs[-2::-1]
+    if not up:  # 이미 매트에 닿을 높이였다 — 놓은 것을 치지 않게 조금 든다
+        up = [motion.lift_pose(tip, q0, 2 * SET_STEP_MM, limits)]
+    steps += [motion.Step("내려놓고 올라옴", (*q, float(open_pct)), **spot) for q in up]
+    notes = [f"손끝 {t0[2]:.0f} → {float(tip(qs[-1])[2]):.0f}mm"]
+    if away is None or not away(tip(up[-1])):
+        steps += _shut_back("올라와 빈 집게 닫기", up[-1], close_pct, spot, tip, away, notes)
+    return motion.Plan(steps, notes)
+
+
+def _unknown_held(tip_mm: Sequence[float]) -> list[list[float]]:
+    """모양을 모르는 쥔 것: 손끝 둘레 큰 네모, 손끝 아래 두 칸 가운데까지 (2층 칸을 잡은 경우)."""
+    x, y, z = (float(v) for v in tip_mm)
+    r, dn = UNKNOWN_HALF_MM, pk.CUBE_MM + motion.GRASP_Z_MM
+    return [
+        [x + a * r, y + b * r, h]
+        for a, b in ((-1, -1), (-1, 1), (1, -1), (1, 1))
+        for h in (z - dn, z + motion.GRASP_Z_MM)
+    ]
+
+
 def _square(p: Sequence[float], r: float) -> tuple:
     x, y = float(p[0]), float(p[1])
     return ((x - r, y - r), (x + r, y - r), (x + r, y + r), (x - r, y + r))
@@ -2020,6 +2103,94 @@ class BandHandover:
         obs.update(stage="run", notes=plan.notes)
         r = self._run(arm_id, plan, obs, t0, self._hold_box(arm_id), hand_ok)
         return self._arrived(arm_id, r, obs, t0)
+
+    def set_down(
+        self,
+        arm_id: str,
+        held: Mapping | None,
+        hand_ok: Callable[[], str] | None = None,
+        others: Sequence[ObjectInfo] = (),
+    ) -> SkillResult:
+        """쥔 것을 지금 자리에서 수직으로 내려 매트에 놓고 올라온다 ([종료], plan_set_down).
+
+        held: 쥔 조각 모양 (pick_hold observations["held"]). None 이면 모양을 모르는 것으로 보고
+        손끝 둘레 UNKNOWN_HALF_MM · 손끝 아래 두 칸까지 조각이 있다고 넉넉하게 본다.
+        집게를 연 뒤에는 observations["released"] = True, 열었는지 모르면 "release_unknown".
+        """
+        t0 = self.clock()
+        obs: dict = {"arm": arm_id, "stage": "plan"}
+        why = self.usable(arm_id)
+        if why:
+            return self._result("FAILED", "OUT_OF_REACH", {**obs, "reason": why}, t0)
+        s, kin = self.setups[arm_id], self.kinematics(arm_id)
+        start = self.arms[arm_id].read_joints()
+        if start is None:
+            return self._result("HOLD", "STATE_INVALID", {**obs, "reason": "관절 읽기 실패"}, t0)
+        box = self._hold_box(arm_id)
+        try:
+            if kin.frame is None:
+                raise ValueError("집게 축 계산 없음")
+            if held is not None:
+                q_ref = [float(v) for v in held["q_grasp"]]
+                corners = [[float(v) for v in c] for c in held["corners"]]
+            else:
+                q_ref = [float(v) for v in start[:5]]
+                corners = _unknown_held(kin.tip(q_ref))
+            r_ref = np.asarray(kin.frame(q_ref), float)
+
+            def tilt(q) -> float:
+                up = float((np.asarray(kin.frame(q), float) @ r_ref.T)[2][2])
+                return math.degrees(math.acos(max(-1.0, min(1.0, up))))
+
+            # 팔이 가린 자기 자리는 카메라에 모르는 물건으로 보일 수 있다 — carry_back 과 같은 기준
+            here = _square(kin.tip(start[:5]), 1.0)
+            near = [
+                ob
+                for o in others
+                for ob in self._obstacles([o])
+                if o.cls != pk.UNKNOWN_CLS or not motion.polys_overlap(here, ob.poly, 0.0)
+            ]
+            plan = plan_set_down(
+                kin.tip,
+                start,
+                motion.held_low(kin.tip, kin.frame, q_ref, corners),
+                tilt,
+                box,
+                s.open_pct,
+                s.close_pct,
+                kin.limits,
+                obstacles=near,
+                shape_at=motion.held_shapes(
+                    kin.tip, kin.frame, q_ref, corners, finger_gap_mm=motion.OPEN_GAP_MM
+                ),
+                away=band_away(self.band_y),
+            )
+        except Exception as e:
+            return self._result("FAILED", "OUT_OF_REACH", {**obs, "reason": str(e)}, t0)
+        obs.update(stage="run", notes=plan.notes)
+        i = next(i for i, st in enumerate(plan.steps) if st.kind == "open")
+        if i:
+            r = self._run(arm_id, motion.Plan(plan.steps[:i], []), obs, t0, box, hand_ok)
+            if r.status != "SUCCESS":
+                return r
+        why = self._place_off(arm_id, kin, plan.steps[i].joints)
+        if why:  # 덜 내려왔다 — 높은 데서 떨어뜨리지 않는다
+            pk._MoveSkill._stop(self.arms[arm_id])
+            obs.update(run_status="FAILED", run_at="그 자리에서 내려감", reason=why)
+            return self._result("HOLD", "STATE_INVALID", obs, t0)
+        sent: list = []
+        give = motion.Plan(plan.steps[i : i + 1], [])
+        r = self._run(arm_id, give, obs, t0, box, hand_ok, sent)
+        if r.status != "SUCCESS":  # place_back 과 같은 규칙: 보냈을 때만 열렸는지 본다
+            if any(abs(t[motion.GRIPPER] - s.open_pct) < 1e-6 for t in sent):
+                state = self._open_state(arm_id, start)
+                if state is None or r.failure_code == "PLACE_MISMATCH":
+                    obs["release_unknown"] = True
+                elif state:
+                    obs["released"] = True
+            return r
+        obs["released"] = True
+        return self._run(arm_id, motion.Plan(plan.steps[i + 1 :], []), obs, t0, box, hand_ok)
 
     def _place_off(self, arm_id: str, kin, goal: Sequence[float]) -> str:
         """지금 손끝이 놓을 자세 손끝에서 위로 · 옆으로 PLACE_ARRIVE_MM 안이면 "", 아니면 이유."""

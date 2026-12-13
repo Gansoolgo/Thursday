@@ -43,6 +43,7 @@ from app.core import grasp_config
 from app.core import hand_zone as hz
 from app.core import workbench as wb
 from app.core.arm_view import arm_view
+from app.core.assembly_end import EndFlow
 from app.core.types import SkillResult
 
 _ENDS = ("해", "해줘", "해주세요", "하자")
@@ -105,6 +106,7 @@ def arm_name(arm_id: str) -> str:
 class Job:
     # "pick" (집어 들고 기다리기) | "give" (손 위에 놓기) | "drop" (전달 칸에 놓기)
     # | "back" (대기 자리로 돌아가기) | "putback" (집은 자리에 되돌리기, F4)
+    # | "setdown" (종료: 그 자리에 내려놓기)
     kind: str
     piece: str
     m: dict  # hub 작업
@@ -124,7 +126,7 @@ class PalmLook:
     t: float = 0.0  # 그 위 카메라 화면을 받은 시각 (time.time)
 
 
-class Assembly:
+class Assembly(EndFlow):
     """조립 흐름 상태와 다음 할 일.
 
     hub: start_job(arms=...) · arm_stops · estop · skill_arms 를 쓴다.
@@ -302,6 +304,7 @@ class Assembly:
         self.waiting: str | None = None  # 마지막으로 말한 기다리는 이유 (같은 말 되풀이 안 함)
         self.ws_unknown_t = float("-inf")  # 작업대를 모른다고 마지막으로 말한 시각
         self.stop_seq = self._seq()  # 시작할 때의 ■ 정지 횟수 — 그 뒤 정지가 있었으면 멈춘다
+        self._end_reset()  # [종료] (assembly_end)
 
     # ---------- 두뇌가 보는 것 ----------
     def arms_in_jobs(self) -> set[str]:
@@ -393,6 +396,7 @@ class Assembly:
         self.slot_wait = {sid: "seen" for sid in self.slot_wait}
         self.ask = self.asking = None
         self.keep = {}
+        self._end_reset()
         self.active = True
         self.waiting = None
         self.wait_clear.clear()
@@ -425,6 +429,7 @@ class Assembly:
 
     def stop(self) -> None:
         self.active = False
+        self.ending = False
 
     def _seq(self) -> int:
         return int(getattr(self.hub, "stop_seq", 0) or 0)
@@ -447,6 +452,8 @@ class Assembly:
             if j.m["done"]:
                 del self.jobs[arm]
                 say += self._finished(arm, j)
+        if self.ending:
+            return say + self._tick_end(fresh, danger)
         if not self.active:
             return say
         if self.hub.estop or self._seq() != self.stop_seq:
@@ -2006,7 +2013,8 @@ class Assembly:
         if r is None or r.status == "SUCCESS" or j.kind == "unfold" or obs.get("unfold"):
             return self._job_done(arm, j)
         load = self._load_cut(j, obs)
-        hand = not load and self.rules.resume_auto and self._cut_by_hand(j, r, obs)
+        go_on = self.rules.resume_auto or self.ending
+        hand = not load and go_on and self._cut_by_hand(j, r, obs)
         if not load and not hand:
             return self._job_done(arm, j)
         why = _why(r)
@@ -2043,6 +2051,9 @@ class Assembly:
                 said.append(f"{name}을 칸에 놓았어요.")
             if not closing:
                 return said
+        if self.ending and j.kind == "give" and not obs.get("released"):
+            self.astray.add(arm)  # 종료: 손 위에서 들어 대기 자리로 돌아온 뒤 칸에 놓는다
+            self.adrift.add(arm)
         if j.kind == "pick":
             self.order = [x for x in self.order if x != j.piece]
             return said  # 안 쥐었다 — 풀린 뒤 찍힌 화면으로 다시 고른다 (사라졌으면 다른 조각)
@@ -2212,6 +2223,8 @@ class Assembly:
             return self._backed(arm, r, ok, stopped, latched, why)
         if j.kind == "putback":
             return self._put_back_done(arm, j, r, ok, stopped, why)
+        if j.kind == "setdown":
+            return self._set_down_done(arm, j.piece, r, ok, stopped, why)
         # give — 집게를 열었으면(released) 물러나기가 멈춰도 조각은 건넨 것이다
         if ok or obs.get("released"):
             self._gave(arm, j.piece, "hand")
@@ -2352,6 +2365,9 @@ class Assembly:
             return self._halt(f"손이 보였는데 {arm_name(arm)} 하나만 세우지 못했어요.")
         if latched or obs.get("stage") == "run":
             return self._halt(f"{arm_name(arm)}이 대기 자리로 돌아가다 멈췄어요 ({why}).")
+        if self.ending:
+            self.end_noback.add(arm)  # 선 자리에서 바로 놓을 길을 본다
+            return []
         self.active = False
         if obs.get("away_from_slot"):
             # 손끝이 전달 칸에서 멀다 (사람이 옮겨 둠) — 전달 칸 쪽에 선 팔이 아니다 (P1-2)
@@ -2394,6 +2410,10 @@ class Assembly:
             )
         if stopped:
             return []  # 움직이기 전 정지 — 정지는 두뇌가 말한다. 풀린 뒤 다시 본다
+        if self.ending and "쥔 조각 없음" not in str(obs.get("reason", "")):
+            if not (obs.get("recheck") and self._end_again(arm)):
+                self.no_back[arm] = (j.piece, why)  # 다음 tick 이 그 자리에 내려놓는다
+            return []
         if obs.get("recheck"):  # 칸이 그새 찼거나 모름 — 팔은 안 움직였다. 다음 tick 에 다시 본다
             return self._wait(
                 f"{self._due_words(None)} 집은 자리에 되돌릴 수도 없어요 ({name}: {why})."

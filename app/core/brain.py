@@ -66,6 +66,7 @@ from app.core import safety_gate as sg
 from app.core.config_v2 import V2Config, from_dict
 from app.core.estop import is_release_request, is_stop_command
 from app.core.eventlog import EventLog
+from app.core.finish import BUSY_SAY, Finish
 from app.core.planner import is_handover_id
 from app.core.recorder import RecorderControl
 from app.core.used_watch import UsedWatch
@@ -840,6 +841,7 @@ class Brain:
         # 켤 때 접기 (start_fold, 12/11 결정) · 손 때문에 멈춘 쉬는 접기 이어 가기:
         # {"arms": 접을 팔, "seq": 정지 번호, "tries": 이어 간 횟수, "next": 이 시각부터} 또는 None
         self.fold_todo: dict | None = None
+        self.fin = Finish(self)  # [종료] 버튼 (app/core/finish.py)
         self.fold_seen: set[str] = set()  # 앱을 켠 뒤 한 번 연결된 팔 (켤 때 접기는 팔마다 한 번)
         self.rest_next = float("-inf")  # 접는다는 말을 다시 해도 되는 시각 (손이 들락거릴 때)
         # 사람 구역 · 건넴 띠에 나가 있다가 돌아오는 팔 {팔: 출발 손끝 xy} — 그동안은 그 팔 가까이
@@ -1689,6 +1691,9 @@ class Brain:
 
     def _start_skills(self, p: dict, asked: int) -> None:
         """Plan 단계를 hub 작업 스레드에서 실행 (v1 _start_skills, #180)."""
+        if self.fin.on and not p.get("rest"):
+            self._hold(p, asked, BUSY_SAY)
+            return
         e = p.get("errand")
         if isinstance(e, er.Errand) and not self._errand_live(e):
             # 기다렸다 시작하는 사이(_wait_then) 맡김이 끝났다 (유효 시간 · 정지 · 새 말)
@@ -2006,6 +2011,8 @@ class Brain:
                     "손 때문에 팔을 멈춰서 끝내지 못했어요. 손이 비키면 팔이 다시 풀려요. "
                     "필요하면 다시 말해 주세요."
                 )
+        elif job.get("stopped") == "finish" and not m.get("lost") and not self.hub.estop:
+            pass  # [종료] 로 멈춤 — 종료가 이미 말했고 이어서 놓고 접는다
         elif res == "ESTOP" or m.get("lost") or job.get("stopped"):
             # 화면 소식이 끊겨 감시 스레드가 세운 정지도 실패한 팔이 있으면 멀티탭 경고
             failed = self.hub.stop_failed
@@ -3237,7 +3244,8 @@ class Brain:
                 self._talk(self._stopped_words("손 감지가 멈춰서 팔을 세웠어요.", failed))
             if job is not None and job["m"]["done"]:
                 self._finish_skills()
-                self._offer_standby_after(job)
+                if not self.fin.on:
+                    self._offer_standby_after(job)
             self._try_resume()
             self._try_regrasp()
             self._try_errand()
@@ -3282,6 +3290,9 @@ class Brain:
                 self._app_say(r.say)
             self._watch_handover()
             self._watch_storage()
+            self.fin.tick()
+            if self.fin.on:  # 종료하는 중 — 로봇이 먼저 나서는 다른 일은 하지 않는다
+                return
             self._maybe_todo_fold()
             self._say_ready_once()
             self._maybe_nudge()
@@ -4441,6 +4452,9 @@ class Brain:
         (Codex P2).
         """
         lat = {"asr": None, "plan": None, "gate": None}
+        if self.fin.on:
+            self._say(BUSY_SAY, "HOLD")
+            return
         job = self.job
         if not after_rest and job is not None and not job["m"]["done"] and self._own_job(job):
 
@@ -4556,6 +4570,21 @@ class Brain:
             self._event(f"정지 ({source}{said})", "STOPPED", lat)
             self._talk(self._stopped_words("멈췄어요.", failed))
         return failed
+
+    def finish(self) -> dict:
+        """[종료]: 하던 일을 바로 멈추고, 쥔 것을 놓은 뒤 팔을 접는다 (결정 3, finish.py)."""
+        with self._lock:
+            if not (self.closing or self.hub.estop or self.fin.on):
+                self.gen += 1  # 생각 중이던 계획 · 기다리던 질문은 버린다
+                self.thinking = self.waiting = None
+                self.resume = self.regrasp = self.fold_todo = None
+                self.rest_since = self.rest_pending = None
+                if self.errand is not None:
+                    self.errand.end("stopped")
+                if self.question is not None:
+                    self._drop_question()
+                self.t_active = self.clock()
+            return self.fin.begin()
 
     def release(self, stop_seen: int | None = None, aloud: bool = False):
         """화면 요청이나 확인을 마친 음성 요청으로 정지를 푼다.
@@ -5054,6 +5083,7 @@ class Brain:
             if m is None or m["done"]
             else {"label": m["label"], "elapsed_s": round(time.time() - m["t0"], 1)},
             "estop": bool(self.hub.estop),
+            "finishing": self.fin.on,
             "arm_stops": dict(getattr(self.hub, "arm_stops", {})),
             "arm_holds": dict(getattr(self.hub, "arm_holds", {})),
             "assembly": None if self.assembly is None else self.assembly.status(),

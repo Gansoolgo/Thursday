@@ -60,6 +60,7 @@ OPS = frozenset(
     {
         "stop",  # ■ 정지
         "release",  # 정지 풀기 (사람이 화면에서만)
+        "finish",  # 종료: 하던 일을 멈추고 쥔 것을 놓은 뒤 팔을 접음
         "beat",  # 화면이 살아 있다
         "say",  # 설정 탭 글자 칸 (source="text")
         "confirm_app",  # 토크 끄기 확인 창의 확인
@@ -135,6 +136,8 @@ def run_op(brain: Brain, op: str, args: dict, *, stop_seen: int | None = None, c
     if op == "release":
         r = brain.release(stop_seen)
         return {"ok": bool(r.ok), "msg": r.msg}
+    if op == "finish":
+        return brain.finish()
     if op == "beat":
         brain.beat()
         return {"ok": True}
