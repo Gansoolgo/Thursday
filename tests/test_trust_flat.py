@@ -135,6 +135,20 @@ def test_a_piece_the_depth_shows_tall_is_still_refused():
     assert r.fits["soma_t_0"].posture != canonical_index("soma_t")
 
 
+@pytest.mark.parametrize("over", [True, False])
+def test_a_piece_higher_than_any_posture_has_no_direction(monkeypatch, over):
+    """다른 조각 위에 얹힌 조각은 자리도 높이도 어느 자세와 안 맞는다 → 각도 모름 (R20-F7)."""
+    m = piece_mask("soma_t", 0.0, AT)
+    top = max(f.height_mm for f in sp.fit_piece_image(m, "soma_t", CAM, CUBE))
+    z = top + (CUBE if over else 0.0)
+    monkeypatch.setattr(sp, "mat_height_mm", lambda *_a, **_k: z)
+    r = build([("soma_t_0", 0.9, m)], depth_mm=depth((m, z)))
+    assert (r.world["objects"][0]["yaw_deg"] is None) is over
+    assert ("soma_t_0" in r.fits) is not over
+    off = build([("soma_t_0", 0.9, m)], depth_mm=depth((m, z)), trust_flat=False)
+    assert off.world["objects"][0]["yaw_deg"] is not None  # 설정을 끄면 예전 그대로
+
+
 def test_only_the_depth_tells_this_standing_piece_from_a_flat_one():
     import cv2
 
@@ -314,3 +328,66 @@ def test_told_job_stops_when_the_piece_moved_meanwhile(tmp_path):
 def test_told_job_is_refused_at_once_when_turned_off(tmp_path, monkeypatch):
     monkeypatch.setattr(grasp_config, "load", lambda: grasp_config.GraspConfig(trust_flat=False))
     assert len(tidy(tmp_path, [UNSEEN])[1]) == 1
+
+
+# ---------------- 다시 보기와 펴기가 겹칠 때 (R20-F8 · F9 · F10) ----------------
+def _job(answers, stop=None):
+    """_unfold_first 만 돌린다 → (결과, 본 작업대, 편 때 쓴 작업대). answers: 단계 결과를 차례로."""
+    from types import SimpleNamespace
+
+    from app.core import brain as br
+
+    worlds = [{"n": k, "valid": True, "objects": []} for k in range(20)]
+    left, used, unfolded = list(answers), [], []
+
+    def res(a):
+        if a == "ok":
+            return SkillResult("SUCCESS", None, {}, 0.0, 1.0)
+        obs = dict(UNSEEN) if a == "unseen" else {"stage": "plan", "folded": True}
+        code = "GRASP_FAILED" if a == "unseen" else "OUT_OF_REACH"
+        return SkillResult("FAILED", code, obs, 0.0, 1.0)
+
+    def run_steps(steps, now, arms, cancelled):
+        used.append(now["n"])
+        out = []
+        for _ in steps:
+            out.append(res(left.pop(0)))
+            if out[-1].status != "SUCCESS":
+                break
+        return out
+
+    fresh = iter(worlds[1:])
+    cancel = {"on": False}
+
+    def fresh_world(cancelled):
+        if stop:
+            cancel["on"] = True
+            return None
+        return next(fresh)
+
+    me = SimpleNamespace(
+        _fresh_world=fresh_world,
+        _look_again=lambda r: r.failure_code == "GRASP_FAILED",
+        _recheck_after_unfold=lambda p, i, *_a: [{"k": j} for j in range(2 - i)],
+        _unfold_targets=lambda r, arms: ["follower_1"] if r.observations.get("folded") else [],
+        _unfold=lambda targets, arms, before, cancelled: unfolded.append(before["n"]),
+    )
+    work = br.Brain._unfold_first(me, [{"k": 0}, {"k": 1}], worlds[0], run_steps, {"plan": {}})
+    return work(lambda: cancel["on"], {}), used, unfolded
+
+
+def test_unfolding_after_another_look_uses_the_newest_table():
+    out, used, unfolded = _job(["unseen", "folded", "ok", "ok"])
+    assert [r.status for r in out] == ["SUCCESS", "SUCCESS"]
+    assert unfolded == [1] and used == [0, 1, 2]  # 예전: 처음 작업대(0)로 길을 봤다
+
+
+def test_each_step_may_look_again_three_times():
+    out, _, _ = _job(["unseen"] * 3 + ["ok"] + ["unseen"] * 3 + ["ok"])
+    assert [r.status for r in out] == ["SUCCESS", "SUCCESS"]
+    assert _job(["unseen"] * 4)[0][0].failure_code == "GRASP_FAILED"
+
+
+def test_a_stop_while_looking_again_ends_as_a_stop():
+    out, _, _ = _job(["unseen"], stop=True)
+    assert out[0].status == "HOLD" and out[0].failure_code == "ESTOP"

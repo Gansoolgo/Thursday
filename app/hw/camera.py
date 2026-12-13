@@ -43,6 +43,9 @@ def shm_name(index: int = 0) -> str:
     return SHM_NAME if index == 0 else f"{SHM_NAME}_{index}"
 
 
+DEPTH_STUCK_S = 0.3  # 새 사진이 오는데 깊이가 이보다 오래 그대로면 낡은 깊이 (약 9장)
+
+
 class HP60CCamera:
     """index: bridge 의 카메라 번호. 번호는 bridge 의 포트 표(hp60c_ports.txt)로 고정한다
     (권장: 0번 = 상단, 1번 = 측면. spikes/hp60c/README.md "카메라 2대")."""
@@ -59,6 +62,8 @@ class HP60CCamera:
         # 연결한 순간 공유 메모리에 남아 있던 프레임의 순번. 일꾼이 이 순번의 화면은 새 것으로
         # 치지 않는다 (bridge 가 멈춘 채 다시 연결해도 낡은 화면이 신선해지지 않게, R3 재검토)
         self.initial_seq: int | None = None
+        self._depth: np.ndarray | None = None  # 마지막으로 바뀐 깊이
+        self._depth_t = self._frame_t = 0.0  # 그 깊이 · 새 프레임을 처음 본 시각 (monotonic)
 
     def open(self, wait_s: float = 1.0) -> str:
         if sys.platform != "win32":
@@ -108,11 +113,28 @@ class HP60CCamera:
                     .copy()
                 )
             if struct.unpack_from("<I", self.buf, 28)[0] == s1:
+                new = s1 != self.frame_seq
                 self.frame_seq = s1
+                if self._depth_stuck(depth, new):
+                    depth = None
                 return (bgr[:, :, ::-1].copy() if bgr is not None else None), depth
         return None, None
 
+    def _depth_stuck(self, depth: np.ndarray | None, new_frame: bool) -> bool:
+        """컬러는 새로 오는데 깊이만 DEPTH_STUCK_S 넘게 그대로인가.
+
+        bridge 는 깊이가 안 온 때 앞 깊이를 공유 메모리에 남겨 둔다. 그 깊이를 지금 사진과 같이 쓰면
+        치운 조각 · 지나간 팔의 높이를 읽는다. 센서 잡음이 있어 새 깊이가 앞 것과 똑같을 수는 없다.
+        """
+        if new_frame:
+            self._frame_t = time.monotonic()
+        if depth is None or self._depth is None or not np.array_equal(depth, self._depth):
+            self._depth, self._depth_t = depth, self._frame_t
+            return False
+        return self._frame_t - self._depth_t > DEPTH_STUCK_S
+
     def close(self) -> None:
+        self._depth = None
         if self.buf is not None:
             self.buf.close()
             self.buf = None

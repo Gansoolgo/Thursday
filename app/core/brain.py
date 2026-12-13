@@ -430,6 +430,20 @@ _POSE_WORD_MAX = (
 _POSE_MAX = 40  # 이보다 긴 말 (글자 수, 띄어쓰기 빼고) 은 자세 명령으로 보지 않는다
 
 
+# 시키는 말의 표시: 동사가 있거나 "… 자세로". 둘 다 없으면 팔 · 자세 이름만 있는 짧은 말("왼팔 대기
+# 자세")만 시키는 말이다. "왼팔은 지금 준비 자세" 는 상태를 말한 것일 수 있다 (Codex 12/13)
+_POSE_DO = re.compile(
+    r"가|해|시켜|펴|일어[나서]|접[어자으]|옮[겨기]|보내|움직|하자|하세요|할래|"
+    r"(?:자[세새셰]|상태|자리|위치|포지션|대기)으?로"
+)
+_POSE_BARE = re.compile(
+    r"(?:(?:왼|오른|양)(?:쪽)?(?:로봇)?팔?|둘다|두팔다?|[\d일이삼사오육칠팔구]+번(?:로봇)?팔?|"
+    r"팔(?:로워)?\d*번?|모두|전부|다)*"
+    r"(?:대[기개게]|준비|집기전|접힌|맨?처음|원래|시작|기본|홈)(?:자[세새셰]|상태|자리|위치|포지션)|"
+    r"(?:(?:왼|오른|양)(?:쪽)?(?:로봇)?팔?|둘다|두팔다?)*(?:원위치|제자리)"
+)
+
+
 def _pose_flat(t: str) -> str:
     return re.sub(r"[\s,.!?~]+", "", t)
 
@@ -453,7 +467,9 @@ def _is_asking(t: str) -> bool:
 def _pose_command(t: str) -> bool:
     """말 전체가 자세를 시키는 말인가. 묻는 말 · 안 하겠다는 말 · 다른 일이 섞인 말은 아니다."""
     flat = _pose_flat(t)
-    return len(flat) <= _POSE_MAX and not _is_asking(t) and _all_pose_words(flat)
+    if len(flat) > _POSE_MAX or _is_asking(t) or not _all_pose_words(flat):
+        return False
+    return bool(_POSE_DO.search(flat) or _POSE_BARE.fullmatch(flat))
 
 
 def _strip_call(text: str, wake_words=()) -> str:
@@ -3982,7 +3998,7 @@ class Brain:
             if job is not None and self._own_job(job) and not job["m"]["done"]:
                 # 이미 guard 를 지난 접기 · 자동 정리도 다음 걸음(길 보기 · 첫 명령) 전에 멈춘다
                 # (재검토 F7). guard 는 closing 을 보므로, 이 잠금을 쥔 뒤에는 새로 시작되지 않는다
-                job["m"]["cancel"] = True
+                job["m"]["cancel"] = job["m"]["quit"] = True
 
     def _mouth_fails(self) -> int:
         """입 스레드가 소리 내기에 실패한 횟수 (입 스레드가 없으면 0)."""
@@ -4873,7 +4889,7 @@ class Brain:
 
         if self.parts.observe is not None:
             try:
-                w = self.parts.observe()
+                w = self.parts.observe(cancelled=cancelled)
             except Exception:
                 w = None
             return w if ok(w) and not cancelled() else None
@@ -4931,7 +4947,7 @@ class Brain:
         따로 묻지 않는다. 결과 목록은 단계와 같은 길이다 (펴기는 단계가 아님).
 
         - 단계마다 펴기는 한 번까지 (뒤 단계가 다른 접힌 팔을 쓰면 그 단계에서 또 편다).
-        - 펴는 길 바닥: 첫 단계면 Gate 가 본 작업대 (그 뒤 팔이 안 움직임), 아니면 앞 단계가
+        - 펴는 길 바닥: 첫 단계면 마지막에 검사한 작업대 (그 뒤 팔이 안 움직임), 아니면 앞 단계가
           움직인 뒤 새로 받은 작업대. 편 뒤에는 새로 찍힌 작업대로 그 단계를 다시 계획한다
           (Codex R3-F1 · F2). 못 받으면 움직이지 않고 멈춘다.
         - ■ 정지 · 취소 뒤에는 펴지도, 다시 하지도 않는다.
@@ -4948,7 +4964,7 @@ class Brain:
             out: list = []
             todo, src = list(steps), _sources(steps, ws)  # 집을 조각이 Gate 때 있던 자리
             start, world, tried, unfolded = 0, ws, set(), None
-            looks = 0  # 방향을 몰라 사진을 더 본 횟수
+            looks: dict[int, int] = {}  # 단계마다 방향을 몰라 사진을 더 본 횟수
             while True:
                 rest = list(run_steps(todo[start:], world, arms, cancelled))
                 if rest and unfolded:
@@ -4958,10 +4974,13 @@ class Brain:
                 if not rest or cancelled():
                     return out
                 i = len(out) - 1
-                if p is not None and looks < asm.LOOK_MORE and self._look_again(out[i]):
-                    looks += 1
+                seen = looks.get(i, 0)
+                if p is not None and seen < asm.LOOK_MORE and self._look_again(out[i]):
+                    looks[i] = seen + 1
                     after = self._fresh_world(cancelled)
                     if after is None:
+                        if cancelled():
+                            out[i] = held(cancelled, "")
                         return out
                     tail = None if src is None else src[i:]
                     new = self._recheck_after_unfold(p, i, tail, after, "다시 보는 사이")
@@ -4975,7 +4994,7 @@ class Brain:
                 if not targets:
                     return out
                 tried.add(i)
-                before = ws if i == 0 else self._fresh_world(cancelled)
+                before = world if i == 0 else self._fresh_world(cancelled)
                 if before is None:
                     out[i] = held(cancelled, "작업대를 다시 보지 못해 팔을 펴지 않았어요")
                     return out

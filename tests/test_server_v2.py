@@ -1279,3 +1279,15 @@ def test_release_passes_the_arms_the_person_saw(brain, hub, client, monkeypatch)
         call(ws, "release", {"stop_seq": hub.stop_seq, "holds": ["follower_1"]})
         assert not call(ws, "release", {"stop_seq": hub.stop_seq, "holds": "follower_1"})["ok"]
     assert got == [["follower_1"]]
+
+
+def test_an_old_page_cannot_release_an_arm_it_does_not_show(brain, hub, client):
+    """선 팔 목록을 안 보내는 예전 화면은 사람이 확인할 팔을 못 푼다 (R20-F13)."""
+    hub.connect_all()
+    with connect(client) as ws:
+        hub.hold_arm("follower_1", "부하")
+        ack = call(ws, "release", {"stop_seq": hub.stop_seq})
+        assert not ack["ok"] and "새로고침" in ack["msg"]
+        assert "follower_1" in hub.arm_holds
+        ack = call(ws, "release", {"stop_seq": hub.stop_seq, "holds": ["follower_1"]})
+        assert ack["ok"] and not hub.arm_holds

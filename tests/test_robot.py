@@ -221,7 +221,7 @@ def test_read_joints_drops_impossible_position():
 def test_move_stops_without_command_on_impossible_position():
     """움직이는 중 한 번 −180° 로 읽혀도 그쪽으로 목표를 보내지 않고 그 자리에서 멈춘다."""
     arm = connected_arm()
-    arm.bus.glitches = [None, None, None, {"shoulder_lift": -180.0}]  # 시작 읽기 + 두 걸음 뒤
+    arm.bus.glitches = [None] * 4 + [{"shoulder_lift": -180.0}]  # 시작 읽기 두 번 + 두 걸음 뒤
     assert arm.move_joints([0, 30, 0, 0, 0, 0], speed_pct=30) == "FAILED"
     goals = _goals(arm)
     assert len(goals) == 2 and "못 믿을 위치" in arm.error
@@ -231,7 +231,7 @@ def test_move_stops_without_command_on_impossible_position():
 def test_move_stops_when_reading_is_far_from_last_goal():
     """범위 안이라도 직전 목표에서 크게 벗어난 위치(손목 회전 0 → −180° 등)면 멈춘다."""
     arm = connected_arm()
-    arm.bus.glitches = [None, None, {"wrist_roll": -180.0}]
+    arm.bus.glitches = [None, None, None, {"wrist_roll": -180.0}]
     assert arm.move_joints([9, 0, 0, 0, 0, 0], speed_pct=30) == "FAILED"
     assert len(_goals(arm)) == 1 and "wrist_roll" in arm.error
     assert all(abs(g["wrist_roll"]) < 1e-9 for g in _goals(arm))
@@ -240,7 +240,7 @@ def test_move_stops_when_reading_is_far_from_last_goal():
 def test_goal_follows_last_goal_not_misread_position():
     """조금 틀리게 읽혀도(기준 안) 목표는 직전 목표에서 한 걸음 — 읽은 값 쪽으로 끌려가지 않는다."""
     arm = connected_arm()
-    arm.bus.glitches = [None, None, {"shoulder_pan": -10.0}]  # 15° 안이라 멈추지는 않음
+    arm.bus.glitches = [None, None, None, {"shoulder_pan": -10.0}]  # 15° 안이라 멈추지는 않음
     assert arm.move_joints([9, 0, 0, 0, 0, 0], speed_pct=30) == "SUCCESS"
     pan = [0.0] + [g["shoulder_pan"] for g in _goals(arm)]
     assert all(0 <= b - a <= 2.7 + 1e-9 for a, b in zip(pan, pan[1:], strict=False))
@@ -255,24 +255,107 @@ def test_gripper_goal_still_capped_near_present_when_holding():
     assert min(g["gripper"] for g in _goals(arm)) == pytest.approx(30.0 - rb.MAX_STEP_DEG)
 
 
-def test_stop_skips_motor_read_wrong_once():
-    """정지 때 한 번 엉뚱하게 읽힌 모터에는 목표를 쓰지 않는다 (정지가 팔을 뒤집지 않게)."""
-    arm = connected_arm()
-    arm.bus.pos["shoulder_lift"] = 40.0
-    arm.bus.glitches = [{"shoulder_lift": -180.0}]
-    assert arm.stop() is True
-    goal = _goals(arm)[-1]
-    assert "shoulder_lift" not in goal and goal["elbow_flex"] == 0.0
-    assert "shoulder_lift" in arm.error
-
-
-def test_stop_skips_motor_whose_two_reads_disagree():
-    """범위 안이라도 두 번 읽은 값이 다르면(손목 회전 30 · −180) 그 모터는 그대로 둔다."""
+@pytest.mark.parametrize("first_bad", [[{"wrist_roll": -180.0}], [None, {"wrist_roll": -180.0}]])
+def test_stop_reads_again_when_a_motor_was_misread_once(first_bad):
+    """한 번 엉뚱하게 읽힌 값은 목표로 쓰지 않고, 다시 읽어 맞으면 그 자리에 세운다."""
     arm = connected_arm()
     arm.bus.pos["wrist_roll"] = 30.0
-    arm.bus.glitches = [None, {"wrist_roll": -180.0}]
-    assert arm.stop() is True
-    assert "wrist_roll" not in _goals(arm)[-1] and "shoulder_pan" in _goals(arm)[-1]
+    arm.bus.glitches = first_bad
+    assert arm.stop() is True and arm.error == ""
+    goals = _goals(arm)
+    assert "wrist_roll" not in goals[0] and "shoulder_pan" in goals[0]  # 나머지를 먼저 세운다
+    assert goals[-1] == {"wrist_roll": 30.0}
+
+
+def test_stop_says_it_failed_when_a_motor_cannot_be_trusted():
+    """끝까지 못 믿는 모터는 직전 목표로 계속 갈 수 있다 → 세웠다고 하지 않는다 (R20-F1)."""
+    arm = connected_arm()
+    arm.bus.pos["shoulder_lift"] = -180.0  # 늘 이렇게 읽힌다
+    assert arm.stop() is False
+    assert "shoulder_lift" in arm.error and arm.error.startswith("정지 실패")
+    assert all("shoulder_lift" not in g for g in _goals(arm))
+    assert _goals(arm)[0]["elbow_flex"] == 0.0  # 나머지는 세웠다
+
+
+@pytest.mark.parametrize("by", ["stop", "should_stop"])
+def test_no_goal_goes_out_after_a_stop_during_the_read(by):
+    """위치를 읽는 사이 걸린 정지 뒤에는 다음 목표를 보내지 않는다 (R20-F2)."""
+    arm = connected_arm()
+    reads, hand = [], []
+    orig = arm.bus.sync_read
+
+    def read(name, **kw):
+        out = orig(name, **kw)
+        if name == "Present_Position":
+            reads.append(name)
+            if len(reads) == 5:  # 시작 두 번 + 세 번째 걸음
+                arm.stop() if by == "stop" else hand.append(1)
+        return out
+
+    arm.bus.sync_read = read
+    assert arm.move_joints([27, 0, 0, 0, 0, 0], should_stop=lambda: bool(hand)) == "ESTOP"
+    pan = [g["shoulder_pan"] for g in _goals(arm)]
+    assert len(pan) >= 3 and set(pan[1:]) == {pan[1]}  # 두 걸음 뒤에는 지금 자리뿐 (정지)
+
+
+def test_teleop_sends_nothing_after_a_stop_during_the_read():
+    arm = connected_arm()
+    arm.teleop_reset()
+    orig, hit = arm.bus.sync_read, []
+
+    def read(name, **kw):
+        out = orig(name, **kw)
+        if name == "Present_Position" and not hit:
+            hit.append(1)
+            arm.stop()
+        return out
+
+    arm.bus.sync_read = read
+    assert arm.send_joints([5, 0, 0, 0, 0, 0]) is False
+    assert all(g["shoulder_pan"] == 0.0 for g in _goals(arm))  # 정지 목표뿐
+
+
+@pytest.mark.parametrize("misread", [90.0, 0.0])
+def test_gripper_goal_does_not_jump_on_one_misread(misread):
+    """집게 위치가 한 번 크게 (작게) 읽혀도 목표는 직전 목표와 이번 걸음 사이 (R20-F3)."""
+    arm = connected_arm()
+    arm.bus.pos["gripper"] = 20.0
+    arm.bus.follow = False  # 쥔 채
+    arm.bus.glitches = [None, None, None, {"gripper": misread}]
+    assert arm.move_joints([9, 0, 0, 0, 0, 20], speed_pct=30) == "SUCCESS"
+    assert all(g["gripper"] == pytest.approx(20.0) for g in _goals(arm))
+
+
+def test_move_does_not_start_from_a_misread_gripper():
+    """시작 자리를 한 번 잘못 읽어도 그 값에서 출발하지 않는다. 계속 다르면 안 움직인다."""
+    arm = connected_arm()
+    arm.bus.pos["gripper"] = 20.0
+    arm.bus.glitches = [{"gripper": 90.0}]
+    assert arm.move_joints([0, 0, 0, 0, 0, 20]) == "SUCCESS"
+    assert all(g["gripper"] == pytest.approx(20.0) for g in _goals(arm))
+    n = len(_goals(arm))
+    arm.bus.glitches = [{"gripper": 90.0}, None] * 5
+    assert arm.move_joints([0, 0, 0, 0, 0, 20]) == "FAILED"
+    assert len(_goals(arm)) == n and "gripper" in arm.error
+
+
+def test_a_slightly_late_step_is_not_caught_up():
+    """한 박자보다 덜 늦은 걸음 뒤에도 다음 걸음을 바로 붙여 보내지 않는다 (R20-F4)."""
+    import time as _t
+
+    arm = connected_arm()
+    sent = []
+    write = arm.bus.sync_write
+    arm.bus.sync_write = lambda n, v: (sent.append(_t.perf_counter()), write(n, v))[1]
+
+    def late():
+        if len(sent) == 3:
+            _t.sleep(0.04)
+        return False
+
+    assert arm.move_joints([27, 0, 0, 0, 0, 0], should_stop=late, speed_pct=30) == "SUCCESS"
+    gaps = [b - a for a, b in zip(sent, sent[1:], strict=False)]
+    assert min(gaps) > 0.035  # 예전: 약 10 ms
 
 
 def test_stop_holds_present_when_reads_agree():

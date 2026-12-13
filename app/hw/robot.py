@@ -47,11 +47,15 @@ TICK_S = 0.05  # 저속 이동 때 한 걸음 사이 시간
 #   → 아래 따라가기 검사가 잡는다.
 # - 움직이는 중 지금 위치가 직전 목표에서 FOLLOW_STOP_DEG 넘게 떨어지면 멈춘다
 #   (잘못 읽었거나 팔이 막혔다). 실제 팔로 잰 값이 아니다 — 거짓 정지가 나오면 다시 정한다.
-# - 정지는 두 번 읽어 STOP_AGREE_DEG 안으로 맞는 모터에만 목표를 쓴다. 원격조작 첫 박자도 두 번
-#   읽고, 하나라도 안 맞으면 그 박자는 보내지 않는다.
+# - 정지는 두 번 읽어 STOP_AGREE_DEG 안으로 맞는 모터에만 목표를 쓴다. 안 맞은 모터는
+#   AGREE_RETRY 번까지 더 읽어 맞으면 세우고, 그래도 안 맞으면 "세우지 못함" 으로 알린다.
+#   움직임의 시작 자리도 같은 방식으로 읽고, 안 맞으면 움직이지 않는다.
+#   원격조작 첫 박자도 두 번 읽고, 하나라도 안 맞으면 그 박자는 보내지 않는다.
 READ_MARGIN_DEG = 25.0
 FOLLOW_STOP_DEG = 15.0
 STOP_AGREE_DEG = 8.0  # 두 읽기 사이(약 16 ms) 최고 속도로 움직여도 5° 안
+AGREE_RETRY = 3  # 두 읽기가 안 맞을 때 더 읽는 횟수
+MIN_GAP = 0.8  # 늦은 걸음 뒤에도 다음 걸음과 사이를 TICK_S 의 이만큼은 둔다 (나머지는 읽는 시간)
 # 모터 상태 읽기 (12/03): 팔 1 집게가 조각을 쥔 채 150 °C · 76 °C 로 읽혔고 같은 때 화면은 39 °C.
 # 통신이 한 번 끊기면 다시 보내고(READ_RETRY), 말이 안 되는 값은 None(못 믿을 값)으로 둔다.
 READ_RETRY = 1  # sync_read 통신 실패(응답 없음 · 체크섬) 때 한 번 더
@@ -384,14 +388,17 @@ class SO101Arm:
         - 걸음마다 지금 위치를 읽어 검사한다. 범위 밖이거나 직전 목표에서 FOLLOW_STOP_DEG 넘게
           떨어졌으면 명령을 보내지 않고 "FAILED" (모터 목표는 직전 목표 그대로 → 그 자리).
           집게는 쥐면 목표와 위치가 크게 벌어지므로 검사하지 않고,
-          예전처럼 지금 위치 ±MAX_STEP_DEG 로 자른다.
+          예전처럼 지금 위치 ±MAX_STEP_DEG 로 자른다. 다만 자른 값이 직전 목표와 이번 걸음 사이를
+          벗어나지 않게 한다 — 한 번 크게 읽히면 쥔 집게가 열리지 않게.
         - 늦게 깨어나도(CPU 밀림) 밀린 걸음을 몰아 보내지 않고 박자를 다시 잡는다.
+        - 시작 자리는 두 번 읽어 맞을 때만 쓴다. 정지는 위치를 읽은 **뒤, 목표를 쓰기 바로 전에**
+          다시 본다 — 읽는 사이 걸린 정지 뒤에 목표가 나가지 않게.
         """
         if self.role != "follower" or not self.ok:
             return "UNAVAILABLE"
         if self.stopped:
             return "ESTOP"
-        cur = self.read_joints()
+        cur = self._read_start()
         if cur is None:
             return "FAILED"
         t0 = time.perf_counter()
@@ -405,20 +412,28 @@ class SO101Arm:
             nxt = time.perf_counter()
             last = None
             for i, j in enumerate(steps):
-                if self.stopped or (should_stop and should_stop()):
+                pos = bad = None
+                if not self.stopped:
+                    with self.lock:
+                        pos = self.bus.sync_read("Present_Position")
+                    bad = self._follow_problem(pos, sent)
+                # should_stop 은 걸음마다 한 번, 잠금 밖에서 부른다
+                if self.stopped or (not bad and should_stop and should_stop()):
                     self.stop()
                     result = "ESTOP"
                     return result
+                if bad:
+                    self.error = f"이동 멈춤: {bad}"
+                    log.warning("%s 이동 멈춤: %s", self.arm_id, bad)
+                    return result
+                goal = list(j)
+                p = float(pos["gripper"])
+                cut = max(p - MAX_STEP_DEG, min(p + MAX_STEP_DEG, goal[g]))
+                goal[g] = max(min(sent[g], j[g]), min(max(sent[g], j[g]), cut))
                 with self.lock:
-                    pos = self.bus.sync_read("Present_Position")
-                    bad = self._follow_problem(pos, sent)
-                    if bad:
-                        self.error = f"이동 멈춤: {bad}"
-                        log.warning("%s 이동 멈춤: %s", self.arm_id, bad)
+                    if self.stopped:  # 그 사이 걸린 정지 — stop() 이 세웠거나 곧 세운다
+                        result = "ESTOP"
                         return result
-                    goal = list(j)
-                    p = float(pos["gripper"])
-                    goal[g] = max(p - MAX_STEP_DEG, min(p + MAX_STEP_DEG, goal[g]))
                     now = time.perf_counter()  # 버스에 실제로 보내는 때 (Codex R-F9)
                     self.bus.sync_write("Goal_Position", dict(zip(JOINTS, goal, strict=True)))
                 sent = goal
@@ -433,9 +448,9 @@ class SO101Arm:
                 )
                 last = now
                 # 걸음 간격 고정: 명령 보내는 데 걸린 시간만큼 덜 쉰다 (#96 — 들쭉날쭉 방지).
-                # 한 박자 넘게 늦었으면 따라잡지 않고 지금부터 다시 센다
-                # (12/11 — 몰아 보내면 빨라짐)
-                nxt += TICK_S
+                # 늦게 보냈으면 따라잡지 않는다 (12/11 — 몰아 보내면 빨라짐): 실제로 보낸 때에서
+                # MIN_GAP 박자는 띄우고, 한 박자 넘게 늦었으면 지금부터 다시 센다
+                nxt = max(nxt + TICK_S, now + MIN_GAP * TICK_S)
                 t = time.perf_counter()
                 if nxt < t:
                     nxt = t + TICK_S
@@ -447,6 +462,25 @@ class SO101Arm:
             return "FAILED"
         finally:
             mlog.log(self, "end", result=result, ms=(time.perf_counter() - t0) * 1000)
+
+    def _read_start(self) -> list[float] | None:
+        """움직임의 시작 자리: 연달아 읽은 두 값이 모두 맞을 때만. 안 맞으면 None (+ error)."""
+        prev, off = None, []
+        for _ in range(2 + AGREE_RETRY):
+            cur = self.read_joints()
+            if cur is not None and prev is not None:
+                off = [
+                    f"{n} {a} · {b}"
+                    for n, a, b in zip(JOINTS, prev, cur, strict=True)
+                    if not agreed_position(n, a, b)
+                ]
+                if not off:
+                    return cur
+            prev = cur
+        if off and prev is not None:
+            self.error = f"이동 시작 못 함: 두 번 읽은 위치가 다름 {', '.join(off)}"
+            log.warning("%s %s", self.arm_id, self.error)
+        return None
 
     @staticmethod
     def _follow_problem(pos: dict, sent: list[float]) -> str:
@@ -495,6 +529,8 @@ class SO101Arm:
                     b + max(-TELEOP_STEP_DEG, min(TELEOP_STEP_DEG, w - b))
                     for b, w in zip(base, want, strict=True)
                 ]
+                if self.stopped:  # 읽는 사이 걸린 정지 뒤에 목표가 나가지 않게
+                    return False
                 self.bus.sync_write("Goal_Position", dict(zip(JOINTS, goal, strict=True)))
                 self._teleop_goal = goal
             mlog.log(self, "teleop", cmd=goal)
@@ -517,7 +553,8 @@ class SO101Arm:
 
         위치를 두 번 읽어, 둘 다 범위 안이고 STOP_AGREE_DEG 안으로 맞는 모터에만 쓴다 (12/11).
         한 번 엉뚱하게 읽힌 값(0 = 약 −180°)을 목표로 쓰면 정지가 팔을 뒤집는다.
-        못 믿을 모터는 목표를 건드리지 않는다 → 직전 목표(몇 도 앞)에 선다.
+        안 맞은 모터는 AGREE_RETRY 번까지 더 읽어 맞으면 그때 세운다. 그래도 안 맞으면 그 모터의
+        목표는 건드리지 않고 (직전 목표로 간다) **False** — 세웠다고 확인하지 못했으므로.
         """
         self.stopped = True
         self._teleop_goal = None
@@ -531,24 +568,31 @@ class SO101Arm:
                 tq = self.bus.sync_read("Torque_Enable", normalize=False)
                 pos = self.bus.sync_read("Present_Position")
                 again = self.bus.sync_read("Present_Position")
-                hold, skip = {}, []
-                for n in (n for n in JOINTS if tq.get(n)):
-                    a, b = pos.get(n), again.get(n)
-                    if agreed_position(n, a, b):
-                        hold[n] = b
-                    else:
-                        skip.append(f"{n} {a} · {b}")
-                if hold:
-                    self.bus.sync_write("Goal_Position", hold)
+                hold, left = {}, [n for n in JOINTS if tq.get(n)]
+                for k in range(1 + AGREE_RETRY):
+                    if k:  # 믿을 수 있는 모터를 먼저 세운 뒤 나머지만 다시 읽는다
+                        pos, again = again, self.bus.sync_read("Present_Position")
+                    now = {
+                        n: again.get(n)
+                        for n in left
+                        if agreed_position(n, pos.get(n), again.get(n))
+                    }
+                    if now:
+                        self.bus.sync_write("Goal_Position", now)
+                    hold.update(now)
+                    left = [n for n in left if n not in now]
+                    if not left:
+                        break
+                skip = [f"{n} {pos.get(n)} · {again.get(n)}" for n in left]
         except Exception as e:
             self.error = f"정지 실패: {e}"
             mlog.log(self, "stop", hold=None, error=self.error)
             return False
         mlog.log(self, "stop", hold={n: round(float(v), 1) for n, v in hold.items()}, skip=skip)
         if skip:
-            self.error = f"정지: 위치를 못 믿어 목표를 그대로 둔 모터 {', '.join(skip)}"
+            self.error = f"정지 실패: 위치를 못 믿어 세우지 못한 모터 {', '.join(skip)}"
             log.warning("%s %s", self.arm_id, self.error)
-        return True
+        return not skip
 
     def release_stop(self) -> None:
         self.stopped = False

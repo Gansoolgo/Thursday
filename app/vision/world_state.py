@@ -609,6 +609,7 @@ def build_world_state(
         return valid or (bool(trusted) and sides.of(slot_map[sid]["center_mm"][0]) in trusted)
 
     fitted: dict[tuple[int, str], sp.PieceFit | None] = {}  # (마스크, 종류) → 맞춘 자세
+    lifted: dict = {}  # 잰 높이가 어느 자세보다도 높은 검출 → 그 높이 (mm)
 
     def on_trusted(det: Detection) -> bool:
         """검출이 믿는 쪽에 있나 (맞춘 조각 가운데로). 못 맞추면 마스크 가운데의 바닥 자리로."""
@@ -649,6 +650,8 @@ def build_world_state(
                     fitted[key] = None
                 elif trust_flat:
                     fitted[key] = sp.choose_flat(got, canonical_index(cls), height, cube_mm)
+                    if sp.too_high(got, height, cube_mm):
+                        lifted[key] = height
                 else:
                     fitted[key] = sp.choose_by_height(got, height)
             return fitted[key]
@@ -710,7 +713,11 @@ def build_world_state(
             fit, oid = p["fit"], p["id"]
             masks[oid] = p["det"][2]
             yaw = fit.yaw_deg
-            if fit.iou < FIT_IOU_MIN:
+            high = lifted.get((id(p["det"][2]), p["cls"]))
+            if high is not None:  # 매트 위에 놓인 자세가 아니다 — 높이도 자리도 못 믿는다
+                yaw = None
+                notes.append(f"{oid}: 잰 높이 {high:.0f}mm 가 어느 자세보다도 높음 → 각도 모름")
+            elif fit.iou < FIT_IOU_MIN:
                 yaw = None
                 notes.append(f"{oid}: 실루엣 겹침 {fit.iou:.2f} < {FIT_IOU_MIN} → 각도 모름")
             else:

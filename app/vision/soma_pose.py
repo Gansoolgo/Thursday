@@ -561,6 +561,11 @@ def mat_height_mm(
     return float(np.percentile(cam_z * (1.0 - d[top] * (rows(top) @ w)), pct))
 
 
+def too_high(fits: Sequence[PieceFit], height_mm: float | None, cube_mm: float) -> bool:
+    """잰 높이가 그 조각의 어느 자세보다도 반 칸 넘게 높은가 (다른 조각 위에 얹힘 · 손에 들림)."""
+    return height_mm is not None and height_mm > max(f.height_mm for f in fits) + cube_mm / 2
+
+
 def choose_flat(
     fits: Sequence[PieceFit], index: int, height_mm: float | None, cube_mm: float
 ) -> PieceFit:

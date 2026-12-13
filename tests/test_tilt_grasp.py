@@ -328,6 +328,30 @@ def test_folded_arm_unfolds_before_trying_to_tilt(monkeypatch):
 
 
 @pytest.mark.slow
+def test_a_folded_arm_still_checks_the_upright_grasp_put_last(monkeypatch):
+    """빗나가서 맨 뒤로 미룬 곧게 잡는 법도 본다 — 기울임을 건너뛸 때 같이 빠지지 않게 (R20-F14)."""
+
+    def refuse(*_a):
+        raise motion.StartOutsideArea("시험: 길 없음", (0.0, 0.0, 0.0), (0.0, 0.0))
+
+    tried = []
+    real = pk.tilt_kin
+    monkeypatch.setattr(pk, "tilt_kin", lambda k, t: tried.append(t) or real(k, t))
+    monkeypatch.setattr(motion, "join_approach", refuse)
+    _hold("S1", "soma_t", 0.0, start="fold")
+    n = len(tried)
+    tried.clear()
+    obj = rg.storage_piece("S1", "soma_t", 0.0)
+    g = grasp.lower_first(
+        grasp.plan_grasps(
+            grasp.SHAPES["soma_t"], obj.pose_mm[:2], 0.0, pk.CUBE_MM, rg_setup("S1").max_open_mm
+        )
+    )[0]
+    _hold("S1", "soma_t", 0.0, start="fold", avoid=[bh.grasp_key(g)])
+    assert n >= 2 and tried == [0.0] * n
+
+
+@pytest.mark.slow
 def test_a_missed_grasp_is_tried_again_only_after_the_tilted_ones(monkeypatch):
     """앞서 빗나간 잡는 법은 세우든 기울이든 맨 뒤 (결정 17)."""
     order = []

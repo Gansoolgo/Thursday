@@ -2136,6 +2136,13 @@ class Assembly(EndFlow):
         if isinstance(obs.get("held"), dict):
             self.held_geom[arm] = obs["held"]
 
+    def _grip_held(self, arm: str) -> bool:
+        """그 팔 집게가 조각을 쥔 것을 마지막 집게 걸음에서 확인했나 (motion.note_grip)."""
+        from app.skills import motion
+
+        slot = self.hub.follower_ids().get(arm)
+        return motion.grip_state(self.hub.arms.get(slot)) == motion.GRIP_HELD
+
     def _job_done(self, arm: str, j: Job, stopped_here: bool = False) -> list[str]:
         """stopped_here: 그 팔을 이미 hub 에 세워 두었다 (모두 세우지 않는다)."""
         out = j.m.get("out")
@@ -2178,6 +2185,12 @@ class Assembly(EndFlow):
                     words += f" (손목 맞추기 없이 집었어요: {obs['wrist_reason']})"
                 return [words]
             self.order = [x for x in self.order if x != j.piece]
+            if j.kind == "pick" and self._grip_held(arm) and isinstance(obs.get("held"), dict):
+                # 쥔 것을 확인한 뒤 섰다 — 쥔 팔로 적어 두지 않으면 다시 시작할 때 빈 팔로 보고
+                # 집게를 열어 떨어뜨린다. 다시 시작하면 먼저 그 자리에서 들어 대기 자리로 돌아온다
+                self._hold(arm, j, obs)
+                self.astray.add(arm)
+                self.adrift.add(arm)
             unfold = bool(obs.get("unfold"))
             if unfold and obs.get("unfolded"):
                 # 팔을 폈다 — 그 뒤 찍힌 화면으로만 고르게 끝난 시각을 적는다. 팔 하나 정지가

@@ -1480,7 +1480,7 @@ class BandHandover:
         order = [(t, g) for t in pk.tilts(upright) for g in grasp.lower_first(grasps)]
         for tilt, g in sorted(order, key=lambda tg: (grasp_key(tg[1]) in avoid, tg[0])):
             if tilt and (near is None or not less_ok or (cut is not None and not cut_tilted)):
-                break
+                continue  # 빗나간 적 있어 뒤로 미룬 곧게 잡는 법이 남아 있을 수 있다
             kin = pk.tilt_kin(upright, tilt)
             gz = float(g.center_mm[2])
             if s.min_grasp_z is not None and gz < s.min_grasp_z:

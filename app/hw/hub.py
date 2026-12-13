@@ -324,9 +324,10 @@ class JobArm:
     관절값으로 움직임을 보기 전에도 명령한 팔을 알 수 있게 한다 (D-20 리뷰 보류 항목).
     """
 
-    def __init__(self, arm, mark: Callable[[], None]):
+    def __init__(self, arm, mark: Callable[[], None], quitting: Callable[[], bool] | None = None):
         object.__setattr__(self, "_arm", arm)
         object.__setattr__(self, "_mark", mark)
+        object.__setattr__(self, "_quitting", quitting or (lambda: False))
 
     def __getattr__(self, name):
         return getattr(self._arm, name)
@@ -334,11 +335,16 @@ class JobArm:
     def __setattr__(self, name, value):
         setattr(self._arm, name, value)
 
-    def move_joints(self, *args, **kw):
+    def move_joints(self, target, speed_pct=20, should_stop=None):
+        # 앱을 끄면 (팔을 세우지 않고 작업에 표시만 한다) 다음 걸음을 보내지 않고 선다.
+        # "cancel" 은 보지 않는다 — 두 팔 작업에서 한 팔만 선 때 다른 팔까지 잠기지 않게
+        def stop() -> bool:
+            return self._quitting() or bool(should_stop and should_stop())
+
         # 명령을 보내기 전에 적고 손을 본다 (보낸 뒤 적으면 그 사이 손을 놓친다).
         # 위험한 손이 이미 보였으면 그 사이 팔이 세워져 아래 명령은 "ESTOP" 으로 끝난다
         self._mark()
-        return self._arm.move_joints(*args, **kw)
+        return self._arm.move_joints(target, speed_pct, stop)
 
     def send_joints(self, *args, **kw):
         self._mark()
@@ -860,6 +866,7 @@ class Hub:
                 "done": False,
                 "res": None,
                 "cancel": False,
+                "quit": False,  # 앱을 끄는 중 — 걸음 사이에서도 선다 (JobArm)
                 "lost": False,
                 "out": None,
                 "error": None,
@@ -892,7 +899,7 @@ class Hub:
                     return note
 
                 picked = {
-                    k: (v if v is None else JobArm(v, mark(k)))
+                    k: (v if v is None else JobArm(v, mark(k), lambda: bool(m.get("quit"))))
                     for k, v in picked.items()
                     if want is None or k in want
                 }

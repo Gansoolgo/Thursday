@@ -143,7 +143,11 @@ def run_op(brain: Brain, op: str, args: dict, *, stop_seen: int | None = None, c
         failed = brain.stop("screen")
         return {"ok": True, "failed": failed}
     if op == "release":
-        r = brain.release(stop_seen, holds_seen=_arm_list(args, "holds"))
+        holds = _arm_list(args, "holds")
+        # 목록을 안 보내는 예전 화면은 선 팔을 하나도 못 본 것으로 친다 (확인 없이 풀리지 않게)
+        r = brain.release(stop_seen, holds_seen=holds or [])
+        if not r.ok and holds is None and brain.hub.arm_holds:
+            return {"ok": False, "msg": "예전 화면이에요. 새로고침한 뒤 다시 풀어 주세요"}
         return {"ok": bool(r.ok), "msg": r.msg}
     if op == "finish":
         return brain.finish(stop_seen)

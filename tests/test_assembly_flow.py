@@ -18,6 +18,7 @@ from app.core import assembly as asm
 from app.core import grasp_config
 from app.core.types import SkillResult
 from app.skills import band_handover as bh
+from app.skills import motion
 
 ARM = "follower_1"
 
@@ -354,6 +355,34 @@ def test_a_moved_arm_that_may_hold_a_piece_is_not_opened(two):
 def test_other_causes_still_stop_everything(two, cause, more):
     a, _sk, _ = _stopped_pick(two, "A 로 내려감", cause=cause, **more)
     assert two.estop and not a.active and two.arm_holds == {}
+
+
+@pytest.mark.parametrize("at", bh.HELD_STEPS)
+def test_a_piece_held_when_everything_stopped_is_not_forgotten(two, at):
+    """쥔 채 실패로 모두 섰다 → 다시 시작하면 빈 팔로 보지 않고 쥔 채 먼저 돌아온다 (R20-F5)."""
+    sk = FlowSkills()
+
+    def pick(arm, obj):
+        motion.note_grip(_arm(two), motion.GRIP_HELD)
+        obs = {"stage": "run", "run_status": "FAILED", "run_at": at, "held": dict(GEOM)}
+        return "FAILED", "STATE_INVALID", obs
+
+    sk.pick = pick
+    a = _flow(two, sk, wss(("soma_p", "S1"), ("soma_t", "S2")))
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    assert two.estop and not a.active and a.holding == {ARM: ("soma_p", "soma_p_0")}
+    assert two.release_all().ok
+    a.start()
+    _go(a, two, ("soma_t", "S2"), n=2)
+    assert [c["held"] for c in sk.carried] == [GEOM]
+    assert len(calls(sk, "pick")) == 1  # 쥔 팔로 또 집지 않는다
+
+
+def test_a_pick_that_failed_empty_is_not_remembered_as_held(two):
+    a, _sk, _ = _stopped_pick(two, "A 위로 들기", cause="motor", held=dict(GEOM))
+    assert two.estop and a.holding == {}  # 쥔 것을 확인한 적 없음
 
 
 def test_with_the_rule_off_a_load_stop_stops_everything(two):

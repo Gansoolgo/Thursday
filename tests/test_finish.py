@@ -471,3 +471,51 @@ def test_a_twin_that_takes_the_held_id_is_still_an_obstacle(two):
     assert a._not_held([twin], ARM) == []  # 집을 때 옆에 없었다 — 쥔 조각으로 본다
     a.pick_scene["soma_p"] = [twin]
     assert a._not_held([twin], ARM) == [twin]
+
+
+@pytest.mark.parametrize("flag", ["quit", "cancel"])
+def test_closing_the_app_stops_a_move_between_steps(two, flag):
+    """앱을 닫으면 내려놓던 팔도 다음 걸음을 보내지 않고 선다 (R20-F11).
+
+    cancel 만으로는 서지 않는다: 두 팔 작업에서 한 팔만 세웠을 때 다른 팔이 잠기면 풀 사람이 없다.
+    """
+    arm, sent, got = _arm(two), [], {}
+
+    def work(cancelled, arms):
+        def more():  # 걸음마다 한 번
+            sent.append(1)
+            if len(sent) == 3:
+                got["m"][flag] = True
+            return False
+
+        q = list(arm.read_joints())
+        got["r"] = arms[ARM].move_joints([q[0] + 60.0, *q[1:]], 20, more)
+        got["again"] = arms[ARM].move_joints(q, 20)
+        return SkillResult("HOLD", "ESTOP", {}, 0.0, 1.0)
+
+    gate = []
+    st, m = two.start_job(
+        "내려놓기",
+        lambda c, arms: [time.sleep(0.05), work(c, arms)][1],
+        pick=two.skill_arms,
+        heartbeat_s=None,
+        guard=lambda: gate.append(1) or None,
+        arms={ARM},
+    )
+    got["m"] = m
+    assert st == "STARTED"
+    end = time.time() + 5
+    while not m["done"] and time.time() < end:
+        time.sleep(0.01)
+    want = "ESTOP" if flag == "quit" else "SUCCESS"
+    assert m["error"] is None and got["r"] == want and got["again"] == want
+    assert arm.stopped is (flag == "quit") and (len(sent) == 3) is (flag == "quit")
+
+
+def test_closing_while_setting_down_marks_the_job(two):
+    a, _sk = holding(two)
+    a.ending, job = True, SimpleNamespace(m={"cancel": False, "quit": False})
+    a.jobs[ARM] = job
+    f = SimpleNamespace(b=SimpleNamespace(assembly=a), on=True, _off=lambda *_a, **_k: None)
+    fi.Finish.close(f)
+    assert job.m["quit"] and job.m["cancel"]

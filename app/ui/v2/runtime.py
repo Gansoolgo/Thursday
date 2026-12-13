@@ -190,9 +190,10 @@ def build_brain(
         w = holder.get("world")
         return None if w is None else w.latest()
 
-    def observe() -> dict | None:  # 놓은 뒤 확인 · 다음 단계: 팔이 멈춘 뒤 새 화면을 기다린다
+    def observe(cancelled=None) -> dict | None:
+        """놓은 뒤 확인 · 다음 단계: 팔이 멈춘 뒤 새 화면을 기다린다."""
         w = holder.get("world")
-        return None if w is None else w.observe()
+        return None if w is None else w.observe(cancelled=cancelled)
 
     def run_steps(steps, ws, arms, cancelled):
         from app.core.types import SkillResult

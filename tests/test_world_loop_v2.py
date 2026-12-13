@@ -757,3 +757,13 @@ def test_r6_f6_restart_waits_until_old_thread_ends():
     assert wait_until(lambda: loop.latest() is not None)
     loop.stop()
     assert not loop.running and loop.latest() is None
+
+
+def test_observe_ends_at_once_when_cancelled():
+    """■ 정지 · 앱 끄기 뒤에도 새 화면을 max_age_s 까지 기다리지 않는다 (R20-F9)."""
+    loop = wl.WorldLoop(frame=lambda: (None, None), build=None, max_age_s=30.0)
+    loop.running = True
+    asked = []
+    t = time.monotonic()
+    assert loop.observe(cancelled=lambda: asked.append(1) or len(asked) > 2) is None
+    assert time.monotonic() - t < 5.0 and len(asked) == 3

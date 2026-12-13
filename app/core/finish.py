@@ -67,7 +67,7 @@ class Finish:
         if self.on and asm is not None:
             asm.ending = False
             for j in list(asm.jobs.values()):
-                j.m["cancel"] = True
+                j.m["cancel"] = j.m["quit"] = True
         self.run = None
 
     def _connected(self) -> dict[str, str]:

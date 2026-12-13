@@ -514,18 +514,21 @@ class WorldLoop:
         note(why, r["t"], w.get("robots") if flipped else None)
         return w
 
-    def observe(self, arm: str | None = None) -> dict | None:
+    def observe(self, arm: str | None = None, cancelled=None) -> dict | None:
         """놓은 뒤 확인 · 다음 단계용 World State (R6-F1).
 
         부른 때까지 팔이 움직였다고 보고, 그 뒤 settle_s 지나 찍힌 화면으로 만든 valid 결과를
         max_age_s 까지 기다린다. 못 받으면 마지막 결과(valid=False 일 수 있음) 또는 None.
         arm (sides 를 쓸 때만): 그 팔만 움직였다고 보고, 그 팔 쪽을 믿을 수 있고 그쪽 칸이 모두
         확정될 때까지만 기다린다 (다른 팔은 움직이고 있어도 된다).
+        cancelled(): True 면 (정지 · 앱 끄기) 기다리지 않고 None.
         """
         arm = None if self.sides is None else arm
         self._mark_moved(True if arm is None else {arm})
         end = time.monotonic() + self.max_age_s
         while True:
+            if cancelled is not None and cancelled():
+                return None
             w = self.latest(by_arm=arm is not None)
             if (w is not None and self._settled(w, arm)) or not self.running:
                 return w
@@ -646,7 +649,7 @@ class SampleWorld:
         w["timestamp"] = float(self.wall())
         return w
 
-    def observe(self, arm: str | None = None) -> dict | None:
+    def observe(self, arm: str | None = None, cancelled=None) -> dict | None:
         return None  # 샘플은 놓은 결과를 볼 수 없다
 
     def posture(self, obj) -> tuple | None:
