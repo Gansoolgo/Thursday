@@ -511,6 +511,26 @@ def grip_frame(arm_id: str, q5: Sequence[float]) -> np.ndarray:
     return np.array([[ca, -sa, 0.0], [sa, ca, 0.0], [0.0, 0.0, 1.0]]) @ r
 
 
+def turned_seed(axes: Axes, q: Sequence[float], turn_deg: float) -> tuple[float, ...]:
+    """관절 q 에서 집게를 turn_deg (위에서 봐서 반시계) 돌린 손목 — 놓는 자세 IK 시작값."""
+
+    def yaw(r: Sequence[float]) -> float:
+        gx = axes(r)[0]
+        return math.degrees(math.atan2(float(gx[1]), float(gx[0])))
+
+    out = [float(v) for v in q[:5]]
+    step = out[:4] + [out[4] + 1.0]
+    sign = 1.0 if (yaw(step) - yaw(out) + 180.0) % 360.0 > 180.0 else -1.0
+    out[4] += sign * turn_deg
+    return tuple(out)
+
+
+def turned_by(frame: Callable, q_from: Sequence[float], q_to: Sequence[float]) -> float:
+    """쥔 조각이 자세 q_from → q_to 에서 매트 위로 돈 각도 (°, 반시계, -180 ~ 180)."""
+    r = np.asarray(frame(q_to[:5]), float) @ np.asarray(frame(q_from[:5]), float).T
+    return math.degrees(math.atan2(float(r[1, 0]), float(r[0, 0])))
+
+
 def describe_aim(name: str, s: Spot, g: GraspAim) -> str:
     moving = (-g.fixed_side[0], -g.fixed_side[1])
     return (
@@ -669,6 +689,10 @@ def carry_heights(grasp_z: float, above: float, obstacle_top_mm: float) -> tuple
     return carry_z, above
 
 
+class AboveTooHigh(ValueError):
+    """A 위 · B 위 자세가 안 풀림 — 더 높은 위 높이는 해 볼 것 없다."""
+
+
 def plan_pick_place(
     solve: Solver,
     tip: Callable[[Sequence[float]], np.ndarray],
@@ -730,6 +754,9 @@ def plan_pick_place(
             plan = _plan_ab(
                 solve, tip, start, a, b, open_pct, close_pct, grasp_z, h, area, place_z, seeds
             )
+        except AboveTooHigh as e:  # 팔을 편 쪽이 막힌 것이라 더 높으면 더 멀다 (12/13 계산)
+            why.append(f"위 {h:.0f}mm: {e}")
+            break
         except ValueError as e:
             why.append(f"위 {h:.0f}mm: {e}")
             continue
@@ -809,7 +836,7 @@ def _plan_ab(
             sd = seed
         q = solve(s.x, s.y, z, s.yaw, None if sd is None else list(sd[:5]), down)
         if q is None:
-            raise ValueError(
+            raise (ValueError if down else AboveTooHigh)(
                 f"{key}: ({s.x:.0f}, {s.y:.0f}, 높이 {z:.0f}mm, 방향 {s.yaw:.0f}°) 를 "
                 "집게 수직으로 풀 수 없습니다 — 다른 자리나 낮은 --above 를 쓰세요"
             )
@@ -907,6 +934,35 @@ def held_low(
         return np.array([t[0], t[1], low])
 
     return f
+
+
+def held_turning(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    frame: Callable[[Sequence[float]], np.ndarray],
+    aim: Spot,
+    bias: Sequence[float],
+    corners: Sequence[Sequence[float]],
+) -> tuple[Callable, Callable]:
+    """조각을 돌려 놓을 때의 (held_low, held_shapes) — 집는 자세를 받아 쥔 조각 함수를 준다.
+
+    쥔 조각과 함께 도는 것은 실제 손끝 = 보낸 목표 aim + 매트 쪽 보정 bias 다. 계산 손끝에는 bias 와
+    내려갈 때의 관절 명령 보정이 빠져 있어, 그대로 쓰면 그 차이까지 조각과 함께 돈다. 돌리지 않으면
+    집는 쪽 · 놓는 쪽이 같아 드러나지 않는다.
+    """
+    off = np.array([float(bias[0]), float(bias[1]), 0.0])
+
+    def real(q: Sequence[float]) -> np.ndarray:
+        return np.asarray(tip(q), float) + off
+
+    def moved(q_grasp: Sequence[float]) -> list[np.ndarray]:
+        t = np.asarray(tip(q_grasp), float)
+        d = np.array([t[0] - aim.x, t[1] - aim.y, 0.0])
+        return [np.asarray(p, float) + d for p in corners]
+
+    return (
+        lambda q: held_low(real, frame, q, moved(q)),
+        lambda q: held_shapes(real, frame, q, moved(q)),
+    )
 
 
 def held_points(

@@ -388,6 +388,7 @@ class SkillResult:
 | `verify_result` | object_id, slot_id | 지정한 물건이 지정 칸에 있는지 확인 | 일치 | 구현 전 (`UNAVAILABLE`) |
 
 - `PickPlaceSkill` · `HandOverSkill`은 `app/skills/pick_place.py`에 있습니다.
+- `pick_place`는 **수납칸**에 놓을 때 조각을 다음에 다시 집기 쉬운 방향으로 돌려 놓습니다 (`config/grasp.yaml` `place_turn`). 칸 · 조각마다 집기 쉬운 방향은 `config/place_yaw.yaml`에 있고, 칸 자리나 팔 보정이 바뀌면 `spikes/place_yaw_table.py`로 다시 만듭니다. 돌린 각도는 `observations.place_turn_deg`(위에서 봐서 반시계, 0 = 안 돌림)입니다. 지금 방향으로도 집기 쉽거나, 조각이 기본 자세로 눕지 않았거나, 돌려서는 놓을 길이 없으면 돌리지 않고 놓습니다.
 - `ask_user`는 Skill이 아니라 Plan의 `decision: "ask"`로 처리합니다. `detect_objects`도 Skill이 아닙니다.
 - 손 위 건네기는 Skill `hand_over`가 아니라 조립 흐름(`app/skills/band_handover.py`)이 합니다. 집게를 열면 건넨 것으로 셉니다 (아래 "건넴 띠 건네기").
 - **양팔 Skill (17번):** 두 팔이 같은 물건을 같이 잡는 동작(예: 손수건 `fold_half`)은 Skill 하나로 묶습니다. 시작할 때 **두 팔과 필요한 구역을 한꺼번에 예약**하고, 그 안에서 두 팔을 같이 제어합니다.
