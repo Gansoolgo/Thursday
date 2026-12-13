@@ -166,9 +166,72 @@ def test_release_after_stop(brain, hub, client):
     with connect(client) as ws:
         call(ws, "stop")
         assert hub.estop
-        ack = call(ws, "release")
+        ack = call(ws, "release", {"stop_seq": hub.stop_seq})
     assert ack["ok"] is True
     assert hub.estop is False
+
+
+def _state_msg(ws):
+    msg = ws.receive_json()
+    while msg.get("type") != "state":
+        msg = ws.receive_json()
+    return msg
+
+
+def test_state_carries_stop_seq_and_it_counts_each_stop(brain, hub, client):
+    """풀기를 누르기 시작할 때 화면이 기억할 정지 번호 — ■ 정지를 걸 때마다 오른다."""
+    hub.connect_all()
+    with connect(client) as ws:
+        before = _state_msg(ws)["server"]["stop_seq"]
+        call(ws, "stop")
+        after = _state_msg(ws)["server"]["stop_seq"]
+    assert isinstance(before, int) and after == hub.stop_seq and after > before
+
+
+def test_release_with_the_current_stop_seq_works(brain, hub, client):
+    hub.connect_all()
+    with connect(client) as ws:
+        call(ws, "stop")
+        seq = _state_msg(ws)["server"]["stop_seq"]
+        ack = call(ws, "release", {"stop_seq": seq})
+    assert ack["ok"] is True and hub.estop is False
+
+
+def test_release_started_before_a_newer_stop_is_refused(brain, hub, client):
+    """누르는 사이 다른 곳에서 새 정지가 걸리면 옛 번호의 풀기는 새 정지를 못 푼다 (R11-F1)."""
+    hub.connect_all()
+    with connect(client) as ws:
+        call(ws, "stop")
+        old = _state_msg(ws)["server"]["stop_seq"]
+        call(ws, "stop")  # 다른 창 · 음성이 건 새 정지
+        ack = call(ws, "release", {"stop_seq": old})
+        assert ack["ok"] is False and "정지가 다시 걸렸어요" in ack["msg"]
+        assert hub.estop is True  # 새 정지는 그대로
+        new = _state_msg(ws)["server"]["stop_seq"]
+        assert new > old
+        assert call(ws, "release", {"stop_seq": new})["ok"] is True  # 새 번호로는 풀린다
+    assert hub.estop is False
+
+
+@pytest.mark.parametrize("args", [{}, {"stop_seq": None}])
+def test_release_without_a_stop_seq_is_refused(brain, hub, client, args):
+    """번호를 안 보내는 낡은 화면(서버를 다시 켜기 전에 연 탭)은 정지를 못 푼다 (R11-F1)."""
+    hub.connect_all()
+    with connect(client) as ws:
+        call(ws, "stop")
+        ack = call(ws, "release", args)
+    assert ack["ok"] is False and "새로고침" in ack["msg"]
+    assert hub.estop is True
+
+
+@pytest.mark.parametrize("bad", ["3", True, 1.5, [1], {"a": 1}])
+def test_release_stop_seq_must_be_an_integer(brain, hub, client, bad):
+    hub.connect_all()
+    with connect(client) as ws:
+        call(ws, "stop")
+        ack = call(ws, "release", {"stop_seq": bad})
+    assert ack["ok"] is False and "stop_seq" in ack["error"]
+    assert hub.estop is True
 
 
 # ---------------- 화면 소식 (beat) ----------------
@@ -771,7 +834,7 @@ def test_only_stop_turns_torque_off_without_confirmation(brain, hub, client):
         call(ws, "say", {"text": "응"})  # 질문이 없으면 받지 않는다
         call(ws, "teleop", {"pair": "a", "on": True})
         call(ws, "teleop", {"pair": "a", "on": False})
-        call(ws, "release")
+        assert call(ws, "release", {"stop_seq": hub.stop_seq})["ok"]
         call(ws, "beat")
         call(ws, "connect_all")
         assert all(a.torque_on is True for a in arms.values())  # 하나도 안 꺼졌다
