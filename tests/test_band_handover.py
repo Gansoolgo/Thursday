@@ -741,8 +741,8 @@ def test_repo_settings_have_the_measured_offset_and_height():
 
 
 def test_hull_and_reach_area_stay_inside_the_side_box():
-    assert bh._hull([(0, 0), (1, 1)]) == []
-    assert sorted(bh._hull([(0, 0), (2, 0), (2, 2), (0, 2), (1, 1)])) == [
+    assert motion.hull([(0, 0), (1, 1)]) == []
+    assert sorted(motion.hull([(0, 0), (2, 0), (2, 2), (0, 2), (1, 1)])) == [
         (0, 0),
         (0, 2),
         (2, 0),

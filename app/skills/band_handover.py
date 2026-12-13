@@ -200,27 +200,7 @@ def reach_area(
             except ValueError:
                 continue
             pts.append((float(x), float(y)))
-    return _hull(pts)
-
-
-def _hull(pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
-    """볼록 껍질 (monotone chain). 점이 셋보다 적으면 []."""
-    p = sorted(set(pts))
-    if len(p) < 3:
-        return []
-
-    def cross(o, a, b) -> float:
-        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-
-    lower: list = []
-    upper: list = []
-    for seq, out in ((p, lower), (reversed(p), upper)):
-        for q in seq:
-            while len(out) >= 2 and cross(out[-2], out[-1], q) <= 0:
-                out.pop()
-            out.append(q)
-    hull = lower[:-1] + upper[:-1]
-    return hull if len(hull) >= 3 else []
+    return motion.hull(pts)
 
 
 def load_settings(path: str | Path = SETTINGS_PATH) -> Settings:
@@ -247,6 +227,9 @@ def plan_pick_hold(
     obstacle_top_mm: float = 25.0,
     lift_mm: float = motion.LIFT_MM,
     a_seed: Sequence[float] | None = None,
+    obstacles: Sequence[motion.Obstacle] | None = None,
+    shape_at: Callable[[Sequence[float]], Callable] | None = None,
+    less_ok: bool = True,
 ) -> motion.Plan:
     """A 에서 수직으로 집어 (plan_pick_taught 앞부분과 같다) 쥔 채 대기 자리 wait_mm 로 가는 자세.
 
@@ -255,15 +238,19 @@ def plan_pick_hold(
     - 쥐고 옮기는 길 (A 위 → 들어 올리기 → 대기 자리): 같은 네모 안, 쥔 조각 가장 낮은 점 ≥
       max(obstacle_top_mm, 25) + CARRY_MARGIN_MM.
     - 대기 자리는 집게 기울기를 따지지 않고 손끝만 맞춘다 (reach_pose).
+    - obstacles · shape_at (결정 13): 매트 위 다른 물체 (칸마다) · 집는 자세 → 쥔 조각 칸 함수
+      (motion.held_shapes). 둘 다 주면 들어 올린 자세 → 대기 자리 길을 실제 옆 물체 높이 +
+      CARRY_SAG_MM 로 보고 (움직일 때도 걸음마다 다시 본다), lift_mm 를 다 못 들면 LOWER_LIFTS_MM
+      만큼만 든다. obstacles 가 None 이면 옆을 모르는 것 — 예전처럼 lift_mm 만.
+    - less_ok: False 면 덜 들지 않는다 — 카메라가 확실히 모르는 물체가 더 있다 (Codex R14-F3).
     못 풀면 ValueError (출발 자세가 네모 밖이면 StartOutsideArea).
     """
-    bad = motion.gripper_problem(open_pct, close_pct) or motion.height_problem(grasp_z, above)
+    bad = motion.gripper_problem(open_pct, close_pct)
     if bad:
         raise ValueError(bad)
     if not motion.inside(wait_box, wait_mm[0], wait_mm[1]):
         raise ValueError(f"대기 자리 ({wait_mm[0]:.0f}, {wait_mm[1]:.0f}) 가 그 팔 네모 밖입니다")
-    carry_z = max(float(obstacle_top_mm), 25.0) + motion.CARRY_MARGIN_MM
-    above = max(above, carry_z + grasp_z)
+    carry_z, above = motion.carry_heights(grasp_z, above, obstacle_top_mm)
     seed = list(a_seed[:5]) if a_seed is not None else None if start is None else list(start[:5])
     q_up = solve(a.x, a.y, above, a.yaw, seed, False)
     q_dn = None if q_up is None else solve(a.x, a.y, grasp_z, a.yaw, list(q_up[:5]), True)
@@ -281,8 +268,9 @@ def plan_pick_hold(
             t = np.asarray(tip(q), float)
             return np.array([t[0], t[1], t[2] - grasp_z])
 
-    hi_q = motion.lift_pose(tip, up, lift_mm, limits) if lift_mm > 0 else up
-    wq = motion.reach_pose(tip, hi_q, wait_mm, limits)
+    known = obstacles is not None and shape_at is not None
+    near = tuple(obstacles or ())
+    shape = shape_at(dn) if known and near else None
     wide = motion.cover_area(area, wait_box)
     out = {"guard_area": wide, "guard_floor_mm": motion.MIN_PATH_Z_MM}
     lift = {"guard_area": area, "guard_floor_mm": float(tip(up)[2]) - 5.0}
@@ -294,7 +282,8 @@ def plan_pick_hold(
     drift = max(math.hypot(p[0] - a.x, p[1] - a.y) for p in pts)
     if drift > motion.CORRIDOR_MM:
         raise ValueError(f"a_above→a_down: 내려가는 길이 수직선에서 {drift:.0f}mm 벗어납니다")
-    paths = [("A 위→들어 올리기", up, hi_q, lift), ("들어 올린 자세→대기 자리", hi_q, wq, carry)]
+    if shape is not None:
+        carry["guard_clear"] = (near, 0.0, held, False, shape)
     rise = None  # 낮은 곳(못 쥔 자리 등)에서 출발하면 먼저 그 자리에서 수직으로 든 자세
     notes = []
     if start is not None:
@@ -309,17 +298,22 @@ def plan_pick_hold(
             if bad:
                 raise ValueError(f"출발→그 자리에서 들기: {bad}")
             notes.append(f"출발 손끝 {float(t0[2]):.0f}mm → 그 자리에서 먼저 듦")
-        paths.insert(0, ("출발→A 위", s0 if rise is None else rise, up, out))
-    for name, q0, q1, g in paths:
+
+    def look(name, q0, q1, g) -> str:
         pts = motion.path_tips(g.get("guard_tip") or tip, q0, q1)
         if name.startswith("출발"):
             motion._start_area_problem(name, pts, g["guard_area"])
         bad = motion.area_problem(pts, g["guard_area"]) or motion.floor_problem(
             pts, g["guard_floor_mm"]
         )
+        if not bad and g.get("guard_clear"):
+            bad = motion.shapes_problem(motion.path_qs(q0, q1), shape, near, motion.CARRY_SAG_MM)
         if bad:
             raise ValueError(f"{name}: {bad}")
-        notes.append(f"{name}: 가장 낮은 곳 {min(p[2] for p in pts):.0f}mm")
+        return f"{name}: 가장 낮은 곳 {min(p[2] for p in pts):.0f}mm"
+
+    if start is not None:
+        notes.append(look("출발→A 위", s0 if rise is None else rise, up, out))
 
     def j(q: Sequence[float], grip: float) -> tuple[float, ...]:
         return (*(float(v) for v in q[:5]), float(grip))
@@ -329,20 +323,30 @@ def plan_pick_hold(
         t0 = np.asarray(tip(rise), float)
         grip0 = float(start[motion.GRIPPER]) if len(start) > motion.GRIPPER else open_pct
         first = [motion.Step("그 자리에서 들기", j(rise, grip0), spot_xy=(t0[0], t0[1]))]
-    steps = [
-        *first,
-        motion.Step("A 위 (집게 열기)", j(up, open_pct), **out),
-        motion.Step("A 로 내려감", j(dn, open_pct), spot_xy=(a.x, a.y)),
-        motion.Step("집게 닫기", j(dn, close_pct), "close", spot_xy=(a.x, a.y)),
-        motion.Step("A 위로 들기", j(up, close_pct), spot_xy=(a.x, a.y)),
-        *(
-            [motion.Step("쥔 채 더 들어 올리기", j(hi_q, close_pct), spot_xy=(a.x, a.y))]
-            if hi_q != up
-            else []
-        ),
-        motion.Step("대기 자리 (쥔 채)", j(wq, close_pct), **carry),
-    ]
-    return motion.Plan(steps, notes)
+
+    def make(hi_q: tuple[float, ...], _less: bool) -> motion.Plan:
+        wq = motion.reach_pose(tip, hi_q, wait_mm, limits)
+        seen = [
+            look("A 위→들어 올리기", up, hi_q, lift),
+            look("들어 올린 자세→대기 자리", hi_q, wq, carry),
+        ]
+        steps = [
+            *first,
+            motion.Step("A 위 (집게 열기)", j(up, open_pct), **out),
+            motion.Step("A 로 내려감", j(dn, open_pct), spot_xy=(a.x, a.y)),
+            motion.Step("집게 닫기", j(dn, close_pct), "close", spot_xy=(a.x, a.y)),
+            motion.Step("A 위로 들기", j(up, close_pct), spot_xy=(a.x, a.y)),
+            *(
+                [motion.Step("쥔 채 더 들어 올리기", j(hi_q, close_pct), spot_xy=(a.x, a.y))]
+                if hi_q != up
+                else []
+            ),
+            motion.Step("대기 자리 (쥔 채)", j(wq, close_pct), **carry),
+        ]
+        return motion.Plan(steps, [*notes, *seen])
+
+    lower = motion.LOWER_LIFTS_MM if known and less_ok else ()
+    return motion.try_lifts(tip, up, lift_mm, lower, limits, held, carry_z, make)
 
 
 def band_away(band_y: Sequence[float] | None) -> Callable[[Sequence[float]], str] | None:
@@ -388,6 +392,7 @@ def plan_hand_over(
     limits=motion.JOINT_LIMITS,
     close_pct: float | None = None,
     away: Callable[[Sequence[float]], str] | None = None,
+    base_z: float | None = None,
 ) -> motion.Plan:
     """쥔 채 손 위 (hand_xy, 높이 hand_z) 로 가서 집게를 열고 대기 자리로 물러나는 자세 목록.
 
@@ -398,6 +403,8 @@ def plan_hand_over(
     close_pct: 빈 집게 닫은 값. 주면 대기 자리까지 물러난 뒤 빈 집게를 닫는 걸음 (kind "shut")
     을 붙인다 (12/09). 손 위 · 물러나는 동안은 연 채 — 받는 손가락이 집게 사이에 있을 수 있다.
     away: band_away — 닫기 전 손끝이 띠 밖 (로봇 쪽) 인지 본다.
+    base_z: 올리기 전 놓는 높이 (hand_z_mm). 2층 칸을 잡아 hand_z 가 대기 자리보다 높을 때, 물러나며
+    대기 자리까지 내려가도 되는 바닥. 이보다 아래로는 내려가지 않는다 (Codex R14-F10).
     """
     hx, hy = float(hand_xy[0]), float(hand_xy[1])
     if not motion.inside(box, hx, hy):
@@ -422,7 +429,10 @@ def plan_hand_over(
     q_hand = motion.reach_pose(tip, q0, (hx, hy, hand_z), limits)
     q_back = motion.reach_pose(tip, q_hand, wait_mm, limits)
     go = {"guard_area": box, "guard_floor_mm": float(hand_z) - 5.0, "guard_floor_rel": True}
-    back = {"guard_area": box, "guard_floor_mm": float(hand_z) - 5.0, "guard_floor_rel": True}
+    # 2층 칸을 잡은 조각은 대기 자리보다 높은 데서 놓을 수 있다 (give_z) → 대기 자리까지는 내려간다
+    base = float(hand_z if base_z is None else base_z)
+    back_z = min(float(hand_z), max(float(wait_mm[2]), base)) - 5.0
+    back = {"guard_area": box, "guard_floor_mm": back_z, "guard_floor_rel": True}
     notes = []
     for name, a, b, g in (
         ("손 위로", q0, q_hand, go),
@@ -926,8 +936,11 @@ class BandHandover:
         handover_poses: Mapping[str, Mapping[str, motion.TaughtPlace]] | None = None,
         aligner: Callable | None = None,
         band_y: tuple[float, float] | None = None,
+        sees_all: Callable[[], bool] | None = None,
     ):
         self.arms = dict(arms)
+        # 작업대에 확실히 모르는 물체가 없나 (WorldLoop.sees_all). None = 모름 → 덜 들지 않는다
+        self.sees_all = sees_all
         # 건넴 띠 y (config/zones.yaml). 주면 대기 자리 빈 집게 닫기 전 손끝이 띠 밖인지 본다
         self.band_y = None if band_y is None else (float(band_y[0]), float(band_y[1]))
         # 손목 맞추기 (app/skills/wrist_pick.py). None (기본) 이면 pick_hold 는 지금 방식 그대로
@@ -1090,8 +1103,10 @@ class BandHandover:
         seen_top_mm: 카메라가 본 매트 위 가장 높은 물체 꼭대기 (standby.obstacle_top). 접힌 자세 등
         에서 바로 출발할 때 높이 지나는 바닥에만 쓴다 (Codex 12/13 F1). obstacle_top_mm 은 예전
         그대로 집기 계획 전체의 기준이다.
-        others: 카메라가 본 매트 위 다른 물체. 주면 바로 출발할 때 A 위 통로로 내려오는 길에서
-        손가락이 옆 물체에 닿는지 본다 (Codex 12/13 F1 재검토). 안 주면 예전 그대로.
+        others: 카메라가 본 매트 위 다른 물체 (없으면 빈 목록). 주면 바로 출발할 때 A 위 통로로
+        내려오는 길에서 손가락이 옆 물체에 닿는지 (Codex 12/13 F1 재검토), 쥐고 대기 자리로 가는
+        길이 실제 옆 물체 위로 지나는지 보고, 먼 칸에서 50mm 를 다 못 들면 덜 든다 (결정 13).
+        안 주면 (None) 옆을 모르는 것 — 예전 그대로.
         """
         t0 = self.clock()
         obs: dict = {"arm": arm_id, "object": obj.id, "stage": "plan"}
@@ -1139,7 +1154,9 @@ class BandHandover:
             if isinstance(made, str):  # 맞추기를 못 씀 → 위 카메라 값으로 집는다
                 obs.update(wrist_aligned=False, wrist_reason=made)
             elif made is not None:
-                return self._pick_aligned(made, arm_id, obj, cells, found, obstacle_top_mm, obs, t0)
+                return self._pick_aligned(
+                    made, arm_id, obj, cells, found, obstacle_top_mm, obs, t0, others
+                )
         return self._run_hold(arm_id, found, obs, t0)
 
     def _plan_hold(
@@ -1166,13 +1183,15 @@ class BandHandover:
         # 접힌 자세면 준비 자세를 거치지 않고 그 자리에서 든 뒤 바로 A 위로 (결정 4, 12/12)
         pass_top = max(obstacle_top_mm, seen_top_mm or 0.0)
         ap = pk.fold_approach(kin, arm_id, start, pass_top, s.area)
+        near = None if others is None else tuple(self._obstacles(others))  # None = 옆을 모름
+        less_ok = self.sees_all is not None and bool(self.sees_all())
         # 바로 출발할 때 A 위 통로로 내려오는 길: 빈 집게 손가락이 옆 물체에 닿지 않게 (F1)
         clear = None
-        if ap is not None and others:
+        if ap is not None and near:
             reach = motion.OPEN_GAP_MM / 2 + motion.FINGER_THICK_MM
-            clear = (tuple(self._obstacles(others)), reach, None, True, None)
+            clear = (near, reach, None, True, None)
         cut: motion.StartOutsideArea | None = None  # 접힌 자리에서 A 위로 가는 길이 안 선 잡는 법
-        for g in grasps:
+        for g in grasp.lower_first(grasps):
             gz = float(g.center_mm[2])
             if s.min_grasp_z is not None and gz < s.min_grasp_z:
                 reasons.append(f"잡는 높이 {gz:.1f}mm 미확인")
@@ -1204,6 +1223,11 @@ class BandHandover:
                     lambda q, c=corners: motion.held_low(kin.tip, kin.frame, q, c),
                     obstacle_top_mm,
                     a_seed=ga.seed,
+                    obstacles=near,
+                    shape_at=lambda q, c=corners: motion.held_shapes(
+                        kin.tip, kin.frame, q, c, motion.HELD_GAP_MM
+                    ),
+                    less_ok=less_ok,
                 )
                 down = next(st for st in plan.steps if st.name == "A 로 내려감")
                 bad = motion.jaw_problem(kin.axes, down.joints, ga)
@@ -1265,6 +1289,7 @@ class BandHandover:
         obstacle_top_mm: float,
         obs: dict,
         t0: float,
+        others: Sequence[ObjectInfo] | None = None,
     ) -> SkillResult:
         """손목으로 맞춘 자리로 다시 계획해 집고, 잡힘을 확인한 뒤 대기 자리로.
 
@@ -1305,7 +1330,9 @@ class BandHandover:
                 return wg.GraspRun("FAILED", message="관절 읽기 실패")
             try:
                 # 이미 A 위에 있다 (접힌 자세가 아님) — 높이 지나기를 쓰지 않으니 본 높이는 안 넘김
-                got, reasons, _ = self._plan_hold(arm_id, obj_c, cells, now, obstacle_top_mm)
+                got, reasons, _ = self._plan_hold(
+                    arm_id, obj_c, cells, now, obstacle_top_mm, others=others
+                )
             except motion.StartOutsideArea as e:
                 return wg.GraspRun("OUT_OF_REACH", message=str(e))
             if got is None:
@@ -1361,8 +1388,12 @@ class BandHandover:
         hand_xy: Sequence[float],
         hand_ok: Callable[[], str] | None = None,
         arrived: Callable[[], str] | None = None,
+        held: Mapping | None = None,
     ) -> SkillResult:
         """쥔 조각을 손 위 (hand_xy, 정한 높이) 에 놓고 대기 자리로 물러난다.
+
+        held: pick_hold 결과의 observations["held"]. 2층 칸을 잡은 조각은 손끝보다 더 아래로
+        나오므로 그만큼 높은 데서 놓는다 (give_z). 안 주면 1층 칸을 잡은 것으로 본다.
 
         arrived(): 위 카메라가 놓을 곳에서 "손바닥 위 그리퍼 도착" 을 지금 보면 "", 아니면 이유
         (hand3_v3). 주면 손끝이 놓을 곳에 오고(arrival.xy_mm · z_mm) arrived() 가 "" 일 때만 집게를
@@ -1387,17 +1418,19 @@ class BandHandover:
         if start is None:
             return self._result("HOLD", "STATE_INVALID", {**obs, "reason": "관절 읽기 실패"}, t0)
         try:
+            hand_z = self.give_z(arm_id, held)
             plan = plan_hand_over(
                 kin.tip,
                 start,
                 hand_xy,
-                self.settings.hand_z_mm,
+                hand_z,
                 self.settings.wait_mm[arm_id],
                 box,
                 s.open_pct,
                 kin.limits,
                 close_pct=s.close_pct,
                 away=band_away(self.band_y),
+                base_z=self.settings.hand_z_mm,
             )
         except Exception as e:
             return self._result("FAILED", "OUT_OF_REACH", {**obs, "reason": str(e)}, t0)
@@ -1412,7 +1445,7 @@ class BandHandover:
             if r.status == "SUCCESS":
 
                 def gate() -> str:
-                    return self._off_hand(arm_id, hand_xy) or arrived()
+                    return self._off_hand(arm_id, hand_xy, hand_z) or arrived()
 
                 only_open = motion.Plan(give.steps[1:], [])
                 r = self._run(arm_id, only_open, obs, t0, box, hand_ok, sent, gate, arrived)
@@ -1424,14 +1457,30 @@ class BandHandover:
         obs["released"] = True
         return self._run(arm_id, back, obs, t0, box)
 
-    def _off_hand(self, arm_id: str, hand_xy: Sequence[float]) -> str:
-        """손끝이 놓을 곳 (hand_xy, hand_z_mm) 에 왔으면 "", 아니면 이유 (관절로 계산)."""
+    def give_z(self, arm_id: str, held: Mapping | None) -> float:
+        """손바닥 위에서 놓는 손끝 높이: hand_z_mm + 조각이 1층 칸을 잡았을 때보다 더 나온 만큼.
+
+        hand_z_mm 은 1층 칸 (손끝이 조각 바닥에서 12.5mm) 기준이다. 2층 칸을 잡으면 조각 바닥이
+        25mm 더 낮아 받는 손을 누를 수 있다 → 조각 바닥이 같은 높이에 오게 올린다.
+        """
+        z = float(self.settings.hand_z_mm)
+        if held is None:
+            return z
+        lows = [float(c[2]) for c in held["corners"]]
+        tip_z = float(self.kinematics(arm_id).tip(held["q_grasp"])[2])
+        # 1층으로 보고 낮게 놓지 않게 (Codex R14-F9)
+        if not all(math.isfinite(v) for v in (*lows, tip_z)):
+            raise ValueError("쥔 조각 모양에 숫자가 아닌 값이 있습니다 — 놓는 높이를 모름")
+        return z + max(0.0, tip_z - min(lows) - motion.GRASP_Z_MM)
+
+    def _off_hand(self, arm_id: str, hand_xy: Sequence[float], hand_z: float) -> str:
+        """손끝이 놓을 곳 (hand_xy, 높이 hand_z) 에 왔으면 "", 아니면 이유 (관절로 계산)."""
         q = self.arms[arm_id].read_joints()
         if q is None:
             return JOINTS_LOST
         x, y, z = (float(v) for v in self.kinematics(arm_id).tip(q[:5])[:3])
         xy = math.hypot(x - float(hand_xy[0]), y - float(hand_xy[1]))
-        dz = abs(z - self.settings.hand_z_mm)
+        dz = abs(z - hand_z)
         a = self.settings.arrival
         if xy <= a.xy_mm and dz <= a.z_mm:  # nan 은 여기서 걸러진다
             return ""

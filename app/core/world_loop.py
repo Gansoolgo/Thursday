@@ -96,6 +96,7 @@ def _restart_chain(f: SlotFilter) -> SlotFilter:
     return g
 
 
+SEES_ALL_KEEP = 3  # sees_all(): 최근 이만큼 화면에 모두 확실하지 않은 검출이 없어야 한다
 POSTURE_KEEP = 64  # posture(): 최근 이만큼 화면의 맞춘 자세를 들고 있는다 (Gate 뒤 새 화면 대비)
 
 
@@ -149,6 +150,7 @@ class WorldLoop:
         # {"world", "notes", "t", "src", "fits"} — t 는 화면 시각, fits 는 조각 ID → 맞춘 자세
         self._result: dict | None = None
         self._fits: list[dict] = []  # 최근 화면들의 맞춘 자세 (오래된 것부터), posture() 용
+        self._unsure: list[int] = []  # 최근 화면들의 확실하지 않은 검출 수, sees_all() 용
         self._last_t: float | None = None  # 마지막으로 계산한 화면의 시각
         self._moved_at = float("-inf")  # 팔이 움직이는 것을 마지막으로 본 벽시계 시각
         self.reason: str | None = off_reason if build is None else "작업대 보기를 기다리는 중이에요"
@@ -202,6 +204,7 @@ class WorldLoop:
             self._changed_at = self.wall()
             self._result = None
             self._fits = []  # 옛 보정으로 맞춘 자세는 쓰지 않는다
+            self._unsure = []
             self._last_t = None
             self.reason = reason
         self._note(reason)
@@ -396,6 +399,8 @@ class WorldLoop:
             self._result = {"world": world, "notes": notes, "t": t, "src": src, "fits": fits}
             self._fits.append(fits)
             del self._fits[:-POSTURE_KEEP]
+            self._unsure.append(int(getattr(res, "unsure", 1)))  # 수를 모르면 있는 것으로
+            del self._unsure[:-SEES_ALL_KEEP]
             self.slot_filter = f
             self.count += 1
             self.last_ms = ms
@@ -474,6 +479,15 @@ class WorldLoop:
                 return tuple(fit.cells)
         return None
 
+    def sees_all(self) -> bool:
+        """최근 화면들에 확실하지 않아 뺀 검출이 없었나 (칸 밖 포함). 결과가 없으면 False.
+
+        집은 조각을 덜 들고 (결정 13) 갈 때만 쓴다 — World State 에 없는 물체가 길에 있을 수 있으면
+        예전처럼 50mm 를 다 든다. 카메라가 아예 못 본 물체는 여기서도 모른다.
+        """
+        with self._lock:
+            return bool(self._unsure) and not any(self._unsure)
+
     def check(self, ws: dict) -> str | None:
         """Gate 가 본 World State 를 첫 Skill 직전에 다시 확인 (R6-F5). 못 쓰면 그 이유."""
         if not self._alive():
@@ -548,6 +562,9 @@ class SampleWorld:
 
     def posture(self, obj) -> tuple | None:
         return None  # 샘플은 조각 자세를 맞추지 않았다 (Skill 기본 규칙을 씀)
+
+    def sees_all(self) -> bool:
+        return True  # 손으로 쓴 샘플 — 적힌 물체가 전부다
 
     def check(self, ws: dict) -> str | None:
         age = self.wall() - float(ws.get("timestamp") or 0.0)

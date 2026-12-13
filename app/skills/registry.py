@@ -41,6 +41,7 @@ def make_skill(
     observe: Observe | None = None,
     setups: Mapping[str, object] | None = None,
     posture: Callable | None = None,
+    sees_all: Callable[[], bool] | None = None,
 ) -> Skill | None:
     """이름으로 Skill 을 만든다. 표에 없거나 모듈 · 클래스가 아직 없으면 None.
 
@@ -48,6 +49,7 @@ def make_skill(
     놓은 뒤 결과를 확인하지 못해 HOLD 를 돌려준다 (사람 확인).
     setups: 팔별 값 (pick_place.ArmSetup). None 이면 Skill 기본값 (pick_place.DEFAULT_SETUPS).
     posture: 물건 → 지금 자세의 칸 (pick_place posture). None 이면 Skill 기본 규칙.
+    sees_all: 작업대에 확실히 모르는 물체가 없나 (pick_place sees_all). None 이면 모름.
     """
     entry = SKILL_CLASSES.get(name)
     if entry is None:
@@ -65,6 +67,8 @@ def make_skill(
     kw: dict = {} if setups is None else {"setups": setups}  # 팔별 값 (대기 자세 = 쉬는 자리)
     if posture is not None:
         kw["posture"] = posture
+    if sees_all is not None:
+        kw["sees_all"] = sees_all
     return cls(arms, observe=None if observe is None else (lambda: to_world(observe())), **kw)
 
 

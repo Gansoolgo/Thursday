@@ -1038,15 +1038,19 @@ class Assembly:
         return True
 
     def _start_give(self, arm: str, piece: str, hand: tuple[float, float]) -> list[str]:
+        geom = self.held_geom.get(arm)  # 조각이 손끝보다 얼마나 아래로 나왔나 → 놓는 높이
+
         def work(cancelled, arms):
             if cancelled():
                 t = time.time()
                 return SkillResult("HOLD", "ESTOP", {"reason": "정지 — 실행 안 함"}, t, t)
             if self.palm_look() is not None:  # hand3_v3: 그리퍼 도착이 보여야 연다
                 hand_ok, arrived = self._arrival_checks(hand)
-                return self.make_skill(arms).hand_over(arm, hand, hand_ok=hand_ok, arrived=arrived)
+                return self.make_skill(arms).hand_over(
+                    arm, hand, hand_ok=hand_ok, arrived=arrived, held=geom
+                )
             return self.make_skill(arms).hand_over(
-                arm, hand, hand_ok=lambda: self.hand_ok(arm, hand)
+                arm, hand, hand_ok=lambda: self.hand_ok(arm, hand), held=geom
             )
 
         label = f"조립: {piece_name(piece)} 건네기 ({arm_name(arm)})"

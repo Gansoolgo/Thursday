@@ -132,6 +132,16 @@ def test_dropped_detection_in_slot_makes_frame_invalid(raw_id, score):
     assert one.world["valid"] is False and one.world["slots"]["S1"]["occupied_by"] is None
 
 
+def test_dropped_detection_outside_slots_is_counted():
+    """칸 밖에서 뺀 검출은 화면을 막지 않지만 수로 남는다 — 집은 조각을 덜 들지 않게 (결정 13)."""
+    t = ("soma_t_0", 0.9, piece_mask("soma_t", 0.0, (215.0, 285.0)))
+    far = piece_mask("soma_l", 0.0, (400.0, 200.0))
+    assert build([t]).unsure == 0
+    r = build([t, ("soma_l_0", 0.05, far)])
+    assert r.world["valid"] is True and len(r.world["objects"]) == 1
+    assert r.unsure == 1
+
+
 def test_unfit_small_mask_at_slot_edge_makes_frame_invalid():
     """칸 가장자리의 작은 마스크: z=0 으로 옮기면 칸 밖이지만 조각 높이에서는 칸 안 (시차).
 

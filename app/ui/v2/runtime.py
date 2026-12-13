@@ -214,10 +214,13 @@ def build_brain(
         from app.skills import registry
 
         setups = pk.setups_with_standby(standby, rolls=rolls) if standby else None
-        posture = None
+        posture = sees_all = None
+        if name == "hand_over":  # 확실히 모르는 물체가 있으면 쥔 조각을 덜 들지 않게 (결정 13)
+            sees_all = world_sees_all(holder.get("world"))
         if name == "pick_place":  # 비전이 맞춘 자세 → 그 조각을 집고, 옆 조각 모양도 안다 (#16)
             posture = vision_posture(holder.get("world"))
-        return registry.make_skill(name, arms, obs, setups=setups, posture=posture)
+        kw = {"setups": setups, "posture": posture, "sees_all": sees_all}
+        return registry.make_skill(name, arms, obs, **kw)
 
     parts = dataclasses.replace(
         br.default_parts(cfg, world_state=world_state),
@@ -693,6 +696,7 @@ def attach_assembly(brain: br.Brain, aligner: Callable | None = None) -> None:
             handover_poses=poses,
             aligner=aligner,
             band_y=band_y,
+            sees_all=world_sees_all(getattr(brain, "world_loop", None)),
         ),
         settings,
         storage_arm,
@@ -986,6 +990,12 @@ def mock_world() -> dict:
         "safety": {"estop": False, "human_in_zone": False},
         "valid": True,
     }
+
+
+def world_sees_all(world_loop) -> Callable[[], bool] | None:
+    """Skill 의 sees_all: 작업대 보기 (WorldLoop) 가 모르는 물체가 없다고 보나. 없으면 None."""
+    got = getattr(world_loop, "sees_all", None)
+    return got if callable(got) else None
 
 
 def vision_posture(world_loop) -> Callable | None:

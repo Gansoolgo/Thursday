@@ -207,6 +207,26 @@ def _proj(poly, ax: float, ay: float) -> tuple[float, float]:
     return min(v), max(v)
 
 
+def hull(pts: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    """볼록 껍질 (monotone chain). 점이 셋보다 적으면 []."""
+    p = sorted(set(pts))
+    if len(p) < 3:
+        return []
+
+    def cross(o, a, b) -> float:
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower: list = []
+    upper: list = []
+    for seq, out in ((p, lower), (reversed(p), upper)):
+        for q in seq:
+            while len(out) >= 2 and cross(out[-2], out[-1], q) <= 0:
+                out.pop()
+            out.append(q)
+    got = lower[:-1] + upper[:-1]
+    return got if len(got) >= 3 else []
+
+
 def polys_overlap(p, q, gap: float = 0.0) -> bool:
     """볼록 다각형 둘이 겹치거나 gap 보다 가까우면 True (분리축 검사, gap 만큼 넓혀 봄)."""
     for poly in (p, q):
@@ -297,30 +317,45 @@ def held_shapes(
     frame: Callable[[Sequence[float]], np.ndarray],
     q_grasp: Sequence[float],
     corners: Sequence[Sequence[float]],
+    finger_gap_mm: float | None = None,
 ) -> Callable[[Sequence[float]], list[tuple[tuple, float]]]:
-    """쥔 조각의 칸들이 자세 q 에서 어디 있나 → [(위에서 본 네모, 그 칸의 가장 낮은 z)].
+    """쥔 조각의 칸들이 자세 q 에서 어디 있나 → [(위에서 본 둘레, 그 칸의 가장 낮은 z)].
 
     corners 는 grasp.piece_corners (칸마다 8점). held_low 와 같은 기준으로 옮긴다.
+    둘레는 8점 모두의 볼록 껍질 — 집게가 기울면 칸 윗면이 밑면보다 옆으로 나온다 (Codex R14-F5).
+    finger_gap_mm: 주면 그만큼 벌린 손가락 두 개의 끝도 한 칸처럼 넣는다 (조각 옆으로 나온 손가락).
     """
+    corners = [tuple(float(v) for v in p) for p in corners]
+    if finger_gap_mm is not None:
+        c0, r0 = np.asarray(tip(q_grasp), float), np.asarray(frame(q_grasp), float)
+        w, r = FINGER_WIDTH_MM / 2, finger_gap_mm / 2 + FINGER_THICK_MM
+        # 한 칸처럼 8점 (네모 꼭짓점마다 두 번). 닫히는 축 = 집게 y, 높이는 손끝
+        for u in (-w, w):
+            for v in (-r, r):
+                corners += [tuple(c0 + r0 @ np.array([u, v, 0.0]))] * 2
     pts_at = held_points(tip, frame, q_grasp, corners)
 
     def f(q: Sequence[float]) -> list[tuple[tuple, float]]:
         pts = pts_at(q)
-        polys = cell_polys(pts)
+        cells = [pts[i : i + 8] for i in range(0, len(pts), 8)]
         return [
-            (poly, min(float(p[2]) for p in pts[8 * i : 8 * i + 8])) for i, poly in enumerate(polys)
+            (tuple(hull([(float(p[0]), float(p[1])) for p in c])), min(float(p[2]) for p in c))
+            for c in cells
         ]
 
     return f
 
 
-def shapes_problem(qs, shape_at: Callable, obstacles: Sequence[Obstacle]) -> str:
+def shapes_problem(
+    qs, shape_at: Callable, obstacles: Sequence[Obstacle], extra_mm: float = 0.0
+) -> str:
     """지나는 자세마다 쥔 조각 칸 (shape_at) 이 옆 물체와 위에서 겹치면서 꼭대기 + 여유보다
-    낮으면 이유, 아니면 "". 조각의 실제 칸 모양을 쓴다 (원으로 넓히지 않음)."""
+    낮으면 이유, 아니면 "". 조각의 실제 칸 모양을 쓴다 (원으로 넓히지 않음).
+    extra_mm: 여유에 더할 높이 (계획할 때 팔 처짐 몫)."""
     for q in qs:
         for poly, low in shape_at(q):
             for ob in obstacles:
-                need = ob.top_mm + CARRY_MARGIN_MM
+                need = ob.top_mm + CARRY_MARGIN_MM + extra_mm
                 if low >= need:
                     continue
                 if polys_overlap(poly, ob.poly, CLEAR_XY_MM):
@@ -578,6 +613,23 @@ def height_problem(grasp_z: float, above: float, place_z: float | None = None) -
     if place_z < grasp_z:
         return "높이: 놓는 높이는 잡는 높이 이상"
     return ""
+
+
+def carry_heights(grasp_z: float, above: float, obstacle_top_mm: float) -> tuple[float, float]:
+    """쥐고 옮기는 길의 바닥과 A 위 높이 → (carry_z, above). 안전 범위 밖이면 ValueError.
+
+    A 위: 쥔 조각 바닥 (손끝 − grasp_z) 이 carry_z 이상이게 먼저 올린 **뒤에** 높이를 본다
+    (결정 12) — 2층 칸 (37.5mm) 을 잡으면 기본 50mm 가 모자라지만 올리면 되는데, 올리기 전 값으로
+    보면 늘 거절됐다.
+    """
+    if not math.isfinite(float(obstacle_top_mm)):
+        raise ValueError("높이: 숫자가 아닙니다")
+    carry_z = max(float(obstacle_top_mm), 25.0) + CARRY_MARGIN_MM
+    above = max(float(above), carry_z + grasp_z)
+    bad = height_problem(grasp_z, above)
+    if bad:
+        raise ValueError(bad)
+    return carry_z, above
 
 
 def plan_pick_place(
@@ -872,6 +924,11 @@ def taught_problem(t: TaughtPlace, limits=JOINT_LIMITS) -> str:
 
 
 LIFT_MM = 50.0  # 가르친 자세로 옮기기 전, A 위에서 쥔 채 더 들어 올리는 높이 (12/04)
+# 먼 칸에서는 50mm 를 다 못 든다 (관절 범위) → 되는 만큼만 (결정 13). 옆 물체 높이를 알 때만 쓴다
+LOWER_LIFTS_MM = (40.0, 30.0)
+# 실제 팔은 계산보다 처진다 (RELEASE_CLEAR_MM 과 같은 12/04 값). 덜 들면 이만큼 더 남아야 한다
+CARRY_SAG_MM = 15.0
+HELD_GAP_MM = 25.0  # 조각 한 칸을 쥔 손가락 사이
 
 
 def lift_pose(
@@ -1175,6 +1232,9 @@ def plan_pick_taught(
     a_seed: Sequence[float] | None = None,
     park: Sequence[float] | None = None,
     park_roll: float | None = None,
+    lower_lifts: Sequence[float] = (),
+    obstacles: Sequence[Obstacle] | None = None,
+    shape_at: Callable[[Sequence[float]], Callable] | None = None,
 ) -> Plan:
     """A 에서 수직으로 집어, 손으로 가르친 자세(place)로 전달 칸(slot_area)에 놓는 자세 목록.
 
@@ -1201,19 +1261,22 @@ def plan_pick_taught(
     lift_mm: A 위에서 쥔 채 이만큼 더 들어 올린 뒤 (lift_pose) 칸 위로 옮긴다. A 위 (수직 IK,
     50mm 안팎) 에서 바로 옮기면 집게가 기우는 동안 쥔 조각이 낮게 지나고, 팔이 처지면
     옮기는 길 기준(carry)을 못 넘는다 (12/04 실제 팔: 계획 30mm → 처진 출발 11mm). 0 이면 안 함.
+    lower_lifts: lift_mm 로 안 되면 차례로 해 볼 낮은 들기 (LOWER_LIFTS_MM, 결정 13). 든 자세에서
+    쥔 조각이 옮기는 길 기준보다 CARRY_SAG_MM 넘게 높을 때만 쓴다.
+    obstacles · shape_at: 매트 위 다른 물체 (칸마다) · 집는 자세 → 쥔 조각 칸 함수 (held_shapes).
+    덜 들었을 때 전달 칸 위까지 가는 길 전체가 옆 물체 높이 + 여유 + CARRY_SAG_MM 위인지 보고,
+    움직일 때도 걸음마다 다시 본다 (Codex R14-F6). 둘 중 하나라도 None 이면 lower_lifts 를 안 쓴다.
     a_seed: A 위 IK 시작값 (쥐는 점 계산의 해). 주면 start 대신 써서 출발 자세와 상관없이 같은
     손목 해를 고른다 (plan_pick_place 의 seeds 와 같은 이유).
     rolls: 가르친 두 자세의 손목 돌리기(관절 5)에 더해 볼 각도, 앞에서부터 처음 되는 것을 쓴다.
     가르친 자세는 집게가 기울어 있어, 잡은 칸 옆으로 뻗은 조각은 기운 쪽 끝이 매트에 닿는다.
     손목을 돌리면 뻗은 쪽이 기울지 않는 축으로 가서 들린다 (손끝 위치는 거의 그대로).
     """
-    bad = gripper_problem(open_pct, close_pct) or height_problem(grasp_z, above)
-    bad = bad or taught_problem(place, limits)
+    bad = gripper_problem(open_pct, close_pct) or taught_problem(place, limits)
     if bad:
         raise ValueError(bad)
-    carry_z = max(float(obstacle_top_mm), 25.0) + CARRY_MARGIN_MM
     # A 위: 쥔 조각 바닥(손끝 − grasp_z)이 carry_z 이상 — 세운 조각이 있으면 더 높게
-    above = max(above, carry_z + grasp_z)
+    carry_z, above = carry_heights(grasp_z, above, obstacle_top_mm)
     seed = None if start is None else list(start[:5])
     if a_seed is not None:  # 쥐는 점을 계산할 때와 같은 손목 해 (plan_pick_place seeds)
         seed = list(a_seed[:5])
@@ -1233,10 +1296,14 @@ def plan_pick_taught(
             t = np.asarray(tip(q), float)
             return np.array([t[0], t[1], t[2] - grasp_z])
 
-    hi_q = lift_pose(tip, up, lift_mm, limits) if lift_mm > 0 else up
     lift_guard = {"guard_area": area, "guard_floor_mm": float(tip(up)[2]) - 5.0}
 
+    near_by = tuple(obstacles or ())
+    shape = shape_at(dn) if near_by and shape_at is not None else None
+
     def build(
+        hi_q: tuple[float, ...],
+        less: bool,
         t_up: tuple[float, ...],
         t_rel: tuple[float, ...],
         droll: float,
@@ -1288,6 +1355,11 @@ def plan_pick_taught(
         out = {"guard_area": area, "guard_floor_mm": MIN_PATH_Z_MM}  # 출발 (빈 집게)
         # 쥐고 옮기는 걸음 · 칸 위에서 쥔 채 내리는 걸음 (높이 = 쥔 조각 포함 가장 낮은 점)
         carry = {"guard_area": wide, "guard_floor_mm": carry_z, "guard_tip": held}
+        if less and shape is not None:
+            bad = shapes_problem(path_qs(hi_q, t_up), shape, near_by, CARRY_SAG_MM)
+            if bad:
+                raise ValueError(f"들어 올린 자세→전달 칸 위: {bad}")
+            carry["guard_clear"] = (near_by, 0.0, held, False, shape)
         # 실제 팔은 놓는 자세에서 처진다 (12/04 팔 2: 계산 31 → 읽은 16mm) → 칸 쪽 걸음은
         # 계획 때는 절대 기준, 움직일 때는 "지금보다 더 내려가지 않음" 도 받는다 (guard_floor_rel)
         near = {
@@ -1357,13 +1429,52 @@ def plan_pick_taught(
         ]
         return Plan(steps, notes)
 
-    def attempt(t_up, t_rel, droll, raised):
-        try:
-            return build(t_up, t_rel, droll, raised)
-        except StartOutsideArea:
-            raise  # 출발 자세 문제는 손목 후보와 상관없다 — 이유를 그대로 올려 보낸다
+    def one(hi_q: tuple[float, ...], less: bool) -> Plan:
+        def attempt(t_up, t_rel, droll, raised):
+            return build(hi_q, less, t_up, t_rel, droll, raised)
 
-    return try_taught(place, rolls, limits, attempt, held, tip, carry_z)
+        return try_taught(place, rolls, limits, attempt, held, tip, carry_z)
+
+    lower = () if obstacles is None or shape_at is None else lower_lifts
+    return try_lifts(tip, up, lift_mm, lower, limits, held, carry_z, one)
+
+
+def try_lifts(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    up: tuple[float, ...],
+    lift_mm: float,
+    lower_lifts: Sequence[float],
+    limits,
+    held: Callable[[Sequence[float]], np.ndarray],
+    carry_z: float,
+    make: Callable[[tuple[float, ...], bool], Plan],
+) -> Plan:
+    """A 위 (up) 에서 lift_mm, 안 되면 lower_lifts 차례로 들어 make(든 자세, 덜 들었나) 가 되는
+    첫 계획.
+
+    낮은 들기는 든 자세에서 쥔 조각 가장 낮은 점이 carry_z + CARRY_SAG_MM 이상일 때만.
+    모두 안 되면 처음 들기 (lift_mm) 와 마지막 들기의 이유.
+    출발 자세 문제 (StartOutsideArea) 는 들기와 상관없어 바로 올려 보낸다.
+    """
+    if lift_mm <= 0:
+        return make(up, False)
+    why: list[str] = []
+    for lift in (lift_mm, *(v for v in lower_lifts if 0 < v < lift_mm)):
+        try:
+            hi_q = lift_pose(tip, up, lift, limits)
+            low = float(held(hi_q)[2])
+            if lift < lift_mm and low < carry_z + CARRY_SAG_MM:
+                raise ValueError(f"{lift:.0f}mm 만 들면 쥔 조각이 {low:.0f}mm 라 낮음")
+            plan = make(hi_q, lift < lift_mm)
+        except StartOutsideArea:
+            raise
+        except ValueError as e:
+            why.append(str(e))
+            continue
+        if lift < lift_mm:
+            plan.notes.append(f"{lift_mm:.0f}mm 를 못 들어 {lift:.0f}mm 만 듦 ({why[0]})")
+        return plan
+    raise ValueError(" / ".join(dict.fromkeys((why[0], why[-1]))))
 
 
 def _raised_note(raised: tuple[float, float]) -> str:

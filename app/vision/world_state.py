@@ -193,6 +193,8 @@ class VisionResult:
     world: dict  # interfaces.md 1장 World State dict
     fits: dict[str, sp.PieceFit] = field(default_factory=dict)  # 물건 ID → 맞춘 자세
     notes: list[str] = field(default_factory=list)  # 사람이 볼 이유 (valid=False · 뺀 조각 등)
+    # 무엇인지 확실하지 않아 objects 에서 뺀 검출 수 (칸 밖 포함) — 0 이 아니면 거기 물체가 더 있다
+    unsure: int = 0
 
     def posture(self, obj) -> tuple | None:
         """pick_place 의 posture 자리: 물건(ObjectInfo · dict) → 맞춘 자세의 칸. 모르면 None."""
@@ -334,6 +336,7 @@ def build_world_state(
         valid = False
         notes.append(f"로봇이 움직이는 중에 찍은 사진 {arm_moving or ''}".rstrip())
 
+    unsure: list[tuple[str, np.ndarray]] = []  # 뺀 검출 (objects 에는 안 넣음)
     if cam is not None:
         try:
             dets = (segment or default_segmenter())(rgb)
@@ -342,7 +345,6 @@ def build_world_state(
             valid = False
             notes.append(f"조각 분할 실패: {type(e).__name__}: {e}")
         pieces: list[dict] = []
-        unsure: list[tuple[str, np.ndarray]] = []  # 뺀 검출 (objects 에는 안 넣음)
         for raw_id, score, mask in sorted(dets, key=lambda d: -d[1]):
             cls, score = _cls(raw_id), float(score)
             if score < min_confidence:
@@ -428,4 +430,4 @@ def build_world_state(
         "valid": bool(valid),
     }
     WorldState.from_dict(world)  # interfaces 1장 형식인지 여기서 확인 (틀리면 바로 에러)
-    return VisionResult(world, fits, notes)
+    return VisionResult(world, fits, notes, len(unsure))

@@ -892,7 +892,7 @@ def test_v3_passes_the_arrival_check_to_the_skill_and_says_why_it_stopped(two):
     got = {}
 
     class Fake:
-        def hand_over(self, arm, hand, hand_ok=None, arrived=None):
+        def hand_over(self, arm, hand, hand_ok=None, arrived=None, held=None):
             got["arrived"] = arrived()
             t = time.time()
             obs = {"hand_gone": got["arrived"], "no_arrival": got["arrived"]}

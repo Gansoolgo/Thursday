@@ -95,6 +95,45 @@ def loop_of(feed, seg, **kw):
     return wl.WorldLoop(frame=feed, build=make_build(seg), wall=lambda: feed.now, **kw)
 
 
+# ---------------- 모르는 물체가 있나 (결정 13) ----------------
+def test_sees_all_needs_recent_frames_without_unsure_detections():
+    feed, seg = Feed(), Seg()
+    loop = loop_of(feed, seg)
+    assert loop.sees_all() is False  # 아직 본 것이 없음
+    loop.step()
+    assert loop.sees_all() is True
+    seg.dets = [T_ON_S3, ("soma_l_0", 0.05, piece_mask("soma_l", 0.0, (400.0, 200.0)))]
+    feed.new()
+    loop.step()
+    assert loop.latest()["valid"] is True  # 칸 밖이라 화면은 그대로 쓴다
+    assert loop.sees_all() is False
+    seg.dets = [T_ON_S3]
+    for left in range(wl.SEES_ALL_KEEP, 0, -1):  # 한 화면에서 안 잡혔다고 바로 믿지 않는다
+        assert loop.sees_all() is False, left
+        feed.new()
+        loop.step()
+    assert loop.sees_all() is True
+
+
+def test_sees_all_is_false_when_the_builder_does_not_count():
+    class Old:  # 수를 모르는 작업대 보기
+        def __init__(self, r):
+            self.world, self.fits, self.notes = r.world, r.fits, r.notes
+
+    feed, build = Feed(), make_build(Seg())
+    loop = loop_of(feed, Seg())
+    loop.build = lambda *a, **kw: Old(build(*a, **kw))
+    assert loop.step() is True
+    assert loop.sees_all() is False
+
+
+def test_world_sees_all_is_none_without_a_world_loop():
+    assert runtime.world_sees_all(None) is None
+    assert runtime.world_sees_all(object()) is None
+    loop = loop_of(Feed(), Seg())
+    assert runtime.world_sees_all(loop)() is False
+
+
 # ---------------- 정상 ----------------
 def test_normal_frames_give_world_state_with_t_in_s3():
     feed, seg = Feed(), Seg()

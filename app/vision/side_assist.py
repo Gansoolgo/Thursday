@@ -436,7 +436,7 @@ def _top_canonical_only(res: vw.VisionResult, cfg: SideConfig) -> vw.VisionResul
         o["yaw_deg"] = None
         fits.pop(o["id"])
         notes.append(f"{o['id']}: 기본 자세가 아님 ({fit.posture}번) — 집지 않음")
-    return vw.VisionResult(world, fits, notes)
+    return vw.VisionResult(world, fits, notes, res.unsure)
 
 
 def _slot_of(xy, slots: Mapping) -> str | None:
@@ -553,7 +553,7 @@ def apply(
     def finish() -> Assisted:
         _fill_slots(world, notes, slot_filter)
         alerts = [a.message for a in assists if a.decision.blocked]
-        return Assisted(vw.VisionResult(world, fits, alerts + notes), assists)
+        return Assisted(vw.VisionResult(world, fits, alerts + notes, result.unsure), assists)
 
     if not world["valid"]:  # 못 믿는 화면은 계산하지 않는다
         return finish()
@@ -764,7 +764,7 @@ class SideBuilder:
             res = vw.build_world_state(rgb, segment=segment, slot_filter=slot_filter, **top)
             note = "측면 도움 없음: 측면 카메라 화면 없음 (연결 확인)"
             return _top_canonical_only(
-                vw.VisionResult(res.world, res.fits, [*res.notes, note]), self.cfg
+                vw.VisionResult(res.world, res.fits, [*res.notes, note], res.unsure), self.cfg
             )
         rec = RecordingSegmenter(segment)
         res = vw.build_world_state(rgb, segment=rec, **top)  # 3프레임 규칙은 apply 에서

@@ -506,8 +506,11 @@ class _MoveSkill:
         clock: Callable[[], float] = time.time,
         posture: Posture = flat_posture,
         allow_unverified: bool = False,
+        sees_all: Callable[[], bool] | None = None,
     ):
         self.arms = dict(arms)
+        # 작업대에 확실히 모르는 물체가 없나 (WorldLoop.sees_all). None = 모름 → 덜 들지 않는다
+        self.sees_all = sees_all
         self.setups = dict(DEFAULT_SETUPS if setups is None else setups)
         self.observe = observe
         self.danger = danger
@@ -765,7 +768,7 @@ class _MoveSkill:
     ) -> Choice | None:
         """칸 · 잡는 법을 좋은 순으로 시도해 처음 풀리는 계획. 없으면 None (이유는 reasons 에)."""
         for dest in dests:
-            for g in grasps:
+            for g in grasp.lower_first(grasps):
                 try:
                     plan = self._plan(arm_id, s, obj, g, dest, slots, top, others)
                 except motion.StartOutsideArea as e:  # 팔이 범위 밖에서 시작 (다음 후보도 같음)
@@ -805,7 +808,7 @@ class _MoveSkill:
         a = motion.Spot(g.center_mm[0], g.center_mm[1], g.yaw_deg)
         taught = self._taught(dest.id, arm_id)
         if taught is not None:
-            return self._plan_taught(arm_id, s, obj, g, taught, dest, slots, top)
+            return self._plan_taught(arm_id, s, obj, g, taught, dest, slots, top, others)
         b = motion.Spot(
             dest.center_mm[0] + g.center_mm[0] - obj.pose_mm[0],
             dest.center_mm[1] + g.center_mm[1] - obj.pose_mm[1],
@@ -860,6 +863,8 @@ class _MoveSkill:
         ap = fold_approach(kin, arm_id, start, top, s.area)
         # A 는 시작값 없이 푼다: 지금 팔 자세에 따라 손목 해(고정 손가락 쪽)가 바뀌지 않게.
         # B 는 A 의 해에서 푼다: 옮기는 동안 조각이 180° 돌지 않게 (12/04 팔 2).
+        place_z = gz + motion.PLACE_LIFT_MM
+        above = max(s.above_mm, place_z + 20.0)  # 2층 칸을 잡으면 기본 위 높이가 모자람 (결정 12)
         ga = motion.aim_grasp(solve, axes, a, s.above_mm, None, shift_a, s.mat_bias)
         gb = motion.aim_grasp(solve, axes, b, s.above_mm, ga.seed, shift_b, s.mat_bias)
         plan = motion.plan_pick_place(
@@ -871,9 +876,9 @@ class _MoveSkill:
             s.open_pct,
             s.close_pct,
             gz,
-            s.above_mm,
+            above,
             s.area,
-            place_z=gz + motion.PLACE_LIFT_MM,
+            place_z=place_z,
             seeds=(ga.seed, gb.seed),
             **clear,
         )
@@ -894,6 +899,7 @@ class _MoveSkill:
         dest: Slot,
         slots: Mapping[str, Slot],
         top: float = 0.0,
+        others: Sequence[motion.Obstacle] | None = None,
     ):
         """A 에서 수직으로 집고, 손으로 가르친 자세로 놓는다 (전달 칸). 못 풀면 ValueError."""
         a = motion.Spot(g.center_mm[0], g.center_mm[1], g.yaw_deg)
@@ -917,6 +923,7 @@ class _MoveSkill:
             return motion.held_low(tip, frame, q_grasp, corners)
 
         mid = np.mean(np.asarray(corners, float), axis=0)  # 조각 가운데 (칸 꼭짓점 평균)
+        less_ok = self.sees_all is not None and bool(self.sees_all())
 
         def center_at(q_grasp):  # → 쥔 조각 가운데 함수
             pts = motion.held_points(tip, frame, q_grasp, [mid])
@@ -942,6 +949,9 @@ class _MoveSkill:
             a_seed=ga.seed,
             park=s.park_mm,
             park_roll=s.park_roll,
+            lower_lifts=motion.LOWER_LIFTS_MM if less_ok else (),  # 결정 13
+            obstacles=others,
+            shape_at=lambda q: motion.held_shapes(tip, frame, q, corners, motion.HELD_GAP_MM),
         )
         bad = motion.jaw_problem(axes, plan.steps[1].joints, ga)
         if bad:

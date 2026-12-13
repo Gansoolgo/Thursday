@@ -91,7 +91,7 @@ class Skills:
                 obs = {"arm": arm, "object": obj.id, "reason": "못 쥠", **extra}
                 return SkillResult(st, code, obs, t, t)
 
-            def hand_over(self, arm, hand, hand_ok=None):
+            def hand_over(self, arm, hand, hand_ok=None, held=None):
                 box.calls.append(("give", arm, tuple(hand), sorted(arms)))
                 box.go.wait(3)
                 t = time.time()

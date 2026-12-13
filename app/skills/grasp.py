@@ -120,6 +120,14 @@ def piece_corners(
     return out
 
 
+def lower_first(grasps: Iterable[Grasp]) -> list[Grasp]:
+    """아래층 칸 잡기를 앞으로 (같은 층 안 순서는 그대로).
+
+    2층 칸 잡기는 실물 확인 전이라 (12/11 결정 12) 1층 잡기가 모두 안 될 때만 쓴다.
+    """
+    return sorted(grasps, key=lambda g: g.center_mm[2])
+
+
 def plan_grasps(
     cells: Iterable[Cell],
     pose_mm: tuple[float, float],
