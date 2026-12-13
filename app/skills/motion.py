@@ -1056,7 +1056,7 @@ def lift_pose(
     goal = np.asarray(tip(x), float) + np.array([0.0, 0.0, float(dz)])
     for _ in range(100):
         f = np.asarray(tip(x), float) - goal
-        if np.linalg.norm(f) < tol_mm / 10:
+        if math.hypot(*f) < tol_mm / 10:  # np.linalg.norm 은 되풀이하면 다른 스레드를 굶긴다
             break
         jac = np.zeros((3, 3))
         for k, i in enumerate((1, 2, 3)):
@@ -1064,7 +1064,7 @@ def lift_pose(
             d[i] = 1e-3
             jac[:, k] = (np.asarray(tip(x + d), float) - np.asarray(tip(x), float)) / 1e-3
         x[[1, 2, 3]] += np.linalg.solve(jac.T @ jac + np.eye(3), -jac.T @ f)
-    if np.linalg.norm(np.asarray(tip(x), float) - goal) > tol_mm:
+    if math.hypot(*(np.asarray(tip(x), float) - goal)) > tol_mm:
         raise ValueError(f"A 위에서 {dz:.0f}mm 더 들어 올릴 수 없습니다")
     if limits is not None and not all(limits[0][i] <= x[i] <= limits[1][i] for i in range(5)):
         raise ValueError(f"A 위에서 {dz:.0f}mm 더 들어 올리면 관절 범위 밖입니다")
@@ -1176,7 +1176,7 @@ def reach_pose(
     hi = None if limits is None else np.asarray(limits[1], float)
     for _ in range(iters):
         f = np.asarray(tip(x), float) - goal
-        if np.linalg.norm(f) < tol_mm / 10:
+        if math.hypot(*f) < tol_mm / 10:  # np.linalg.norm 은 되풀이하면 다른 스레드를 굶긴다
             break
         jac = np.zeros((3, 4))
         for k in range(4):
@@ -1186,7 +1186,7 @@ def reach_pose(
         x[:4] += np.linalg.solve(jac.T @ jac + 0.5 * np.eye(4), -jac.T @ f)
         if lo is not None:
             x = np.clip(x, lo, hi)
-    err = float(np.linalg.norm(np.asarray(tip(x), float) - goal))
+    err = math.hypot(*(np.asarray(tip(x), float) - goal))
     if not math.isfinite(err) or err > tol_mm:
         raise ValueError(
             f"손끝을 ({goal[0]:.0f}, {goal[1]:.0f}, 높이 {goal[2]:.0f}) 로 보낼 수 없습니다 "
