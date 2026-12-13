@@ -3,11 +3,11 @@
 ⚠ 실물 팔 · 손목 카메라로 돌린 적 없다. 기본은 꺼져 있다 (camera_assist.wrist_align).
 
 band_handover.BandHandover(aligner=factory(...)) 가 집을 때마다 부른다. 돌려주는 값:
-  None         그 팔은 맞추기를 끔 → 지금 방식
+  None         그 팔 (또는 그 팔 · 조각) 은 맞추기를 끔 → 지금 방식
   글 (이유)    맞추기를 못 씀 (정답 세트 · 손목 화면 · 모델 없음) → 위 카메라 값으로 집음
   WristAligner 맞춘 뒤 집음
-잡힘 네모 (config/calibration/wrist_held.yaml) 가 없는 팔은 맞추기까지만 하고 집기 전에 멈춘다
-(설계 12/07 리뷰 ①).
+잡힘 네모 (config/calibration/wrist_held.yaml) 가 없는 팔 · 조각은 맞추기까지만 하고
+집기 전에 멈춘다 (설계 12/07 리뷰 ①).
 """
 
 from __future__ import annotations
@@ -29,10 +29,14 @@ CAMERA_SLOT = {"follower_1": "left", "follower_2": "right"}
 HELD_PATH = wr.ROOT / "config" / "calibration" / "wrist_held.yaml"
 
 
-def load_held(arm_id: str, path: Path = HELD_PATH) -> wa.WristCalib | None:
-    """그 팔의 잡힘 확인 네모 · 문턱. 파일이나 그 팔 값이 없으면 None, 값이 틀리면 ValueError.
+def load_held(
+    arm_id: str, path: Path = HELD_PATH, piece: str | None = None
+) -> wa.WristCalib | None:
+    """그 팔 · 조각의 잡힘 확인 네모 · 문턱. 없으면 None, 값이 틀리면 ValueError.
 
-    파일 모양: `follower_1: {held_box_px: [x0, y0, x1, y1], held_min_frac: 0.3}`
+    파일 모양 (spikes/wrist_held_box.py 가 씀):
+    `follower_1: {soma_l: {held_box_px: [x0, y0, x1, y1], held_min_frac: 0.3}}`
+    조각 이름 없이 팔 아래 바로 적은 값은 그 팔의 모든 조각에 쓴다 (조각 값이 있으면 그것이 먼저).
     """
     import yaml
 
@@ -41,6 +45,10 @@ def load_held(arm_id: str, path: Path = HELD_PATH) -> wa.WristCalib | None:
     got = (yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}).get(arm_id)
     if not got:
         return None
+    if piece in got:
+        got = got[piece] or {}
+    elif "held_box_px" not in got:
+        return None  # 다른 조각 값만 있다 → 이 조각은 집기 전에 멈춘다
     box = got.get("held_box_px")
     if not (
         isinstance(box, list)
@@ -97,7 +105,9 @@ def factory(
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
 ) -> Callable:
-    """arms_on: 맞추기를 켠 팔. cams: snapshot(자리) → (rgb, 찍힌 시각).
+    """arms_on: 맞추기를 켠 "팔" 또는 "팔:조각" (config_v2.wrist_align_arms).
+
+    cams: snapshot(자리) → (rgb, 찍힌 시각).
 
     load_segment() → segment(rgb, 조각) (모델은 처음 쓸 때 한 번 읽는다).
     """
@@ -105,7 +115,7 @@ def factory(
     loaded: dict = {}
 
     def make(arm_id, arm, obj, cells, *, setup, kin, danger=None, cancelled=None):
-        if arm_id not in on:
+        if arm_id not in on and f"{arm_id}:{obj.cls}" not in on:
             return None
         cam = CAMERA_SLOT.get(arm_id)
         if cam is None:
@@ -119,7 +129,7 @@ def factory(
                 return f"정답 세트 없음 ({arm_id} {obj.cls} 자세 {index})"
             rs = wr.load_ref(path)
             yaw_checked = _yaw_checked(path)
-            held = load_held(arm_id, held_path)
+            held = load_held(arm_id, held_path, obj.cls)
             if "segment" not in loaded:
                 loaded["segment"] = load_segment()
         except Exception as e:  # 파일이 깨짐 · 값이 틀림 · 모델 없음

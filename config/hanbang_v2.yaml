@@ -121,7 +121,10 @@ wrist_roll:
   follower_1: 1.5    # 12/09 접힌 자세에서 잰 반듯한 손목 ([지금 자세 기록])
   follower_2: 0.8    # 12/09 접힌 자세에서 잰 반듯한 손목 ([지금 자세 기록])
 # 집을 때 카메라 보조. 기본은 모두 꺼짐 = 지금 방식 (위 카메라만으로 집기) 그대로.
-# wrist_align: 집기 직전에 손목 카메라로 다시 재서 고치고 집는다 (팔마다).
+# wrist_align: 집기 직전에 손목 카메라로 다시 재서 고치고 집는다. 팔마다 셋 중 하나:
+#   false (끔) · true (모든 조각) · [soma_l, soma_v] (적은 조각만. 나머지는 지금 방식)
+#   기준 사진을 찍고 오차를 본 조각만 적는다 (순서: docs/guide/camgrasp-1209.md 3-3 ~ 3-5).
+#   잡힘 네모(config/calibration/wrist_held.yaml)가 없는 조각은 켜면 맞추기만 하고 집기 전에 멈춘다.
 #   그 팔 · 조각의 기준 사진(config/calibration/wrist_ref)이 없으면 켜도 맞추지 않고 집는다고 알린다.
 # side: 측면 카메라로 자세 · 가림 · 칸 · 각도를 돕는다. 앱에서 측면(side) 카메라를 연결하고, 앱을
 #   돌리는 폴더에 지금 카메라 자리로 맞춘 보정(logs/hanbang/camera_calibration.yaml)이 있어야 한다.

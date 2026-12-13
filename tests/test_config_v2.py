@@ -151,6 +151,12 @@ def test_camera_assist_turns_on_per_arm():
     assert c.wrist_align_arms == ("follower_2",) and c.side_assist is True
 
 
+def test_wrist_align_turns_on_only_the_listed_pieces():
+    on = {"follower_1": ["soma_l", "soma_v", "soma_l"], "follower_2": []}
+    c = cv.from_dict({"camera_assist": {"wrist_align": on}})
+    assert c.wrist_align_arms == ("follower_1:soma_l", "follower_1:soma_v")
+
+
 @pytest.mark.parametrize(
     "bad",
     [
@@ -159,6 +165,9 @@ def test_camera_assist_turns_on_per_arm():
         {"side": None},
         {"wrist_align": {"follower_1": "yes"}},
         {"wrist_align": {"follower_3": True}},
+        {"wrist_align": {"follower_1": ["soma_x"]}},
+        {"wrist_align": {"follower_1": "soma_l"}},
+        {"wrist_align": {"follower_1": [["soma_l"]]}},
         {"wrist_align": True},
     ],
 )
