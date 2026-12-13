@@ -54,29 +54,44 @@ class SomaBench:
         # (F6). 조립 흐름이 채우고 지운다
         self.seen: dict[str, frozenset] = {}
 
-    def _count(self, seq: tuple[str, ...]) -> dict[str, int]:
+    def _count(self, seq: tuple[str, ...], strict: bool) -> dict[str, int]:
         if not self.seen:
             return dict(self._next(seq))
         from app.core import soma
 
-        return soma.next_pieces_seen(seq, dict(self.seen))
+        got = soma.next_pieces_seen(seq, dict(self.seen))
+        if got or strict:
+            return got
+        # 판독한 모습과 맞는 해답이 없다 — 판독이 틀렸을 수 있으니 조각 종류만으로 이어 간다
+        # (판독 연결 결정: "완성 불가" 는 말만 하고 건네기는 멈추지 않는다).
+        # 판독한 조각은 놓은 것으로 본다
+        rest = tuple(sorted(p for p in self.seen if p not in seq))
+        return dict(self._next(seq + rest))
 
-    def candidates(self, seq: Sequence[str]) -> dict[str, int]:
-        key = (tuple(seq), frozenset(self.seen.items()))
+    def _get(self, seq: Sequence[str], strict: bool) -> dict[str, int]:
+        key = (tuple(seq), frozenset(self.seen.items()), strict)
         if self._memo is None:
             try:
-                return self._count(key[0])
+                return self._count(key[0], strict)
             except ValueError:
                 return {}
         if key not in self._memo:
             try:
-                got = self._count(key[0])
+                got = self._count(key[0], strict)
             except ValueError:
                 got = {}
             if len(self._memo) > 512:  # 조립 한 번에 나오는 순서는 많지 않다 — 넘치면 비운다
                 self._memo.clear()
             self._memo[key] = got
         return dict(self._memo[key])
+
+    def candidates(self, seq: Sequence[str]) -> dict[str, int]:
+        """다음 후보. 판독(seen)과 맞는 해답이 없으면 조각 종류만으로 (seen 조각은 놓은 것으로)."""
+        return self._get(seq, strict=False)
+
+    def strict(self, seq: Sequence[str]) -> dict[str, int]:
+        """판독(seen)과 맞는 해답만으로 센 다음 후보 (없으면 빈 dict — "완성 불가" 알림용)."""
+        return self._get(seq, strict=True)
 
 
 class SequenceBench:
