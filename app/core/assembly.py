@@ -674,7 +674,7 @@ class Assembly(EndFlow):
         for arm, (piece, _) in self.holding.items():
             if piece == due:
                 side = "왼쪽" if arm == self.settings.left_arm else "오른쪽"
-                return f"{piece_name(piece)}부터 받아 주세요. 건넴 띠 {side}에 손을 멈춰 주세요."
+                return f"{side}의 {piece_name(piece)}부터 받아 주세요."
         if due is not None:
             return f"{piece_name(due)}을 먼저 집는 중이에요. 잠시 기다려 주세요."
         names = " · ".join(piece_name(p) for p, _ in self.holding.values())
@@ -2173,12 +2173,7 @@ class Assembly(EndFlow):
             if ok and j.kind == "pick":
                 self._hold(arm, j, obs)
                 side = "왼쪽" if arm == self.settings.left_arm else "오른쪽"
-                words = (
-                    f"{name}을 들고 기다릴게요. 건넴 띠 {side}에 손을 펴고 잠깐 멈추면 놓아 드려요."
-                )
-                slot = self.handover_slot.get(arm)
-                if slot is not None:
-                    words += f" 손이 없으면 {wb.slot_word(slot)}이 빌 때 거기에 놓을게요."
+                words = f"{name} 들고 있어요. {side}에 손을 펴 주세요."
                 if obs.get("wrist_aligned") is False and obs.get("wrist_reason"):
                     # 맞추기를 켰는데 못 쓰고 위 카메라 값으로 집음
                     # — 맞춘 성공으로 세지 않게 (12/09 Codex F7)

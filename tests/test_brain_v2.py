@@ -1213,7 +1213,7 @@ def test_resume_stops_after_max_tries(b, hub, world, clock, said):
         b.tick()
     assert len(world.run_calls) == br.RESUME_MAX + 1
     assert not hub.busy() and b.resume is None
-    assert "필요하면 다시 말해 주세요" in " ".join(said[-3:])
+    assert "다시 말해 주세요" in " ".join(said[-3:])
 
 
 def _hand_stop_worker_done(b, hub, world, clock, view=None):
@@ -1277,7 +1277,7 @@ def test_r_resume_f3_handover_slot_hand_stop_does_not_resume(b, hub, world, cloc
     _hand_stop_worker_done(b, hub, world, clock, view)
     b.tick()
     assert b.resume is None
-    assert "필요하면 다시 말해 주세요" in " ".join(said[-2:])
+    assert "다시 말해 주세요" in " ".join(said[-2:])
 
 
 def test_r_resume_f5_screen_release_does_not_resume(b, hub, world, clock, said):

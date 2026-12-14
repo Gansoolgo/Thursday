@@ -85,11 +85,8 @@ def _no_model(messages):
         ("주황 조각 있어?", "주황 L 조각은 지금 안 보여요."),
         ("S2 칸에 뭐 있어?", "S2 칸은 비어 있어요."),
         ("s1 칸에 뭐 있어?", "S1 칸에는 빨간 V 조각이 있어요."),
-        (
-            "지금 보이는 조각이 뭐야?",
-            "지금 보이는 조각은 2개예요: 빨간 V 조각(S1 칸), 노란 T 조각(H1 칸).",
-        ),
-        ("몇 개 보여?", "지금 보이는 조각은 2개예요: 빨간 V 조각(S1 칸), 노란 T 조각(H1 칸)."),
+        ("지금 보이는 조각이 뭐야?", "빨간 V 조각, 노란 T 조각, 2개가 보여요."),
+        ("몇 개 보여?", "빨간 V 조각, 노란 T 조각, 2개가 보여요."),
     ],
 )
 def test_fact_questions_are_answered_by_rule_without_model(q, said):
@@ -257,14 +254,14 @@ def test_doing_question_is_about_the_robot_only(text):
 def test_how_many_is_not_always_a_table_question():
     """'몇' 만으로 작업대 질문이 되지 않는다 ("몇 살" · "몇 시")."""
     assert an.rule_answer("너 몇 살이야?", WS, WORLD) is None
-    assert an.rule_answer("조각 몇 개 있어?", WS, WORLD).startswith("지금 보이는 조각은 2개")
+    assert an.rule_answer("조각 몇 개 있어?", WS, WORLD).endswith("2개가 보여요.")
     assert an.reply("지금 몇 시야?", WS, WORLD, _no_model)["text"].startswith("지금은 ")
 
 
 def test_model_filler_sentences_are_removed():
     out = "안녕하세요, 잠시 쉬고 있습니다. 주말엔 산책이 좋아요. 또 불러 주세요."
     r = an.reply("주말에 뭐 할까?", WS, WORLD, lambda m: out)
-    assert r == {"text": "주말엔 산책이 좋아요. 또 불러 주세요.", "route": "llm"}
+    assert r == {"text": "주말엔 산책이 좋아요.", "route": "llm"}  # 핵심만: 첫 문장 (12/14)
     r = an.reply("주말에 뭐 할까?", WS, WORLD, lambda m: "천만에요. 지금은 쉬고 있습니다.")
     assert r["route"] == "fallback"  # 군말만 있으면 정해진 문장
 
@@ -565,7 +562,7 @@ def test_delivery_rules_follow_the_assembly_code():
         ("칸에 아직 조각 있는데 어떡해?", "앞 조각을 가져가시거나"),
         ("나 지금 손 치웠어", "3초"),
         ("기다리는 거 얼마나 기다려?", "시간 제한 없이"),
-        ("내가 다른 거 집었는데 괜찮아?", "그 조각부터 받아"),
+        ("내가 다른 거 집었는데 괜찮아?", "다시 골라요"),
         ("왼팔이랑 오른팔 하는 일이 달라?", "주고받지 않아요"),
         ("왜 왼쪽에만 놔?", "주고받지 않아요"),
         ("추천은 뭘 기준으로 해?", "완성할 수 있는 방법"),

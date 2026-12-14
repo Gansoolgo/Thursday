@@ -139,10 +139,6 @@ def _checked_area() -> dict[str, tuple]:
     return {arm: tuple(tuple(float(v) for v in r) for r in box) for arm, box in areas.items()}
 
 
-def _skip_note(skipped: dict[str, str]) -> str:
-    return ", ".join(f"{oid}: {why}" for oid, why in skipped.items())
-
-
 def _confidence_min() -> float:
     """Safety Gate 의 '보인다' 기준 (config/safety.yaml confidence_min, 사람이 정한 값)."""
     from app.core import safety_gate
@@ -189,23 +185,15 @@ def propose(world=None) -> dict:
     steps = lo.to_steps(request, result, ctx)
     travel = lo.travel_mm(request, result, ctx)
     where = ", ".join(f"{s['object_id']} → {s['slot_id']}" for s in steps)
-    note = (
-        f" 이번에 뺀 조각({_skip_note(skipped)})은 옮기지 않아요 (다른 걸 옮긴 뒤 다시 볼게요)."
-        if skipped
-        else ""
-    )
     if not known:
         msg = (
             "칸 상태를 몰라서 옮기지는 않아요. 조각을 모두 처음부터 넣는다면 "
             f"이렇게 둬요 (미리보기): {where}"
         )
     elif not steps:
-        msg = "조각이 모두 수납칸에 있어요. 옮길 조각이 없어요." + note
+        msg = "옮길 조각이 없어요."  # 뺀 조각은 skip_reasons 에 (말은 짧게, 12/14)
     else:
-        msg = (
-            f"가까운 빈칸으로 {len(steps)}번 옮길게요 "
-            f"(팔이 옮기는 거리 약 {travel:.0f} mm).{note} 옮길까요?"
-        )
+        msg = f"{len(steps)}개를 가까운 빈칸으로 옮길까요?"  # 거리 · 뺀 조각은 기록에만
     return {
         "steps": steps,
         "moves": len(steps),
@@ -265,8 +253,6 @@ def _short_by_arm(objects: list[ObjectInfo], free: list[Slot], ctx) -> list[str]
 
 def _no_move(known: bool, skipped: dict[str, str], message: str) -> dict:
     """옮기지 않고 알리기만 하는 제안."""
-    if skipped:
-        message += f" (이번에 뺀 조각 — {_skip_note(skipped)})"
     return {
         "steps": [],
         "moves": 0,

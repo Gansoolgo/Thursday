@@ -809,7 +809,7 @@ def test_d18_standby_button_reports_a_blocked_start(tmp_path, clock):
         clock.t += 60  # 손 감지가 오래 안 돎 → 시작하지 않는다
         r = b.offer_standby("follower_1")
         assert not r["ok"] and not hub.busy()
-        assert "움직이지 않을게요" in said[-1]
+        assert "못 움직여요" in said[-1]
     finally:
         hub.close()
 
@@ -1083,7 +1083,7 @@ def test_fold_words_ask_then_yes_folds(tmp_path, clock):
         clock.t += 0.5
         assert b.hear(br.Utterance("팔 접어 줘", "voice", started_at=clock.t)) == "fold"
         q = b.question
-        assert q is not None and q["fold"] == ("follower_1",) and "접힌 자세" in q["prompt"]
+        assert q is not None and q["fold"] == ("follower_1",) and "접을까요" in q["prompt"]
         assert not hub.busy()  # "응" 전에는 안 움직임
         assert answer(b, clock) == "answer"
         finish(b, hub)

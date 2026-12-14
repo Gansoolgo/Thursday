@@ -152,7 +152,7 @@ def test_picks_the_next_piece_holds_it_and_hands_it_to_a_still_band_hand(two):
     assert sk.calls == [("pick", "follower_1", "soma_p", ["follower_1"])]
     said = settle(a, two)
     assert a.holding == {"follower_1": ("soma_p", "soma_p_0")}
-    assert "P 조각을 들고 기다릴게요" in said[0] and "왼쪽" in said[0]
+    assert "P 조각 들고 있어요" in said[0] and "왼쪽" in said[0]
     a.tick(True, set())
     assert len(sk.calls) == 1  # 쥐고 기다림 — 손이 없으면 아무것도 안 함
     a.seen["views"] = [dict(LEFT_HAND, still=False)]
@@ -257,7 +257,7 @@ def test_a_pick_without_wrist_alignment_says_why(two):
     a.start()
     a.tick(True, set())
     said = settle(a, two)
-    assert "들고 기다릴게요" in said[0] and "손목 맞추기 없이 집었어요: 정답 세트 없음" in said[0]
+    assert "들고 있어요" in said[0] and "손목 맞추기 없이 집었어요: 정답 세트 없음" in said[0]
 
 
 def test_a_pick_refused_while_planning_waits_for_the_piece_to_move(two):
@@ -688,7 +688,7 @@ def test_a_folded_arm_unfolds_then_picks_without_counting_a_failure(two):
     said = settle(a, two)  # 폈다 → 이 tick 에서 새 작업대 · Gate 로 다시 골라 집기 시작
     assert said == [] and a.fails == {} and len(sk.calls) == 2
     said = settle(a, two)
-    assert "들고 기다릴게요" in said[0]
+    assert "들고 있어요" in said[0]
     assert seen == [("OUT_OF_REACH", ["follower_1"], True)]
     assert a.fails == {} and a.excluded == set() and a.unpickable == {}
     assert a.holding["follower_1"][0] == "soma_p"

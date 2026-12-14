@@ -588,7 +588,7 @@ _D_REACH = "손은 건넴 띠 위, 조각을 든 팔 쪽에 펴 주세요. 띠 �
 _D_WITHDRAW = "놓는 중에 손이 놓을 곳에서 벗어나면 그 팔을 세워요. 다시 손을 멈추시면 놓아 드려요."
 _D_HAND_AWAY = f"{_D_PLACE_IF} 칸에 놓아 드려요. 칸이 차 있으면 쥔 채 기다려요."
 _D_KEEP = f"{_D_BAND} 놓아 드려요."
-_D_OTHER = "괜찮아요. 다음 조각을 다시 골라요. 팔이 든 조각이 있으면 그 조각부터 받아 주세요."
+_D_OTHER = "다음 조각을 다시 골라요."
 _D_RETURNED = "고마워요. 수납칸에 있는 조각은 다음 조각을 고를 때 다시 세어요."
 _D_PUT_BACK = "안 쓰실 조각은 수납칸에 놓아 주세요."
 _D_DROPPED = "괜찮아요. 떨어진 조각은 수납칸에 놓아 주세요."
@@ -1050,8 +1050,16 @@ def _visible_line(here: dict, world: dict) -> str:
     order = sorted(
         here.items(), key=lambda kv: (kv[1] is None, (kv[1] or "")[:1] != "S", kv[1] or "", kv[0])
     )
-    items = ", ".join(f"{_piece(i, world)}({s} 칸)" if s else _piece(i, world) for i, s in order)
-    return f"지금 보이는 조각은 {len(here)}개예요: {items}."
+    # 핵심만 (12/14): 몇 개 보이는지, 칸 밖에 있는 것만. 칸마다 무엇이 있는지는 "S1 에 뭐 있어?"
+    out = [_piece(i, world) for i, s in order if not s]
+    if len(here) == 7:
+        line = "조각 7개가 다 보여요."
+    else:
+        line = f"{', '.join(_piece(i, world) for i, _ in order)}, {len(here)}개가 보여요."
+    if out:
+        names = ", ".join(out)
+        line += f" {names}{_josa(names, '은', '는')} 칸 밖에 있어요."
+    return line
 
 
 def rule_answer(text: str, ws: dict | None, world: dict, doing: str = "") -> str | None:
@@ -1131,7 +1139,10 @@ def described_piece(text: str, ws: dict | None, world: dict) -> str | None:
 
 
 def _clean(out: str, heard: str = "") -> str:
-    """모델 글에서 말할 문장만: 따옴표 · 줄바꿈 정리, 군말 문장 빼고 앞 2문장."""
+    """모델 글에서 말할 문장만: 따옴표 · 줄바꿈 정리, 군말 문장 빼고 첫 문장 (12/14 핵심만).
+
+    첫 문장이 "네!" · "그렇군요." 처럼 짧은 맞장구면 다음 문장까지.
+    """
     t = (out or "").strip().strip("\"'“”‘’").strip()
     if not t or t.startswith(("{", "[")):
         return ""
@@ -1143,7 +1154,9 @@ def _clean(out: str, heard: str = "") -> str:
     parts = [p.strip() for p in re.findall(r"[^.!?。]+[.!?。]?", t) if p.strip()]
     if "쉬" not in heard:
         parts = [p for p in parts if not _FILLER.search(p)]
-    return " ".join(parts[:2])
+    if len(parts) > 1 and len(parts[0]) < 8:
+        return " ".join(parts[:2])
+    return " ".join(parts[:1])
 
 
 def reply(

@@ -79,7 +79,7 @@ def test_b2_robot_picks_holds_and_gives_on_an_open_hand():
         says = sc.says(fr)
     first = fr.brain.used[0]["piece"]  # 처음 건넨 조각
     name = first.removeprefix("soma_").upper()
-    assert any(f"{name} 조각을 들고 기다릴게요" in s for s in says), says
+    assert any(f"{name} 조각 들고 있어요" in s for s in says), says
     assert any(f"{name} 조각을 놓았어요" in s for s in says), says
     assert fr.table.used() == [first], fr.table.where
     assert [u["via"] for u in fr.brain.used] == ["hand"], fr.brain.used
