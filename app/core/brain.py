@@ -126,7 +126,8 @@ SKILL_NAMES = [  # v1 pages_think.SKILL_NAMES 와 같다 (그 파일은 Streamli
 
 # 질문을 다시 해 달라는 말 (띄어쓰기 · 문장부호 뺀 꼴)
 _AGAIN = re.compile(
-    r"(?:다시|한번더)(?:말해|말씀해|얘기해|물어)(?:줘|줄래|주세요|줄래요|봐)?요?|"
+    r"(?:방금|아까)?(?:다시(?:한번만?더?)?|한번만?더|한번만?다시|천천히)(?:말해|말씀해|얘기해|들려|물어)"
+    r"(?:줘|줄래|주세요|줄래요|봐)?요?|(?:방금|아까)뭐(?:랬어|라고했어|라고했지)요?|"
     r"뭐(?:라고|라구)(?:요|했어|했어요|하셨어요)?|잘못들었어요?|못들었어요?|"
     r"뭐(?:라고)?하셨어요|다시요"
 )
@@ -1009,6 +1010,7 @@ class Brain:
         self._lock = threading.RLock()
         self.question: dict | None = None  # 질문 자리는 하나 (kind: plan | app)
         self._piece_reference: tuple[str, int, float] | None = None
+        self._last_reply: tuple[dict, int, int, float] | None = None
         self.qid = 0
         self.job: dict | None = None
         self.gen = 0  # 말 세대 — 새 말 · 정지가 오면 늘어 생각 중이던 계획을 버린다
@@ -1269,6 +1271,22 @@ class Brain:
                 )
                 return "app"
             q = self.question
+            again = _AGAIN.fullmatch("".join(ch for ch in text if ch.isalnum()))
+            if again and q is None and self._last_reply:
+                # 말로만 답한 마지막 문장만 다시 읽는다. 명령이나 확인을 재실행하지 않는다.
+                last, gen, seq, original_at = self._last_reply
+                if (
+                    self.said
+                    and self.said[-1] is last
+                    and self.gen == gen
+                    and seq == self._stop_seq()
+                    and 0 <= self.clock() - original_at <= 20
+                    and (utt.started_at is None or utt.started_at >= last["t"])
+                ):
+                    self._talk(last["text"])
+                    self._last_reply = (self.said[-1], gen, seq, original_at)
+                    self._step("say", self.log.fsm, "직전 대답 다시 읽기")
+                    return "answer"
             reference = self._piece_reference
             self._piece_reference = None
             if (
@@ -1284,10 +1302,17 @@ class Brain:
                 )
                 if followup:
                     text = f"{reference[0]} {followup[1]}"
+                elif re.fullmatch(
+                    r"(?:그거|그건|그게|그조각|그블록)(?:은|는|이|가)?(?:지금)?"
+                    r"(?:어디(?:야|예요|지|죠|에있어|있지|있죠|에있나요)|몇번칸(?:이야|이에요|이지|에있어))",
+                    re.sub(r"[\s.!?~]", "", text),
+                ):
+                    # 위치는 직전 대답을 복사하지 않고 새 작업대 화면으로 다시 확인한다.
+                    text = f"{reference[0]} 어디 있어?"
             if q is None and utt.source == "text" and utt.seen_q is not None and reply_kind(text):
                 self._note("이미 끝난 질문에 대한 대답이라 받지 않았어요.", self.log.fsm)
                 return "ignored"
-            if q is not None and _AGAIN.fullmatch("".join(ch for ch in text if ch.isalnum())):
+            if q is not None and again:
                 # 질문 뒤 "다시 말해 줘" · "뭐라고?" → 같은 질문을 다시 한다 (12/14 되묻기 조사)
                 if self._after_question(q, utt):
                     self._ask(q["prompt"])
@@ -1724,6 +1749,7 @@ class Brain:
                     self._piece_reference = (reference, self._stop_seq(), self.clock())
                 self._step("say", self.log.fsm, f'대답: "{said}"', r["answer"].get("ms"))
                 self._talk(said)
+                self._last_reply = (self.said[-1], self.gen, self._stop_seq(), self.said[-1]["t"])
                 self._event(text, "ANSWER", r["lat"])
                 return
             if "hold" in r:  # 자동 정리가 옮기던 조각을 놓지 못함

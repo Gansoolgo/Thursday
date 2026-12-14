@@ -646,3 +646,114 @@ def test_stop_mixed_with_broadcast_noise_is_not_dropped():
     assert turn.accept("써스데이", 1, 2) is None
     got = turn.accept("시청해 주셔서 감사합니다 멈춰", 3, 4)
     assert got is not None and "멈춰" in got.text
+
+
+def test_end_silence_and_max_length_can_be_set():
+    """끝 쉼 0.8초: 0.5초 쉬어도 한 마디로 이어진다. 최대 길이를 넘으면 버리고 센다 (12/14)."""
+    voice, silence = b"\x10\x27" * BLOCK_SIZE, b"\x00\x00" * BLOCK_SIZE
+    detector = SpeechSegment(-38, end_silence_s=0.8, max_s=2.0)
+    got = []
+    blocks = [voice] * 10 + [silence] * 26 + [voice] * 10 + [silence] * 40
+    for i, b in enumerate(blocks):
+        out = detector.feed(b, i * BLOCK_SECONDS)
+        if out is not None:
+            got.append(out)
+    assert len(got) == 1  # 0.52초 쉼은 말 중간 쉼
+    long = SpeechSegment(-38, end_silence_s=0.8, max_s=2.0)
+    for i, b in enumerate([voice] * 120 + [silence] * 41):
+        assert long.feed(b, i * BLOCK_SECONDS) is None
+    assert long.dropped_long == 1
+
+
+def test_tail_must_be_shorter_than_end_silence():
+    with pytest.raises(ValueError):
+        SpeechSegment(-38, tail_s=0.5, end_silence_s=0.5)
+    with pytest.raises(ValueError):
+        SpeechSegment(-38, end_silence_s=1.0, max_s=1.0)
+
+
+# ---- 12/14 실물 마이크: Whisper 가 "써스데이" 를 영어 · 비슷한 한글로 적음 ----
+@pytest.mark.parametrize(
+    ("text", "rest"),
+    [
+        ("sustain, T 조각 줘", "T 조각 줘"),  # 실물 기록
+        ("Cersei.", ""),  # 실물 기록
+        ("sustainable", ""),  # 실물 기록 (로봇 말 도중 부름)
+        ("Thirsty L 조각 줘", "L 조각 줘"),
+        ("서스테인, 불 켜", "불 켜"),  # 두 군데 다름 (ㄷ → ㅌ, 끝소리 ㄴ)
+        ("서수데이 불 켜", "불 켜"),
+    ],
+)
+def test_wake_word_written_in_english_or_two_sounds_off(text, rest):
+    turn = VoiceTurn()
+    assert turn.addressed(text)
+    if rest:
+        assert turn.accept(text, 0.0, 1.0) == VoiceInput(rest)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "this is a pen",
+        "Sunday 불 켜",
+        "Saturday",
+        "success",
+        "stop",
+        "사실대로 말해",
+        "스스로 해",
+        "서울에서 왔어",
+        "sustainability를 봐",  # 영어 뒤에 글자가 바로 붙음
+    ],
+)
+def test_other_english_or_korean_words_do_not_wake(text):
+    assert not VoiceTurn().addressed(text)
+
+
+@pytest.mark.parametrize("word", ["system", "sister", "society", "assist", "sustainability"])
+def test_common_words_are_not_a_wake(word):
+    assert not VoiceTurn().addressed(word + " 그래프 보여 줘")
+
+
+def test_custom_name_does_not_enable_english_aliases():
+    assert not VoiceTurn(("목요일",)).addressed("Cersei 그래프 보여 줘")
+
+
+@pytest.mark.parametrize(
+    ("plain", "hinted"),
+    [
+        ("빨간 조각 안 가져다 줘", "빨간 조각 가져다 줘"),
+        ("T조각을 가져오지 말아 줘", "T조각을 가져와 줘"),
+        ("A 조각 가져올 필요 없어", "A 조각 가져올 필요 있어"),
+        ("조각 좀 가져다 줘", "T 조각 좀 가져다 줘"),
+        ("티 조각 주세요", "L 조각 주세요"),
+        ("써스데이 노란 조각 줘", "써스데이 파란 조각 줘"),
+        ("부위 조각 하나만 내 쪽으로 건네줘.", "이 조각 하나만 내 쪽으로 건네줘."),
+        ("써스데이, B 조각을 S2에 놓아 줘", "써스데이, B 조각을 S3에 놓아 줘"),
+        ("T 조각을 에스 삼에 놔 줘", "T 조각을 S4에 놔 줘"),
+        ("빨간 조각 주지 마", "빨간 조각 줘"),
+        ("하던 일 멈춰 줘", "하던 일 해 줘"),
+    ],
+)
+def test_prompt_does_not_change_a_target_or_remove_a_refusal(plain, hinted):
+    assert voice.pick_prompted(plain, hinted, 1.0) == plain
+
+
+@pytest.mark.parametrize(
+    ("raw", "want"),
+    [
+        ("S 삼에 놓아 줘", "S3에 놓아 줘"),
+        ("H 투 칸", "H2 칸"),
+        ("USB S 삼각형", "USB S 삼각형"),
+    ],
+)
+def test_spoken_slot_after_letter(raw, want):
+    assert voice.fix_heard(raw) == want
+
+
+def test_hint_can_only_restore_a_name():
+    turn = VoiceTurn()
+    assert turn.wake_from_hint("소스디", "써스데이, T 조각 줘") == "써스데이"
+    assert turn.wake_from_hint("서비스", "써스데이") is None
+    assert turn.wake_from_hint("소스디 보여 줘", "써스데이") is None
+    turn.question_started("1")
+    assert turn.wake_from_hint("소스디", "써스데이") is None

@@ -833,3 +833,270 @@ def test_runtime_passes_join_and_gain():
         assert loop._segment.join_blocks == 75 and loop.gain_to_dbfs == -24.0
     finally:
         hub.close()
+
+
+# ---------------- 서로 한마디씩 (12/14): "네?" · 되묻기 · 안 받은 이유 기록 ----------------
+def notes_of(r):
+    """두뇌 기록에 남긴 "귀" 줄들을 모은다."""
+    got = []
+    orig = r.brain.log.note
+
+    def note(kind, data):
+        if kind == "귀":
+            got.append(dict(data))
+        return orig(kind, data)
+
+    r.brain.log.note = note
+    return got
+
+
+def test_calling_the_name_alone_gets_a_short_reply(rig):
+    r = rig("써스데이", ack_wake=True)
+    r.say()
+    assert wait_until(lambda: vl.ACK_TEXT in r.speaker.said)
+    assert r.loop.turn.state is Listening.COMMAND  # "네?" 뒤에도 계속 기다린다
+
+
+def test_no_reply_when_the_command_follows_right_away(rig):
+    r = rig("써스데이", "그래프 보여 줘", ack_wake=True)
+    r.mic.blocks.extend([LOUD] * 12 + [QUIET] * (END_SILENCE_BLOCKS + 3))  # 짧게 쉬고
+    r.mic.feed_speech()  # 바로 이어 말한다 (0.7초 안)
+    assert wait_until(lambda: r.brain.tab == "graph")
+    r.wait_clock(1.0)
+    assert vl.ACK_TEXT not in r.speaker.said
+
+
+def test_reply_is_off_unless_turned_on(rig):
+    r = rig("써스데이")
+    r.say()
+    assert wait_until(lambda: r.loop.turn.state is Listening.COMMAND)
+    r.wait_clock(1.5)
+    assert vl.ACK_TEXT not in r.speaker.said
+
+
+def test_unclear_speech_after_the_name_is_asked_again_once(rig):
+    r = rig(reprompt=True)
+    got = notes_of(r)
+    r.texts.q.extend(["써스데이", "감사합니다", "감사합니다"])
+    t = r.clock()
+    r.loop._handle_segment([1000] * 400, t, t + 0.5)  # 이름만
+    assert r.loop.turn.state is Listening.COMMAND
+    r.loop._handle_segment([1000] * 400, t + 1, t + 1.5)  # 잡음으로 적힘
+    assert wait_until(lambda: vl.REPROMPT_TEXT in r.speaker.said)
+    assert r.loop.turn.state is Listening.COMMAND  # 다시 말할 수 있게 창은 열려 있다
+    r.loop._handle_segment([1000] * 400, t + 2, t + 2.5)  # 또 잡음
+    r.wait_clock(0.5)
+    assert r.speaker.said.count(vl.REPROMPT_TEXT) == 1  # 두 번 묻지 않는다
+    assert [n["why"] for n in got if n["text"]] == ["이름만", "잡음", "잡음"]
+
+
+def test_talk_without_the_name_is_not_asked_again(rig):
+    r = rig("오늘 날씨 좋다", reprompt=True, ack_wake=True)
+    got = notes_of(r)
+    t = r.clock()
+    r.loop._handle_segment([1000] * 400, t, t + 0.5)
+    r.wait_clock(1.5)
+    assert r.speaker.said == []  # 사람끼리 하는 말일 수 있다 — 끼어들지 않는다
+    assert got[-1] == {"text": "오늘 날씨 좋다", "accepted": False, "why": "이름 없음"}
+    assert r.loop.status()["heard"]["why"] == "이름 없음"
+
+
+def test_reprompt_can_be_used_again_after_a_heard_command(rig):
+    r = rig("써스데이", "감사합니다", "그래프 보여 줘", "써스데이", "감사합니다", reprompt=True)
+    t = r.clock()
+    for i in range(3):
+        r.loop._handle_segment([1000] * 400, t + i, t + i + 0.5)
+    assert wait_until(lambda: r.brain.tab == "graph")
+    for i in range(3, 5):
+        r.loop._handle_segment([1000] * 400, t + i, t + i + 0.5)
+    assert wait_until(lambda: r.speaker.said.count(vl.REPROMPT_TEXT) == 2)
+
+
+def test_too_long_speech_is_logged_and_asked_again(rig):
+    r = rig("써스데이", reprompt=True, max_speech_s=1.0)
+    got = notes_of(r)
+    r.say()
+    assert wait_until(lambda: r.loop.turn.state is Listening.COMMAND)
+    r.mic.feed_speech(loud=80)  # 1.6초 — 최대 1초를 넘는다
+    assert wait_until(lambda: vl.REPROMPT_TEXT in r.speaker.said)
+    assert {"text": None, "accepted": False, "why": "너무 김"} in got
+
+
+def test_window_is_extended_after_the_short_reply_is_spoken(rig):
+    r = rig()
+    t = r.clock()
+    with r.loop._lock:
+        r.loop.turn.open_follow_up(t, 1.0)
+    r.clock.advance(0.9)
+    r.loop._speak_one(vl.ACK_TEXT)
+    r.clock.advance(5.0)  # 처음 창(1초)은 지났지만 "네?" 뒤 8초 안
+    with r.loop._lock:
+        r.loop.turn.expire(r.clock())
+    assert r.loop.turn.state is Listening.COMMAND
+
+
+# ---------------- 마이크 읽기와 알아듣기 나누기 (12/14, 소리 넘침) ----------------
+class HardwareMic(FakeMic):
+    """진짜 마이크처럼: 0.1초(실제 시간) 넘게 안 읽으면 그 사이 소리는 넘쳐 사라진다."""
+
+    def __call__(self, device, rate, size):
+        mic = self
+        mic.opened += 1
+        last = [time.monotonic()]
+
+        class Stream:
+            read_available = 0
+
+            def read(self, n):
+                time.sleep(0.002)
+                mic.clock.advance(BLOCK_SECONDS)
+                now = time.monotonic()
+                gap, last[0] = now - last[0], now
+                block = mic.blocks.popleft() if mic.blocks else QUIET
+                return block, gap > 0.1  # 넘침: 이 블록은 버려진다
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        return Stream()
+
+
+class SlowTexts(Texts):
+    """알아듣는 데 실제로 0.4초 걸리는 가짜 (Whisper 1~1.5초 대신)."""
+
+    def __call__(self, wav):
+        time.sleep(0.4)
+        return super().__call__(wav)
+
+
+def test_speech_during_slow_recognition_is_not_lost():
+    """이름을 알아듣는 동안 이어 말한 명령도 받는다 (예전: 귀가 막혀 소리가 넘쳤다)."""
+    r = Rig(transcribe=SlowTexts("써스데이", "그래프 보여 줘"))
+    r.mic = HardwareMic(r.clock)
+    r.loop._open_mic = r.mic
+    r.loop.start()
+    try:
+        r.mic.feed_speech()  # "써스데이"
+        r.mic.feed_speech()  # 알아듣는 동안 이어서 "그래프 보여 줘"
+        assert wait_until(lambda: r.brain.tab == "graph")
+        assert r.loop.overflows == 0
+    finally:
+        r.loop.stop()
+        r.hub.close()
+
+
+def test_mic_read_error_is_reported():
+    """읽는 스레드에서 마이크가 빠지면(OSError) 이유를 남기고 귀만 멈춘다."""
+
+    class BrokenMic(FakeMic):
+        def __call__(self, device, rate, size):
+            class Stream:
+                read_available = 0
+
+                def read(self, n):
+                    raise OSError("장치가 빠졌습니다")
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *a):
+                    return False
+
+            return Stream()
+
+    r = Rig()
+    r.loop._open_mic = BrokenMic(r.clock)
+    r.loop.start()
+    try:
+        assert wait_until(lambda: r.loop.mic_error is not None)
+        assert "장치가 빠졌습니다" in r.loop.mic_error
+        assert wait_until(lambda: not r.loop.status()["ear_on"])
+    finally:
+        r.loop.stop()
+        r.hub.close()
+
+
+def test_hint_opens_listening_without_inventing_a_command(rig):
+    r = rig(
+        transcribe=lambda _: dict(text="소스디", plain="소스디", hinted="써스데이, 그래프 보여 줘")
+    )
+    t = r.clock()
+    r.loop._handle_segment([1000] * 8000, t, t + 0.5)
+    assert r.loop.turn.state is Listening.COMMAND
+    assert r.brain.tab != "graph" and r.loop.heard["why"] == "이름만"
+
+
+@pytest.mark.parametrize(("gap", "accepted"), [(0.4, True), (0.1, False)])
+def test_first_words_after_speech_use_real_onset(rig, gap, accepted):
+    r = rig("그래프 보여 줘", pre_roll_s=0.3)
+    # 마이크 스레드와 분리해 연속된 20ms 블록을 직접 넣는다.
+    loop = vl.VoiceLoop(r.brain, transcribe=r.texts, clock=r.clock, pre_roll_s=0.3)
+    t = r.clock()
+    loop.guard.speaking_started(t - 1)
+    loop.guard.speaking_finished(t)
+    loop.turn.open_follow_up(t, 10)
+    heard = []
+    loop._deliver = lambda u, stop: heard.append(u)
+    at = t + gap - 0.3
+    for volume in [0] * 15 + [1500] * 15 + [0] * END_SILENCE_BLOCKS:
+        at += BLOCK_SECONDS
+        loop._on_block(block(volume), at=at)
+    assert bool(heard) == accepted
+    if accepted:
+        assert heard[0].started_at == pytest.approx(t + gap)
+    else:
+        assert loop.dropped_echo == 1
+
+
+def test_no_ack_while_catching_up(rig):
+    r = rig(ack_wake=True)
+    loop = vl.VoiceLoop(r.brain, clock=r.clock, speaker=r.speaker, ack_wake=True)
+    t = r.clock()
+    loop.turn.accept("써스데이", t - 3, t - 2)
+    loop._wake_only(t - 2)
+    loop._maybe_ack(t - 1)
+    assert not loop._queue
+    loop._segment.blocks = 1
+    loop._maybe_ack(t)
+    assert not loop._queue and loop._ack_at is None
+
+
+@pytest.mark.parametrize("text", ["써스데이, 그래프 보여 줘", "서스데이 그래프 보여줘", "써스데이"])
+def test_robot_reading_example_cannot_interrupt_itself(rig, text):
+    r = rig(text, barge_in=True)
+    t = r.clock()
+    r.loop._speak_one("예를 들어 '써스데이, 그래프 보여 줘'라고 하세요.")
+    r.loop._handle_segment([1000] * 400, t, t + 0.2)
+    assert r.loop.barge_ins == 0 and r.loop.dropped_echo == 1 and r.brain.tab == "main"
+
+
+def test_stop_still_works_while_explaining_the_wake_word(rig):
+    r = rig("멈춰", barge_in=True)
+    t = r.clock()
+    r.loop._speak_one("'써스데이'라고 부르세요.")
+    r.loop._handle_segment([1000] * 400, t, t + 0.2)
+    assert r.hub.estop
+
+
+def test_backlogged_retry_yields_to_the_next_speaker(rig):
+    r = rig(reprompt=True)
+    loop = r.loop
+    t = r.clock()
+    loop.turn.open_follow_up(t - 2, 10)
+    loop._ask_again(t - 1)
+    assert loop._pending_retry
+    loop._on_block(b"\x00\x30" * vl.BLOCK_SIZE, at=t - 0.5)
+    assert not loop._pending_retry and not loop._reprompted
+
+
+def test_follow_up_consumed_once_per_voice_turn(rig):
+    loop = rig(follow_up_s=10).loop
+    loop._voice_at = loop.clock()
+    loop._maybe_follow_up()
+    assert loop.turn.state is Listening.COMMAND
+    loop.turn.reset()
+    loop._maybe_follow_up()
+    assert loop.turn.state is Listening.WAKE

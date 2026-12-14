@@ -40,6 +40,7 @@ from app.core.voice import (
     samples_to_wav,
 )
 
+MIC_BACKLOG_BLOCKS = 3000  # 알아듣는 동안 쌓아 둘 소리 (60초). 넘으면 가장 오래된 것부터 버린다
 LEVEL_POINTS = 40  # 화면 파형에 보낼 막대 수
 LEVEL_EVERY = 3  # 블록 3개(0.06초)마다 막대 하나
 MIN_DBFS = -60.0  # 이보다 작은 소리는 막대 높이 0
@@ -50,6 +51,13 @@ ECHO_STOP_MAX_S = (
 SHORT_STOP_WORDS = 2  # 호출어 없이 두뇌가 정지로 읽는 말("그만")은 이 낱말 수까지만 받는다
 # 이어 말하기: 음성으로 받은 말 뒤 이 시간 안에 Thursday 가 한 말만 "대답" 으로 본다
 FOLLOW_REPLY_S = 30.0
+# 서로 한마디씩 (작업 3.4 다음, 12/14): 부르면 "네?", 못 알아들으면 한 번 되묻는다.
+# 요즘 음성 비서(Alexa · 구글)가 하는 방식 — 듣는 중인지 알리고, 말을 조용히 버리지 않는다.
+ACK_TEXT = "네?"
+REPROMPT_TEXT = "다시 말씀해 주실래요?"
+ACK_DELAY_S = 0.7  # 이름만 부른 뒤 이만큼 조용하면 "네?" (바로 이어 말하면 안 한다)
+LISTEN_AGAIN = (ACK_TEXT, REPROMPT_TEXT)  # 이 말을 마치면 듣는 창을 다시 늘린다
+_LOG_ONLY = ("빈 소리", "내 말과 겹침", "너무 김", "소리 넘침")  # 화면엔 안 띄우고 기록에만
 
 EAR_IDLE, EAR_CALLED, EAR_LISTENING, EAR_THINKING, EAR_SPEAKING = (
     "대기",
@@ -115,6 +123,10 @@ class VoiceLoop:
         barge_in: bool = False,
         join_gap_s: float = 0.0,
         gain_to_dbfs: float | None = None,
+        end_silence_s: float = 0.5,
+        max_speech_s: float = 6.0,
+        ack_wake: bool = False,
+        reprompt: bool = False,
     ):
         self.brain = brain
         self.clock = clock or brain.clock
@@ -124,7 +136,21 @@ class VoiceLoop:
         self.speaker = speaker
         self.turn = VoiceTurn(wake_words, answer_timeout_s)
         self.guard = EchoGuard()
-        self._segment = SpeechSegment(threshold_dbfs, pre_roll_s, tail_s, join_gap_s)
+        self._segment = SpeechSegment(
+            threshold_dbfs,
+            pre_roll_s,
+            tail_s,
+            join_gap_s,
+            end_silence_s=end_silence_s,
+            max_s=max_speech_s,
+        )
+        self._timeout_s = answer_timeout_s
+        self.ack_wake = ack_wake  # 이름만 부르면 "네?" (False = 예전처럼 조용히 기다림)
+        self.reprompt = reprompt  # 기다리던 말을 못 알아들으면 한 번 되묻기
+        self._ack_at: float | None = None  # 이 시각까지 조용하면 "네?"
+        self._pending_retry = False
+        self._reprompted = False  # 이번 창에서 이미 되물었다 (두 번 묻지 않는다)
+        self._long_seen = 0  # 너무 길어 버린 조각 수 (마지막으로 본 값)
         self.gain_to_dbfs = gain_to_dbfs  # 작은 목소리 키우기 (None = 끔)
         self._keep_carry = False  # 방금 조각을 다음 조각에 붙여 다시 들을까 (못 알아들었을 때만)
         self.follow_up_s = follow_up_s  # 대답 뒤 호출어 없이 이어 듣는 시간 (0 = 끔, 작업 3.4)
@@ -162,6 +188,7 @@ class VoiceLoop:
         self.asr_error: str | None = None
         self.speaker_state: dict = {"ok": None, "name": None, "error": None}
         self.dropped_echo = 0
+        self.overflows = 0  # 마이크 소리가 넘쳐 버린 횟수 (인식이 귀를 오래 막으면 생긴다)
         self.running = False
 
     # ---------- 켜고 끄기 ----------
@@ -200,6 +227,13 @@ class VoiceLoop:
         self._hear_thread = None
         with self._lock:
             self._hearq.clear()
+            self._queue.clear()
+            self._pending_retry = False
+            self._ack_at = self._voice_at = None
+            self._reprompted = False
+            self.turn.reset()
+            self._segment.reset()
+            self._segment.drop_carry()
         self.running = False
         self.brain.ear = EAR_IDLE
 
@@ -273,7 +307,7 @@ class VoiceLoop:
             self._speak_one(*item)
 
     def _speak_one(self, text: str, qid: int | None = None) -> None:
-        self.guard.speaking_started(self.clock())
+        self.guard.speaking_started(self.clock(), example=self.turn.mentions_wake(text))
         self._speaking = True
         self._publish_ear()
         try:
@@ -293,6 +327,9 @@ class VoiceLoop:
             self.guard.speaking_finished(self.clock())
             self._speaking = False
         self._question_spoken(text, qid)
+        if text in LISTEN_AGAIN:  # "네?" · 되묻기를 마친 때부터 다시 기다린다
+            with self._lock:
+                self.turn.extend(self.clock(), self._timeout_s)
         self._maybe_follow_up()
         self._publish_ear()
 
@@ -307,6 +344,7 @@ class VoiceLoop:
             if self._queue:  # 아직 할 말이 남았다 — 마지막 문장 뒤에 연다
                 return
             self.turn.open_follow_up(now, self.follow_up_s)
+            self._voice_at = None
 
     def interrupt(self) -> None:
         """끼어들기: 하던 말과 남은 말을 모두 멈춘다."""
@@ -332,6 +370,7 @@ class VoiceLoop:
             if self._seen_qid != qid:
                 self.turn.question_started(str(qid))
                 self._seen_qid = qid
+                self._reprompted = self._pending_retry = False
             self.turn.question_finished(str(qid), self.clock())
             self._spoken_q.append(qid)
 
@@ -343,37 +382,158 @@ class VoiceLoop:
         try:
             with self._open_mic(self.mic_device, SAMPLE_RATE, BLOCK_SIZE) as stream:
                 self.mic_error = None
-                while not (self._stop.is_set() or self._ear_off.is_set() or gen != self._gen):
-                    data, overflow = stream.read(BLOCK_SIZE)
-                    if overflow:
-                        self._segment.reset()
-                        continue
-                    self._on_block(bytes(data), stream)
+                self._ear_blocks(stream, gen)
         except (ImportError, OSError, RuntimeError, ValueError) as e:
             self.mic_error = f"마이크를 쓸 수 없어요: {e}"
         finally:
             self._publish_ear()
 
-    def _on_block(self, data: bytes, stream=None) -> None:
-        now = self.clock()
+    def _ear_blocks(self, stream, gen: int) -> None:
+        """마이크 읽기는 따로 도는 스레드(voice-mic)가 쉬지 않고 하고, 이 스레드는 쌓인 소리를
+        차례로 자르고 알아듣는다 (12/14, Codex 의견). 알아듣는 1초 남짓 동안 마이크를 못 읽어
+        소리가 넘치고(overflow) 그 사이 말을 잃던 문제를 막는다. 시각은 읽은 순간에 붙인다.
+        """
+        backlog: deque[tuple[bytes, bool, float]] = deque(maxlen=MIC_BACKLOG_BLOCKS)
+        got, done = threading.Event(), threading.Event()
+        errors: list[BaseException] = []
+
+        def read() -> None:
+            while not done.is_set():
+                try:
+                    data, overflow = stream.read(BLOCK_SIZE)
+                except BaseException as e:  # 마이크가 빠짐 등 — 귀 스레드가 받아 이유를 남긴다
+                    errors.append(e)
+                    got.set()
+                    return
+                late = (getattr(stream, "read_available", 0) or 0) / SAMPLE_RATE
+                if len(backlog) == MIC_BACKLOG_BLOCKS:
+                    # 버린 소리 양쪽을 한 문장으로 붙이지 않는다.
+                    backlog.clear()
+                    overflow = True
+                backlog.append((bytes(data), bool(overflow), self.clock() - late))
+                got.set()
+
+        reader = threading.Thread(target=read, name="voice-mic", daemon=True)
+        reader.start()
+        try:
+            while not (self._stop.is_set() or self._ear_off.is_set() or gen != self._gen):
+                if errors:
+                    raise errors[0]
+                if not backlog:
+                    got.wait(0.05)
+                    got.clear()
+                    continue
+                try:
+                    data, overflow, at = backlog.popleft()
+                except IndexError:  # 읽는 쪽에서 방금 넘친 소리를 비웠다
+                    continue
+                if overflow:
+                    self.overflows += 1  # 마이크 읽기마저 밀렸다 (드묾)
+                    if self._segment.blocks:
+                        self._note_heard(None, False, "소리 넘침")  # 말하던 조각을 잃었다
+                    self._segment.reset()
+                    self._segment.drop_carry()
+                    continue
+                self._on_block(data, at=at)
+        finally:
+            done.set()
+            reader.join(timeout=1.0)
+
+    def _on_block(self, data: bytes, stream=None, at: float | None = None) -> None:
+        """블록 하나. at = 녹음 시각 (읽는 스레드가 붙인 값). 없으면 지금 시각 - 밀린 양."""
+        now = self.clock() if at is None else at
         self._level_n += 1
         if self._level_n % LEVEL_EVERY == 0:
             self._levels.append(round(level_of(data), 3))
         self._sync_question()
-        lag = (getattr(stream, "read_available", 0) or 0) / SAMPLE_RATE
+        lag = 0.0 if at is not None else (getattr(stream, "read_available", 0) or 0) / SAMPLE_RATE
         if self._segment.blocks == 0:
             # 말하는 중이면 기한은 말 조각의 녹음 시각으로 따진다 (accept 가 한다).
             # 말이 없을 때만 만료시킨다.
             with self._lock:
                 self.turn.expire(now - lag)
         segment = self._segment.feed(data, now - lag)
+        if self._segment.blocks or segment is not None:
+            self._pending_retry = False
         self._publish_ear()
         if segment is not None:
             samples, started, finished = segment
             self._keep_carry = False
+            # 말하기가 끝난 뒤 바로 이어진 말은 앞 여유에만 로봇 소리가 겹칠 수 있다.
+            # 이때 겹친 앞 여유를 실제 인식에서도 빼고, 목소리 자체가 겹치면 원래대로 거른다.
+            onset = self._segment.onset
+            if (
+                started < onset
+                and self.guard.overlaps(started, onset)
+                and not self.guard.overlaps(onset, finished)
+            ):
+                samples = samples[round((onset - started) * SAMPLE_RATE) :]
+                started = onset
             self._handle_segment(samples, started, finished)
             if not self._keep_carry:  # 받은 말 · 자기 목소리는 다음 조각에 다시 붙이지 않는다
                 self._segment.drop_carry()
+        if self._segment.dropped_long != self._long_seen:
+            self._long_seen = self._segment.dropped_long
+            self._note_heard(None, False, "너무 김")
+            if self._waiting():
+                self._ask_again(now - lag)
+        if self._pending_retry and self.clock() - (now - lag) < 0.15:
+            self._pending_retry = False
+            if self._waiting():
+                self._ask_again()
+        self._maybe_ack(now - lag)  # 밀린 소리를 다 본 뒤의 녹음 시각으로 따진다
+
+    # ---------- 서로 한마디씩: "네?" · 되묻기 · 기록 ----------
+    def _waiting(self) -> bool:
+        """사람 말을 기다리는 중인가 (이름을 불렀거나 · 질문 · 이어 말하기 창)."""
+        with self._lock:
+            return self.turn.state in (Listening.COMMAND, Listening.ANSWER)
+
+    def _maybe_ack(self, now: float) -> None:
+        """이름만 부르고 조용하면 "네?". 그 사이 말을 시작했으면 하지 않는다."""
+        if self._ack_at is None:
+            return
+        if self._segment.blocks > 0:
+            self._ack_at = None  # 바로 이어 말하는 중 — 끼어들지 않는다
+        elif now >= self._ack_at and self.clock() - now < 0.15:
+            self._ack_at = None
+            if self._waiting():
+                self.say(ACK_TEXT)
+
+    def _ask_again(self, at: float | None = None) -> None:
+        """기다리던 말을 못 알아들었다: 창마다 한 번만 되묻는다 (REPROMPT_TEXT)."""
+        if not self.reprompt or self._reprompted or self.speaker is None:
+            return
+        # 밀린 녹음에 다음 말이 있으면 끼어들지 않는다.
+        if at is not None and self.clock() - at >= 0.15:
+            self._pending_retry = True
+            self._ack_at = None
+            return
+        self._reprompted = True
+        self._ack_at = None
+        with self._lock:
+            if self.turn.state is Listening.WAKE:  # 말하다 창이 닫혔다 — 다시 연다
+                self.turn.open_follow_up(self.clock(), self._timeout_s)
+        self.say(REPROMPT_TEXT)
+
+    def _note_heard(self, text: str | None, accepted: bool, why: str | None) -> None:
+        """받았는지 · 안 받은 이유를 기록 파일에 남긴다 (소리는 안 남김).
+
+        화면 값(heard)은 사람 말로 보이는 것만 바꾼다 — 빈 소리 · 자기 목소리 · 너무 긴 소리는
+        기록에만 남긴다 (예전처럼 화면에 로봇 말이 "알아들은 말" 로 뜨지 않게).
+        """
+        if text is not None and why not in _LOG_ONLY:
+            self.heard = {"text": text, "accepted": accepted, "at": self.clock()}
+            if why is not None:
+                self.heard["why"] = why
+        log = getattr(self.brain, "log", None)
+        note = getattr(log, "note", None)
+        if note is None:
+            return
+        try:
+            note("귀", {"text": text, "accepted": accepted, "why": why})
+        except Exception:  # 기록이 안 써져도 듣기는 계속한다
+            pass
 
     def _sync_question(self) -> None:
         """새 질문이 뜨면 그 말이 끝날 때까지 입력을 막고, 질문이 사라지면 대답 창을 닫는다."""
@@ -383,6 +543,7 @@ class VoiceLoop:
             if qid == self._seen_qid:
                 return
             self._seen_qid = qid
+            self._reprompted = self._pending_retry = False
             if qid is None:
                 if self.turn.state in (Listening.SPEAKING, Listening.ANSWER):
                     self.turn.reset()
@@ -404,10 +565,15 @@ class VoiceLoop:
         return bool(check and len(text.split()) <= SHORT_STOP_WORDS and check(text))
 
     def _handle_segment(self, samples, started: float, finished: float) -> None:
-        """말 조각 하나: 자기 목소리면 버리고, 아니면 알아들어 두뇌로 보낸다."""
+        """말 조각 하나: 자기 목소리면 버리고, 아니면 알아들어 두뇌로 보낸다.
+
+        안 받은 말은 이유와 함께 기록한다. 기다리던 말(이름 부른 뒤 · 질문 · 이어 말하기)을
+        못 알아들었으면 한 번 되묻는다 (reprompt). 이름만 부르면 "네?" 를 예약한다 (ack_wake).
+        """
         echo = self.guard.overlaps(started, finished)
         if echo and finished - started > ECHO_STOP_MAX_S:
             self.dropped_echo += 1  # 긴 말은 자기 목소리다 (인식하지 않는다)
+            self._note_heard(None, False, "내 말과 겹침")
             return
         self._thinking = True
         self._publish_ear()
@@ -431,53 +597,116 @@ class VoiceLoop:
         text = (res.get("text") or "").strip()
         if res.get("silent") or not text:
             self._keep_carry = not echo
+            if not echo:
+                self._note_heard(None, False, "빈 소리")
+                with self._lock:
+                    early = self.turn.before_window(started)
+                if self._waiting() and not early:
+                    self._ask_again(finished)
             return
         if echo:
             # 말하는 동안 겹친 짧은 조각도 "멈춰" 만은 놓치지 않는다 (PRD F8: 호출어 없이 언제나).
             # 그 밖의 말은 자기 목소리일 수 있어 버리고, 대화 상태는 건드리지 않는다.
             if self._is_stop_text(text):
-                self.heard = {"text": text, "accepted": True, "at": self.clock()}
+                self._note_heard(text, True, None)
                 self._deliver(
                     Utterance(text=text, source="voice", asr_ms=res.get("ms"), started_at=started),
                     stop=True,
                 )
-            elif self.barge_in and self.turn.addressed(text):
+            elif (
+                self.barge_in
+                and self.turn.addressed(text)
+                and not self.guard.overlaps(started, finished, examples_only=True)
+            ):
                 # 끼어들기 (작업 3.4): 호출어로 시작하는 말은 Thursday 의 말을 끊고 받는다.
-                # 자기 목소리가 호출어로 시작할 일은 드물다. 긴 겹침(5초 넘음)은 위에서 버렸다.
+                # 호출어를 직접 읽는 사용 예시가 명령으로 돌아오는 경우는 제외한다.
                 self.barge_ins += 1
                 self.interrupt()
                 with self._lock:
                     self.turn.reset()
                     vi = self.turn.accept(text, started, finished)
-                self.heard = {"text": text, "accepted": vi is not None, "at": self.clock()}
+                self._note_heard(text, vi is not None, None if vi else "이름만")
                 if vi is not None:
+                    self._got_it()
                     self._deliver(
                         Utterance(
                             text=vi.text, source="voice", asr_ms=res.get("ms"), started_at=started
                         ),
                         stop=vi.stop or self._is_stop_text(vi.text),
                     )
+                else:
+                    self._wake_only(finished)
             else:
                 self.dropped_echo += 1
+                self._note_heard(text, False, "내 말과 겹침")
             self._publish_ear()
             return
         with self._lock:
+            before = self.turn.state
+            early = self.turn.before_window(started)
             vi = self.turn.accept(text, started, finished)
+            after = self.turn.state
         if vi is None and self._is_stop_text(text):
             # 호출어 없는 정지 말도 놓치지 않는다 (두뇌가 "그만" 을 정지로 읽듯이)
             vi = VoiceInput(text, stop=True)
-        self.heard = {"text": text, "accepted": vi is not None, "at": self.clock()}
+        if vi is None and not early and before is Listening.WAKE and after is Listening.WAKE:
+            with self._lock:
+                name = self.turn.wake_from_hint(res.get("plain"), res.get("hinted"))
+                if name:
+                    self.turn.accept(name, started, finished)
+                    after = self.turn.state
         if vi is None:
+            self._refused(text, before, after, early, finished)
             # 못 알아들은 짧은 말("Because the" = 잘못 들은 호출어일 수 있음)은 뒤따르는 말과
             # 붙여 한 번 더 듣는다. 호출어만 알아들어 명령을 기다리는 중이면 붙이지 않는다.
             self._keep_carry = self.turn.state is Listening.WAKE
             self._publish_ear()
             return
+        self._note_heard(text, True, None)
+        self._got_it()
         self._deliver(
             Utterance(text=vi.text, source="voice", asr_ms=res.get("ms"), started_at=started),
             stop=vi.stop or self._is_stop_text(vi.text),  # 호출어를 뗀 "그만" 도 정지 경로로
         )
         self._publish_ear()
+
+    def _refused(
+        self, text: str, before: Listening, after: Listening, early: bool, finished: float
+    ) -> None:
+        """받지 않은 말: 이유를 남기고, 이름만 불렀으면 "네?", 기다리던 말이면 되묻는다."""
+        waiting = before in (Listening.COMMAND, Listening.ANSWER)
+        if not waiting:
+            if after is Listening.COMMAND:  # 이름만 불렀다
+                self._note_heard(text, False, "이름만")
+                self._wake_only(finished)
+            elif before is Listening.SPEAKING:
+                self._note_heard(text, False, "질문 말하는 중")
+            else:
+                self._note_heard(text, False, "이름 없음")
+            return
+        if early:
+            self._note_heard(text, False, "부르기 전 말")
+        elif after is Listening.WAKE:  # 말하는 사이 기다리는 시간이 끝났다
+            self._note_heard(text, False, "기다림 끝난 뒤")
+            if before is Listening.COMMAND:
+                self._ask_again(finished)
+        elif self.turn.addressed(text):  # 이름만 또 불렀다
+            self._note_heard(text, False, "이름만")
+            self._wake_only(finished)
+        else:
+            self._note_heard(text, False, "잡음")
+            self._ask_again(finished)
+
+    def _wake_only(self, finished: float) -> None:
+        """이름만 불렀다: 새로 부른 것이니 되묻기를 다시 쓸 수 있고, 조용하면 "네?"."""
+        self._reprompted = False
+        if self.ack_wake and self.speaker is not None:
+            self._ack_at = finished + ACK_DELAY_S
+
+    def _got_it(self) -> None:
+        """말을 받았다: 예약한 "네?" 를 지우고 되묻기를 다시 쓸 수 있게 한다."""
+        self._ack_at = None
+        self._reprompted = False
 
     # ---------- 두뇌로 넘기기 ----------
     def _deliver(self, utt: Utterance, *, stop: bool) -> None:

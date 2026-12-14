@@ -114,7 +114,7 @@ def test_free_talk_uses_model_with_facts():
         return "좋아요! 오늘도 같이 조립해요."
 
     r = an.reply("주말에 뭐 할까?", WS, WORLD, gen)
-    assert r == {"text": "좋아요! 오늘도 같이 조립해요.", "route": "llm"}
+    assert r == {"text": "오늘도 같이 조립해요.", "route": "llm"}
     said = seen[0][-1]["content"]
     assert "주말에 뭐 할까?" in said and "[지금 하는 일] 쉬는 중" in said
     assert "S1" not in said  # 작업대 목록은 주지 않는다 (모델이 상관없는 말에도 옮겨 적음)
@@ -125,9 +125,9 @@ def test_reply_drops_echoed_question():
     assert r["text"] == "푹 쉬세요."
 
 
-def test_reply_keeps_two_sentences_and_drops_quotes():
+def test_reply_keeps_one_complete_sentence_and_drops_quotes():
     r = an.reply("주말에 뭐 할까?", WS, WORLD, lambda m: '"푹 쉬세요. 산책도 좋아요. 또요. 네."')
-    assert r["text"] == "푹 쉬세요. 산책도 좋아요."
+    assert r["text"] == "푹 쉬세요."
 
 
 @pytest.mark.parametrize("out", ["", "   ", '{"decision": "ask"}'])
@@ -445,7 +445,7 @@ def test_empty_or_broken_model_talk_is_dropped():
         ("너 몇 개 언어 할 줄 알아?", "한국어"),
         ("게임 하자", "게임은 못 해요"),
         ("공룡은 왜 멸종했어?", "잘 몰라요"),
-        ("에이 설마", "불러 주세요"),
+        ("에이 설마", "의외"),
         ("너 눈은 어디 있어?", "카메라"),
     ],
 )
@@ -524,7 +524,7 @@ def test_fallback_for_orders_does_not_sound_like_yes():
         ("완성할 수 없으면 어떻게 돼?", "조립을 멈춰요"),
         ("손을 뺐는데 어떻게 돼?", "그 팔을 세워요"),
         ("다른 팔이 주면 안 돼?", "주고받지 않아요"),
-        ("전달 칸이 뭐야?", "H1 은 왼팔"),
+        ("전달 칸이 뭐야?", "H1은 왼팔"),
         ("다음 조각은 어떻게 골라?", "완성할 수 있는 방법"),
     ],
 )
@@ -834,3 +834,134 @@ def test_manner_or_letter_alone_asks_which_piece(text, question):
 def test_master_question(q):
     assert an.is_question(q, WORLD)
     assert an.talk_rule(q) == "저는 박휘성, 신재석, 구경윤, 김효신 주인님을 섬겨요."
+
+
+# 짧은 맞장구와 표현 변형. 실제 대화로 분류되고 모델 없이 바로 답해야 한다.
+_BRIEF_CASES = [
+    (["뭐야 너", "넌 누구야?", "누구시죠?"], "써스데이"),
+    (["어떻게 쓰나요", "어떻게 사용하나요?", "사용법 알려 주실래요?"], "써스데이, 빨간 조각 줘"),
+    (["너는 뭘 도와줄 수 있는데?", "어떤 일이 가능해요?", "뭐 해줄 수 있죠?"], "건네"),
+    (["제가 뭐라 부르면 되죠?", "뭐라고 부르면 되나요?", "뭐라고 불러야 해요?"], "써스데이"),
+    (
+        ["간단히 말해 줘", "짧게 얘기해 줘", "말이 너무 많아", "말 좀 줄여", "핵심만 말해 주세요"],
+        "네, 짧게 답할게요.",
+    ),
+    (["천천히 얘기해 줘", "다시 한번 얘기해 줄래요?", "한 번만 더 말씀해 주세요"], "대답 칸"),
+    (["무슨 말인지 모르겠어", "잘 이해가 안 돼요", "무슨 뜻이야?"], "어느 부분"),
+    (["좋은 저녁", "좋은 오후", "오랜만이야", "나 왔어", "너 잘 지냈어?"], "요"),
+    (["안뇽", "안녕하십니까", "반갑습니다", "반가워요!", "안녕하세요"], "안녕하세요!"),
+    (["고생 많았어", "고생하셨습니다", "수고 많으셨어요", "수고했어", "고생했어요"], "고마워요!"),
+    (["진짜 잘한다", "잘하네", "너 정말 잘하는데?", "최고다", "잘했어요", "대단해요"], "고마워요!"),
+    (
+        [
+            "거기 있니?",
+            "듣고 계세요?",
+            "내 말 들리세요?",
+            "제 말 들려요?",
+            "대답 좀 해 봐",
+            "여보세요",
+        ],
+        "네, 듣고 있어요.",
+    ),
+    (
+        [
+            "너 이름이 뭐였더라",
+            "이름 좀 알려줄래?",
+            "이름을 알려 주세요",
+            "성함이 어떻게 되세요?",
+            "뭐라고 부르면 돼?",
+        ],
+        "써스데이",
+    ),
+    (
+        [
+            "뭘 도와줄 수 있어?",
+            "어떤 일까지 가능해?",
+            "무슨 일 할 줄 알아?",
+            "너 뭐하는 애야?",
+            "어떤 걸 할 수 있나요?",
+            "너는 뭐 하는 로봇이야?",
+            "무엇을 도와주실 수 있나요?",
+        ],
+        "건네",
+    ),
+    (
+        [
+            "사용법 좀 알려줘",
+            "어떻게 시키면 돼?",
+            "이거 어떻게 쓰는 거야?",
+            "사용 방법을 알려 주세요",
+            "뭐라고 말하면 돼요?",
+        ],
+        "써스데이, 빨간 조각 줘",
+    ),
+    (
+        [
+            "다시 한번 말해 줄래?",
+            "한 번만 더 말해 주세요",
+            "뭐라고 했어?",
+            "방금 뭐랬어?",
+            "잘 못 들었어",
+        ],
+        "대답 칸",
+    ),
+    (
+        ["알았어", "알겠습니다", "아 그렇군요", "오케이", "아하", "응", "넵", "오키", "그렇구나"],
+        "네.",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("text", "part"), [(q, part) for group, part in _BRIEF_CASES for q in group]
+)
+def test_brief_conversation(text, part):
+    assert an.is_question(text, WORLD)
+    result = an.reply(text, WS, WORLD, _no_model)
+    assert result["route"] == "rule"
+    if part.endswith(("!", ".")):
+        assert result["text"] == part
+    else:
+        assert part in result["text"]
+    assert len(result["text"]) <= 48
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "고마워, 빨간 조각 줘",
+        "오케이 T 조각 건네 줘",
+        "빨간 조각을 S2에 놓아 주세요",
+        "거기 있니? 파란 조각 줘",
+        "T 조각 줄래?",
+        "손바닥을 때려 줘",
+    ],
+)
+def test_brief_reply_never_swallows_an_action(text):
+    assert not an.is_question(text, WORLD)
+
+
+@pytest.mark.parametrize(
+    ("out", "want"),
+    [
+        ("네! 그렇군요. 산책은 어때요? 또 불러 주세요.", "산책은 어때요?"),
+        ("안녕하세요, 가볍게 산책해 보세요. 또 봐요.", "가볍게 산책해 보세요."),
+        ("네, 산책해 보세요. 산책해 보세요.", "산책해 보세요."),
+        ("푹 쉬세요! 필요하면 불러 주세요.", "푹 쉬세요!"),
+    ],
+)
+def test_one_useful_sentence(out, want):
+    result = an.reply("주말에 뭐 할까?", WS, WORLD, lambda _: out)
+    assert result == {"text": want, "route": "llm"}
+
+
+@pytest.mark.parametrize(
+    ("text", "part"),
+    [
+        ("한번만 다시 들려줘", "대답 칸"),
+        ("좀 짧게 말해 줘", "짧게"),
+        ("무슨 일을 할 수 있어요?", "건네"),
+    ],
+)
+def test_extra_spoken_forms(text, part):
+    test_brief_conversation(text, part)

@@ -36,6 +36,11 @@ DEFAULTS: dict = {
         "mic_source": "local",
         "join_gap_s": 1.5,
         "gain_to_dbfs": -24.0,
+        # 서로 한마디씩 (12/14) — 말 끝 쉼 · 한 마디 최대 길이 · "네?" · 되묻기
+        "end_silence_s": 0.8,
+        "max_speech_s": 15.0,
+        "ack_wake": True,
+        "reprompt": True,
         # 음성 인식에 미리 들려주는 예문 (우리 단어). null = 끔
         "asr_prompt": ASR_PROMPT,
         "asr_prompt_max_diff": 0.45,
@@ -121,6 +126,11 @@ class V2Config:
     gain_to_dbfs: float | None = -24.0
     asr_prompt: str | None = ASR_PROMPT
     asr_prompt_max_diff: float = 0.45
+    # 서로 한마디씩 (12/14)
+    end_silence_s: float = 0.8
+    max_speech_s: float = 15.0
+    ack_wake: bool = True
+    reprompt: bool = True
 
     # ((팔 id, (손끝 x, y, z) 또는 (관절 5개)), ...) — 값을 넣은 팔만. 비어 있으면 접기 꺼짐.
     # 두뇌는 관절 5개 값으로만 접는다 (손끝 값은 가르친 모양과 달라 부딪힘, 12/09)
@@ -317,6 +327,9 @@ def from_dict(data: dict | None) -> V2Config:
     mic = c["voice"]["mic_device"]
     if mic is not None and (isinstance(mic, bool) or not isinstance(mic, (int, str))):
         raise ValueError(f"voice.mic_device 는 번호 · 이름 · null 이어야 합니다: {mic!r}")
+    tail, end = c["voice"]["tail_s"], c["voice"]["end_silence_s"]
+    if isinstance(tail, (int, float)) and isinstance(end, (int, float)) and tail >= end:
+        raise ValueError(f"voice.tail_s({tail}) 는 voice.end_silence_s({end}) 보다 짧아야 합니다")
     barge = c["voice"]["barge_in"]
     if not isinstance(barge, bool):
         raise ValueError(f"voice.barge_in 는 true 또는 false 여야 합니다: {barge!r}")
@@ -380,6 +393,10 @@ def from_dict(data: dict | None) -> V2Config:
         asr_prompt_max_diff=_num(
             c["voice"]["asr_prompt_max_diff"], "voice.asr_prompt_max_diff", 0, 1
         ),
+        end_silence_s=_num(c["voice"]["end_silence_s"], "voice.end_silence_s", 0.3, 2),
+        max_speech_s=_num(c["voice"]["max_speech_s"], "voice.max_speech_s", 3, 30),
+        ack_wake=_bool(c["voice"]["ack_wake"], "voice.ack_wake"),
+        reprompt=_bool(c["voice"]["reprompt"], "voice.reprompt"),
         confirm_commands=_yes_no(c["confirm_commands"], "confirm_commands"),
         connect_at_start=_yes_no(c["connect_at_start"], "connect_at_start"),
         rest_fold_s=rest,

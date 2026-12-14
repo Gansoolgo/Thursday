@@ -258,7 +258,17 @@ def test_blocked_guess_says_guess_and_why(hub, world, clock, said):  # noqa: F81
     assert not world.run_calls  # 짐작을 말했을 뿐, 묻지 않았다
 
 
-@pytest.mark.parametrize("again", ["뭐라고?", "다시 말해 줘", "잘 못 들었어요"])
+@pytest.mark.parametrize(
+    "again",
+    [
+        "뭐라고?",
+        "다시 말해 줘",
+        "잘 못 들었어요",
+        "한 번만 더 얘기해 줄래?",
+        "다시 한번 말해 주세요",
+        "한번만 다시 들려줘",
+    ],
+)
 def test_again_repeats_question(hub, world, clock, said, again):  # noqa: F811
     _setup(world)
     b = make(hub, world, clock, said)
@@ -268,3 +278,60 @@ def test_again_repeats_question(hub, world, clock, said, again):  # noqa: F811
     assert said[-1] == prompt and not world.run_calls
     voice(b, "응", clock)
     assert world.run_calls  # 질문은 그대로 남아 "응" 이면 실행
+
+
+@pytest.mark.parametrize(
+    "again", ["뭐라고?", "아까 뭐랬어?", "다시 한 번 말해 줘", "한 번만 더 말씀해 주세요"]
+)
+def test_repeat_last_reply_is_speech_only(hub, world, clock, said, again):  # noqa: F811
+    b = make(hub, world, clock, said)
+    calls = []
+
+    def answer(text, ctx):
+        calls.append(text)
+        return {"text": "저는 써스데이예요.", "route": "rule"}
+
+    b.parts.answer = answer
+    voice(b, "이름이 뭐야?", clock)
+    assert voice(b, again, clock) == "answer"
+    assert said[-2:] == ["저는 써스데이예요."] * 2
+    assert len(calls) == 1 and not world.run_calls and not world.plan_calls
+
+
+@pytest.mark.parametrize("change", ["time", "other", "stop"])
+def test_repeat_does_not_read_stale_reply(hub, world, clock, said, change):  # noqa: F811
+    b = make(hub, world, clock, said)
+    b.parts.answer = lambda text, ctx: {
+        "text": "옛 대답" if "이름" in text else "새 대답",
+        "route": "rule",
+    }
+    voice(b, "이름이 뭐야?", clock)
+    if change == "time":
+        clock.t += 21
+    elif change == "other":
+        b._talk("작업이 끝났어요.")
+    else:
+        b.stop()
+    voice(b, "다시 말해 줘", clock)
+    assert said[-1] != "옛 대답" and not world.run_calls
+
+
+@pytest.mark.parametrize(
+    "where",
+    ["그건 어디야?", "그게 지금 어디에 있어?", "그 조각은 몇 번 칸이야?", "그 블록 어디 있죠?"],
+)
+def test_previous_piece_location_uses_fresh_table(hub, world, clock, said, where):  # noqa: F811
+    b = make(hub, world, clock, said)
+
+    def answer(text, ctx):
+        assert text == "T 조각 어디 있어?"
+        return {"text": ctx["world_state"]["objects"][0]["slot_id"], "piece_reference": "T 조각"}
+
+    b.parts.answer = answer
+    voice(b, "T 조각 어디 있어?", clock)
+    before = said[-1]
+    world.ws = dict(world.ws, objects=[{"id": "T", "slot_id": "S7"}])
+    voice(b, "다시 한 번 말해 줘", clock)
+    assert said[-1] == before
+    voice(b, where, clock)
+    assert said[-1] == "S7" and not world.run_calls

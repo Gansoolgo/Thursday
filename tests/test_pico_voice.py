@@ -25,7 +25,7 @@ def test_full_release_story():
     assert v.step(_st()) is None  # 같은 상태는 다시 말하지 않는다
     assert v.step(_st(blocked=1, why=("BUTTON",))) == pv.TURN_FIRST_SAY  # 안 돌리고 재시작
     assert v.step(_st(opened=False, blocked=1)) == pv.TURNED_SAY  # 돌려 올림
-    assert v.step(_st("RUN", (), False, blocked=1)) == pv.RELEASED_SAY  # 재시작 버튼 → 풀림
+    assert v.step(_st("RUN", (), False, blocked=1)) == pv.RELEASED_SAY + pv.START_SAY
 
 
 def test_released_tells_app_stop_too():
@@ -138,3 +138,73 @@ def test_guide_when_not_stopped(hub, world, clock, said):  # noqa: F811
     b.pico_seen(_st("RUN", (), False))
     b.hear(br.Utterance("재시작 버튼 어디 있어?", "voice"))
     assert said[-1] == pv.NOT_STOPPED_SAY
+
+
+def test_red_button_release_is_not_motion_or_a_new_question(hub, world, clock, said):  # noqa: F811
+    b = make(hub, world, clock, said)
+    for st in (_st(), _st(opened=False), _st("RUN", (), False)):
+        b.pico_seen(st)
+        b.pico_seen(st)
+    assert len(said) == 3
+    assert "비상정지" in said[0] and "빨간" in said[0] and "초록" not in said[0]
+    assert "버튼이 해제" in said[1]
+    assert said[1].index("작업대") < said[1].index("정리") < said[1].index("초록 버튼")
+    assert "앱이 다시 켜지면" in said[2] and "처음 자세" in said[2]
+    assert b.question is None and not hub.busy()
+    assert not world.plan_calls and not world.run_calls
+
+
+def test_repress_before_green_repeats_the_red_button_guidance():
+    v = pv.PicoVoice()
+    assert v.step(_st()) == pv.BUTTON_SAY
+    assert v.step(_st(opened=False)) == pv.TURNED_SAY
+    assert v.step(_st()) == pv.BUTTON_SAY
+    assert v.step(_st(opened=False)) == pv.TURNED_SAY
+
+
+def test_disconnected_or_stale_pin_cannot_announce_release():
+    v = pv.PicoVoice()
+    v.step(_st("RUN", (), False))
+    assert v.step(_st(opened=False)) == pv.BUTTON_SAY
+    assert v.guide() == pv.HOW_SAY
+    assert v.step(None) is None
+    assert v.step(_st("RUN", (), False)) is None
+
+
+def test_unknown_pin_delays_the_clear_table_message():
+    v = pv.PicoVoice()
+    assert v.step(_st(opened=None)) == pv.BUTTON_SAY
+    assert v.step(_st(opened=False)) == pv.TURNED_SAY
+
+
+def test_another_stop_cause_does_not_invite_restart():
+    v = pv.PicoVoice()
+    v.step(_st())
+    assert v.step(_st(reasons=("BUTTON", "DANGER"), opened=False)) == pv.OTHER_SAY
+    assert v.guide() == pv.OTHER_SAY
+    assert v.step(_st("RUN", (), False)) == pv.RELEASED_SAY
+
+
+def test_blocked_and_red_button_release_together():
+    v = pv.PicoVoice()
+    v.step(_st())
+    st = _st(opened=False, blocked=1, why=("DANGER",))
+    assert v.step(st) == pv.DANGER_SAY
+    assert v.guide() == pv.DANGER_SAY
+    assert v.step(st) is None
+
+
+@pytest.mark.parametrize(
+    "text", ["빨간색 버튼 풀었는데", "작업대 정리 후 초록 버튼 눌러도 돼", "초록색 버튼 언제 눌러"]
+)
+def test_new_button_questions(text):
+    assert pv.button_talk(text) == "how"
+
+
+def test_delayed_pin_does_not_repeat_the_welcome_or_clear_table_message():
+    v = pv.PicoVoice()
+    assert v.step(_st(opened=None)) == pv.BUTTON_SAY
+    assert v.step(_st()) is None
+    assert v.step(_st(opened=False)) == pv.TURNED_SAY
+    assert v.step(_st(opened=None)) is None
+    assert v.step(_st(opened=False)) is None
