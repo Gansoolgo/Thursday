@@ -1213,7 +1213,7 @@ class Brain:
             # Pico 비상 정지는 노트북이 풀 수 없다 — "정지 풀어 줘" 에도 버튼 푸는 법을 알린다
             with self._lock:
                 self._step("hear", "OBSERVE", f'들음: "{text}"', utt.asr_ms, source=utt.source)
-            self._talk(self.pico_voice.guide())
+            self._talk(self.pico_voice.explain(text))
             return "answer"
         if not stop_status and end_request(text, self._catalog(), self.cfg.wake_words):
             # 말로 [종료]: "그만하자" 처럼 정지 말과 겹쳐도 버튼과 같이 세운 뒤 놓고 접는다

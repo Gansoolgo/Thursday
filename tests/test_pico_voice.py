@@ -209,3 +209,27 @@ def test_delayed_pin_does_not_repeat_the_welcome_or_clear_table_message():
     assert v.step(_st(opened=False)) == pv.TURNED_SAY
     assert v.step(_st(opened=None)) is None
     assert v.step(_st(opened=False)) is None
+
+
+@pytest.mark.parametrize(
+    "text, said_line",
+    [
+        ("미상정지 버튼은 뭐야?", pv.STOP_WHAT_SAY),
+        ("빨간 버튼 뭐하는 거야?", pv.STOP_WHAT_SAY),
+        ("초록 버튼은 뭐예요?", pv.RESTART_WHAT_SAY),
+        ("리셋 버튼 무슨 버튼이야?", pv.RESTART_WHAT_SAY),
+        ("비상정지 어떻게 풀어?", pv.NOT_STOPPED_SAY),  # 푸는 법은 지금 상태로
+    ],
+)
+def test_what_button_explains_when_not_stopped(hub, world, clock, said, text, said_line):  # noqa: F811
+    b = make(hub, world, clock, said)
+    b.pico_seen(_st("RUN", (), False))
+    assert b.hear(br.Utterance(text, "voice")) == "answer"
+    assert said[-1] == said_line and not hub.estop
+
+
+def test_what_button_while_stopped_gives_release_steps(hub, world, clock, said):  # noqa: F811
+    b = make(hub, world, clock, said)
+    b.pico_seen(_st())
+    b.hear(br.Utterance("미상정지 버튼은 뭐야?", "voice"))
+    assert said[-1] == b.pico_voice.guide()  # 정지 중이면 푸는 법이 먼저

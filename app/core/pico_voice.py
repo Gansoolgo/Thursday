@@ -20,6 +20,10 @@ RELEASED_SAY = "비상정지가 풀렸어요."
 START_SAY = " 앱이 다시 켜지면 팔이 처음 자세로 돌아가요."
 HOW_SAY = "빨간 버튼을 돌린 뒤 " + CLEAR_TABLE
 NOT_STOPPED_SAY = "지금은 비상정지가 걸려 있지 않아요."
+# 무슨 버튼인지 묻는 말 ("미상정지 버튼은 뭐야?") — 정지가 아닐 때는 상태 대신 버튼을 설명한다
+STOP_WHAT_SAY = "빨간 버튼이 비상정지 버튼이에요. 누르면 팔이 바로 멈춰요."
+RESTART_WHAT_SAY = "초록 버튼은 비상정지를 푸는 버튼이에요. 빨간 버튼을 돌린 뒤 눌러요."
+_WHAT = re.compile(r"뭐야|뭔데|뭐예요|뭐에요|뭐지|무슨버튼|무엇|뭐하는|뭘하는|어떤버튼|용도")
 APP_STOP_SAY = " 앱은 아직 정지 중이에요. 화면을 확인해 주세요."
 
 
@@ -83,6 +87,13 @@ class PicoVoice:
         self._button_stop = False
         self._turned = False
         self._blocked_line: str | None = None
+
+    def explain(self, text: str) -> str:
+        """무슨 버튼인지 묻는 말이면 버튼 설명, 아니면 지금 상태에 맞춘 푸는 방법."""
+        t = _flat(text)
+        if _WHAT.search(t) and not self.stopped:
+            return STOP_WHAT_SAY if any(w in t for w in STOP_BUTTON) else RESTART_WHAT_SAY
+        return self.guide()
 
     def guide(self) -> str:
         """지금 Pico 상태에 맞춘 푸는 방법."""
