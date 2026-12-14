@@ -67,6 +67,7 @@ from app.core.config_v2 import V2Config, from_dict
 from app.core.estop import is_release_request, is_stop_command
 from app.core.eventlog import EventLog
 from app.core.finish import BUSY_SAY, Finish
+from app.core.pico_voice import PicoVoice
 from app.core.planner import is_handover_id
 from app.core.recorder import RecorderControl
 from app.core.used_watch import UsedWatch
@@ -1068,6 +1069,7 @@ class Brain:
         # {"arms": 접을 팔, "seq": 정지 번호, "tries": 이어 간 횟수, "next": 이 시각부터} 또는 None
         self.fold_todo: dict | None = None
         self.fold_after = False  # "○○ 하고 접어" — 이번 일이 잘 끝나면 바로 접는다 (then_fold)
+        self.pico_voice = PicoVoice()  # Pico 비상 정지를 말로 안내 (12/14)
         self.rest_wait_once: float | None = None  # 이번 끝난 뒤 접기만 쓰는 기다림 (초)
         self.fin = Finish(self)  # [종료] 버튼 (app/core/finish.py)
         self.fold_seen: set[str] = set()  # 앱을 켠 뒤 한 번 연결된 팔 (켤 때 접기는 팔마다 한 번)
@@ -1115,6 +1117,13 @@ class Brain:
 
     def _event(self, label: str, res: str, lat: dict, asked: int = 0) -> dict:
         return self.log.event(label, res, lat, asked)
+
+    def pico_seen(self, st) -> None:
+        """Pico 비상 정지 상태 (PicoStatus) 를 받아 바뀌었으면 말로 알린다 (읽기 · 말하기만)."""
+        line = self.pico_voice.step(st, app_stopped=bool(self.hub.estop))
+        if line:
+            self._step("see", "OBSERVE", f"Pico: {st.state} {'|'.join(st.reasons or [])}")
+            self._talk(line)
 
     def _talk(self, text: str, aloud: bool = True) -> None:
         """자막(said)에 남기고, aloud 면 소리로도 낸다 (맨 위 설명의 "소리로 내는 말")."""

@@ -345,6 +345,8 @@ class ScreenServer:
         assert self.tick_s is not None
         while not self._tick_stop.wait(self.tick_s):
             try:
+                if self.pico is not None and hasattr(self.brain, "pico_seen"):
+                    self.brain.pico_seen(self.pico.status())  # 비상 정지를 말로 안내 (읽기만)
                 self.brain.tick()
                 self.tick_error = None
             except Exception as e:  # 시계가 죽으면 손 감지 정지 · 확인 시간이 멈춘다 — 계속 돈다
