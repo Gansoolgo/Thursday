@@ -245,6 +245,10 @@ HAND_STEM = re.compile(
 )
 TIDY_STEM = re.compile(r"정리|치워|치우|치울|깨끗")
 VERIFY_STEM = re.compile(r"(?:확인|체크)(?!했|됐다|되었)")  # "확인했어"는 요청이 아님
+# '달라'는 색이 다르다는 뜻도 있어 물건 바로 뒤의 요청에서만 받는다.
+_GIVE_ME = re.compile(
+    r"(?:조각|블록|피스)(?:을|를)?(?:\s*(?:하나만?|한\s*개만?|좀))*\s+(?P<request>달라요?|다오)[.!?]?\s*$"
+)
 GIVE_ENDINGS = (
     "주실래요",
     "주시겠어요",
@@ -333,6 +337,7 @@ def _clause_end(low, tokens, j):
 def _verbs(low, tokens, mentions):
     """(위치, 종류) 목록. 종류: hand / place / tidy / verify / other(모르는 동작)."""
     out = []
+    give_me = _GIVE_ME.search(low)
     for i, (pos, tok) in enumerate(tokens):
         kind = _verb_kind(tok)
         if kind and not (kind == "place" and tok.endswith(("는지", "는가", "는지도"))):
@@ -340,8 +345,10 @@ def _verbs(low, tokens, mentions):
         # "줄 수 있어?"의 "줄"은 주다. "조립 줄"의 "줄"은 아님
         nxt = tokens[i + 1][1] if i + 1 < len(tokens) else ""
         end = next((e for e in GIVE_ENDINGS if tok.endswith(e)), None)
-        if end is None and tok.endswith("줄") and nxt.startswith("수"):
-            end = "줄"
+        if end is None and tok.endswith(("줄", "주실")) and nxt == "수":
+            end = "주실" if tok.endswith("주실") else "줄"
+        if end is None and give_me and pos == give_me.start("request"):
+            end = tok
         if end is None:
             continue
         head = tok[: -len(end)]
@@ -424,14 +431,15 @@ _COLOR_BASE = {
 # "보라색 종이" · "빨간 거울" · "이쪽을 보라" 처럼 다른 물건 · 다른 뜻이면 그대로 (Codex 12/10)
 _COLOR_ONLY = re.compile(
     r"(?<![가-힣])(?<!을\s)(?<!를\s)(빨간|빨강|주황|노란|노랑|파란|파랑|갈색|밤색|초록|녹색|보라)(?:색)?"
-    r"(?:\s*(?:거|것|걸|꺼)(?=랑|하고|도|요|좀|는|를|만|[^가-힣]|$)"
+    r"(?:\s*(?:블록|피스)(?=을|를|이랑|랑|만|도|[^가-힣]|$)"
+    r"|\s*(?:거|것|걸|꺼)(?=랑|하고|도|요|좀|는|를|만|[^가-힣]|$)"
     r"|(?=\s*(?:하나|한\s*개|좀|이리|먼저|도|요)?\s*"
     r"(?:줘|주세|줄래|주실|주시|건네|가져|옮겨|놔|놓아|넣어|랑|이랑|하고|[,.?!]|$)))"
 )
 
 
 def color_words_to_piece(text, world):
-    """소마 세계에서만: 색 이름만 말한 것을 "○○ 조각" 으로 (다른 세계의 "노랑 블록" 은 그대로)."""
+    """소마 세계에서 색으로 가리킨 블록이나 피스를 "○○ 조각"으로 바꾼다."""
     if not any(str(k).startswith("soma_") for k in world):
         return text
 

@@ -152,3 +152,26 @@ def test_schema_rejects_non_string_decision_and_skill():
     assert not planner.schema_ok({**plan, "decision": ["execute"]})
     bad_step = {**plan["steps"][0], "skill": ["hand_over"]}
     assert not planner.schema_ok({**plan, "steps": [bad_step]})
+
+
+@pytest.mark.parametrize("text", ["블록 달라", "조각 하나만 다오", "피스 좀 달라요"])
+def test_generic_piece_request_asks_which_piece(text):
+    plan = planner.rule_plan(text, planner.load_world("soma"), SKILLS, SLOTS)
+    assert plan["decision"] == "ask"
+    assert plan["question"] == "어떤 걸 드릴까요?"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["빨간 블록 달라", "빨간 피스 가져와", "빨간 블록을 하나만 다오", "빨간 블록 주실 수 있어?"],
+)
+def test_color_block_synonyms_preserve_handover_target(text):
+    plan = planner.rule_plan(text, planner.load_world("soma"), SKILLS, SLOTS)
+    assert plan["decision"] == "execute"
+    assert [(s["skill"], s["object_id"]) for s in plan["steps"]] == [("hand_over", "soma_v")]
+
+
+@pytest.mark.parametrize("text", ["빨간 블록 색이 달라", "빨간 블록이 달라", "빨간 블록은 주지 마"])
+def test_color_difference_or_negative_is_not_a_handover(text):
+    plan = planner.rule_plan(text, planner.load_world("soma"), SKILLS, SLOTS)
+    assert plan is None or plan["decision"] != "execute"
