@@ -167,6 +167,7 @@ class Recorder:
     hub        cam(slot) · frame(slot) · frame_time(slot) 이 있는 것 (장치 모음)
     world      () → World State (dict · dataclass) 또는 None. 부르다 실패해도 녹화는 계속된다.
     hands      () → 손 위치 목록 (위 카메라 픽셀). 모양을 바꾸지 않고 그대로 적는다.
+    world_reason  () → World State 가 없을 때 적을 까닭 (작업대 보기). 없으면 NO_WORLD.
     thread     False 면 박자 스레드를 만들지 않는다 (시험용: tick() 을 직접 부른다).
     """
 
@@ -181,6 +182,7 @@ class Recorder:
         min_free_gb: float = 2.0,
         world: Callable[[], object] = lambda: None,
         hands: Callable[[], list] = lambda: [],
+        world_reason: Callable[[], str | None] = lambda: None,
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], float] = time.time,
         stale_s: float = STALE_S,
@@ -194,6 +196,7 @@ class Recorder:
         self.max_s = float(max_minutes) * 60.0
         self.min_free = float(min_free_gb) * 1e9
         self.world, self.hands = world, hands
+        self.world_reason = world_reason
         self.clock, self.now = clock, now
         self.wall, self.stale_s = wall, float(stale_s)  # wall 은 hub.frame_time 과 같은 시계
         self._free = free_bytes or (lambda p: shutil.disk_usage(p).free)
@@ -527,8 +530,11 @@ class Recorder:
         except Exception as e:  # 인식 쪽 오류로 녹화가 멈추지 않게
             ws, out["world_reason"] = None, f"World State 읽기 실패: {type(e).__name__}"
         out["world"] = ws
-        if ws is None:
-            out.setdefault("world_reason", NO_WORLD)
+        if ws is None and "world_reason" not in out:
+            try:
+                out["world_reason"] = self.world_reason() or NO_WORLD
+            except Exception:  # 까닭을 못 읽어도 녹화는 계속
+                out["world_reason"] = NO_WORLD
         try:
             out["hands"] = [list(h) for h in (self.hands() or [])]
         except Exception as e:

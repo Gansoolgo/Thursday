@@ -3,6 +3,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 
 const src = fs.readFileSync(process.argv[2], "utf-8");
+const doing = fs.readFileSync(process.argv[2].replace(/ops\.js$/, "doing.js"), "utf-8"); // ops.js 가 쓰는 쉬운 말
 const els = {};
 const created = [];
 const mk = (tag = "div") => ({
@@ -32,6 +33,7 @@ const ctx = {
 };
 ctx.window = ctx;
 vm.createContext(ctx);
+vm.runInContext(doing, ctx);
 vm.runInContext(src, ctx);
 
 const state = { fsm: "IDLE", stage: null, estop: false, steps: [], devices: { cams: { top: { name: "위", ok: true } }, arms: {}, teleop: {} }, question: null };

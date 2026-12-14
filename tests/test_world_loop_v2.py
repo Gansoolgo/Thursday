@@ -95,6 +95,45 @@ def loop_of(feed, seg, **kw):
     return wl.WorldLoop(frame=feed, build=make_build(seg), wall=lambda: feed.now, **kw)
 
 
+# ---------------- 모르는 물체가 있나 (결정 13) ----------------
+def test_sees_all_needs_recent_frames_without_unsure_detections():
+    feed, seg = Feed(), Seg()
+    loop = loop_of(feed, seg)
+    assert loop.sees_all() is False  # 아직 본 것이 없음
+    loop.step()
+    assert loop.sees_all() is True
+    seg.dets = [T_ON_S3, ("soma_l_0", 0.05, piece_mask("soma_l", 0.0, (400.0, 200.0)))]
+    feed.new()
+    loop.step()
+    assert loop.latest()["valid"] is True  # 칸 밖이라 화면은 그대로 쓴다
+    assert loop.sees_all() is False
+    seg.dets = [T_ON_S3]
+    for left in range(wl.SEES_ALL_KEEP, 0, -1):  # 한 화면에서 안 잡혔다고 바로 믿지 않는다
+        assert loop.sees_all() is False, left
+        feed.new()
+        loop.step()
+    assert loop.sees_all() is True
+
+
+def test_sees_all_is_false_when_the_builder_does_not_count():
+    class Old:  # 수를 모르는 작업대 보기
+        def __init__(self, r):
+            self.world, self.fits, self.notes = r.world, r.fits, r.notes
+
+    feed, build = Feed(), make_build(Seg())
+    loop = loop_of(feed, Seg())
+    loop.build = lambda *a, **kw: Old(build(*a, **kw))
+    assert loop.step() is True
+    assert loop.sees_all() is False
+
+
+def test_world_sees_all_is_none_without_a_world_loop():
+    assert runtime.world_sees_all(None) is None
+    assert runtime.world_sees_all(object()) is None
+    loop = loop_of(Feed(), Seg())
+    assert runtime.world_sees_all(loop)() is False
+
+
 # ---------------- 정상 ----------------
 def test_normal_frames_give_world_state_with_t_in_s3():
     feed, seg = Feed(), Seg()
@@ -419,7 +458,7 @@ def test_brain_holds_when_world_loop_has_no_result(hub, clock, said):
     if b.question is not None:
         voice(b, "응", clock)
     assert hub.motion is None
-    assert "조각을 못 봤어요" in said[-1], said
+    assert "작업대 칸 상태를 아직 몰라요" in said[-1], said
 
 
 def test_camera_numpy_is_not_kept():
@@ -458,6 +497,24 @@ def test_mock_gripper_stops_as_if_holding_a_piece():
     plain = MockSO101Arm("P", "follower")
     plain.connect()
     assert plain.move_joints(q[:5] + [5.0], 100) == "SUCCESS" and plain.read_joints()[5] == 5.0
+
+
+def test_mock_gripper_releases_and_picks_the_next_piece():
+    """release_on_open (--mock): 쥔 뒤 열면 빠지고, 빈 집게를 닫았다 열면 다음 조각 (12/09)."""
+    from app.hw.mock_arm import MockSO101Arm
+
+    a = MockSO101Arm("P", "follower", "follower_1", grip_hold_pct=15.0, release_on_open=True)
+    a.connect()
+    q = a.read_joints()[:5]
+    grips = []
+    for g in (40.0, 5.0, 40.0, 5.0, 40.0, 5.0):  # 열기 · 집기 · 놓기 · 빈 집게 닫기 · 열기 · 집기
+        assert a.move_joints([*q, g], 100) == "SUCCESS"
+        grips.append(a.read_joints()[5])
+    assert grips == [40.0, 15.0, 40.0, 5.0, 40.0, 15.0]
+    a.grip_state = "empty"
+    assert a.send_joints([*q, 40.0]) and a.grip_state is None  # 원격조작 — 빈 집게 기록 지움
+    a.grip_state = "empty"
+    assert a.torque(False) and a.grip_state is None  # 토크 끔 — 손으로 움직일 수 있음
 
 
 def test_mock_hand_over_t_runs_to_the_end():
@@ -700,3 +757,13 @@ def test_r6_f6_restart_waits_until_old_thread_ends():
     assert wait_until(lambda: loop.latest() is not None)
     loop.stop()
     assert not loop.running and loop.latest() is None
+
+
+def test_observe_ends_at_once_when_cancelled():
+    """■ 정지 · 앱 끄기 뒤에도 새 화면을 max_age_s 까지 기다리지 않는다 (R20-F9)."""
+    loop = wl.WorldLoop(frame=lambda: (None, None), build=None, max_age_s=30.0)
+    loop.running = True
+    asked = []
+    t = time.monotonic()
+    assert loop.observe(cancelled=lambda: asked.append(1) or len(asked) > 2) is None
+    assert time.monotonic() - t < 5.0 and len(asked) == 3

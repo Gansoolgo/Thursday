@@ -23,6 +23,10 @@
     --probe-grasp: 조각 쥐어 보기. --from 에 조각을 놓으면 벌린 채 내려가 쥐고 멈춘다 → 조각 가운데 입력.
     --probe: 잡는 점 재기. 조각 없이 --from 으로 내려가 멈추면 손끝 눈금을 입력 (보정 있음 · 없음, --no-down-bias 면 없음만).
     --no-down-bias: 내려갈 때 팔꿈치 명령 보정(-2.3°)을 빼고 계산.
+    --sag-comp: 팔 2 처짐 보정 (--probe · --probe-grasp 에서만, 기본 꺼짐, app/skills/sag.py).
+        손끝 30mm 이상(낮게 잡으면 35mm 의 "A 바로 위")에서 도착한 어깨 각도를 읽어 다시 명령하고,
+        더한 값을 그 뒤 걸음에도 넣는다. --probe 는 보정 끔 → 켬으로 한 번씩 한다.
+        잡는 높이 12mm 이상, 재기 범위 안에서만. 서보 설정은 쓰지 않는다.
     --to-slot H1 --piece soma_l: 전달 칸 모드 (#10). 이때 --from 은 조각 전체의 가운데 x y 와
         조각 방향 (비전이 주는 값과 같음, grasp.SHAPES 기본 자세로 놓음). 잡을 칸 · 손목 돌리기는
         HandOverSkill 이 고르고, 가르친 자세(config/handover_poses.yaml)로 칸에 놓는다.
@@ -39,7 +43,7 @@ import math
 import sys
 import threading
 import time
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -48,6 +52,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.skills import ik  # noqa: E402
+from app.skills.pick_place import DEFAULT_SETUPS, GRASP_LOWER_MAX_MM  # noqa: E402
+from app.skills.sag import ARMS as SAG_ARMS  # noqa: E402
+from app.skills.sag import LIFT, MIN_GRASP_Z_MM, SagComp  # noqa: E402
 
 LOG_DIR = ROOT / "logs" / "ik_pick_place"
 DEVICES_YAML = ROOT / "config" / "devices.yaml"
@@ -195,22 +202,56 @@ STOPPED_NOTE = (
 )
 
 
+SAG_LOW_MM = 30.0  # 잡는 높이가 이 이상이면 그 자리에서 처짐을 잰다
+SAG_NEAR_MM = 35.0  # 더 낮게 잡으면 조각(1층 25mm) 바로 위 이 높이에서 먼저 잰다
+
+
+def sag_steps(solve, spot: Spot, steps: list[Step], grasp_z: float, above: float) -> list[Step]:
+    """재기 걸음("A 위" → "A 로 내려감" → …)에 처짐 보정 표시를 붙인다.
+
+    재는 걸음은 하나("measure")이고 그 뒤 걸음은 구한 값을 더해 보낸다("apply").
+    spot = IK 에 넣은 손끝 목표.
+    """
+    top, down, *rest = steps
+    after = [replace(s, sag="apply") for s in rest]
+    if grasp_z >= SAG_LOW_MM:
+        return [top, replace(down, sag="measure"), *after]
+    down = replace(down, sag="apply")
+    if above <= SAG_NEAR_MM:
+        return [replace(top, sag="measure"), down, *after]
+    q = solve(spot.x, spot.y, SAG_NEAR_MM, spot.yaw, list(top.joints[:5]), True)
+    if q is None:
+        raise ValueError(f"({spot.x:.0f}, {spot.y:.0f}) 높이 {SAG_NEAR_MM:.0f}mm 를 풀 수 없습니다")
+    joints = (*(float(v) for v in q), down.joints[GRIPPER])
+    near = Step("A 바로 위", joints, spot_xy=down.spot_xy, sag="measure")
+    return [top, near, down, *after]
+
+
 def run_probe(arm, args, a: Spot, area, danger, tip, log_path: Path) -> None:
     """잡는 점 재기: 팔꿈치 보정 있음 · 없음으로 한 번씩 A 로 내려가 멈추고 사람이 눈금을 읽는다.
 
     --probe-grasp 면 조각을 놓고 벌린 채 내려가 쥔 뒤 멈춘다 (보정은 --no-down-bias 를 따라 한 번).
+    --sag-comp 의 --probe 는 처짐 보정 끔 → 켬으로 한 번씩 한다.
     """
     grasp = args.probe_grasp
+    sag_on = getattr(args, "sag_comp", False)
     if grasp:
-        biases: tuple[bool, ...] = (not args.no_down_bias,)
+        runs = [(not args.no_down_bias, sag_on)]
+    elif sag_on:
+        bias = not args.no_down_bias
+        runs = [(bias, False), (bias, True)]
     else:
-        biases = (False,) if args.no_down_bias else (True, False)
-    for bias in biases:
+        runs = [(b, False) for b in ((False,) if args.no_down_bias else (True, False))]
+    # 보정을 끈 회차에도 팔 2 는 도착 − 가려던 각도를 보여 준다 (끔 · 켬 비교)
+    shoulder = SagComp(args.arm) if args.arm in SAG_ARMS else None
+    for bias, comp_on in runs:
         word = "있음" if bias else "없음"
         cur = arm.read_joints()
         if cur is None:
             sys.exit(f"관절 읽기 실패: {arm.error}")
-        print(f"\n--- 팔꿈치 보정 {word}: 계산 중…")
+        comp = SagComp(args.arm) if comp_on else None
+        sag_word = f" · 처짐 보정 {'켬' if comp_on else '끔'}" if sag_on else ""
+        print(f"\n--- 팔꿈치 보정 {word}{sag_word}: 계산 중…")
         solve = mat_solver(args.arm, down_bias=bias)
         axes = lambda q: grip_axes(args.arm, q)  # noqa: E731
         aim = None
@@ -224,14 +265,23 @@ def run_probe(arm, args, a: Spot, area, danger, tip, log_path: Path) -> None:
                 bad = jaw_problem(axes, steps[1].joints, aim)
                 if bad:
                     raise ValueError(bad)
+                spot = aim.tip
             else:
                 t = Spot(a.x, a.y, a.yaw - IK_YAW_OFFSET_DEG)
                 steps, up = probe_steps(solve, t, cur, args.close, args.grasp_z, args.above)
                 ups = [up]
+                spot = t
+            planned_down = steps[1].joints
+            if comp is not None:
+                steps = sag_steps(solve, spot, steps, args.grasp_z, args.above)
+                ups = [replace(s, sag="apply") for s in ups]
         except ValueError as e:
             sys.exit(f"출발 안 함: {e}")
-        p = tip(steps[1].joints)
+        p = tip(planned_down)
         print(f"  명령대로 가면 손끝 ({p[0]:.1f}, {p[1]:.1f}, 높이 {p[2]:.1f})")
+        if sag_on:
+            g = tip(shoulder.intended(planned_down))
+            print(f"  가려던 손끝 ({g[0]:.1f}, {g[1]:.1f}, 높이 {g[2]:.1f})")
         if grasp:
             ask = (
                 f"조각 가운데를 ({a.x:.0f}, {a.y:.0f}) 에 정확히 맞춰 놓고 Enter"
@@ -251,9 +301,26 @@ def run_probe(arm, args, a: Spot, area, danger, tip, log_path: Path) -> None:
             danger,
             guard=step_guard(tip, area),
             squeeze_pct=args.squeeze,
+            sag=comp,
         )
         print(f"결과: {r.status} · {r.at} · {r.message}")
         if r.status != "DONE":
+            if sag_on:  # 멈춘 회차도 남긴다 (걸림 · 검사에 막힘)
+                log_row(
+                    log_path,
+                    {
+                        "kind": "sag_stopped",
+                        "arm": args.arm,
+                        "target": asdict(a),
+                        "grasp_z": args.grasp_z,
+                        "sag_comp": comp_on,
+                        "cmd": list(planned_down),
+                        "arrived": arm.read_joints(),
+                        "sag": None if comp is None else comp.log,
+                        "offset_deg": None if comp is None else comp.offset_deg,
+                        "result": asdict(r),
+                    },
+                )
             print(STOPPED_NOTE)
             return
         time.sleep(1.0)  # 흔들림이 멎고 나서 읽기
@@ -261,6 +328,11 @@ def run_probe(arm, args, a: Spot, area, danger, tip, log_path: Path) -> None:
         q = None if now is None else tip(now)
         if q is not None:
             print(f"  도착한 관절로 계산한 손끝 ({q[0]:.1f}, {q[1]:.1f}, 높이 {q[2]:.1f})")
+        left = None
+        if shoulder is not None and now is not None:
+            goal = shoulder.intended(planned_down)[LIFT]
+            left = round(float(now[LIFT]) - goal, 2)
+            print(f"  어깨: 가려던 {goal:.1f}° · 도착 {now[LIFT]:.1f}° (차이 {left:+.1f}°)")
         # 입력 · 올라가기 확인을 기다리는 동안에도 모터를 보고, 오래 걸리면 집게를 지금 자리에 멈춘다
         with HoldWatch(arm, danger) as watch:
             if grasp:
@@ -296,7 +368,11 @@ def run_probe(arm, args, a: Spot, area, danger, tip, log_path: Path) -> None:
                 "tip_target": None if aim is None else asdict(aim.tip),
                 "grasp_shift": list(args.grasp_shift),
                 "mat_bias": list(args.mat_bias),
-                "cmd": list(steps[1].joints),
+                "cmd": list(planned_down),
+                "sag_comp": comp_on,
+                "sent_cmd": None if comp is None else comp.command(planned_down),
+                "sag": None if comp is None else comp.log,
+                "lift_left_deg": left,
                 "arrived": now,
                 "fk_arrived": None if q is None else [round(float(v), 1) for v in q],
                 "mat_read": [mx, my],
@@ -323,6 +399,7 @@ def run_probe(arm, args, a: Spot, area, danger, tip, log_path: Path) -> None:
             args.open,
             danger,
             guard=step_guard(tip, area),
+            sag=comp,
         )
         if r.status != "DONE":
             print(f"결과: {r.status} · {r.message}")
@@ -415,6 +492,7 @@ def run_to_slot(args) -> None:
     from app.skills import pick_place as pk
     from spikes.try_handover import DEFAULT_STANDBY, SLOT_BOX, TRY_AREA
 
+    base = DEFAULT_SETUPS.get(args.arm)
     seen, others, vlog = None, [], None
     if args.vision:  # 카메라가 본 조각 (종류 · 가운데 · 방향 · 자세 칸)
         got = pick_seen(args)
@@ -446,7 +524,9 @@ def run_to_slot(args) -> None:
         above_mm=args.above,
         grasp_shift=tuple(args.grasp_shift),
         mat_bias=tuple(args.mat_bias),
-        min_grasp_z=None if args.allow_outside else LOW_Z_UNCHECKED_MM.get(args.arm),
+        # 잡는 높이 제한은 Skill 기본값 그대로 (앱과 같음). 팔 2 도 12/09 부터 확인 범위 안이면 낮게.
+        min_grasp_z=None if args.allow_outside else (base.min_grasp_z if base else 30.0),
+        grasp_lower_mm=args.grasp_lower,
     )
     (x0, x1), (y0, y1) = box
     slot = Slot(
@@ -530,7 +610,15 @@ def run_to_slot(args) -> None:
             del sk.choose
 
     if args.plan_only:  # 대기 자세에 있는 것으로 보고 계산만
-        q = mat_solver(args.arm)(*DEFAULT_STANDBY[args.arm], 0.0, None, False)
+        # 접힌 자세에서 실행하면 앱 대기 자세로 먼저 옮기므로 (leave_fold) 그 자세에서 계산한다
+        try:
+            q = standby_start(args.arm)
+        except ValueError as e:
+            sys.exit(f"접힌 자세 → 앱 대기 자세를 계산할 수 없습니다: {e}")
+        if q is not None:
+            print(f"  출발: 앱 대기 자세 {list(app_standby(args.arm)[0])} (접힌 자세에서 옮긴 뒤)")
+        else:
+            q = mat_solver(args.arm)(*DEFAULT_STANDBY[args.arm], 0.0, None, False)
         if q is None:
             sys.exit("대기 자세를 풀 수 없습니다")
         fake = MockJointArm([*(float(v) for v in q[:5]), args.open])
@@ -567,6 +655,8 @@ def run_to_slot(args) -> None:
             if not confirm(
                 f"전달 칸 {args.to_slot} 이 비었고 칸 · 팔 둘레에 손이 없으면 Enter (q = 끝): "
             ):
+                return
+            if not leave_fold(arm, args.arm):  # 접힌 자세면 앱 대기 자세로 먼저 (12/09)
                 return
             while True:
                 shown = show(sk)
@@ -626,6 +716,87 @@ def log_row(path: Path, row: dict) -> None:
         f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def app_standby(arm_id: str):
+    """앱 대기 자세 (config/hanbang_v2.yaml standby · wrist_roll) → (손끝 mm, 손목 돌림). 없으면 (None, None)."""
+    from app.core import config_v2
+
+    cfg = config_v2.load()
+    return cfg.standby_mm(arm_id), cfg.roll_deg(arm_id)
+
+
+def leave_fold(arm, arm_id: str) -> bool:
+    """접힌 자세면 앱 대기 자세로 먼저 옮긴다 (12/09). 계속해도 되면 True.
+
+    접힌 자세는 확인 범위 밖이라 Skill 이 거기서 출발하지 않는다. 그런데 위 카메라는 팔을 접어야
+    마커를 다 본다 → 카메라로 본 뒤, 앱의 [대기 자세로] 와 같은 코드 (standby.go_standby) 로 옮긴다.
+    길 · 높이 · 범위 검사는 그 코드 그대로이고, 매트 위 물체 높이는 세운 조각으로 본다.
+    """
+    from app.skills import pick_place as pk
+    from app.skills import standby as sb
+
+    q = arm.read_joints()
+    if q is None:
+        print(f"  관절 읽기 실패: {arm.error}")
+        return False
+    if not sb.folded(pk.real_kinematics(arm_id).tip, q, arm_id):
+        return True
+    goal, roll = app_standby(arm_id)
+    if goal is None:
+        print(f"  팔이 접힌 자세인데 config standby.{arm_id} 가 없어 출발하지 않습니다")
+        return False
+    top = sb.STANDING_TOP_MM
+    why = sb.dry_run("standby", arm, arm_id, goal, obstacle_top_mm=top, roll=roll)
+    if why:
+        print(f"  출발 안 함: {why}")
+        return False
+    where = ", ".join(f"{v:.0f}" for v in goal)
+    if not confirm(
+        f"팔이 접힌 자세입니다 — 앱 대기 자세 ({where}) 로 저속으로 먼저 옮깁니다. "
+        "팔 둘레를 비우고 Enter (q = 끝): "
+    ):
+        return False
+    arm.release_stop()
+    r = sb.go_standby(arm, arm_id, goal, obstacle_top_mm=top, roll=roll)
+    got = r.observations.get("arrived_mm")
+    print(f"  대기 자세로: {r.status} {r.failure_code or ''} · 도착 손끝 {got}")
+    if r.status != "SUCCESS":
+        print(f"  {r.observations.get('reason', r.observations.get('run_message', ''))}")
+        print(STOPPED_NOTE)
+        return False
+    return True
+
+
+def standby_start(arm_id: str):
+    """--plan-only 의 출발 관절 6개: 접힌 자세 → 앱 대기 자세 계획의 끝 (실행 때 leave_fold 와 같은 곳).
+
+    앱 대기 자세나 접힌 자세가 설정에 없으면 None (예전처럼 도구 기본 대기 자세로 본다).
+    """
+    from app.core import config_v2
+    from app.skills import pick_place as pk
+    from app.skills import standby as sb
+
+    cfg = config_v2.load()
+    goal, roll = app_standby(arm_id)
+    fold = cfg.fold_joints(arm_id)
+    if goal is None or fold is None:
+        return None
+    k = pk.real_kinematics(arm_id)
+    seed = [0.0, 0.0, 0.0, 90.0, 0.0, 0.0]
+    start = [*sb.fold_target(k.tip, seed, fold, k.limits, roll), 0.0]
+    plan = sb.plan_standby(
+        k.tip,
+        start,
+        goal,
+        CHECKED_AREA.get(arm_id),
+        k.limits,
+        env=sb.envelope(arm_id),
+        obstacle_top_mm=sb.STANDING_TOP_MM,
+        arm_id=arm_id,
+        roll=roll,
+    )
+    return [float(v) for v in plan.steps[-1].joints[:5]]
+
+
 def confirm(text: str) -> bool:
     """빈 Enter 만 출발, q 는 끝. 그 밖의 입력은 다시 묻는다."""
     while True:
@@ -643,6 +814,31 @@ def ask_float(text: str) -> float | None:
         return float(s)
     except ValueError:
         return None
+
+
+def corner_of(s: Spot, corner: tuple[float, float]) -> tuple[float, float]:
+    """잡는 칸 가운데 s 에서 corner 만큼 옮긴 점 (화면 표시 · 실측 입력 기준점)."""
+    return s.x + corner[0], s.y + corner[1]
+
+
+def fmt_mm(v: float) -> str:
+    """353.75 → '353.75', 340.0 → '340' (사람이 매트 눈금과 바로 맞춰 보게)."""
+    return f"{v:.2f}".rstrip("0").rstrip(".")
+
+
+def ask_corner_error(target: tuple[float, float]) -> tuple[float | None, float | None]:
+    """목표 모서리를 보여 주고 (놓인 모서리 − 목표) 를 바로 받는다. 모르면 None.
+
+    12/09: 실측 좌표를 받게 했더니 사람이 차이를 넣어서, 차이를 받는 쪽으로 바꿨다.
+    """
+    tx, ty = target
+    dx = ask_float(
+        f"모서리 차이 x = 놓인 모서리 − 목표 {fmt_mm(tx)} (+ 오른쪽 · − 왼쪽, 모르면 Enter): "
+    )
+    dy = ask_float(
+        f"모서리 차이 y = 놓인 모서리 − 목표 {fmt_mm(ty)} (+ 로봇 쪽 · − 사용자 쪽, 모르면 Enter): "
+    )
+    return dx, dy
 
 
 def main(argv=None) -> None:
@@ -683,6 +879,15 @@ def main(argv=None) -> None:
     ap.add_argument("--above", type=float, default=ABOVE_MM)
     ap.add_argument("--speed", type=float, default=SPEED_PCT)
     ap.add_argument("--reps", type=int, default=1)
+    ap.add_argument(
+        "--corner",
+        type=float,
+        nargs=2,
+        default=None,
+        metavar=("DX", "DY"),
+        help="반복 모드 화면만: 놓을 자리 · 오차를 잡는 칸 가운데 대신 기준 모서리 '가운데 + (DX, DY)' 로 "
+        "보이고 그 점의 실측 좌표를 받음 (예: -12.5 -12.5 = 왼쪽 아래 모서리). 팔 동작은 같음",
+    )
     ap.add_argument("--allow-outside", action="store_true", help="확인 안 한 범위도 허용")
     ap.add_argument("--plan-only", action="store_true", help="팔 없이 계산만")
     ap.add_argument(
@@ -694,17 +899,27 @@ def main(argv=None) -> None:
         "--grasp-shift",
         type=float,
         nargs=2,
-        default=list(GRASP_SHIFT_MM),
+        default=None,
         metavar=("DX", "DY"),
-        help="쥐는 점 − 손끝 목표 중 집게 축 부분 (집게 x · y 축 mm). 0 0 이면 보정 없음",
+        help="쥐는 점 − 손끝 목표 중 집게 축 부분 (집게 x · y 축 mm). 0 0 이면 보정 없음."
+        " 안 주면 그 팔의 Skill 기본값 (pick_place.DEFAULT_SETUPS)",
     )
     ap.add_argument(
         "--mat-bias",
         type=float,
         nargs=2,
-        default=list(MAT_BIAS_MM),
+        default=None,
         metavar=("DX", "DY"),
-        help="쥐는 점 − 손끝 목표 중 매트 부분 (매트 x · y mm). 0 0 이면 보정 없음",
+        help="쥐는 점 − 손끝 목표 중 매트 부분 (매트 x · y mm). 0 0 이면 보정 없음."
+        " 안 주면 그 팔의 Skill 기본값 (pick_place.DEFAULT_SETUPS)",
+    )
+    ap.add_argument(
+        "--grasp-lower",
+        type=float,
+        default=None,
+        metavar="MM",
+        help="전달 칸 모드: 잡는 높이를 조각 칸 가운데보다 이만큼 낮춤"
+        f" (0~{GRASP_LOWER_MAX_MM}mm). 안 주면 그 팔의 Skill 기본값",
     )
     ap.add_argument(
         "--probe-grasp",
@@ -716,7 +931,25 @@ def main(argv=None) -> None:
         action="store_true",
         help="잡는 점 재기: 조각 없이 A 로 내려가 멈춤 → 손끝 눈금 입력 (보정 있음 · 없음 둘 다)",
     )
+    ap.add_argument(
+        "--sag-comp",
+        action="store_true",
+        help="팔 2 처짐 보정: 읽은 어깨 각도로 다시 명령 (--probe · --probe-grasp 에서만)",
+    )
     args = ap.parse_args(argv)
+    # 보정을 안 주면: 전달 칸 모드는 그 팔의 Skill 기본값 (앱과 같은 값, 팔마다 다름),
+    # 재기 · 칸 사이 옮기기는 예전 도구 기본값 그대로 (그 모드의 명령 · 기록이 같은 뜻이게, Codex 12/09)
+    base = DEFAULT_SETUPS.get(args.arm) if args.to_slot else None
+    if args.grasp_shift is None:
+        args.grasp_shift = list(base.grasp_shift if base else GRASP_SHIFT_MM)
+    if args.mat_bias is None:
+        args.mat_bias = list(base.mat_bias if base else MAT_BIAS_MM)
+    if args.grasp_lower is not None and not args.to_slot:
+        sys.exit("--grasp-lower 는 --to-slot 에서만 씁니다 (칸 사이 옮기기는 --grasp-z)")
+    if args.grasp_lower is None:
+        args.grasp_lower = base.grasp_lower_mm if base else 0.0
+    if not (math.isfinite(args.grasp_lower) and 0 <= args.grasp_lower <= GRASP_LOWER_MAX_MM):
+        sys.exit(f"--grasp-lower 는 0~{GRASP_LOWER_MAX_MM}mm 이어야 합니다")
     # 준 옵션인지는 None 으로 본다 (축약형 --grasp 도 같음, --to-slot 거부용)
     heights_given = args.grasp_z is not None or args.place_z is not None
     if args.grasp_z is None:
@@ -736,6 +969,13 @@ def main(argv=None) -> None:
     )
     if bad:
         sys.exit(bad)
+    if args.sag_comp:
+        if not args.probe:
+            sys.exit("--sag-comp 는 --probe · --probe-grasp 에서만 씁니다")
+        if args.arm not in SAG_ARMS:
+            sys.exit(f"--sag-comp 는 {', '.join(SAG_ARMS)} 에만 씁니다")
+        if args.grasp_z < MIN_GRASP_Z_MM:
+            sys.exit(f"--sag-comp 는 --grasp-z {MIN_GRASP_Z_MM:.0f} 이상에서 씁니다")
     if args.plan_only and args.probe:
         sys.exit(
             "--plan-only 는 --probe · --probe-grasp 와 같이 쓸 수 없습니다 (재기는 팔이 움직임)"
@@ -761,18 +1001,15 @@ def main(argv=None) -> None:
         # 잡는 높이는 조각 모양, 놓는 자세는 가르친 자세, IK 는 Skill 기본값으로 정한다
         if args.no_down_bias or heights_given:
             sys.exit("--to-slot 은 --no-down-bias · --grasp-z · --place-z 를 쓰지 않습니다")
-        # 팔 2 는 칸 · 방향마다 확인한 값이 따로 있는데 이 도구는 그 제한 없이 계획한다
-        # → 확인 범위가 있어도 동의 없이는 연결하지 않는다
-        unchecked = args.arm not in CHECKED_AREA or args.arm in LOW_Z_UNCHECKED_MM
+        # 전달 칸 모드는 Skill 기본값(앱과 같음)으로 계획한다. 칸별 값(slot_grips)에 묶인 팔은
+        # 이 도구가 그 제한 없이 계획하므로, 확인 범위가 없는 팔과 함께 동의 없이는 연결하지 않는다.
+        # 팔 2 는 12/09 부터 팔 1 처럼 확인 범위 안 아무 방향 (pick_place.DEFAULT_SETUPS).
+        base = DEFAULT_SETUPS.get(args.arm)
+        unchecked = args.arm not in CHECKED_AREA or base is None or base.slot_grips is not None
         if unchecked and not (args.allow_outside or args.plan_only):
             sys.exit(
                 f"{args.arm} 는 이 도구로 아무 자리에서나 잡을 만큼 확인하지 않았습니다 — "
                 "움직이려면 --allow-outside 를 붙이세요"
-            )
-        min_z = LOW_Z_UNCHECKED_MM.get(args.arm)
-        if min_z is not None and not args.allow_outside:
-            print(
-                f"참고: {args.arm} 는 {min_z:.0f}mm 아래 잡기를 Skill 에서 막습니다 (--allow-outside)"
             )
         run_to_slot(args)
         return
@@ -801,6 +1038,10 @@ def main(argv=None) -> None:
     solve = mat_solver(args.arm, down_bias=not args.no_down_bias)
     tip = lambda q: tip_mat(args.arm, q)  # noqa: E731
     area = None if args.allow_outside else areas.get(args.arm)
+    if args.sag_comp:  # 새 동작: --allow-outside 는 낮은 높이만 풀고 범위 검사는 남긴다
+        if not in_area(args.arm, a, areas):
+            sys.exit(f"--sag-comp 는 재기 범위 안에서만 씁니다: {areas.get(args.arm)}")
+        area = areas.get(args.arm)
     axes = lambda q: grip_axes(args.arm, q)  # noqa: E731
 
     def make_aims() -> dict[str, GraspAim]:
@@ -884,9 +1125,20 @@ def main(argv=None) -> None:
         for rep in range(1, args.reps + 1):
             src, dst = (a, b) if rep % 2 else (b, a)
             keys = ("a", "b") if rep % 2 else ("b", "a")
-            print(
-                f"\n=== {rep}/{args.reps}: ({src.x:.0f}, {src.y:.0f}) → ({dst.x:.0f}, {dst.y:.0f})"
-            )
+            if args.corner is None:
+                print(
+                    f"\n=== {rep}/{args.reps}: ({src.x:.0f}, {src.y:.0f}) → ({dst.x:.0f}, {dst.y:.0f})"
+                )
+                put_text = f"조각을 ({src.x:.0f}, {src.y:.0f}) 에 놓고 Enter (q = 끝): "
+            else:
+                (sx, sy), (tx, ty) = corner_of(src, args.corner), corner_of(dst, args.corner)
+                print(
+                    f"\n=== {rep}/{args.reps}: 기준 모서리 ({fmt_mm(sx)}, {fmt_mm(sy)})"
+                    f" → ({fmt_mm(tx)}, {fmt_mm(ty)})"
+                )
+                put_text = (
+                    f"기준 모서리를 ({fmt_mm(sx)}, {fmt_mm(sy)}) 에 맞춰 놓고 Enter (q = 끝): "
+                )
             plan = None
             while plan is None:  # 기다리는 동안 팔이 움직였으면 다시 계산하고 다시 묻는다
                 cur = arm.read_joints()
@@ -898,7 +1150,7 @@ def main(argv=None) -> None:
                 except ValueError as e:
                     sys.exit(f"출발 안 함: {e}")
                 print("  " + " · ".join(plan.notes))
-                if not confirm(f"조각을 ({src.x:.0f}, {src.y:.0f}) 에 놓고 Enter (q = 끝): "):
+                if not confirm(put_text):
                     return
                 now = arm.read_joints()
                 if now is None or moved(cur, now):
@@ -933,6 +1185,7 @@ def main(argv=None) -> None:
                 "grasp_shift": list(args.grasp_shift),
                 "mat_bias": list(args.mat_bias),
                 "place_z": args.place_z,
+                "corner": None if args.corner is None else list(args.corner),
             }
             log_row(
                 log_path,
@@ -950,10 +1203,13 @@ def main(argv=None) -> None:
                 if interrupted:
                     break
             ok = input("성공? (y/n): ").strip().lower() == "y"
-            dx = ask_float("놓은 칸 가운데 − 목표, x 몇 mm (+ 오른쪽 · − 왼쪽, 모르면 Enter): ")
-            dy = ask_float(
-                "놓은 칸 가운데 − 목표, y 몇 mm (+ 로봇 쪽 · − 사용자 쪽, 모르면 Enter): "
-            )
+            if args.corner is None:
+                dx = ask_float("놓은 칸 가운데 − 목표, x 몇 mm (+ 오른쪽 · − 왼쪽, 모르면 Enter): ")
+                dy = ask_float(
+                    "놓은 칸 가운데 − 목표, y 몇 mm (+ 로봇 쪽 · − 사용자 쪽, 모르면 Enter): "
+                )
+            else:
+                dx, dy = ask_corner_error(corner_of(dst, args.corner))
             err = place_error(dx, dy)
             if err is not None:
                 print(f"  놓은 위치 오차 {err:.1f}mm" + (" (10mm 넘음)" if err > 10 else ""))

@@ -133,6 +133,54 @@ def test_fit_in_image(name, layers, yaw, xy):
     assert (again & mask).sum() / (again | mask).sum() > 0.9
 
 
+def test_local_mask_same_pixels_as_full_render():
+    """빠른 그리기(_local_mask)는 전체 그림의 그 부분과 픽셀이 같고, 바깥은 비어 있다 (12/11)."""
+    cam = fake_camera()
+    shape = (480, 640)
+    n = 0
+    for name in SHAPES:
+        for post in sp.resting_postures(SHAPES[name]):
+            for yaw, xy in ((0.0, (150.0, 250.0)), (37.0, (300.0, 150.0)), (-80.0, (-40.0, 600.0))):
+                full = sp.render_mask(cam, post.cells, yaw, xy, CUBE, shape)
+                loc = sp._local_mask(cam, post.cells, yaw, xy, CUBE, shape)
+                paste = np.zeros(shape, bool)
+                if loc is not None:
+                    img, x0, y0 = loc
+                    paste[y0 : y0 + img.shape[0], x0 : x0 + img.shape[1]] = img.astype(bool)
+                assert (paste == full).all(), (name, post.index, yaw, xy)
+                n += 1
+    assert n > 50
+
+
+def test_iou_local_same_as_full_iou():
+    cam = fake_camera()
+    post = sp.resting_postures(SHAPES["soma_z"])[0]
+    mask = sp.render_mask(cam, post.cells, 20.0, (200.0, 220.0), CUBE, (480, 640))
+    v = sp._View(mask, cam)
+    for yaw, xy in ((20.0, (200.0, 220.0)), (31.0, (206.0, 214.0)), (90.0, (260.0, 260.0))):
+        full = v.iou(v.render(post.cells, yaw, xy, CUBE))
+        assert v.iou_local(v.local(post.cells, yaw, xy, CUBE)) == pytest.approx(full, abs=1e-12)
+
+
+def test_fit_same_as_full_size_render(monkeypatch):
+    """작은 사각형으로 맞춘 결과가 사진 전체에 그려 맞춘 결과와 똑같다 (12/11).
+
+    카메라를 살짝 옮긴 값은 무게중심의 반올림이 달라지면 위치가 0.01mm 바뀌던 입력.
+    """
+    cam = fake_camera()
+    post = sp.resting_postures(SHAPES["soma_l"])[0]
+    mask = sp.render_mask(cam, post.cells, 73.0, (150.0, 250.0), CUBE, (480, 640))
+    shift = np.array([0.0023261118907242917, 0.0, 0.0])
+    moved = sp.CameraModel(cam.K, cam.R, cam.t - cam.R @ shift)
+    fast = sp.fit_piece_image(mask, "soma_l", moved, CUBE)
+
+    def full(self, cells, yaw, xy, cube):  # 기준: 전체 그림을 (0, 0) 에서 시작하는 그림으로
+        return self.render(cells, yaw, xy, cube).astype(np.uint8), 0, 0
+
+    monkeypatch.setattr(sp._View, "local", full)
+    assert fast == sp.fit_piece_image(mask, "soma_l", moved, CUBE)
+
+
 # ---- ②-3 카메라 두 대 함께: 한 대만으로 헷갈리는 자세를 다른 카메라가 가려 줌 ----
 def look_camera(C, target, f=500.0):
     K = np.array([[f, 0, 320.0], [0, f, 240.0], [0, 0, 1.0]])

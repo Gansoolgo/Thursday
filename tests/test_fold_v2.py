@@ -27,6 +27,19 @@ def test_folded_start_is_recognised_and_can_start():
     assert not sb.can_start(tip1, ZERO, ENV_1, "follower_1")
 
 
+def test_picking_area_never_reaches_the_folded_place():
+    """집는 범위를 넓혀도 (결정 11) 접힌 자리와 겹치면 안 된다 — 집던 팔을 접힌 것으로 본다."""
+    for area in motion.CHECKED_AREA.values():
+        assert area[1][1] + motion.AREA_MARGIN_MM <= sb.FOLD_BACK_Y_MM
+
+
+def test_folded_place_does_not_move_when_the_picking_area_grows(monkeypatch):
+    wide = {"follower_1": ((30.0, 270.0), (260.0, 415.0))}
+    monkeypatch.setattr(motion, "CHECKED_AREA", {**motion.CHECKED_AREA, **wide})
+    assert sb.folded(tip1, FOLDED_1, "follower_1")
+    assert not sb.folded(tip1, standby_q1(), "follower_1")
+
+
 def test_fold_envelope_widens_only_behind_and_outside():
     for arm_id in ("follower_1", "follower_2"):
         env = sb.envelope(arm_id)

@@ -85,12 +85,3 @@ def test_gate_reject_on_recheck_blocks(hub, world, clock, said):  # noqa: F811
     voice(b, ROBOT, clock)
     assert hub.motion is None and world.run_calls == []
     assert "칸이 찼어요" in said[-1]
-
-
-def test_tidy_runs_without_asking(hub, world, clock, said):  # noqa: F811
-    b = direct(hub, world, clock, said)
-    world.plan = {"decision": "act", "steps": [{"skill": "optimize_layout", "args": {}}]}
-    voice(b, "정리해 줘", clock)
-    assert b.question is None
-    finish(b, hub)
-    assert world.run_calls

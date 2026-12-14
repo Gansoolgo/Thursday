@@ -7,25 +7,51 @@ import pytest
 from app.core import config_v2 as cv
 
 
+def test_confirm_commands_must_be_true_or_false():
+    with pytest.raises(ValueError):
+        cv.from_dict({"confirm_commands": "no"})
+
+
 def test_repo_config_loads_and_matches_defaults():
     c = cv.load()
     d = cv.from_dict(None)
     # 저장소 설정 파일 값 = 코드 기본값 (주석과 코드가 어긋나지 않게).
-    # 대기 · 접힌 자세만 다르다: 기본값은 끔(null), 저장소 파일에는 실측 값 (12/08 · 12/09).
+    # 대기 자세 · 접힌 자세 · 손목 돌림만 다르다: 기본값은 끔(null), 저장소 파일에는 실측 값이 있다
+    # (대기 12/08, 접힌 자세 관절 5개 · 손목 돌림 12/09).
     assert c.standby and not d.standby
     assert c.fold and not d.fold
-    # 사람이 시킨 일 바로 실행 (D-18): 기본값은 예전대로 묻기, 저장소 파일은 바로 (12/11)
+    assert all(len(v) == 5 for _, v in c.fold)  # 앱은 관절 5개 접힌 자세로만 접는다 (12/09)
+    assert c.wrist_roll and not d.wrist_roll
+    # 사람이 시킨 일 바로 실행 (D-18): 기본값은 예전대로 묻기, 저장소 파일은 바로 (12/08)
     assert d.confirm_commands and not c.confirm_commands
-    assert dataclasses.replace(c, standby=(), fold=(), confirm_commands=True) == d
+    # 준비 상태 (12/09 · 12/11 결정): 기본값은 끔, 저장소 파일은 켤 때 자동 연결 · 바로 접기 ·
+    # 끝나면 바로 접기 (0초) · 어디서든 돌아오기 · 보정이 크게 틀어지면 막기
+    assert c.connect_at_start and not d.connect_at_start
+    assert c.rest_fold_s == 0 and d.rest_fold_s is None
+    assert c.start_fold and not d.start_fold
+    assert c.fold_anywhere and not d.fold_anywhere
+    assert c.calib_block_mm == 10 and d.calib_block_mm is None
+    assert c.auto_tidy_s == 5 and d.auto_tidy_s is None  # 칸 밖 조각 자동 정리 (12/11 결정)
+    assert (
+        dataclasses.replace(
+            c,
+            standby=(),
+            fold=(),
+            wrist_roll=(),
+            confirm_commands=True,
+            connect_at_start=False,
+            rest_fold_s=None,
+            start_fold=False,
+            fold_anywhere=False,
+            calib_block_mm=None,
+            auto_tidy_s=None,
+        )
+        == d
+    )
     assert c.world == "soma"
     # "서스데이" = Whisper 가 적는 외래어 표기 (작업 3.4 측정: 호출어를 거의 늘 이렇게 적음)
     assert c.wake_words == ("써스데이", "서스데이", "Thursday")
     assert c.heartbeat_s == 3.0 and c.hand_fresh_s == 4.0
-
-
-def test_confirm_commands_must_be_true_or_false():
-    with pytest.raises(ValueError):
-        cv.from_dict({"confirm_commands": "no"})
 
 
 def test_missing_file_uses_defaults(tmp_path):
@@ -114,6 +140,42 @@ def test_r4_duplicate_yaml_key_is_an_error(tmp_path):
         cv.load(p)
 
 
+def test_camera_assist_is_off_by_default():
+    """저장소 설정과 기본값 모두 꺼짐 = 지금 방식 그대로."""
+    for c in (cv.from_dict(None), cv.load()):
+        assert c.wrist_align_arms == () and c.side_assist is False
+
+
+def test_camera_assist_turns_on_per_arm():
+    c = cv.from_dict({"camera_assist": {"wrist_align": {"follower_2": True}, "side": True}})
+    assert c.wrist_align_arms == ("follower_2",) and c.side_assist is True
+
+
+def test_wrist_align_turns_on_only_the_listed_pieces():
+    on = {"follower_1": ["soma_l", "soma_v", "soma_l"], "follower_2": []}
+    c = cv.from_dict({"camera_assist": {"wrist_align": on}})
+    assert c.wrist_align_arms == ("follower_1:soma_l", "follower_1:soma_v")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"side": "false"},
+        {"side": 1},
+        {"side": None},
+        {"wrist_align": {"follower_1": "yes"}},
+        {"wrist_align": {"follower_3": True}},
+        {"wrist_align": {"follower_1": ["soma_x"]}},
+        {"wrist_align": {"follower_1": "soma_l"}},
+        {"wrist_align": {"follower_1": [["soma_l"]]}},
+        {"wrist_align": True},
+    ],
+)
+def test_camera_assist_bad_values_stop(bad):
+    with pytest.raises(ValueError):
+        cv.from_dict({"camera_assist": bad})
+
+
 # ---- 작업 3.4: 대화처럼 듣기 설정 ----
 def test_voice_conversation_defaults():
     c = cv.from_dict(None)
@@ -175,3 +237,27 @@ def test_asr_prompt_defaults_and_can_be_turned_off():
 def test_bad_asr_prompt_values_stop(voice):
     with pytest.raises(ValueError):
         cv.from_dict({"voice": voice})
+
+
+def test_wrist_roll_defaults_to_off_and_loads():
+    d = cv.from_dict(None)
+    assert d.wrist_roll == () and d.roll_deg("follower_1") is None
+    c = cv.from_dict({"wrist_roll": {"follower_1": 0, "follower_2": -90.5}})
+    assert c.roll_deg("follower_1") == 0.0 and c.roll_deg("follower_2") == -90.5
+    assert cv.load().roll_deg("follower_1") == 1.5  # 저장소 값은 사람이 잰 값 (12/09 반듯한 손목)
+
+
+@pytest.mark.parametrize(
+    "value, why",
+    [
+        ({"follower_1": -80}, "wrist_roll.follower_1"),  # 팔 1 손목은 -70° 까지 (케이블)
+        ({"follower_2": 170}, "wrist_roll.follower_2"),  # 관절 5 최대 163°
+        ({"follower_1": "0"}, "숫자"),
+        ({"follower_1": True}, "숫자"),
+        ({"follower_1": [0]}, "숫자"),
+        ({"follower_3": 0}, "모르는 설정 키"),
+    ],
+)
+def test_bad_wrist_roll_stops(value, why):
+    with pytest.raises(ValueError, match=why):
+        cv.from_dict({"wrist_roll": value})

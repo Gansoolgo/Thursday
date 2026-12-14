@@ -35,22 +35,32 @@ DECISIONS = {"execute", "ask", "reject"}
 # 사용자에게 보여 줄 말. 무엇이 문제인지 + 다음에 무엇을 하면 되는지 (#89 안)
 MESSAGES = {
     "ESTOP": "비상 정지가 눌려 있어요. 해제한 뒤 다시 말씀해 주세요.",
-    "STATE_INVALID": "카메라나 로봇 보정 상태를 확인해 주세요.",
-    "RULES_INVALID": "안전 규칙 파일이 잘못됐어요. 담당자에게 알려 주세요.",
-    "RETRIES_INVALID": "처음부터 다시 말씀해 주세요.",
+    "STATE_INVALID": "카메라나 로봇 보정 상태를 믿을 수 없어서 지금은 움직이지 않을게요. "
+    "상태를 확인한 뒤 다시 말씀해 주세요.",
+    "RULES_INVALID": "안전 규칙 파일이 잘못되어 있어서 지금은 움직이지 않을게요. "
+    "담당자에게 알려 주세요.",
+    "RETRIES_INVALID": "다시 시도한 횟수를 믿을 수 없어서 지금은 움직이지 않을게요. "
+    "처음부터 다시 말씀해 주세요.",
     "DANGER": "안전 규칙에 어긋나는 요청이라 할 수 없어요.",
-    "EXCLUDED": "{obj_eun} 하지 말라고 하셨어요.",
+    "EXCLUDED": "{obj_eun} 하지 말라고 하셨어요. 계획에 들어 있어서 하지 않을게요.",
     "PLAN_SCHEMA": "계획을 제대로 만들지 못했어요. 다시 말씀해 주세요.",
-    "UNKNOWN_SKILL": "제가 할 수 없는 동작이에요.",
+    "UNKNOWN_SKILL": "제가 할 수 없는 동작이에요. 건네기 · 옮기기 · 정리 · 확인을 할 수 있어요.",
     # 4번: 등록 안 된 물건은 거절, 등록됐지만 안 보이면 되묻기 (#89 12/03 결정, GenAI #102 와 같음)
     "OBJECT_NOT_FOUND": "{obj_eun} 제가 다룰 수 있는 물건 목록에 없어요.",
     "NOT_VISIBLE": "{obj_i} 지금 안 보여요. 어디 있는지 보여 주실래요?",
     "ALREADY_GIVEN": "{obj_eun} 앞 단계에서 이미 건넸어요. 나눠서 말씀해 주세요.",
     "AMBIGUOUS": "{obj_gwa} 같은 물건이 여러 개 있어요. 어느 칸에 있는 것인지 알려 주세요.",
     "SLOT_OCCUPIED": "{slot} 칸이 없거나 이미 차 있어요. 다른 칸을 말씀해 주세요.",
+    # 건네기는 사람이 칸을 고르지 않는다 — 할 일은 전달 칸의 조각을 가져가는 것 (시나리오 A6)
+    "HANDOVER_FULL": "전달 칸이 모두 차 있어요. 전달 칸에 있는 조각을 먼저 가져가 주세요.",
+    "HANDOVER_MINE_FULL": (
+        "이 조각은 {slot}에만 놓을 수 있는데 지금 차 있어요. "
+        "전달 칸에 있는 조각을 먼저 가져가 주세요."
+    ),
     "OUT_OF_REACH": "{slot}에 닿는 로봇팔이 없어요. 다른 칸을 말씀해 주세요.",
     # 7번: 칸 밖에 놓인 물건이 checked_area_mm 밖 (D-01 · D-02)
-    "OUT_OF_AREA": "{obj_i} 팔이 닿지 않는 곳에 있어요. 수납칸 가까이 놓아 주세요.",
+    "OUT_OF_AREA": "{obj_i} 로봇팔이 닿지 않는 곳에 있어요. "
+    "수납칸 가까이 팔이 닿는 곳에 놓아 주세요.",
     "BUDGET_EXCEEDED": "단계나 다시 시도한 횟수가 너무 많아요. 나눠서 말씀해 주세요.",
 }
 
@@ -134,6 +144,14 @@ def area_arms(rules: dict, x: float, y: float) -> set[str]:
     """
     areas = rules.get("checked_area_mm") or {}
     return {arm for arm, box in areas.items() if _in_box(box, x, y)}
+
+
+def _inside_slot(obj, slot) -> bool:
+    """물건 가운데가 칸 네모 안인가 (위에서 봐서, 여유 없이)."""
+    return all(
+        abs(float(obj.pose_mm[i]) - float(slot.center_mm[i])) <= float(slot.size_mm[i]) / 2
+        for i in range(2)
+    )
 
 
 def _fail(verdict: str, code: str | None, message: str) -> GateDecision:
@@ -318,6 +336,32 @@ def _handover_slot(world: WorldState, occ: dict | None = None, reachable=None) -
     return (usable or empty or slots or [None])[0]
 
 
+def _handover_word(slot_id: str) -> str:
+    """전달 칸 id → 말 ("H1" → "전달 칸 1", workbench.slot_word 와 같음)."""
+    num = slot_id.removeprefix("H")
+    return f"전달 칸 {num}" if num.isdigit() else f"전달 칸 {slot_id}"
+
+
+def _handover_mine_full(world: WorldState, occ: dict, obj: str, can, slot: str | None) -> str:
+    """고른 전달 칸(slot)에 물건을 집을 팔이 안 닿는데, 그 팔이 닿는 전달 칸이 있고 모두 차 있으면
+    그 칸들의 말 ("전달 칸 1"). 아니면 "" — 닿는 팔이 아예 없으면 지금처럼 7번(닿는 팔)이 거절한다.
+
+    소마 작업대는 팔마다 닿는 전달 칸이 하나다 (H1 = 팔 1, H2 = 팔 2). 팔 1 쪽 조각을 달라는데
+    H1 이 차 있으면 _handover_slot 이 빈 H2 를 골라 "S3 칸에 닿는 로봇팔이 없어요. 다른 칸을
+    말씀해 주세요" 로 거절했다 — 사람이 할 일(전달 칸 조각 가져가기)과 다른 말 (시나리오 A5).
+    고른 칸이 비어 있을 때만 본다: 다 찼으면 _handover_slot 이 첫 칸을 돌려주는데, 그때는 어느 팔
+    쪽 물건이든 A6("전달 칸이 모두 차 있어요")이어야 한다 (R6-F1).
+    """
+    if can is None or slot is None or occ.get(slot) is not None or can(slot):
+        return ""
+    mine = [
+        sid
+        for sid, s in world.slots.items()
+        if s.zone == "handover" and can(sid) and occ.get(sid) not in (None, obj)
+    ]
+    return " · ".join(_handover_word(sid) for sid in mine)
+
+
 def validate(
     plan: Plan | dict | None,
     world: WorldState,
@@ -434,6 +478,13 @@ def validate(
         for o in world.objects
         if o.confidence >= conf_min and o.slot_id is None and o.id not in held_by
     }
+    # 칸 조각으로 보지만 칸 네모 밖에 걸친 물건 (grasp.yaml slot_margin_mm) → 칸 밖 물건과
+    # 같이 자리도 본다. 여유가 확인한 범위를 넓히지 않게 (Codex 12/13)
+    edge = {
+        o.id: area_arms(rules, float(o.pose_mm[0]), float(o.pose_mm[1]))
+        for o in world.objects
+        if o.slot_id in world.slots and not _inside_slot(o, world.slots[o.slot_id])
+    }
 
     def _src_arms(obj: str, src: str | None, holder: str | None) -> set[str]:
         """물건을 집을 수 있는 팔.
@@ -441,7 +492,8 @@ def validate(
         칸이면 그 칸에 닿는 팔, 쥐었으면 그 팔, 칸 밖이면 범위의 팔.
         """
         if src is not None:
-            return reach.get(src, set())
+            arms = reach.get(src, set())
+            return arms & edge[obj] if obj in edge and src == here.get(obj) else arms
         if holder is not None:
             return {holder}
         return loose.get(obj, set())
@@ -465,12 +517,16 @@ def validate(
                 )
             if skill == "hand_over":
                 src0, holder0 = where[obj], held_by.get(obj)
-                slot = _handover_slot(
-                    world,
-                    occ,
-                    (lambda h, o=obj, s=src0, k=holder0: _can_reach(h, o, s, k)) if reach else None,
+                can = (
+                    (lambda h, o=obj, s=src0, k=holder0: _can_reach(h, o, s, k)) if reach else None
                 )
+                slot = _handover_slot(world, occ, can)
+                mine = _handover_mine_full(world, occ, obj, can, slot)
+                if mine:  # 집을 팔이 닿는 전달 칸은 있는데 모두 참 (A5)
+                    return _fail("REJECT", "SLOT_OCCUPIED", _msg("HANDOVER_MINE_FULL", slot=mine))
             if slot is None or slot not in occ or occ[slot] not in (None, obj):
+                if skill == "hand_over" and slot is not None:  # 전달 칸이 있는데 모두 참 (A6)
+                    return _fail("REJECT", "SLOT_OCCUPIED", _msg("HANDOVER_FULL"))
                 return _fail("REJECT", "SLOT_OCCUPIED", _msg("SLOT_OCCUPIED", slot=slot or "전달"))
             src = where[obj]
             if src in occ and occ[src] == obj:
@@ -498,7 +554,8 @@ def validate(
             return _fail("REJECT", "OUT_OF_REACH", _msg("OUT_OF_REACH", slot=f"{dst} 칸"))
         arms &= _src_arms(obj, src, holder)
         if not arms:
-            if src is None and holder is None:  # 칸 밖에 놓인 물건
+            if (src is None and holder is None) or (obj in edge and src == here.get(obj)):
+                # 칸 밖에 놓였거나 칸 경계에 걸친 물건
                 return _fail(
                     "REJECT", "OUT_OF_REACH", _msg("OUT_OF_AREA", **_obj_words(obj, world))
                 )

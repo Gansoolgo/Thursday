@@ -8,7 +8,16 @@ import time
 
 import numpy as np
 import pytest
-from test_assembly import COUNTS, LEFT_HAND, SETTINGS, STORAGE, Skills, next_pieces, two
+from test_assembly import (
+    COUNTS,
+    LEFT_HAND,
+    SETTINGS,
+    STORAGE,
+    Skills,
+    next_pieces,
+    start_voice,
+    two,
+)
 from test_brain_v2 import Clock, clock, hub, make, said, voice, wait_until
 from test_brain_v2 import world as world_fixture
 
@@ -234,7 +243,7 @@ def test_holds_while_the_slot_is_full_and_gives_to_a_still_band_hand(two):
     said = a.tick(True, set())
     assert "drop" not in [c[0] for c in sk.calls]
     assert said == ["기다릴게요. 전달 칸 1에 앞 조각이 아직 있어서 P 조각을 들고 있을게요. "
-                    "가져가시거나 건넴 띠에 손을 멈추면 드릴게요."]  # fmt: skip
+                    "가져가시면 놓을게요. 건넴 띠에 손을 멈추면 바로 드려요."]  # fmt: skip
     assert a.tick(True, set()) == []  # 되풀이하지 않는다
     a.seen["views"] = [dict(LEFT_HAND)]
     a.tick(True, set())
@@ -312,7 +321,7 @@ def test_a_hand_stopped_drop_parks_the_arm_and_goes_back_after_the_hand_leaves(t
     a.tick(True, set())
     said = settle(a, two)
     assert "follower_1" in two.arm_stops and not two.estop
-    assert any("손을 빼면 P 조각을 들고 대기 자리로 돌아갈게요" in w for w in said)
+    assert any("손을 빼면 P 조각을 들고 기다리는 자리로 돌아갈게요" in w for w in said)
     assert a.astray == {"follower_1"} and a.holding == {"follower_1": ("soma_p", "soma_p_0")}
     a.tick(True, set())
     assert sk.calls[-1][0] == "drop"  # 팔이 서 있는 동안은 아무것도 시작하지 않는다
@@ -486,7 +495,8 @@ def test_brain_new_words_drop_the_assembly_question(two, world, clock, said):
     a.asking = {"piece": "soma_l", "slot": "H1", "prompt": "?"}
     b.question = b._new_q("assembly", "?", piece="soma_l")
     assert b.cancel_question()
-    assert a.asking is None and b.question is None and "그대로 둘게요" in said[-1]
+    assert a.asking is None and b.question is None
+    assert "그대로 둘게요" in b.said[-1]["text"] and said == []  # 화면 취소의 답은 자막만
 
 
 def test_brain_slot_drop_taken_by_the_person_is_used_and_frees_the_slot(two, world, clock, said):
@@ -510,7 +520,7 @@ def test_brain_slot_drop_taken_by_the_person_is_used_and_frees_the_slot(two, wor
         look()
 
     look(wsh(("soma_p", "S1"), ("soma_t", "S2")))
-    assert voice(b, "조립 시작", clock) == "assembly"
+    assert start_voice(b, clock) == "answer"
     look()
     done()  # P 집음
     assert a.holding == {"follower_1": ("soma_p", "soma_p_0")}
@@ -546,6 +556,61 @@ BOX = SETTINGS.side_box("follower_1", (0.0, 600.0))
 PLACE = motion.TaughtPlace(above=(60.0, 130.0, 80.0, 0.0, 0.0), release=(60.0, 130.0, 25.0, 0, 0))
 
 
+def _dropped_unseen(two, world, clock, said):
+    """P 를 H1 에 놓았는데 카메라가 H1 에서 한 번도 못 본 채로."""
+    b = make(two, world, clock, said)
+    sk = DropSkills(ok_arms=("follower_1",))
+    a = b.attach_assembly(sk.make, SETTINGS, STORAGE, {"follower_1": "H1"})
+    a.next_pieces = next_pieces
+    stamp = {"t": 1.0}
+
+    def look(ws=None):
+        if ws is not None:
+            stamp["t"] += 1.0
+            world.ws = dict(ws, timestamp=stamp["t"])
+        b.eyes([], t=clock.t)
+        b.tick()
+
+    look(wsh(("soma_p", "S1")))
+    assert start_voice(b, clock) == "answer"
+    look()
+    for wait in (asm.DROP_WAIT_S, 0.0):  # 집기 → 놓기
+        assert wait_until(lambda: not two.busy())
+        look()
+        clock.t += wait
+        look()
+    assert wait_until(lambda: not two.busy())
+    look()
+    assert a.given == [("soma_p", "H1", 0)]
+    return b, a, look
+
+
+def test_a_piece_taken_before_the_camera_saw_it_counts_after_five_seconds(
+    two, world, clock, said
+):
+    """놓고 5초 안에 한 번도 못 보고 칸이 비면 가져간 것으로 본다 (결정 23)."""
+    b, a, look = _dropped_unseen(two, world, clock, said)
+    for _ in range(br.USED_MISSES + 1):
+        look(wsh())
+    assert b.used == []  # 아직 5초가 안 됐다
+    clock.t += 5.0
+    for _ in range(br.USED_MISSES - 1):
+        look(wsh())
+    assert b.used == []
+    look(wsh())
+    assert b.used_pieces() == ["soma_p"]
+    look(wsh())
+    assert "H1" not in a.slot_wait  # 그 칸을 다시 쓸 수 있다
+
+
+def test_an_unknown_thing_in_the_slot_is_not_a_taken_piece(two, world, clock, said):
+    b, _a, look = _dropped_unseen(two, world, clock, said)
+    clock.t += 10.0
+    for _ in range(br.USED_MISSES + 2):
+        look(wsh(h1="_0"))
+    assert b.used == []
+
+
 def test_plan_place_held_goes_over_the_slot_releases_and_returns():
     start = (150.0, 235.0, 150.0, 0.0, 0.0, 20.0)
     plan = bh.plan_place_held(tip, start, PLACE, SLOT, 50.0, low, (150, 235, 150), BOX, limits=None)
@@ -555,14 +620,38 @@ def test_plan_place_held_goes_over_the_slot_releases_and_returns():
     assert plan.steps[0].joints[5] == 20.0 and plan.steps[2].kind == "open"
     assert plan.steps[0].guard_tip is low and plan.steps[1].guard_floor_rel
     assert np.allclose(tip(plan.steps[-1].joints), (150, 235, 150), atol=1.0)
+    assert plan.steps[-1].joints[5] == 50.0  # close_pct 없으면 예전처럼 연 채로 돌아온다
+
+
+def test_plan_place_held_closes_the_empty_gripper_after_returning():
+    """놓은 뒤 대기 자리까지 연 채로 돌아온 다음 그 자리에서 빈 집게를 닫는다 (12/09)."""
+    start = (150.0, 235.0, 150.0, 0.0, 0.0, 20.0)
+    plan = bh.plan_place_held(
+        tip, start, PLACE, SLOT, 50.0, low, (150, 235, 150), BOX, limits=None, close_pct=5.0
+    )
+    assert [s.joints[5] for s in plan.steps[2:]] == [50.0, 50.0, 50.0, 5.0]
+    shut = plan.steps[-1]
+    assert shut.kind == "shut" and shut.joints[:5] == plan.steps[-2].joints[:5]
+    assert shut.guard_area == plan.steps[-2].guard_area and shut.guard_floor_rel
+    with pytest.raises(ValueError, match="닫기값"):
+        bh.plan_place_held(
+            tip, start, PLACE, SLOT, 50.0, low, (150, 235, 150), BOX, limits=None,
+            close_pct=float("nan"),
+        )  # fmt: skip
+    # 다 닫힌 빈 집게도 쥔 조각 없음 (Codex F6)
+    with pytest.raises(ValueError, match="쥔 조각 없음"):
+        bh.plan_place_held(
+            tip, (150.0, 235.0, 150.0, 0.0, 0.0, 6.0), PLACE, SLOT, 50.0, low, (150, 235, 150),
+            BOX, limits=None, close_pct=5.0,
+        )  # fmt: skip
 
 
 @pytest.mark.parametrize(
     ("place", "start", "why"),
     [
         (motion.TaughtPlace((60, 130, 80, 0, 0), (200, 130, 25, 0, 0)), None, "전달 칸 밖"),
-        (motion.TaughtPlace((60, 130, 80, 0, 0), (60, 130, 10, 0, 0)), None, "매트를 누름"),
-        (motion.TaughtPlace((60, 130, 40, 0, 0), (60, 130, 25, 0, 0)), None, "보다 낮음"),
+        (motion.TaughtPlace((60, 130, 80, 0, 0), (60, 130, -40, 0, 0)), None, "상한"),
+        (motion.TaughtPlace((60, 130, -30, 0, 0), (60, 130, 25, 0, 0)), None, "칸 위 자세"),
         (PLACE, (150.0, 235.0, 150.0, 0.0, 0.0, 60.0), "쥔 조각 없음"),
     ],
 )
@@ -581,3 +670,38 @@ def test_plan_go_wait_moves_only_the_tip_back_and_keeps_the_grip():
     assert np.allclose(tip(st.joints), (150, 235, 150), atol=1.0)
     with pytest.raises(ValueError, match="네모 밖"):
         bh.plan_go_wait(tip, (60.0, 160.0, 80.0, 0, 0, 20.0), (700, 235, 150), wide, None)
+
+
+def test_go_wait_via_raised_above_when_taught_above_is_too_low():
+    """칸 위 자세를 올려 맞춘 경우, 멈춘 뒤 되돌아갈 때도 올린 자세를 거친다 (Codex 12/08 P2).
+
+    가르친 칸 위(손끝 40mm → 쥔 조각 20mm)는 옮기는 높이(27.5mm)보다 낮아 그대로는 거절된다.
+    """
+    taught_above = (60.0, 130.0, 40.0, 0.0, 0.0)
+    start = (60.0, 130.0, 30.0, 0.0, 0.0, 20.0)  # 칸 위 ↔ 놓는 자세 사이에서 섬 (쥔 채)
+    wide = motion.cover_area(BOX, SLOT)
+    with pytest.raises(ValueError, match="칸 위 자세에서도"):
+        bh.plan_go_wait(tip, start, (150, 235, 150), wide, None, low=low, via=taught_above,
+                        via_area=SLOT)  # fmt: skip
+    via = motion.lift_held(tip, low, taught_above, bh.GO_WAIT_CARRY_MM, "칸 위 자세", None, None)
+    assert float(low(via)[2]) >= bh.GO_WAIT_CARRY_MM
+    assert via[:2] == taught_above[:2]  # 손끝 x, y 그대로
+    plan = bh.plan_go_wait(tip, start, (150, 235, 150), wide, None, low=low, via=via,
+                           via_area=SLOT)  # fmt: skip
+    assert [s.name for s in plan.steps] == ["전달 칸 위로 (쥔 채)", "대기 자리로 돌아가기"]
+
+
+def test_lift_held_refuses_past_the_cap():
+    with pytest.raises(ValueError, match="상한"):
+        motion.lift_held(tip, low, (60.0, 130.0, -30.0, 0.0, 0.0), 27.5, "칸 위 자세", None, None)
+
+
+def test_park_pose_accepts_standby_beside_the_slots():
+    """쉬는 자리도 대기 자세 설정과 같은 기준 (확인 범위 ± 여유) — 팔 2 (497, 306)."""
+    area = motion.CHECKED_AREA["follower_2"]
+    guard = {"guard_area": ((300.0, 600.0), (100.0, 420.0)), "guard_floor_mm": 0.0}
+    seed, q_from = (430.0, 320.0, 100.0, 0.0, 0.0), (430.0, 320.0, 100.0, 0.0, 0.0)
+    q = motion.park_pose(tip, seed, q_from, (497.3, 305.7, 82.6), area, guard, None)
+    assert np.allclose(tip(q), (497.3, 305.7, 82.6), atol=1.0)
+    with pytest.raises(ValueError, match="확인 범위 밖"):
+        motion.park_pose(tip, seed, q_from, (505.0, 305.7, 82.6), area, guard, None)

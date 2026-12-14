@@ -37,6 +37,7 @@ class MockSO101Arm:
         step_s: float = 0.0,
         joints: list[float] | None = None,
         grip_hold_pct: float | None = None,
+        release_on_open: bool = False,
     ):
         if role not in ("follower", "leader"):
             raise ValueError("role 은 follower 또는 leader")
@@ -51,6 +52,10 @@ class MockSO101Arm:
         # 집게를 닫으면 이 값에서 멈춘다 (손가락 사이에 조각이 있는 것처럼). None = 끝까지 닫힘.
         # --mock 에서 집기 · 건네기 Skill 이 "쥐었다" 로 판정하게 할 때 쓴다 (motion.held).
         self.grip_hold_pct = grip_hold_pct
+        # True: 쥔 (hold 에 막힌) 뒤 열면 조각이 빠져 빈 집게 (다음 닫기는 끝까지). 빈 집게를 닫았다
+        # 다시 열면 다음 조각을 집으러 간 것으로 본다 — 놓은 뒤 빈 집게 닫기 (12/09) 를 --mock 에서
+        self.release_on_open = release_on_open
+        self._grip_state = "free"  # free · held · dropped · shut (mock_robot.MockJointArm 과 같음)
         self.status = "연결 안 됨"
         self.error = ""
         self.stopped = False
@@ -122,6 +127,8 @@ class MockSO101Arm:
     def torque(self, on: bool) -> bool:
         """토크 켜기 · 끄기. 연결 안 됐거나 실패 예약이면 False."""
         self.calls.append(("torque", on))
+        if not on:  # 토크를 끄면 손으로 집게를 움직일 수 있다 — 빈 집게 기록을 지운다
+            self.grip_state = None
         if self._should_fail("torque") or not self.ok:
             return False
         with self.lock:
@@ -152,6 +159,8 @@ class MockSO101Arm:
             return "FAILED"
         target = clamp(target)
         g, hold = len(JOINTS) - 1, self.grip_hold_pct
+        if hold is not None and self.release_on_open:
+            hold = self._grip_event(float(target[g]), float(hold))
         if hold is not None and target[g] < hold <= cur[g]:
             target[g] = hold  # 조각에 막혀 더 닫히지 않음
         for j in steps_toward(cur, target, speed_pct):
@@ -166,6 +175,19 @@ class MockSO101Arm:
                 time.sleep(self.step_s)
         return "SUCCESS"
 
+    def _grip_event(self, g: float, p: float) -> float | None:
+        """release_on_open: 집게 명령 g 로 상태를 바꾸고, 이번 명령에 막힐 조각 값 (없으면 None)."""
+        st = self._grip_state
+        if st == "free" and g < p:
+            self._grip_state = "held"  # 조각 위로 닫음
+        elif st == "held" and g > p + 3.0:
+            self._grip_state = "dropped"  # 쥔 뒤 엶 — 조각이 빠짐
+        elif st == "dropped" and g < p:
+            self._grip_state = "shut"  # 놓은 뒤 빈 집게를 닫음
+        elif st == "shut" and g > p + 3.0:
+            self._grip_state = "free"  # 다음 조각을 집으러
+        return None if self._grip_state in ("dropped", "shut") else p
+
     def teleop_reset(self) -> None:
         """원격조작을 새로 시작할 때 부른다 (가짜는 기록만 남긴다)."""
         self.calls.append(("teleop_reset",))
@@ -174,6 +196,8 @@ class MockSO101Arm:
     def send_joints(self, target: list[float]) -> bool:
         """원격조작 한 박자: 팔로워 · 연결됨 · 정지 아닐 때만 관절값을 바꾸고 True."""
         self.calls.append(("send_joints",))
+        # 사람이 집게를 움직일 수 있다 — 빈 집게 기록을 지운다 (motion.grip_state, 12/09)
+        self.grip_state = None
         if self.role != "follower" or not self.ok or self.stopped:
             return False
         if self._should_fail("send_joints"):

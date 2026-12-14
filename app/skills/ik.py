@@ -21,6 +21,8 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from app.core import grasp_config
+
 # (부모 → 자식 관절 위치 m, rpy rad) — so101.urdf, 관절은 모두 자식 쪽 z 축 회전
 _JOINTS = (
     ((0.0388353, 0.0, 0.0624), (3.14159, 0.0, -3.14159)),  # shoulder_pan
@@ -129,7 +131,19 @@ def _solve_from(q0, target, yaw, tcp, off=None, iters=200, w_rot=200.0, lo=QMIN,
     return q
 
 
-def solve_ik(
+def solve_ik(target_mm, closing_yaw_deg: float, *args, **kw) -> IKResult | None:
+    """집게를 수직 아래로 두는 관절 각도. 인자 · 답 고르는 규칙은 solve_numeric 과 같다.
+
+    config/grasp.yaml `ik`: analytic (기본, 공식) | numeric (예전 최적화). 못 풀면 None.
+    """
+    if grasp_config.load().ik == "numeric":
+        return solve_numeric(target_mm, closing_yaw_deg, *args, **kw)
+    from app.skills import analytic_ik  # 서로 import 하므로 여기서
+
+    return analytic_ik.solve_ik(target_mm, closing_yaw_deg, *args, **kw)
+
+
+def solve_numeric(
     target_mm,
     closing_yaw_deg: float,
     tcp_mm=TCP_MM,
@@ -302,7 +316,14 @@ CALIB_MAT = {
 
 
 def mat_to_joints(
-    arm_id: str, x_mm, y_mm, z_mm, yaw_deg, seed_deg=None, from_folded: bool = False
+    arm_id: str,
+    x_mm,
+    y_mm,
+    z_mm,
+    yaw_deg,
+    seed_deg=None,
+    from_folded: bool = False,
+    tilt_deg: float = 0.0,
 ) -> IKResult | None:
     """매트 눈금 좌표(mm) · 닫히는 방향(°, 매트 x 축 기준) → 그 팔에 명령할 관절값 (한방에 넣는 값).
 
@@ -310,6 +331,7 @@ def mat_to_joints(
         cmd_bias_deg 는 이 출발에서만 쟀다 (서 있는 자세에서 올라오면 팔꿈치 차이 0.1°).
     hold_bias_deg 는 from_folded 와 상관없이 늘 더한다.
     seed_deg 는 명령 관절값으로 받는다. 손목이 막히는 쪽 해만 있거나 닿지 않으면 None.
+    tilt_deg: 0 = 집게 수직. + = 손끝이 받침에서 먼 쪽을 향하게 기울임 (공식 IK 로만 푼다, 결정 14).
     """
     c = CALIB_MAT[arm_id]
     p = c.mount.to_base((x_mm, y_mm, z_mm))
@@ -317,14 +339,20 @@ def mat_to_joints(
     if from_folded:
         bias = bias + np.asarray(c.cmd_bias_deg, dtype=float)
     seed = None if seed_deg is None else np.asarray(seed_deg, dtype=float) - bias
-    r = solve_ik(
-        p,
-        c.mount.yaw_to_base(yaw_deg),
-        seed_deg=seed,
-        offsets_deg=c.offsets_deg,
-        roll_range_deg=c.roll_range_deg,
-        bias_deg=bias,
-    )
+    yaw = c.mount.yaw_to_base(yaw_deg)
+    kw = {
+        "seed_deg": seed,
+        "offsets_deg": c.offsets_deg,
+        "roll_range_deg": c.roll_range_deg,
+        "bias_deg": bias,
+    }
+    if tilt_deg:
+        from app.skills import analytic_ik  # 서로 import 하므로 여기서
+
+        # 기울이면 집게 x 축을 맞춰서는 실제 닫히는 축 (y) 이 틀어진다 → y 축을 맞춘다 (90° 차이)
+        r = analytic_ik.solve_ik(p, yaw + 90.0, tilt_deg=tilt_deg, axis=1, **kw)
+    else:
+        r = solve_ik(p, yaw, **kw)
     if r is None:
         return None
     q = tuple(round(float(v + d), 3) for v, d in zip(r.q_deg, bias, strict=True))

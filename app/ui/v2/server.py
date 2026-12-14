@@ -51,6 +51,7 @@ MAX_MESSAGE_BYTES = 8 * 1024  # 화면이 보내는 조작은 작다. 큰 것은
 MAX_MIC_BYTES = 32_000  # 화면 마이크 한 번에 1초(16 kHz · 16비트)까지 (작업 3.4)
 MAX_TEXT_CHARS = 500  # 글자 칸 한 번에
 MJPEG_BOUNDARY = "frame"
+SIDE_VIEW_S = 2.0  # 측면 영상을 이 안에 보냈으면 누가 보고 있다고 본다 (측면 손바닥 그림)
 SHUTDOWN_GRACE_S = 3.0  # Ctrl+C 뒤 열린 연결을 기다리는 최대 시간 (초)
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -59,6 +60,7 @@ OPS = frozenset(
     {
         "stop",  # ■ 정지
         "release",  # 정지 풀기 (사람이 화면에서만)
+        "finish",  # 종료: 하던 일을 멈추고 쥔 것을 놓은 뒤 팔을 접음
         "beat",  # 화면이 살아 있다
         "say",  # 설정 탭 글자 칸 (source="text")
         "confirm_app",  # 토크 끄기 확인 창의 확인
@@ -101,6 +103,15 @@ def _need_int(args: dict, key: str, *, optional: bool = False) -> int | None:
     return v
 
 
+def _arm_list(args: dict, key: str) -> list[str] | None:
+    v = args.get(key)
+    if v is None:
+        return None
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        raise OpError(f"{key} 는 팔 이름 목록이어야 합니다")
+    return v
+
+
 def _json_default(o: Any) -> Any:
     """snapshot 에 JSON 으로 못 바꾸는 값이 섞여도 서버가 죽지 않게 글자로 바꾼다."""
     if hasattr(o, "item"):  # numpy 숫자
@@ -124,7 +135,7 @@ def run_op(brain: Brain, op: str, args: dict, *, stop_seen: int | None = None, c
     """조작 하나를 두뇌 · 장치 모음에 넘긴다 (동기 — 서버가 스레드에서 부른다).
 
     돌려주는 dict 는 ack 에 합쳐진다. 모양이 틀리면 OpError.
-    stop_seen: 풀기를 받아들인 순간의 ■ 정지 횟수 (그 뒤 정지가 있었으면 풀지 않는다).
+    stop_seen: 풀기 · 종료를 받아들인 순간의 ■ 정지 횟수 (그 뒤 정지가 있었으면 하지 않는다).
     """
     if op not in OPS:
         raise OpError(f"모르는 조작: {op!r}")
@@ -132,8 +143,14 @@ def run_op(brain: Brain, op: str, args: dict, *, stop_seen: int | None = None, c
         failed = brain.stop("screen")
         return {"ok": True, "failed": failed}
     if op == "release":
-        r = brain.release(stop_seen)
+        holds = _arm_list(args, "holds")
+        # 목록을 안 보내는 예전 화면은 선 팔을 하나도 못 본 것으로 친다 (확인 없이 풀리지 않게)
+        r = brain.release(stop_seen, holds_seen=holds or [])
+        if not r.ok and holds is None and brain.hub.arm_holds:
+            return {"ok": False, "msg": "예전 화면이에요. 새로고침한 뒤 다시 풀어 주세요"}
         return {"ok": bool(r.ok), "msg": r.msg}
+    if op == "finish":
+        return brain.finish(stop_seen)
     if op == "beat":
         brain.beat()
         return {"ok": True}
@@ -287,8 +304,14 @@ class ScreenServer:
         exports_dir = exports_dir or (r.root.parent / "exports" if r else rec.EXPORTS_DIR)
         self.downloads = Downloads(recordings_dir, photos_dir, exports_dir, self.overlay_builder)
         self.calib = calib  # 카메라 보정 검사 (None = 안 함)
+        # 측면 영상을 마지막으로 보낸 때 (monotonic). 측면 손바닥 추론은 누가 측면 영상을 받는
+        # 동안만 돈다 — 다른 탭이면 쉬게 (Codex R-F7)
+        self._side_streamed = float("-inf")
         if calib is not None:
             calib.on_change = self.apply_calibration
+            # 켤 때 · 다시 연결될 때 분명히 틀어졌으면 두뇌가 팔을 막는다 (결정 2-3, calib_block_mm)
+            calib.block_mm = getattr(getattr(brain, "cfg", None), "calib_block_mm", None)
+            brain.calib = calib
         self.pico = pico  # start() · close() · status() 가 있는 것 (Pico 비상 정지 상태, 읽기만)
         self._model_status = model_status
         self._models: dict = {}
@@ -314,6 +337,8 @@ class ScreenServer:
         self.tick_count = 0
         self._tick_stop = threading.Event()
         self._tick_thread: threading.Thread | None = None
+        self._connect_thread: threading.Thread | None = None  # 켤 때 다 연결 (connect_at_start)
+        self.connect_error: str | None = None
 
     # ---------- 두뇌 시계 ----------
     def _tick_loop(self) -> None:
@@ -346,6 +371,16 @@ class ScreenServer:
             self.pico.start()  # 실패해도 예외 없이 status().error 에 이유가 남는다
         if self.calib is not None:
             self.calib.start()  # 카메라가 연결되고 첫 화면이 오면 한 번 검사
+        start_ready = getattr(self.brain, "start_ready_check", None)
+        if getattr(getattr(self.brain, "cfg", None), "connect_at_start", False):
+            # 켜면 장치를 다 연결한 뒤 준비 점검 (연결 중에 "연결해 주세요" 를 말하지 않게)
+            self._connect_thread = threading.Thread(
+                target=self._connect_at_start, args=(start_ready,), name="connect-at-start",
+                daemon=True,
+            )  # fmt: skip
+            self._connect_thread.start()
+        elif callable(start_ready):
+            start_ready()  # 준비 점검: 두뇌 시계가 켠 뒤 한 번 준비 상태를 말한다 (R2)
         if self.tick_s is not None and self._tick_thread is None:
             self._tick_stop.clear()
             self._tick_thread = threading.Thread(
@@ -353,14 +388,42 @@ class ScreenServer:
             )
             self._tick_thread.start()
 
+    def _connect_at_start(self, then: Callable[[], None] | None) -> None:
+        """앱을 켤 때 장치를 다 연결한다 (config connect_at_start). "다 연결해 줘" 와 같은 길 —
+        결과를 말하고 기록한다. 연결 뒤 접기는 두뇌 시계가 한다 (config start_fold). 끝나면 준비
+        점검을 시작한다.
+        끄기 시작한 뒤에는 연결 · 준비 점검을 하지 않는다 (hub.closed 가 남은 장치 열기를 막는다).
+        """
+        if self.closing.is_set():
+            return
+        try:
+            self.brain.run_app(ac.AppCommand("connect_all"))
+            self.connect_error = None
+        except Exception as e:  # 연결이 깨져도 서버 · 준비 점검은 돈다 (빠진 것을 말함)
+            self.connect_error = f"{type(e).__name__}: {e}"
+        finally:
+            if callable(then) and not self.closing.is_set():
+                then()
+
     def begin_close(self) -> None:
-        """서버를 끄기 시작한다 — 열린 미리보기 응답이 끝나 uvicorn 이 기다리지 않게."""
+        """서버를 끄기 시작한다 — 열린 미리보기 응답이 끝나 uvicorn 이 기다리지 않게.
+
+        두뇌에도 알린다 — 끄는 중에는 로봇이 먼저 하는 움직임(쉬는 자세로 접기)을 시작하지 않는다.
+        """
         self.closing.set()
+        # 허브 먼저 — 켤 때 다 연결이 아직 돌면 남은 팔 · 카메라를 열지 않는다 (Codex R4 재검토 F6)
+        for part in (getattr(self.brain, "hub", None), self.brain):
+            close = getattr(part, "begin_close", None)
+            if callable(close):
+                close()
 
     SHUTDOWN_JOIN_S = 3.0  # 끄기 전에 이미 돌던 조작을 기다리는 시간
 
     def shutdown(self) -> None:
         self.begin_close()  # 이 뒤로는 새 조작을 받지 않는다 (정지 · 풀기 · beat 만)
+        t, self._connect_thread = self._connect_thread, None
+        if t is not None:  # 켤 때 다 연결 — 열던 장치까지만 기다린다 (그 뒤 hub.close 가 닫는다)
+            t.join(timeout=self.SHUTDOWN_JOIN_S)
         # 줄 서 있던 조작은 버리고, 이미 도는 조작은 잠시 기다린다 — 그다음에 녹화기를 닫아야
         # 늦게 들어온 녹화 시작이 닫힌 뒤에 녹화를 다시 켜지 못한다
         self.op_pool.shutdown(wait=False, cancel_futures=True)
@@ -417,9 +480,12 @@ class ScreenServer:
             "tick_error": self.tick_error,
             "models": self.models(),
             "pico": self.pico_status(),
+            # ■ 정지를 건 횟수. 화면이 '정지 풀기' 를 누르기 시작할 때 기억했다가 같이 보낸다
+            "stop_seq": int(getattr(self.hub, "stop_seq", 0) or 0),
         }
         msg["calib"] = None if self.calib is None else self.calib.status()
         msg["overlay"] = self.overlay_shapes()
+        msg["overlay_side"] = self.overlay_side_shapes()
         try:
             return dumps(msg)
         except (TypeError, ValueError) as e:  # NaN 등 — 상태 소식이 끊기지 않게 이유만 보낸다
@@ -432,7 +498,12 @@ class ScreenServer:
             return dumps(fallback)
 
     def apply_calibration(self, slot: str) -> None:
-        """다시 맞춘 값을 앱이 바로 쓰게 한다 (재시작 없이). 측면 H 를 쓰는 곳은 아직 없다."""
+        """다시 맞춘 값을 앱이 바로 쓰게 한다 (재시작 없이)."""
+        if slot == "side":  # 측면 H 는 측면 도움(camera_assist.side)이 켜졌을 때만 쓴다
+            loop = getattr(self.brain, "world_loop", None)
+            reload_side = getattr(loop, "reload_side", None)
+            if reload_side is not None:
+                reload_side()
         if slot != "top":
             return
         # 손 구역 판단 (안전) → 작업대 보기 → 화면 도형
@@ -469,7 +540,12 @@ class ScreenServer:
                 world = self.brain.parts.world_state()  # World State 병합 전에는 None
             except Exception:
                 world = None
-            shapes = builder.shapes(hands=list(self.brain.hands), world=world)
+            try:  # 손바닥 모델 윤곽 (화면용). 없거나 깨지면 예전처럼 손 원만
+                palms = self.brain.palm_view()
+                palms = palms if isinstance(palms, list) else None
+            except Exception:
+                palms = None
+            shapes = builder.shapes(hands=list(self.brain.hands), world=world, palms=palms)
         except Exception as e:
             shapes = [_warn_note(f"겹쳐 그리기 오류: {type(e).__name__}", 0.05)]
         return shapes + self.cube_shapes()
@@ -483,6 +559,23 @@ class ScreenServer:
             return list(overlay())
         except Exception as e:
             return [_warn_note(f"큐브 자리 그리기 오류: {type(e).__name__}", 0.12)]
+
+    def overlay_side_shapes(self) -> list[dict]:
+        """측면 카메라에 겹쳐 그릴 손바닥 모델 손 (화면용, 판단 없음). 없거나 깨지면 [].
+
+        측면 영상을 SIDE_VIEW_S 안에 보낸 적이 없으면 (아무도 측면을 안 봄) 부르지 않는다 —
+        palm_side_view 를 부르지 않으면 측면 추론 스레드가 쉰다."""
+        if time.monotonic() - self._side_streamed > SIDE_VIEW_S:
+            return []
+        try:
+            got = self.brain.palm_side_view()
+            if not (isinstance(got, tuple) and len(got) == 2 and isinstance(got[0], list)):
+                return []
+            from app.vision import overlay
+
+            return overlay.side_shapes(got[0], got[1])
+        except Exception:
+            return []
 
     def models(self) -> dict:
         """AI 모델 준비 상태. 파일 확인이라 10초마다만 다시 본다."""
@@ -525,6 +618,23 @@ class ScreenServer:
             pool = self.release_pool
             done = self.hub.stop_done_seq  # 끝낸 횟수를 먼저 읽는다 (hub.release_all 과 같은 순서)
             stop_seen = self.hub.stop_seq  # 받아들인 순간 — 그 뒤 정지가 있었으면 풀지 않는다
+            # 화면이 풀기를 누르기 시작할 때 본 정지 번호(stop_seq)를 같이 보낸다. 그 사이 다른 곳
+            # (다른 창 · 음성)에서 새 정지가 걸렸으면, 옛 입력으로 새 정지를 풀지 않는다.
+            # Pico 정지는 이 번호를 올리지 않아 여기서 못 막는다 (서보에 직접 멈춤을 쓰는 별도 길).
+            # 번호는 꼭 있어야 한다 — 번호를 모르는 낡은 화면은 새 정지를 본 적이 있는지 알 수 없다.
+            want = args.get("stop_seq") if isinstance(args, dict) else None
+            if want is None:
+                return {
+                    "ok": False,
+                    "msg": "화면이 오래되어 정지를 풀 수 없어요. 새로고침(F5)한 뒤 다시 풀어요",
+                }
+            if isinstance(want, bool) or not isinstance(want, int):
+                return {"ok": False, "error": "stop_seq 는 정수여야 합니다"}
+            if want != stop_seen:
+                return {
+                    "ok": False,
+                    "msg": "누르는 사이 정지가 다시 걸렸어요. 팔 주변을 확인하고 다시 풀어요",
+                }
             if stop_seen != done:  # 정지를 보내는 중에 받은 풀기는 정지가 끝난 뒤에도 풀지 않는다
                 return {
                     "ok": False,
@@ -532,6 +642,8 @@ class ScreenServer:
                 }
         elif op == "beat":
             pool = self.beat_pool
+        elif op == "finish":  # 줄 서 있는 사이 ■ 정지가 있었으면, 풀린 뒤에도 시작하지 않는다
+            pool, stop_seen = self.op_pool, self.hub.stop_seq
         else:
             pool = self.op_pool
 
@@ -696,6 +808,8 @@ class ScreenServer:
                         + jpg
                         + b"\r\n"
                     )
+                    if slot == "side":  # 영상을 실제로 보낸 뒤에만 '보는 중' (Codex R-F7)
+                        self._side_streamed = time.monotonic()
                     sent += 1
                     if self.mjpeg_max_frames is not None and sent >= self.mjpeg_max_frames:
                         return

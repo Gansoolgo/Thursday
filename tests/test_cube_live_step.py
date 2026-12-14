@@ -20,8 +20,20 @@ from app.vision import cube_live as cl
 from app.vision import sim_depth as sd
 
 LOOK = sd.Look(noise_mm=2.0, holes=0.02)
-SOL = soma.solutions()[0]
-ORDER = build_order(SOL)  # l p a b v z t
+# 장면 시험(이 파일 · test_cube_live_ambig)은 이 배치를 가정한다 (L 먼저 · P 다음 · P 옆 띠 등).
+# 12/11 A · B 모양을 실물에 맞게 바꾸자 solutions()[0] 이 달라져, 예전 첫 해답과 같은 배치
+# (A · B 이름만 바뀜) 를 칸으로 골라 쓴다.
+_SCENE = {
+    "soma_a": {(0, 0, 2), (0, 1, 1), (0, 1, 2), (1, 0, 2)},
+    "soma_b": {(0, 0, 0), (0, 0, 1), (0, 1, 0), (1, 0, 1)},
+    "soma_l": {(0, 2, 0), (0, 2, 1), (0, 2, 2), (1, 2, 0)},
+    "soma_p": {(1, 0, 0), (1, 1, 0), (1, 1, 1), (2, 1, 0)},
+    "soma_t": {(1, 1, 2), (2, 0, 2), (2, 1, 2), (2, 2, 2)},
+    "soma_v": {(2, 0, 0), (2, 0, 1), (2, 1, 1)},
+    "soma_z": {(1, 2, 1), (1, 2, 2), (2, 2, 0), (2, 2, 1)},
+}
+SOL = next(s for s in soma.solutions() if all(set(s[k]) == v for k, v in _SCENE.items()))
+ORDER = build_order(SOL)  # l p b a v z t
 
 
 class Bench:
