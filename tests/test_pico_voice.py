@@ -89,6 +89,7 @@ def test_brain_says_pico_lines(hub, world, clock, said):  # noqa: F811
     "text, kind",
     [
         ("비상정지 어떻게 풀어?", "how"), ("빨간 버튼 어떻게 풀어", "how"),
+        ("미상정지 버튼은 뭐야?", "how"),
         ("재시작 버튼 어디 있어?", "how"), ("멈춤 버튼 어떻게 해제해?", "how"),
         ("이스탑 어떻게 풀어", "how"), ("버섯 버튼 왜 안 풀려", "how"),
         ("초록 버튼 뭐야", "how"), ("비상 전지 어떻게 해", "how"),

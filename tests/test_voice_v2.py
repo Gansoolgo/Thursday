@@ -769,3 +769,10 @@ def test_short_whisper_wake_forms_preserve_following_speech(name):
 @pytest.mark.parametrize("speech", ["서비스 안녕", "써스데이터", "소스디자인"])
 def test_short_wake_forms_need_a_word_boundary(speech):
     assert not VoiceTurn().addressed(speech)
+
+
+def test_clipped_wake_stay_is_limited_to_a_greeting():
+    turn = VoiceTurn()
+    assert turn.accept("스테이 안녕.", 0, 1) == VoiceInput("안녕.")
+    assert not VoiceTurn().addressed("스테이 노란 조각 줘")
+    assert not VoiceTurn(("목요일",)).addressed("스테이 안녕.")

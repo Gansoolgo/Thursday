@@ -265,6 +265,13 @@ class VoiceTurn:
         if m is not None:
             return m.end()
         if self._thursday:
+            # 실물에서 이름 앞부분이 잘려 “스테이 안녕”으로 들렸다.
+            # 흔한 단어인 “스테이”는 인사 앞에서만 호출어로 읽는다.
+            greeting = re.match(
+                r"^스\s*테\s*이(?=[\s,，]+안녕(?:하세요|하십니까)?[.!?。！？]*$)", text
+            )
+            if greeting:
+                return greeting.end()
             # 세 음절로 잘린 표기는 알려진 경우에만 받는다. 뒤의 말은 그대로 남긴다.
             short = _SHORT_THURSDAY_RE.match(text)
             if short:
