@@ -768,6 +768,16 @@ def _describe(steps) -> str:
     return ", ".join(parts)
 
 
+def _guess_question(plan: dict) -> str:
+    """모델 추측을 확인하는 질문: "파란 Z 조각 드릴까요?" · "빨간 V 조각을 S2 칸에 놓을까요?"."""
+    s = (plan.get("steps") or [{}])[0]
+    a = s.get("args") or {}
+    obj, slot = a.get("object_id") or s.get("object_id"), a.get("slot_id") or s.get("slot_id")
+    if s.get("skill") == "pick_place" and slot:
+        return f"{_piece_name(obj)}을 {slot} 칸에 놓을까요?"
+    return f"{_piece_name(obj)} 드릴까요?"
+
+
 def _spoken(plan: dict) -> str:
     """확인 질문에 쓸 문장. 계획기의 reply 가 실제 단계(물건 · 칸)와 다르면 단계로 만든다."""
     reply = plan.get("reply") or "이렇게 할게요"
@@ -1668,6 +1678,7 @@ class Brain:
         else:
             r = self.parts.plan(text, dict(ctx, world_state=ws))
             plan, raw, plan_ms = r.get("plan"), r.get("raw", ""), r.get("ms")
+            guess = r.get("guess")
         g0 = time.perf_counter()
         if sc:
             g = (
@@ -1680,9 +1691,17 @@ class Brain:
             held = self._held_by_assembly(g.get("checked"))
             if g["v"] == "OK" and held:  # 시나리오 A3 — 말하기 · 확인 묻기 전에 거절
                 g = {"v": "REJECT", "at": 4, "code": "HELD_BY_ASSEMBLY", "msg": held}
+        guess_ok = None
+        if not sc and guess and g["v"] == "ASK":
+            # 잘못 들린 조각 이름을 모델이 짐작한 계획: 이름 대조만 빼고 Gate 를 모두 지나야
+            # "○○ 드릴까요?" 로 묻는다. 실행은 사람이 "응" 한 뒤에만 (그때 Gate 를 다시 본다)
+            gg = self._gate(text, guess, False, ws, ctx)
+            if gg["v"] == "OK" and not self._held_by_assembly(gg.get("checked")):
+                guess_ok = guess
         gate_ms = round((time.perf_counter() - g0) * 1000, 2)
         checked = g.get("checked")
         return {
+            "guess": guess_ok,
             "plan": plan,
             # 이 말을 검사한 작업대의 집을 조각 자리 — 쉬는 자세로 접는 사이 바뀌었는지 본다
             "src0": _sources(checked["steps"], ws) if isinstance(checked, dict) else None,
@@ -1715,6 +1734,15 @@ class Brain:
                 return
             self._say(r["msg"])
             self._event(text, "REJECT", lat)
+            return
+        if r["v"] == "ASK" and r.get("guess"):
+            prompt = _guess_question(r["guess"])
+            self._step("ask", "ASK", f"확인 못 한 모델 추측을 물음: {prompt}")
+            self.question = self._new_q(
+                "plan", prompt, text=text, plan=r["guess"], check=False, lat=lat, guess=True
+            )
+            self._ask(prompt)
+            self._event(text, "ASK", lat, asked=1)
             return
         if r["v"] == "ASK":
             if (
@@ -5307,15 +5335,19 @@ def default_parts(cfg: V2Config, world_state: Callable[[], dict | None] = lambda
             messages = ai.with_world_state(messages, c.get("world_state"))
             return backend.llm_generate_json(path, ai.default_device("llm"), messages, schema)
 
+        guess: dict = {}
         plan_json, raw, route = planner.plan_hybrid(
-            text, cfg.world, world, c["skills"], c["slots"], generate
+            text, cfg.world, world, c["skills"], c["slots"], generate, guess=guess
         )
-        return {
+        out = {
             "plan": logic.from_plan_json(plan_json),
             "raw": raw,
             "ms": int((time.perf_counter() - t0) * 1000),
             "route": route,
         }
+        if guess.get("plan"):  # 확인 못 한 모델 추측 — 실행하지 않고 사람에게 묻는 데만 쓴다
+            out["guess"] = logic.from_plan_json(guess["plan"])
+        return out
 
     def answer(text: str, c: dict) -> dict | None:
         """질문 · 인사면 Phi 가 작업대 사실을 보고 말로 대답 (작업 3.5). 아니면 None → 계획기."""

@@ -1192,6 +1192,46 @@ def check_llm_plan(plan, utt, world, skills, slots):
     return plan, False
 
 
+# 추측으로 묻지 않을 말: 부수기 · 던지기처럼 해치는 동작 (DANGER 에 없는 말까지 넓게),
+# 사용자 말고 다른 사람에게 주라는 말 ("옆 사람한테 건네 줘")
+_GUESS_BLOCK = re.compile(
+    r"던|부숴|부수|깨|버려|때려|불|칼|자르|망가|찢|밟|태워|사람|누구|친구|동료|엄마|아빠"
+)
+
+
+def guess_plan(model_plan, utt, world, skills, slots):
+    """규칙이 확인하지 못한 모델 계획 중 사람에게 '이거 맞아요?' 로 물어볼 추측. 아니면 None.
+
+    잘못 들린 말("바란 거 주라" → Z, "빨강 거 S2로 옴기 줘" → V 를 S2) 에 쓴다.
+    - 한 단계 건네기 · 옮기기만. 옮기기 칸은 규칙이 읽은 칸이어야 한다.
+    - 규칙이 조각을 읽었으면 모델도 그 조각을 골라야 한다 (둘 이상 읽었으면 묻지 않음).
+    - 위험 · 금지 · 못 하는 동작 말은 추측하지 않는다.
+    - 추측은 실행하지 않는다. 두뇌가 묻고 "응" 이면 그때 Gate 를 지나 실행한다 (D-18 되묻기).
+    """
+    if not isinstance(model_plan, dict) or model_plan.get("decision") != "execute":
+        return None
+    if dangerous_request(utt) or DANGER.search(utt) or _GUESS_BLOCK.search(utt):
+        return None
+    if unsupported_action(utt):
+        return None
+    p = parse_utterance(utt, world, slots)
+    if p["prohibit"] or len(p["objects"]) > 1:
+        return None
+    steps = model_plan.get("steps") or []
+    if len(steps) != 1 or not isinstance(steps[0], dict):
+        return None
+    skill, obj, slot = (steps[0].get(k) for k in ("skill", "object_id", "slot_id"))
+    if skill not in skills or obj not in world or (p["objects"] and obj not in p["objects"]):
+        return None
+    if skill == "hand_over" and slot is None and not set(p["slots"]) - {"H"}:
+        pass
+    elif skill == "pick_place" and slot in slots and slot in p["slots"]:
+        pass
+    else:
+        return None
+    return _plan("execute", "추측 확인", steps=[(skill, obj, slot)])
+
+
 def parse_json(out: str) -> dict | None:
     a, b = out.find("{"), out.rfind("}")
     if a < 0 or b <= a:
@@ -1232,8 +1272,11 @@ def build_messages(text, task, world, skills, slots):
     return [{"role": "system", "content": system}, {"role": "user", "content": text}]
 
 
-def plan_hybrid(text, task, world, skills, slots, generate):
-    """확실한 요청은 규칙으로 처리하고 모델 답은 실행 전에 한 번 더 확인한다."""
+def plan_hybrid(text, task, world, skills, slots, generate, guess=None):
+    """확실한 요청은 규칙으로 처리하고 모델 답은 실행 전에 한 번 더 확인한다.
+
+    guess: 빈 dict 를 주면, 확인 규칙이 모델 계획을 되묻기로 바꿨을 때 사람에게 물어볼
+    추측 계획(guess_plan)을 guess["plan"] 에 넣어 준다. 돌려주는 계획은 그대로 되묻기다."""
     result = rule_plan(text, world, skills, slots)
     if result is not None:
         return result, "", "rule"
@@ -1245,5 +1288,10 @@ def plan_hybrid(text, task, world, skills, slots, generate):
         field = "question" if result["decision"] == "ask" else "reason"
         if result["steps"] or not (result[field] or "").strip():
             return None, raw, "llm"
-    result, _ = check_llm_plan(result, text, world, skills, slots)
+    model_plan = result
+    result, changed = check_llm_plan(result, text, world, skills, slots)
+    if changed and guess is not None and result.get("decision") == "ask":
+        g = guess_plan(model_plan, text, world, skills, slots)
+        if g is not None:
+            guess["plan"] = g
     return _user_question(result, world), raw, "llm"
