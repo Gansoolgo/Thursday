@@ -54,6 +54,7 @@ def test_piece_read_but_verb_misheard_gives_guess():
         ),
         ("바란 거 부숴 줘", HAND_Z),  # 위험한 말
         ("써스데이 옆 사람한테 건내죠", HAND_Z),  # 다른 사람에게 (앱 시험 12/14 에서 나옴)
+        ("어 내 내 손 잡아 조 지금", HAND_Z),  # 사람 몸에 닿는 말 (앱 시험 12/14)
     ],
 )
 def test_no_guess_when_unsafe_or_contradicting(text, model_plan):
@@ -149,3 +150,45 @@ def test_guess_question_words():
     assert br._guess_question(
         {"steps": [{"skill": "hand_over", "args": {"object_id": "soma_z"}}]}
     ).endswith("드릴까요?")
+
+
+# ---------- 잘못 들린 명령이 대답(잡담) 쪽으로 새지 않게 ----------
+@pytest.mark.parametrize(
+    "text, is_q",
+    [
+        ("저기 세 깐짜리 죠", False),  # "줘" 가 "죠" 로
+        ("그 가지 조깍 조 지금", False),
+        ("음 노랑 주라", False),
+        ("그렇죠", True),  # 붙은 "죠" 는 그대로 대화
+        ("고마워 죠", True),
+        ("T 조각 어디 있어?", True),
+    ],
+)
+def test_misheard_give_goes_to_planner(text, is_q):
+    from app.core import answer as an
+
+    assert an.is_question(text, SOMA) is is_q
+
+
+@pytest.mark.parametrize(
+    "reply, joined",
+    [
+        ("음 발간 거 지금", True),  # 조각 이름이 잘못 들린 대답도 앞 말에 붙인다
+        ("아 그 초로 거", True),
+        ("빨간 거", True),
+        ("뭐가 있는데", False),  # 묻는 말
+        ("고마워", False),
+        ("잠깐만", False),
+        ("아무거나", False),  # 고르지 않는 대답은 원래대로 설명 (앱 시험 12/14)
+        ("둘 다.", False),
+        ("뭐 있어?", False),
+    ],
+)
+def test_misheard_piece_reply_joins_question(reply, joined):
+    q = {"text": "줘", "prompt": "어떤 걸 드릴까요?"}
+    assert (br._join_target(q, reply) is not None) is joined
+
+
+def test_misheard_reply_not_joined_for_slot_question():
+    q = {"text": "T 조각 놔 줘", "prompt": "어느 칸에 놓을까요?"}
+    assert br._join_target(q, "음 발간 거") is None

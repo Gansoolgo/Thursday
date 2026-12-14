@@ -733,7 +733,28 @@ def _join_target(q: dict, text: str) -> str | None:
         return None
     world = planner.load_world("soma")
     objs = planner.parse_utterance(planner.color_words_to_piece(joined, world), world)
-    return joined if objs.get("objects") else None
+    if objs.get("objects"):
+        return joined
+    # "어떤 걸 드릴까요?" 바로 뒤 짧은 대답은 조각 이름이 잘못 들려도("발간 거" · "초로 거")
+    # 조각을 고르는 대답으로 본다. 대답 길(잡담)로 보내지 않고 계획기로 — 계획기가 못 정하면
+    # 다시 묻고, 모델이 짐작하면 "○○ 드릴까요?" 로 한 번 더 묻는다 (바로 실행하지 않음)
+    if "드릴까요" in prompt and "칸에 있는" not in prompt and _looks_like_piece_reply(text):
+        return joined
+    return None
+
+
+_NOT_PIECE_REPLY = re.compile(
+    r"뭐|뭘|무슨|어디|어느|몇|왜|누구|언제|어때|어떻|알아|몰라|모르|"
+    r"고마|감사|안녕|잘했|수고|미안|좋아|대단|잠깐|기다|나중|취소|아무|둘\s*다|전부|모두|다\s*줘"
+)
+
+
+def _looks_like_piece_reply(text: str) -> bool:
+    """조각을 고르는 짧은 대답으로 볼 수 있는가 (질문 · 인사 · 미루기 말은 아님)."""
+    t = (text or "").strip()
+    if HANDOVER_TARGET.fullmatch(t):  # "아니, 노란색으로" 는 원래 길이 "노란색 줘" 로 바꾼다
+        return False
+    return bool(t) and not t.endswith("?") and not _NOT_PIECE_REPLY.search(t)
 
 
 def _piece_name(obj) -> str:

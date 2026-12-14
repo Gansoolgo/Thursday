@@ -28,6 +28,12 @@ _ASK_WORDS = (
     "있어", "있니", "있나", "있냐", "없어", "보여", "보이", "하고있", "하는중", "알아", "맞아",
     "상태", "이름",
 )  # fmt: skip
+# 음성 인식이 "줘" 를 따로 떨어진 "죠 · 조 · 주라 · 줘바" 로 쓴 말 끝
+# (뒤에 "지금 · 얼른 · 좀 · 응" 정도만).
+# "맞죠" · "좋죠" 처럼 붙은 말은 아니다. 앞에 다른 말이 있어야 한다
+_MISHEARD_GIVE = re.compile(
+    r"\S\s+(?:죠|조|주라|줘바)(?:\s+(?:지금|얼른|좀|응|요|부탁해))*[\s.!~]*$"
+)
 _SOCIAL = ("고마워", "고맙", "감사", "안녕", "잘했", "수고", "반가", "미안", "좋아", "대단")
 _SLOT = re.compile(r"(?<![A-Za-z])([SsHh])\s?([1-9])(?!\d)")
 _CORRECT_SLOT = re.compile(r"\s*(?:칸\s*)?말고\s*")
@@ -975,6 +981,8 @@ def is_question(text: str, world: dict) -> bool:
         return True  # "가져간 거 다시 갖다 놓으면 돼?" 는 사람이 할 일을 묻는 말 (#234 E3)
     if p.get("verbs"):  # "T 조각 줄래?" 처럼 질문 모양이어도 부탁이면 계획으로
         return False
+    if _MISHEARD_GIVE.search(t) and not any(w in t for w in _SOCIAL):
+        return False  # "세 깐짜리 죠" — 따로 떨어진 "죠 · 조 · 주라" 는 "줘" 로 듣는다
     if not (p.get("objects") or _SLOT.search(t)):
         return True
     flat = re.sub(r"\s+", "", t)
