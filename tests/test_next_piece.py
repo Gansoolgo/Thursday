@@ -191,7 +191,7 @@ def holding_left(two, sk, clock, **kw):
     a.tick(True, set())
     said = settle(a, two)
     assert a.holding == {"follower_1": ("soma_p", "soma_p_0")}
-    assert "전달 칸 1이 빌 때" in said[0]
+    assert "들고 있어요" in said[0]
     assert a.held_geom["follower_1"] == GEOM
     return a
 

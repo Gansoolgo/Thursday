@@ -193,8 +193,8 @@ def test_b10_pick_fails_twice_then_the_piece_is_left_out():
         fr.run_for(60.0, until=lambda: bool(fr.table.used()))
         says = sc.says(fr)
         out = sorted(fr.brain.assembly.excluded)
-    assert any("못 집었어요. 한 번 더 해 볼게요" in s for s in says), says
-    assert any("두 번 못 집어서 뺄게요" in s for s in says), says
+    assert any("다시 집을게요" in s for s in says), says
+    assert any("직접 가져가 주세요" in s for s in says), says
     assert len(out) == 1 and fr.table.where[out[0]][0] == "slot", (out, says)
     assert fr.table.used(), says  # 뺀 조각 말고 다른 조각으로 이어 간다
 

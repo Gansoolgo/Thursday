@@ -26,7 +26,7 @@ from tests.test_standby_v2 import (
 )
 
 REST_S = 30.0
-SAY = "할 일이 없어서 팔 1을 접힌 자세로 천천히 옮길게요."
+SAY = "할 일이 없어서 팔 1을 접을게요."
 
 
 @pytest.fixture

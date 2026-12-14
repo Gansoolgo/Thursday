@@ -919,10 +919,23 @@ def _ask_missing_object(parsed):
     return None
 
 
-def _ask_unclear_scope(parsed):
+CANT_DO = "그건 못 해요. 조각 건네기 · 놓기만 해요."
+# 할 수도 있는 일 ("준비해 줘" · "정리" · "보여 줘") 은 거절하지 않고 원래대로 되묻는다
+_MAYBE_JOB = re.compile(
+    r"준비|정리|치워|확인|보여|찾|집어|들어|옮|넣|놓|놔|갖다|가져|건네|건내|접|펴"
+)
+
+
+def _ask_unclear_scope(parsed, utt=""):
     """요청 일부를 못 읽었으면 읽은 부분만 실행하지 않고 전체를 되묻는다."""
     if parsed["trailing_unknown"] or (parsed["unknown_clause"] and parsed["verbs"]):
         return _plan("ask", "동작 확인", question=DANGLING_Q)
+    if (
+        parsed["verbs"] == {"other"}
+        and not (parsed["objects"] or parsed["slots"] or parsed["groups"] or parsed["demo"])
+        and not _MAYBE_JOB.search(utt)
+    ):  # "문 열어 줘" · "불 꺼 줘": 되묻지 않고 바로 거절 (12/14 되묻기 조사)
+        return _plan("reject", "지원하지 않는 동작", reason=CANT_DO)
     if "other" in parsed["verbs"] or (parsed["objects"] and not parsed["verbs"]):
         return _plan(
             "ask", "동작 확인", question="어떤 동작을 할지 요청 전체를 다시 말씀해 주세요."
@@ -962,8 +975,16 @@ _SLOT_THEN_MORE = re.compile(
 )
 
 
+# 맨 앞 군말 (12/14 되묻기 조사): "저기 빨간 거 줘" 의 "저기" 는 부르는 말,
+# "감사합니다. 오른 나사 줘." 의 "감사합니다." 는 음성 인식이 끼워 넣는 말이다.
+_LEAD_FILLER = re.compile(r"^\s*(?:저기(?:요)?|감사합니다|고맙습니다)\s*[,.!~]*\s+")
+
+
 def rule_plan(utt, world, skills, available_slots):
     """규칙으로 확실히 정할 수 있으면 Plan(dict), 아니면 None(언어 모델에 넘김)."""
+    bare = _LEAD_FILLER.sub("", utt or "", count=1)
+    if bare != utt and parse_utterance(bare, world, available_slots)["objects"]:
+        utt = bare  # 뒤에 조각 이름이 있을 때만 — "저기 있는 거 줘" 는 그대로 (가리키는 말)
     plan = _rule_plan_once(utt, world, skills, available_slots)
     if plan is None and "," not in utt and _SLOT_THEN_MORE.search(utt):
         cut = _SLOT_THEN_MORE.sub(r"\1,", utt)
@@ -982,7 +1003,7 @@ def _rule_plan_once(utt, world, skills, available_slots):
         return _plan("ask", "금지 확인", question=PROHIBIT_Q)
     if unsupported_action(utt):  # "무게 재 줘"의 "줘"를 건네기로 읽지 않음
         return _plan("reject", "지원하지 않는 동작", reason="그 동작은 작업대에서 할 수 없어요.")
-    if unclear_scope := _ask_unclear_scope(p):
+    if unclear_scope := _ask_unclear_scope(p, utt):
         return unclear_scope
     if missing := _ask_missing_object(p):
         return missing
@@ -1140,7 +1161,7 @@ def check_llm_plan(plan, utt, world, skills, slots):
             "ask", "동작 확인", question="제가 할 수 있는 건 건네기·옮기기·정리예요. 무엇을 할까요?"
         ), True
     # "손수건으로 모니터 닦아 줘"처럼 모르는 동작, 못 읽은 뒷부분 → 부분 실행 대신 되묻기
-    if unclear_scope := _ask_unclear_scope(p):
+    if unclear_scope := _ask_unclear_scope(p, utt):
         return unclear_scope, True
     if missing := _ask_missing_object(p):
         return missing, True
@@ -1255,6 +1276,30 @@ def guess_plan(model_plan, utt, world, skills, slots):
     return _plan("execute", "추측 확인", steps=[(skill, obj, slot)])
 
 
+def object_only_guess(utt, world, skills, slots):
+    """조각 하나는 읽었는데 동작을 못 읽은 말 ("빨간 거 좋아" · "빨간 조각 초": "줘" 가 잘못
+    들림) → "○○ 드릴까요?" 로 물어볼 추측. 칸도 하나 말했으면 그 칸에 놓기. 아니면 None.
+    추측은 실행하지 않는다. 두뇌가 묻고 "응" 이면 그때 Gate 를 지나 실행한다 (12/14)."""
+    if dangerous_request(utt) or DANGER.search(utt) or _GUESS_BLOCK.search(utt):
+        return None
+    if unsupported_action(utt):
+        return None
+    p = parse_utterance(utt, world, slots)
+    if p["prohibit"] or len(p["objects"]) != 1 or p["verbs"] - {"hand", "place"}:
+        return None
+    if p["verbs"] and not p["unknown_clause"] and not p["trailing_unknown"]:
+        return None  # 동작까지 읽었는데 되물었으면 다른 까닭이다 (그대로 묻는다)
+    obj = p["objects"][0]
+    if obj not in world:
+        return None
+    cells = [s for s in p["slots"] if s in slots and s != "H"]
+    if len(cells) == 1 and "pick_place" in skills:
+        return _plan("execute", "추측 확인", steps=[("pick_place", obj, cells[0])])
+    if p["slots"] or "hand_over" not in skills:
+        return None
+    return _plan("execute", "추측 확인", steps=[("hand_over", obj, None)])
+
+
 def parse_json(out: str) -> dict | None:
     a, b = out.find("{"), out.rfind("}")
     if a < 0 or b <= a:
@@ -1302,6 +1347,10 @@ def plan_hybrid(text, task, world, skills, slots, generate, guess=None):
     추측 계획(guess_plan)을 guess["plan"] 에 넣어 준다. 돌려주는 계획은 그대로 되묻기다."""
     result = rule_plan(text, world, skills, slots)
     if result is not None:
+        if guess is not None and result["decision"] == "ask" and not result["steps"]:
+            g = object_only_guess(text, world, skills, slots)
+            if g is not None:
+                guess["plan"] = g
         return result, "", "rule"
     raw = generate(build_messages(text, task, world, skills, slots), SCHEMA)
     result = parse_json(raw)

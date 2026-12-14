@@ -66,12 +66,12 @@ def test_i7_table_unknown_is_said_after_the_move_if_it_stays_unknown(two):
 
 
 def test_i8_failure_code_alone_is_said_in_words():
-    """I8: "끝내지 못했어요. GRASP_FAILED" 처럼 실패 코드만 읽어 주지 않는다."""
+    """I8: 실패 코드 이름("GRASP_FAILED")은 읽지 않고 사람 말로만 한다."""
     from app.core.brain import code_words
     from app.core.types import FAILURE_CODES
 
     for code in FAILURE_CODES - {"PLAN_SCHEMA", "UNKNOWN_SKILL"}:
         said = code_words(code)
-        assert said != code and said.endswith(f"({code})")
+        assert said != code and code not in said  # 코드 이름은 소리로 읽지 않는다 (12/14)
     assert code_words("집는 곳이 확인한 범위 밖이에요") == "집는 곳이 확인한 범위 밖이에요"
     assert code_words(None) == ""

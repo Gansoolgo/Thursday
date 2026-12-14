@@ -366,7 +366,7 @@ def test_connect_outside_asks_and_yes_moves_to_standby(tmp_path, clock):
         assert connect(b).ok
         q = b.question
         assert q is not None and q["standby"] == ("follower_1",) and q["kind"] == "plan"
-        assert "확인 범위 밖" in q["prompt"] and "준비 자세로" in q["prompt"]
+        assert "매트 밖" in q["prompt"] and "준비 자세로" in q["prompt"]
         assert b.snapshot()["question"]["voice_only"] is True  # 화면 버튼으로 대답하지 않음
         assert not hub.busy()  # 묻기만 — 아직 안 움직임
         assert answer(b, clock) == "answer"

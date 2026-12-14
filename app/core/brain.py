@@ -122,6 +122,22 @@ SKILL_NAMES = [  # v1 pages_think.SKILL_NAMES 와 같다 (그 파일은 Streamli
 ]
 
 
+# 질문을 다시 해 달라는 말 (띄어쓰기 · 문장부호 뺀 꼴)
+_AGAIN = re.compile(
+    r"(?:다시|한번더)(?:말해|말씀해|얘기해|물어)(?:줘|줄래|주세요|줄래요|봐)?요?|"
+    r"뭐(?:라고|라구)(?:요|했어|했어요|하셨어요)?|잘못들었어요?|못들었어요?|"
+    r"뭐(?:라고)?하셨어요|다시요"
+)
+# 짐작한 조각이 작업대 상태로 막혔을 때만 짐작을 말한다 (이름이 틀린 것 · 위험 · 금지는 빼고)
+_GUESS_STATE = {"HANDOVER_FULL", "HANDOVER_MINE_FULL", "OUT_OF_AREA", "OUT_OF_REACH",
+                "NOT_VISIBLE", "SLOT_OCCUPIED", "HAND_IN_AREA"}  # fmt: skip
+
+
+def _has_batchim(word: str) -> bool:
+    c = (word or " ")[-1]
+    return "가" <= c <= "힣" and (ord(c) - 0xAC00) % 28 != 0
+
+
 def reply_kind(text: str) -> str | None:
     """'응' 류면 "yes", '아니' 류면 "no", 그 밖은 None (새 명령)."""
     if "?" in text or "？" in text:
@@ -131,7 +147,7 @@ def reply_kind(text: str) -> str | None:
 
 
 # "조립 시작" 뒤 "조각 전달을 시작할까요?" 의 대답 (F3 · 12/10 사용자 결정)
-START_ASK = "조각 전달을 시작할까요? 첫 조각을 직접 놓으시려면 '내가 할게'라고 해 주세요."
+START_ASK = "조각 전달을 시작할까요?"  # "내가 할게" 도 그대로 받는다
 START_YES = YES | {"시작", "시작해", "시작해줘", "전달해", "전달해줘", "줘"}
 START_CANCEL = {"취소", "취소해줘", "하지마", "됐어"}  # 조립을 시작하지 않는다
 START_PERSON = ("아니", "아뇨", "싫어", "내가", "제가", "직접")  # 이 말로 시작하면 사람이 첫 조각
@@ -169,10 +185,9 @@ _CODE_WORDS = {
 
 
 def code_words(why) -> str:
-    """이유가 실패 코드 하나뿐이면 사람 말로 바꾼다 (코드는 괄호로 남김). 아니면 그대로."""
+    """이유가 실패 코드 하나뿐이면 사람 말로 바꾼다 (코드 이름은 읽지 않음). 아니면 그대로."""
     text = str(why or "").strip()
-    words = _CODE_WORDS.get(text)
-    return f"{words} ({text})" if words else text
+    return _CODE_WORDS.get(text) or text
 
 
 @dataclass(frozen=True)
@@ -1242,6 +1257,11 @@ class Brain:
             if q is None and utt.source == "text" and utt.seen_q is not None and reply_kind(text):
                 self._note("이미 끝난 질문에 대한 대답이라 받지 않았어요.", self.log.fsm)
                 return "ignored"
+            if q is not None and _AGAIN.fullmatch("".join(ch for ch in text if ch.isalnum())):
+                # 질문 뒤 "다시 말해 줘" · "뭐라고?" → 같은 질문을 다시 한다 (12/14 되묻기 조사)
+                if self._after_question(q, utt):
+                    self._ask(q["prompt"])
+                    return "answer"
             if q is not None and q["kind"] == "asm_start":
                 kind = start_reply(text)  # "응" · "내가 할게" · "취소" (F3)
             else:
@@ -1798,17 +1818,22 @@ class Brain:
             held = self._held_by_assembly(g.get("checked"))
             if g["v"] == "OK" and held:  # 시나리오 A3 — 말하기 · 확인 묻기 전에 거절
                 g = {"v": "REJECT", "at": 4, "code": "HELD_BY_ASSEMBLY", "msg": held}
-        guess_ok = None
+        guess_ok = guess_why = None
         if not sc and guess and g["v"] == "ASK":
             # 잘못 들린 조각 이름을 모델이 짐작한 계획: 이름 대조만 빼고 Gate 를 모두 지나야
             # "○○ 드릴까요?" 로 묻는다. 실행은 사람이 "응" 한 뒤에만 (그때 Gate 를 다시 본다)
             gg = self._gate(text, guess, False, ws, ctx)
-            if gg["v"] == "OK" and not self._held_by_assembly(gg.get("checked")):
+            held = self._held_by_assembly(gg.get("checked"))
+            if gg["v"] == "OK" and not held:
                 guess_ok = guess
+            elif held or (gg["v"] != "OK" and gg.get("code") in _GUESS_STATE):
+                # 작업대 상태로 막힌 짐작 — 버리지 않고 짐작과 까닭을 말한다 (12/14 되묻기 조사)
+                guess_why = (guess, held or gg.get("msg", ""))
         gate_ms = round((time.perf_counter() - g0) * 1000, 2)
         checked = g.get("checked")
         return {
             "guess": guess_ok,
+            "guess_why": guess_why,
             "plan": plan,
             # 이 말을 검사한 작업대의 집을 조각 자리 — 쉬는 자세로 접는 사이 바뀌었는지 본다
             "src0": _sources(checked["steps"], ws) if isinstance(checked, dict) else None,
@@ -1836,7 +1861,7 @@ class Brain:
         lat = r["lat"]
         if r["v"] == "REJECT":
             if r.get("code") == "ESTOP":  # 멈춘 뒤 무엇을 하면 되는지도 알려 준다 (시연 대화 12/10)
-                self._say(f"{r['msg']}. 다시 움직이려면 '정지 풀어 줘' 라고 말씀해 주세요.")
+                self._say("정지 중이에요. '정지 풀어 줘' 해 주세요.")
                 self._event(text, "REJECT", lat)
                 return
             self._say(r["msg"])
@@ -1849,6 +1874,15 @@ class Brain:
                 "plan", prompt, text=text, plan=r["guess"], check=False, lat=lat, guess=True
             )
             self._ask(prompt)
+            self._event(text, "ASK", lat, asked=1)
+            return
+        if r["v"] == "ASK" and r.get("guess_why"):
+            gp, why = r["guess_why"]
+            st = (gp.get("steps") or [{}])[0]
+            name = _piece_name((st.get("args") or {}).get("object_id") or st.get("object_id"))
+            say = f"{name}{'이요' if _has_batchim(name) else '요'}? {why}".strip()
+            self._step("ask", "ASK", f"짐작은 했지만 작업대 상태로 막힘: {say}")
+            self._ask(say)
             self._event(text, "ASK", lat, asked=1)
             return
         if r["v"] == "ASK":
@@ -1882,10 +1916,7 @@ class Brain:
             return
         skills = [x.get("skill") for x in plan.get("steps") or []]
         if "optimize_layout" in skills and len(skills) > 1:  # 정리 뒤 단계가 사라지지 않게 (#16)
-            self._ask(
-                "정리는 다른 동작과 같이 할 수 없어요. "
-                "다른 동작을 먼저 말하고, 정리해 줘는 따로 말해 주세요."
-            )
+            self._ask("정리는 따로 말해 주세요.")
             self._event(text, "ASK", lat, asked=1)
             return
         if is_layout_plan(plan):
@@ -2235,10 +2266,10 @@ class Brain:
             and not self.hub.estop
         ):
             if self._keep_resume(job, statuses):
-                self._talk("손 때문에 팔을 멈췄어요. 손이 비키면 하던 것을 이어서 할게요.")
+                self._talk("손 때문에 멈췄어요. 비키면 이어 할게요.")
             elif self._keep_fold(job, statuses):
                 self.tidy.blocked = was_blocked  # 곧 이어 접는다
-                self._talk("손 때문에 팔을 멈췄어요. 손이 비키면 이어서 접을게요.")
+                self._talk("손 때문에 멈췄어요. 비키면 이어 접을게요.")
             elif p.get("errand"):
                 # 맡긴 정리: 손이 빠지면 지금 작업대로 다시 계산해 이어 간다 (12/10 사용자 결정).
                 # 조각을 쥔 채 멈췄을 수 있으면 더 하지 않고 바로 알린다 (집게를 열면 떨어뜨린다)
@@ -2251,10 +2282,7 @@ class Brain:
                     # 그사이 새 말 · 정지로 끝난 맡김 — 이어 가지 않고 보고에 넣는다 (R-errand 3 F9)
                     self._errand_result(job, "손 때문에 멈춤")
                 else:
-                    self._talk(
-                        "손 때문에 팔을 멈췄어요. "
-                        "손이 비키면 작업대를 다시 보고 정리를 이어 갈게요."
-                    )
+                    self._talk("손 때문에 멈췄어요. 비키면 이어 정리할게요.")
             else:
                 self._talk("손 때문에 멈췄어요. 다시 말해 주세요.")
         elif job.get("stopped") == "finish" and not m.get("lost") and not self.hub.estop:
@@ -2399,7 +2427,7 @@ class Brain:
             return
         if self.clock() - r["t"] > RESUME_WINDOW_S:
             self.resume = None  # "이어서 할게요" 라고 했으니 그만둔 것도 말한다
-            self._talk("시간이 지나서 하던 것을 이어 가지 않았어요. 필요하면 다시 말해 주세요.")
+            self._talk("하던 일은 그만둘게요.")
             return
         if self.hub.arm_stops or self.job is not None or self.hub.busy():
             return  # 아직 멈춘 팔이 있거나 작업이 도는 중 — 다음에 다시 본다
@@ -2502,7 +2530,7 @@ class Brain:
             return
         if self.clock() - g["t"] > REGRASP_WAIT_S:
             self.regrasp = None
-            self._talk("작업대를 다시 보지 못해서 다시 집지 않았어요. 필요하면 다시 말해 주세요.")
+            self._talk("다시 집지 않을게요.")
             return
         if self.hub.arm_stops or self.job is not None or self.hub.busy():
             return
@@ -3118,7 +3146,7 @@ class Brain:
         g, gate_ms = self._gate_layout(text, plan)
         if g["v"] != "OK":
             if not quiet:
-                self._say(f"정리 제안이 가드레일 검사를 못 지났어요: {g.get('msg', '')}")
+                self._say("지금은 정리할 수 없어요.")
             return
         moves = ", ".join(
             f"{a['args']['object_id']} → {a['args']['slot_id']}" for a in plan["steps"]
@@ -3407,7 +3435,7 @@ class Brain:
             self._step(
                 "see", "HOLD", f"봄: 로봇 구역 사람 손 ({why}) → {names}만 정지 (손이 비키면 풀림)"
             )
-            self._talk(f"손이 가까워서 {names}을 멈췄어요. 손이 비키면 다시 풀려요.")
+            self._talk(f"손이 가까워서 {names}을 멈췄어요.")
 
     def _auto_release(self, views: list[dict] | None) -> None:
         """팔 하나만 세운 팔: 그 팔 가까이 로봇 구역 손이 release_frames 번 연속 안 보이면 푼다.
@@ -3460,10 +3488,7 @@ class Brain:
                     elif self.resume is not None:
                         # 새 화면을 기다리는 동안에도 곧 움직인다는 것을 미리 알린다 (F11).
                         # 팔이 곧 다시 움직이므로 소리로 낸다
-                        self._talk(
-                            f"손이 비켜서 {names} 정지를 풀었어요. "
-                            "작업대를 다시 보고 이어서 할게요."
-                        )
+                        self._talk("손이 비켜서 이어 할게요.")
 
     def tick(self) -> None:
         """주기적으로: 실행 결과 기록 · 손 감지 멈춤 정지 · 토크 확인 시간 · 먼저 말 걸기."""
@@ -3502,7 +3527,8 @@ class Brain:
                     said = self.assembly.tick(fresh, _robot_arms(self.hand_seen[1]))
                 except Exception as e:  # 조립 오류로 두뇌 시계가 멈추지 않게 — 조립만 멈춘다
                     self.assembly.stop()
-                    said = [f"조립 흐름에 오류가 나서 멈췄어요. ({type(e).__name__}: {e})"]
+                    self._step("act", "HOLD", f"조립 오류: {type(e).__name__}: {e}")
+                    said = ["조립에 오류가 나서 멈췄어요."]  # 오류 내용은 기록에만
                 if self.hub.estop and not was:  # 조립이 모두 세웠다 (모터 · 집게 이상 등)
                     self._note_stop()
                     self._expire_after_stop()
@@ -3579,16 +3605,12 @@ class Brain:
                 self._drop_question()
             self.gen += 1
             self.thinking = None
-            x, y, z = goal
             if not self.cfg.confirm_commands:  # 사람이 누른 버튼 — 바로 (D-18)
                 self._say(f"{_arm_name(arm_id)}을 준비 자세로 천천히 옮길게요.")
                 if not self._go_now("standby", (arm_id,), f"{_arm_name(arm_id)} 준비 자세로"):
                     return {"ok": False, "msg": "지금은 움직이지 않아요 (이유는 말로 알려요)."}
                 return {"ok": True, "msg": "준비 자세로 옮겨요."}
-            prompt = (
-                f"{_arm_name(arm_id)}을 준비 자세 ({x:.0f}, {y:.0f}, 높이 {z:.0f})로 "
-                "천천히 옮길까요?"
-            )
+            prompt = f"{_arm_name(arm_id)}을 준비 자세로 옮길까요?"
             self._ask_standby((arm_id,), prompt)
             return {"ok": True, "msg": f"{prompt} 말이나 글자 칸으로 '응' 하면 움직여요."}
 
@@ -3745,13 +3767,11 @@ class Brain:
                 out.append((arm_id, tip))
         if not out:
             return
-        where = ", ".join(
-            f"{_arm_name(a)} (지금 손끝 {tip[0]:.0f}, {tip[1]:.0f})" for a, tip in out
-        )
+        where = ", ".join(_arm_name(a) for a, _ in out)  # 손끝 mm 는 기록에만
         together = " 같이" if len(out) > 1 else ""
         self._ask_standby(
             tuple(a for a, _ in out),
-            f"{why}{where}이 매트 확인 범위 밖에 있어요. 준비 자세로{together} 천천히 옮길까요?",
+            f"{why}{where}이 매트 밖이에요. 준비 자세로{together} 옮길까요?",
         )
 
     def _offer_standby_after(self, job: dict) -> None:
@@ -4280,9 +4300,7 @@ class Brain:
         quiet = f"할 일이 끝나고 {wait:.0f}초 조용함" if wait else "할 일이 끝남"
         self._step("see", "OBSERVE", f"봄: {quiet} → 접힌 자세로 (R5)")
         self._say_then_fold(
-            f"할 일이 없어서 {names}을 접힌 자세로{together} 천천히 옮길게요."
-            if wait
-            else FOLD_SAY,
+            f"할 일이 없어서 {names}을{together} 접을게요." if wait else FOLD_SAY,
             arms,
             self.rest_seq,
         )

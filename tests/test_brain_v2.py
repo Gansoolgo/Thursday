@@ -1098,12 +1098,12 @@ def test_d20_robot_zone_hand_stops_only_its_near_arm_and_releases_it(b, hub, wor
     assert "팔 1을 멈췄어요" in said[-1]
     assert any("팔 1" in s["t"] for s in b.log.steps() if s["k"] == "see")
     finish(b, hub)
-    assert results(b)[-1] == "ESTOP" and "손이 비키면" in said[-1]
+    assert results(b)[-1] == "ESTOP" and "비키면" in said[-1]
     for i in range(3):
         assert "follower_1" in hub.arm_stops, i
         b.eyes([], t=clock.t)  # 손이 안 보임
     assert "follower_1" not in hub.arm_stops and not hub.arms["follower_a"].stopped
-    assert "이어서 할게요" in said[-1]  # 풀리면 하던 명령을 이어 간다 (12/08)
+    assert "이어 할게요" in said[-1]  # 풀리면 하던 명령을 이어 간다 (12/08)
     assert not hub.estop
     b.stop()
     finish(b, hub)
@@ -1375,7 +1375,7 @@ def test_r_resume_f11_waits_for_a_frame_taken_after_the_hand_left(b, hub, world,
     world.ws = dict(world.ws, timestamp=clock.t - 1)  # 손이 있던 때 화면 (풀리기 전)
     _clear(b, clock)
     assert len(world.run_calls) == 1 and b.resume is not None  # 움직이지 않고 기다림
-    assert "작업대를 다시 보고 이어서 할게요" in said[-1]  # 곧 움직인다는 것을 미리 말함
+    assert "이어 할게요" in said[-1]  # 곧 움직인다는 것을 미리 말함
     world.ws = dict(world.ws, timestamp=None)  # 시각을 모르는 화면도 쓰지 않는다
     b.tick()
     assert len(world.run_calls) == 1 and b.resume is not None
@@ -1597,7 +1597,7 @@ def test_r_resume_timeout_is_told(b, hub, world, clock, said):
     assert b.resume is not None
     clock.t += br.RESUME_WINDOW_S + 1
     b.tick()
-    assert b.resume is None and "이어 가지 않았어요" in said[-1]
+    assert b.resume is None and "그만둘게요" in said[-1]
 
 
 def test_d20_robot_zone_hand_near_the_idle_arm_lets_the_far_arm_work(b, hub, world, clock, said):

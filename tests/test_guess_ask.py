@@ -192,3 +192,79 @@ def test_misheard_piece_reply_joins_question(reply, joined):
 def test_misheard_reply_not_joined_for_slot_question():
     q = {"text": "T 조각 놔 줘", "prompt": "어느 칸에 놓을까요?"}
     assert br._join_target(q, "음 발간 거") is None
+
+
+# ---------- 되묻기 조사 (12/14): 들은 만큼 되돌려 주기 ----------
+@pytest.mark.parametrize(
+    "text, step",
+    [
+        ("빨간 거 좋아", ("hand_over", "soma_v", None)),  # "줘" 가 "좋아" 로
+        ("빨간 조각 초", ("hand_over", "soma_v", None)),  # "줘" 가 "초" 로
+        ("빨간 거 S4", ("pick_place", "soma_v", "S4")),
+    ],
+)
+def test_piece_only_gives_guess(text, step):
+    plan, route, guess = _hybrid(text, HAND_Z)
+    assert route == "rule" and plan["decision"] == "ask"  # 바로 실행하지 않는다
+    assert guess["steps"] == [dict(zip(("skill", "object_id", "slot_id"), step, strict=True))]
+
+
+@pytest.mark.parametrize("text", ["빨간 거 주지 마", "빨간 거 노란 거", "파란 거 부숴"])
+def test_piece_only_guess_not_for_unsafe_or_two(text):
+    assert pl.object_only_guess(text, SOMA, SKILLS, SLOTS) is None
+
+
+@pytest.mark.parametrize(
+    "text, obj",
+    [("저기 빨간 거 줘", "soma_v"), ("저기요, 파란 조각 줘", "soma_z"),
+     ("감사합니다. 오른 나사 줘.", "soma_b")],
+)  # fmt: skip
+def test_leading_filler_dropped(text, obj):
+    plan = pl.rule_plan(text, SOMA, SKILLS, SLOTS)
+    assert plan["decision"] == "execute" and plan["steps"][0]["object_id"] == obj
+
+
+def test_leading_jeogi_kept_when_pointing():
+    plan = pl.rule_plan("저기 있는 거 줘", SOMA, SKILLS, SLOTS)
+    assert plan is None or plan["decision"] != "execute"
+
+
+@pytest.mark.parametrize("text", ["문 열어 줘", "불 꺼 줘"])
+def test_cant_do_rejected_not_asked(text):
+    plan = pl.rule_plan(text, SOMA, SKILLS, SLOTS)
+    assert plan["decision"] == "reject" and plan["reason"] == pl.CANT_DO
+
+
+@pytest.mark.parametrize("text", ["준비해 줘", "정리 좀 해 봐"])
+def test_maybe_job_still_asked(text):
+    plan = pl.rule_plan(text, SOMA, SKILLS, SLOTS)
+    assert plan is None or plan["decision"] != "reject"
+
+
+def test_blocked_guess_says_guess_and_why(hub, world, clock, said):  # noqa: F811
+    _setup(world)
+    old = world.gate_fn
+
+    def gate_fn(text, plan, **kw):
+        if plan.get("decision") == "act":
+            return {"v": "REJECT", "at": 4, "code": "HANDOVER_FULL", "msg": "전달 칸이 차 있어요."}
+        return old(text, plan, **kw)
+
+    world.gate_fn = gate_fn
+    b = make(hub, world, clock, said)
+    voice(b, "티 조각 에스삼 노아", clock)
+    assert "요? 전달 칸이 차 있어요." in said[-1]
+    voice(b, "응", clock)
+    assert not world.run_calls  # 짐작을 말했을 뿐, 묻지 않았다
+
+
+@pytest.mark.parametrize("again", ["뭐라고?", "다시 말해 줘", "잘 못 들었어요"])
+def test_again_repeats_question(hub, world, clock, said, again):  # noqa: F811
+    _setup(world)
+    b = make(hub, world, clock, said)
+    voice(b, "티 조각 에스삼 노아", clock)
+    prompt = said[-1]
+    voice(b, again, clock)
+    assert said[-1] == prompt and not world.run_calls
+    voice(b, "응", clock)
+    assert world.run_calls  # 질문은 그대로 남아 "응" 이면 실행

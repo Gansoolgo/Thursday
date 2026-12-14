@@ -155,7 +155,7 @@ def test_free_talk_falls_back_when_model_fails():
         ("잘했어", "고마워요"),
         ("미안해", "괜찮아요"),
         ("너는 뭘 할 수 있어?", "건네"),
-        ("요리할 수 있어?", "할 수 없어요"),
+        ("요리할 수 있어?", "못 해요"),
         ("배고프다", "음식"),
         ("오늘 기분 어때?", "좋아요"),
         ("소마큐브가 뭐야?", "7개"),
@@ -321,7 +321,7 @@ def test_fallback_differs_for_questions_and_statements():
     out = "저는 시험을 봤어."  # 반말이라 버림
     said = an.reply("나 오늘 시험 봤어", WS, WORLD, lambda m: out)["text"]
     asked = an.reply("주말에 뭐 할까?", WS, WORLD, lambda m: out)["text"]
-    assert said.startswith("그렇군요") and asked.startswith("그건 제가 잘 모르겠어요")
+    assert said.startswith("그렇군요") and asked.startswith("그건 잘 모르겠어요")
 
 
 @pytest.mark.parametrize(
@@ -421,7 +421,7 @@ def test_free_talk_rules(text, part):
 @pytest.mark.parametrize("text", ["유튜브 틀어 줘", "택시 불러 줘", "영화 추천해 줘"])
 def test_cant_do_requests_go_to_answer_not_planner(text):
     assert an.is_question(text, WORLD)
-    assert "할 수 없어요" in an.talk_rule(text)
+    assert "못 해요" in an.talk_rule(text)
 
 
 def test_cant_word_with_piece_stays_a_command():
@@ -508,7 +508,7 @@ def test_model_self_claims_are_dropped():
 
 
 def test_fallback_for_orders_does_not_sound_like_yes():
-    assert "할 수 없어요" in an._fallback("박수 쳐 봐")
+    assert "못 해요" in an._fallback("박수 쳐 봐")
 
 
 # 소마큐브 전달 예외 (#234 제안, 12/10 결정) — 대답 규칙 · 안내문 · 정해진 말
