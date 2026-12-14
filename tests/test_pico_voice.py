@@ -2,6 +2,9 @@
 
 import queue
 
+import pytest
+
+from app.core import brain as br
 from app.core import pico_voice as pv
 from app.hw.pico import MockPico, PicoStatus
 from tests.test_brain_v2 import clock, hub, make, said, world  # noqa: F401
@@ -79,3 +82,59 @@ def test_brain_says_pico_lines(hub, world, clock, said):  # noqa: F811
     b.pico_seen(_st("RUN", (), False))
     assert said[-1].startswith(pv.RELEASED_SAY)
     assert not world.run_calls  # 말만 한다
+
+
+# ---------------- 버튼을 여러 이름으로 묻는 말 (12/14) ----------------
+@pytest.mark.parametrize(
+    "text, kind",
+    [
+        ("비상정지 어떻게 풀어?", "how"), ("빨간 버튼 어떻게 풀어", "how"),
+        ("재시작 버튼 어디 있어?", "how"), ("멈춤 버튼 어떻게 해제해?", "how"),
+        ("이스탑 어떻게 풀어", "how"), ("버섯 버튼 왜 안 풀려", "how"),
+        ("초록 버튼 뭐야", "how"), ("비상 전지 어떻게 해", "how"),
+        ("리셋 버튼은 어디야", "how"), ("긴급 정지 푸는 방법 알려 줘", "how"),
+        ("풀기 버튼 눌렀는데 왜 안 움직여?", "how"),
+        ("리셋 버튼 눌렀어", "told"), ("정지 버튼 돌렸어", "told"),
+        ("비상정지 버튼 눌렀어", "told"), ("큰 버튼 눌렀어", "told"),
+        ("빨간 거 줘", None), ("재시작 해 줘", None), ("멈춰", None), ("T 조각 줘", None),
+        ("녹화 다시 시작할 수 있어?", None), ("조립 재시작해 줘", None),
+    ],
+)  # fmt: skip
+def test_button_talk_many_names(text, kind):
+    assert pv.button_talk(text) == kind
+
+
+def test_how_question_answers_without_stopping(hub, world, clock, said):  # noqa: F811
+    b = make(hub, world, clock, said)
+    b.pico_seen(_st())
+    assert b.hear(br.Utterance("비상정지 어떻게 풀어?", "voice")) == "answer"
+    assert not hub.estop and said[-1] == pv.HOW_SAY
+    b.pico_seen(_st(opened=False))
+    b.hear(br.Utterance("빨간 버튼 돌렸는데 이제 어떻게 해?", "voice"))
+    assert said[-1] == pv.TURNED_SAY
+
+
+def test_told_pressed_stops_then_guides(hub, world, clock, said):  # noqa: F811
+    b = make(hub, world, clock, said)
+    assert b.hear(br.Utterance("비상정지 버튼 눌렀어", "voice")) == "stop"
+    assert hub.estop and said[-1] == pv.HOW_SAY  # 모르는 동안은 기본 안내
+
+
+def test_strong_stop_word_still_stops(hub, world, clock, said):  # noqa: F811
+    b = make(hub, world, clock, said)
+    assert b.hear(br.Utterance("멈춰 비상정지 어디야", "voice")) == "stop"
+    assert hub.estop
+
+
+def test_release_words_while_pico_stopped_explain_buttons(hub, world, clock, said):  # noqa: F811
+    b = make(hub, world, clock, said)
+    b.pico_seen(_st())
+    assert b.hear(br.Utterance("비상정지 풀어 줘", "voice")) == "answer"
+    assert said[-1] == pv.HOW_SAY and b.question is None  # 노트북이 풀겠다고 묻지 않는다
+
+
+def test_guide_when_not_stopped(hub, world, clock, said):  # noqa: F811
+    b = make(hub, world, clock, said)
+    b.pico_seen(_st("RUN", (), False))
+    b.hear(br.Utterance("재시작 버튼 어디 있어?", "voice"))
+    assert said[-1] == pv.NOT_STOPPED_SAY

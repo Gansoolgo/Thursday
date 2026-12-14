@@ -61,6 +61,7 @@ from app.core import assembly as asm
 from app.core import errand as er
 from app.core import grasp_config
 from app.core import hand_zone as hz
+from app.core import pico_voice as pv
 from app.core import readiness as rd
 from app.core import safety_gate as sg
 from app.core.config_v2 import V2Config, from_dict
@@ -137,6 +138,10 @@ _GUESS_STATE = {"HANDOVER_FULL", "HANDOVER_MINE_FULL", "OUT_OF_AREA", "OUT_OF_RE
 def _has_batchim(word: str) -> bool:
     c = (word or " ")[-1]
     return "가" <= c <= "힣" and (ord(c) - 0xAC00) % 28 != 0
+
+
+# 버튼을 묻는 말이어도 이 말이 있으면 정지가 먼저다 ("멈춰! 비상정지 어디야?")
+_STRONG_STOP = re.compile(r"멈춰|멈춰요|멈추라|스톱|스탑|stop|그만|위험|서\s*[!]|세워")
 
 
 def reply_kind(text: str) -> str | None:
@@ -1199,6 +1204,15 @@ class Brain:
         if not text:
             return "ignored"
         stop_status = STOP_STATUS.fullmatch(text)
+        button = None if stop_status else pv.button_talk(text)
+        pico_held = self.pico_voice.stopped and is_release_request(text)
+        if (button == "how" and not _STRONG_STOP.search(text)) or pico_held:
+            # "비상정지 어떻게 풀어?" · "빨간 버튼 어디 있어?" 는 정지 명령이 아니라 물음이다.
+            # Pico 비상 정지는 노트북이 풀 수 없다 — "정지 풀어 줘" 에도 버튼 푸는 법을 알린다
+            with self._lock:
+                self._step("hear", "OBSERVE", f'들음: "{text}"', utt.asr_ms, source=utt.source)
+            self._talk(self.pico_voice.guide())
+            return "answer"
         if not stop_status and end_request(text, self._catalog(), self.cfg.wake_words):
             # 말로 [종료]: "그만하자" 처럼 정지 말과 겹쳐도 버튼과 같이 세운 뒤 놓고 접는다
             with self._lock:
@@ -1207,7 +1221,14 @@ class Brain:
             return "fold"
         if not stop_status and self._is_stop(text):  # 기록보다 먼저 — 정지는 기다리지 않는다
             self.stop("voice" if utt.source == "voice" else "text", heard=text)
+            if button == "told":  # "비상정지 버튼 눌렀어" — 세운 뒤 푸는 법도 알린다
+                self._talk(self.pico_voice.guide())
             return "stop"
+        if button == "told":  # "리셋 버튼 눌렀어" · "빨간 버튼 돌렸어"
+            with self._lock:
+                self._step("hear", "OBSERVE", f'들음: "{text}"', utt.asr_ms, source=utt.source)
+            self._talk(self.pico_voice.guide())
+            return "answer"
         record = None
         with self._lock:
             self.t_active = self.clock()
