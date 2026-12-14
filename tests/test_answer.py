@@ -826,3 +826,11 @@ def test_manner_or_letter_alone_asks_which_piece(text, question):
 
     plan = planner.rule_plan(text, WORLD, SKILL_NAMES, {x.id for x in sl.soma_slots()})
     assert plan and plan["decision"] == "ask" and question in plan["question"], (text, plan)
+
+
+@pytest.mark.parametrize(
+    "q", ["너의 주인님은 누구야?", "주인님 누구야", "네 주인은 누구야?", "누구 섬겨?"]
+)
+def test_master_question(q):
+    assert an.is_question(q, WORLD)
+    assert an.talk_rule(q) == "저는 박휘성, 신재석, 구경윤, 김효신 주인님을 섬겨요."
