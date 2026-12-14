@@ -757,3 +757,15 @@ def test_hint_can_only_restore_a_name():
     assert turn.wake_from_hint("소스디 보여 줘", "써스데이") is None
     turn.question_started("1")
     assert turn.wake_from_hint("소스디", "써스데이") is None
+
+
+@pytest.mark.parametrize("name", ["써스디", "서스디", "소스디", "써스데", "서스 데"])
+def test_short_whisper_wake_forms_preserve_following_speech(name):
+    assert VoiceTurn().addressed(name)
+    assert VoiceTurn().accept(f"{name}，안녕", 0, 1) == VoiceInput("안녕")
+    assert not VoiceTurn(("목요일",)).addressed(name)
+
+
+@pytest.mark.parametrize("speech", ["서비스 안녕", "써스데이터", "소스디자인"])
+def test_short_wake_forms_need_a_word_boundary(speech):
+    assert not VoiceTurn().addressed(speech)

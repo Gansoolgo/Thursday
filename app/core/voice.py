@@ -41,7 +41,11 @@ class VoiceInput:
 
 WAKE_FUZZ = 1  # 한글 호출어는 자음 · 모음이 이만큼 달라도 호출어로 본다 ("소스데이" · "서스테이")
 WAKE_FUZZ_LONG = 2  # 네 글자 호출어("써스데이")는 둘까지 (12/14 실물: "소스테이" 류)
-_WAKE_END = " ,!.?"
+_WAKE_END = " ,!.?，。！？"
+_SHORT_THURSDAY = ("서스디", "소스디", "써스디", "서스데", "써스데")
+_SHORT_THURSDAY_RE = re.compile(
+    r"^(?:" + "|".join(r"\s*".join(name) for name in _SHORT_THURSDAY) + r")(?=$|[\s,!.?，。！？])"
+)
 _LATIN_WORD = re.compile(r"[A-Za-z]+")
 
 
@@ -211,7 +215,7 @@ class VoiceTurn:
         # 글자 사이 띄어쓰기는 무시한다 — Whisper 가 "써스 데이" 로 적어도 호출어 (작업 3.4)
         spaced = (r"\s*".join(re.escape(ch) for ch in word.replace(" ", "")) for word in wake_words)
         self._wake = re.compile(
-            r"^(?:" + "|".join(spaced) + r")(?=$|[\s,!.?])",
+            r"^(?:" + "|".join(spaced) + r")(?=$|[\s,!.?，。！？])",
             re.IGNORECASE,
         )
         # 한글 호출어의 낱자 (Whisper 가 한 소리만 다르게 적어도 받으려고, 작업 3.4 측정)
@@ -260,6 +264,11 @@ class VoiceTurn:
         m = self._wake.match(text)
         if m is not None:
             return m.end()
+        if self._thursday:
+            # 세 음절로 잘린 표기는 알려진 경우에만 받는다. 뒤의 말은 그대로 남긴다.
+            short = _SHORT_THURSDAY_RE.match(text)
+            if short:
+                return short.end()
         for size in self._sizes:
             syllables, end = [], None
             for i, ch in enumerate(text):
@@ -293,13 +302,7 @@ class VoiceTurn:
         if not self._thursday or self.state is not Listening.WAKE or not plain or not hinted:
             return None
         # 짧은 오인식만 허용한다. '서비스' 같은 일상어와 긴 대화는 그대로 둔다.
-        if re.sub(r"[\s,.!?~]", "", plain) not in {
-            "서스디",
-            "소스디",
-            "써스디",
-            "서스데",
-            "써스데",
-        }:
+        if re.sub(r"[\s,.!?~]", "", plain) not in _SHORT_THURSDAY:
             return None
         match = self._wake.match(hinted.strip())
         return match.group() if match else None
