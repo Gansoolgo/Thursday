@@ -127,8 +127,11 @@ NUMBER_WORDS = {
     "아홉": 9,
 }
 SLOT_NUMBER = re.compile(
-    r"([1-9]|다섯|여섯|일곱|여덟|아홉|하나|첫|한|두|둘|세|셋|네|넷)(?:번째|번|째)(?:칸|자리)?"
+    r"([1-9]|다섯|여섯|일곱|여덟|아홉|하나|첫|한|두|둘|세|셋|네|넷)(?:번째|번|째)(?:칸|자리)?|"
+    # "칠번 칸" · "사번에" 처럼 한자 숫자 (12/14). "이번에" 는 '이번' 이라 2 로 읽지 않는다
+    r"(일|삼|사|오|육|칠|팔|구)번(?=칸|자리|에|으?로)"
 )
+SINO_NUMBERS = {"일": 1, "삼": 3, "사": 4, "오": 5, "육": 6, "칠": 7, "팔": 8, "구": 9}
 DEMONSTRATIVES = (
     "이것",
     "이거",
@@ -480,7 +483,8 @@ def parse_utterance(utt, world, slot_ids=None):
         masked[idx.index(m.start())] = "#"
     zones = [(idx[m.start()], ZONES[m.group()]) for m in re.finditer("|".join(ZONES), flat)]
     for m in SLOT_NUMBER.finditer("".join(masked)):
-        n = int(m.group(1)) if m.group(1).isdigit() else NUMBER_WORDS[m.group(1)]
+        g = m.group(1) or m.group(2)
+        n = int(g) if g.isdigit() else NUMBER_WORDS.get(g) or SINO_NUMBERS[g]
         pos = idx[m.start()]
         after = next((z for w, z in ZONES.items() if flat.startswith(w, m.end())), None)
         before = sorted(
@@ -949,8 +953,27 @@ _NO_TARGET_PUT = re.compile(
 )
 
 
+# "빨간 거 S4에 보라 거 S7에 갖다놔" 처럼 쉼표 없이 이어 말한 놓기:
+# 앞 칸 뒤에서 끊어 다시 본다 (12/14)
+_SLOT_THEN_MORE = re.compile(
+    r"((?<![A-Za-z0-9])[SAH][1-9]\s*(?:칸|자리)?\s*(?:에다?|으?로)|"
+    r"(?:[1-9]|[일삼사오육칠팔구])번\s*(?:칸|자리)?\s*(?:에다?|으?로))"
+    r"(?=\s+\S.*?(?:(?<![A-Za-z0-9])[SAH][1-9]|(?:[1-9]|[일삼사오육칠팔구])번))"
+)
+
+
 def rule_plan(utt, world, skills, available_slots):
     """규칙으로 확실히 정할 수 있으면 Plan(dict), 아니면 None(언어 모델에 넘김)."""
+    plan = _rule_plan_once(utt, world, skills, available_slots)
+    if plan is None and "," not in utt and _SLOT_THEN_MORE.search(utt):
+        cut = _SLOT_THEN_MORE.sub(r"\1,", utt)
+        again = _rule_plan_once(cut, world, skills, available_slots)
+        if again is not None and again["decision"] == "execute" and len(again["steps"]) > 1:
+            return again
+    return plan
+
+
+def _rule_plan_once(utt, world, skills, available_slots):
     if dangerous_request(utt):
         return _plan("reject", "위험 요청", reason=DANGER_REASON)
     p = parse_utterance(utt, world, available_slots)

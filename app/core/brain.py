@@ -556,6 +556,46 @@ def fold_request(text: str, world: dict | None = None, wake_words=()) -> str | N
     return _said_arm(t)
 
 
+# 말로 [종료] (12/14): "종료해 줘" · "그만하자" · "끝내자" · "마무리하자" · "오늘은 여기까지"
+# 처럼 일을 끝내자는 말이면 [종료] 버튼과 같이 하던 일을 세우고,
+# 쥔 조각을 놓은 뒤 팔을 접는다 (finish.py).
+# "그만" · "그만해" 한 마디는 지금처럼 정지다 — 놀라서 한 말에 팔이 접으러 움직이지 않게.
+# 말 전체가 아래 낱말로만 된 말일 때만 받는다 (띄어쓰기 · 문장부호 뺀 글).
+_END_LEAD = (
+    r"(?:이제|그럼|그러면|자|좋아|됐어|오케이|수고했어요?|수고하셨어요|오늘(?:은|도)?|"
+    r"일단|그냥|우리|다|작업|조립|일)*"
+)
+_END_CORE = (
+    r"(?:종료|셧다운)(?:해|하자|할게요?|합시다|해줘요?|해주세요|해요|하세요|할래|시켜(?:줘)?)?|"
+    r"끝(?:내|내자|내요|내줘요?|내주세요|냅시다|낼게요?|낼래|이야|이에요|이다|났어요?|났다|났습니다)?|"
+    r"그만(?:하자|할게요?|합시다|하세요|할래|쉬어|쉬자|하고쉬어)|"
+    r"마무리(?:하자|해|해줘요?|할게요?|합시다|하세요)?|"
+    r"(?:이만|여기까지)(?:하자|할게요?|합시다|해요?|야|요)?|"
+    r"(?:쉬어|쉬자|쉬세요|들어가|들어가자|들어가세요|퇴근(?:하자|해|할게요?|합시다)?)(?:요)?"
+)
+_END_SAY = re.compile(rf"{_END_LEAD}(?:{_END_CORE})")
+_END_NOT = re.compile(r"지마|지말|말고|않|안끝|안해|아직|못")
+
+
+def end_request(text: str, world: dict | None = None, wake_words=()) -> bool:
+    """일을 끝내자는 말("종료해 줘" · "그만하자" · "끝내자")이면 True.
+
+    묻는 말 · 안 하겠다는 말 · 조각 · 칸 이름이 섞인 말은 아니다.
+    """
+    t = _strip_call(text, wake_words)
+    if not t or "?" in t or _is_asking(t):  # "끝났어?" 는 묻는 말
+        return False
+    flat = _pose_flat(t)
+    if _END_NOT.search(flat) or not _END_SAY.fullmatch(flat):
+        return False
+    if world:
+        from app.core import planner
+
+        if _piece_target(planner.parse_utterance(t, world)):
+            return False
+    return True
+
+
 def _human_todo(r) -> str:
     """팔이 움직이기 전에 막힌 이유 중 사람이 할 일이 있는 것을 말로. 없으면 ''."""
     if r.failure_code != "OUT_OF_REACH":
@@ -1101,6 +1141,12 @@ class Brain:
         if not text:
             return "ignored"
         stop_status = STOP_STATUS.fullmatch(text)
+        if not stop_status and end_request(text, self._catalog(), self.cfg.wake_words):
+            # 말로 [종료]: "그만하자" 처럼 정지 말과 겹쳐도 버튼과 같이 세운 뒤 놓고 접는다
+            with self._lock:
+                self._step("hear", "OBSERVE", f'들음: "{text}"', utt.asr_ms, source=utt.source)
+            self.finish()
+            return "fold"
         if not stop_status and self._is_stop(text):  # 기록보다 먼저 — 정지는 기다리지 않는다
             self.stop("voice" if utt.source == "voice" else "text", heard=text)
             return "stop"
