@@ -41,6 +41,7 @@ _DOING = re.compile(
 _SEE = (
     "보여", "보이", "몇개있", "몇개보", "조각몇", "있는조각", "조각뭐", "무슨조각",
     "어떤조각", "작업대상태", "상태알려", "작업대에뭐", "조각다있", "빠진조각", "없는조각",
+    "조각어디", "조각들어디",
 )  # fmt: skip
 # 묻는 말 (계획기가 "찾아" · "놓여" · "알려 줘" 를 동작으로 읽어도 대답 길로)
 _TELL = re.compile(
@@ -72,7 +73,7 @@ _ASKS_ROBOT = re.compile(r"주\s?시?면|줘\s?도|주셔도|주어도")
 _ANSWER_EVEN_IF_ASKED = ("negation", "later", "take_back", "tidy_later")
 _D_TARGET = re.compile(r"조각|블록|거|것|걸")
 _WHERE = ("어디", "있어", "있니", "있나", "있냐", "보여", "보이", "없어")
-NO_CAMERA = "카메라로 작업대를 아직 못 봤어요. 카메라를 연결하면 알려 드릴게요."
+NO_CAMERA = "위 카메라가 아직 조각을 못 봤어요."
 SYSTEM = (
     "너는 작업실 조수 로봇팔 '써스데이'다. 사람이 건넨 말에 한국어 존댓말(~요)로 1~2문장, "
     "짧고 다정하게 대답한다.\n"
@@ -111,7 +112,7 @@ SYSTEM = (
 )
 # 예시 대화 (작은 모델은 시스템 문장 속 예보다 주고받은 대화를 더 잘 따른다)
 EXAMPLES = (
-    ("고마워", "천만에요. 또 필요하면 불러 주세요."),
+    ("고마워", "천만에요."),
     ("너 이름이 뭐야?", "저는 작업실 조수 로봇팔 써스데이예요."),
     ("오늘 기분 어때?", "좋아요! 오늘도 같이 조립해 봐요."),
     ("너는 뭘 할 수 있어?", "조각을 건네 드리거나 칸에 놓고, 작업대를 정리할 수 있어요."),
@@ -121,12 +122,10 @@ EXAMPLES = (
         "남은 조각으로 완성할 수 있는 방법을 세어서, 다음에 쓰기 좋은 조각을 골라요.",
     ),
 )
-_FALLBACK_TALK = (
-    "그건 제가 잘 모르겠어요. 필요한 조각이 있으면 '써스데이, 빨간 조각 줘' 처럼 말해 주세요."
-)
+_FALLBACK_TALK = "잘 모르겠어요."
 # 물음이 아닌 말 ("오늘 시험 봤어") 에 "모르겠어요" 는 어색하다
-_FALLBACK_SAY = "그렇군요. 필요한 조각이 있으면 말씀해 주세요."
-_FALLBACK_SHORT = "네! 필요하면 불러 주세요."
+_FALLBACK_SAY = "그렇군요."
+_FALLBACK_SHORT = "네."
 
 
 def _fallback(text: str) -> str:
@@ -438,7 +437,7 @@ _RULES = (
     ("좋아하는색 무슨색좋 색좋아", "저는 일곱 가지 조각 색이 다 좋아요."),
     # 인사 · 감사 · 칭찬
     ("잘하고있 나잘해 나잘하", "네, 잘하고 계세요! 천천히 하셔도 돼요."),
-    ("고마 고맙 감사 땡큐 thank 고생했", "천만에요. 또 필요하면 불러 주세요."),
+    ("고마 고맙 감사 땡큐 thank 고생했", "천만에요."),
     ("미안 죄송", "괜찮아요. 천천히 다시 말씀해 주세요."),
     ("잘했 최고의 최고야너 대단 멋지 멋있 똑똑하 훌륭 예쁘 귀엽 잘생 착하 착해 말잘듣 덕분"
      " 너없으면",
@@ -1035,15 +1034,23 @@ def facts(ws: dict | None, world: dict, doing: str = "") -> str:
     return "\n".join(lines)
 
 
+def _letter(cls: str, world: dict) -> str:
+    """조각 이름의 글자만 ("soma_t" → "T"). 모르면 그 이름."""
+    name = (world.get(cls) or {}).get("display_name") or cls
+    return name.split()[0]
+
+
 def _visible_line(here: dict, world: dict) -> str:
+    """보이는 조각을 짧게 — 칸 위치는 늘어놓지 않는다 (물으면 그 조각만, 12/11)."""
     if not here:
         return "지금 보이는 조각이 없어요."
-    # 수납칸(S) → 전달 칸(H) → 칸 밖 순서로
-    order = sorted(
-        here.items(), key=lambda kv: (kv[1] is None, (kv[1] or "")[:1] != "S", kv[1] or "", kv[0])
-    )
-    items = ", ".join(f"{_piece(i, world)}({s} 칸)" if s else _piece(i, world) for i, s in order)
-    return f"지금 보이는 조각은 {len(here)}개예요: {items}."
+    pieces = [k for k, o in world.items() if o.get("color")]
+    seen = {_cls(i) for i in here}
+    stored = all((s or "").startswith("S") for s in here.values())
+    gone = [_letter(k, world) for k in pieces if k not in seen]
+    if not gone:
+        return f"조각 {len(pieces)}개 다 {'수납칸에 ' if stored else ''}있어요."
+    return f"조각 {len(here)}개 보여요. {', '.join(gone)} 조각은 안 보여요."
 
 
 def rule_answer(text: str, ws: dict | None, world: dict, doing: str = "") -> str | None:
