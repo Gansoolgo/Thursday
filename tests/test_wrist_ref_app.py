@@ -268,6 +268,19 @@ def test_ref_extra_fields_and_split_j(tmp_path):
         wr.load_ref(p)
 
 
+def test_split_j_measured_in_another_direction_is_refused(tmp_path):
+    """J 를 다른 보는 방향으로 다시 재서 덮어쓰면 옛 세트는 그 J 로 쓰지 않는다 (12/09 Codex F6)."""
+    a, _ = fake_ref_pair()
+    jp = wr.j_path("follower_1", 1, tmp_path)
+    p = wr.ref_path("follower_1", "soma_l", tmp_path)
+    wr.save_j(jp, a.ref.J, a.ref.k_yaw, a.view_yaw)
+    wr.save_ref(a, p, j_name=jp.stem)
+    assert_refset_equal(wr.load_ref(p), a)  # 같은 방향이면 그대로
+    wr.save_j(jp, a.ref.J, a.ref.k_yaw, a.view_yaw + 90.0)  # j --overwrite --view-yaw 다른 값
+    with pytest.raises(ValueError, match="방향"):
+        wr.load_ref(p)
+
+
 def test_load_ref_without_j_fails(tmp_path):
     a, _ = fake_ref_pair()
     p = tmp_path / "x.npz"

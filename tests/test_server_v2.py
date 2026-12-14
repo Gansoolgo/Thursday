@@ -166,9 +166,72 @@ def test_release_after_stop(brain, hub, client):
     with connect(client) as ws:
         call(ws, "stop")
         assert hub.estop
-        ack = call(ws, "release")
+        ack = call(ws, "release", {"stop_seq": hub.stop_seq})
     assert ack["ok"] is True
     assert hub.estop is False
+
+
+def _state_msg(ws):
+    msg = ws.receive_json()
+    while msg.get("type") != "state":
+        msg = ws.receive_json()
+    return msg
+
+
+def test_state_carries_stop_seq_and_it_counts_each_stop(brain, hub, client):
+    """풀기를 누르기 시작할 때 화면이 기억할 정지 번호 — ■ 정지를 걸 때마다 오른다."""
+    hub.connect_all()
+    with connect(client) as ws:
+        before = _state_msg(ws)["server"]["stop_seq"]
+        call(ws, "stop")
+        after = _state_msg(ws)["server"]["stop_seq"]
+    assert isinstance(before, int) and after == hub.stop_seq and after > before
+
+
+def test_release_with_the_current_stop_seq_works(brain, hub, client):
+    hub.connect_all()
+    with connect(client) as ws:
+        call(ws, "stop")
+        seq = _state_msg(ws)["server"]["stop_seq"]
+        ack = call(ws, "release", {"stop_seq": seq})
+    assert ack["ok"] is True and hub.estop is False
+
+
+def test_release_started_before_a_newer_stop_is_refused(brain, hub, client):
+    """누르는 사이 다른 곳에서 새 정지가 걸리면 옛 번호의 풀기는 새 정지를 못 푼다 (R11-F1)."""
+    hub.connect_all()
+    with connect(client) as ws:
+        call(ws, "stop")
+        old = _state_msg(ws)["server"]["stop_seq"]
+        call(ws, "stop")  # 다른 창 · 음성이 건 새 정지
+        ack = call(ws, "release", {"stop_seq": old})
+        assert ack["ok"] is False and "정지가 다시 걸렸어요" in ack["msg"]
+        assert hub.estop is True  # 새 정지는 그대로
+        new = _state_msg(ws)["server"]["stop_seq"]
+        assert new > old
+        assert call(ws, "release", {"stop_seq": new})["ok"] is True  # 새 번호로는 풀린다
+    assert hub.estop is False
+
+
+@pytest.mark.parametrize("args", [{}, {"stop_seq": None}])
+def test_release_without_a_stop_seq_is_refused(brain, hub, client, args):
+    """번호를 안 보내는 낡은 화면(서버를 다시 켜기 전에 연 탭)은 정지를 못 푼다 (R11-F1)."""
+    hub.connect_all()
+    with connect(client) as ws:
+        call(ws, "stop")
+        ack = call(ws, "release", args)
+    assert ack["ok"] is False and "새로고침" in ack["msg"]
+    assert hub.estop is True
+
+
+@pytest.mark.parametrize("bad", ["3", True, 1.5, [1], {"a": 1}])
+def test_release_stop_seq_must_be_an_integer(brain, hub, client, bad):
+    hub.connect_all()
+    with connect(client) as ws:
+        call(ws, "stop")
+        ack = call(ws, "release", {"stop_seq": bad})
+    assert ack["ok"] is False and "stop_seq" in ack["error"]
+    assert hub.estop is True
 
 
 # ---------------- 화면 소식 (beat) ----------------
@@ -194,10 +257,11 @@ def test_screen_silence_stops_arms_during_job(brain, hub, client):
             time.sleep(0.01)
         return []
 
-    status, m = hub.start_job("시험", work, heartbeat_s=0.4)
+    # 앱은 3초. 여기서는 병렬 시험으로 컴퓨터가 바빠도 안 끊길 만큼만 짧게
+    status, m = hub.start_job("시험", work, heartbeat_s=1.0)
     assert status == "STARTED"
     with connect(client) as ws:
-        for i in range(6):  # 0.5초 넘게 소식을 계속 보내는 동안은 살아 있다
+        for i in range(14):  # 1초 넘게 소식을 계속 보내는 동안은 살아 있다
             assert call(ws, "beat", op_id=f"b{i}")["ok"]
             time.sleep(0.1)
         assert not m["lost"] and not fol.stopped
@@ -253,6 +317,7 @@ def test_no_screen_op_can_approve_a_robot_plan():
     assert server.OPS == {
         "stop",
         "release",
+        "finish",  # 멈추고 · 놓고 · 접기만 한다
         "beat",
         "say",
         "confirm_app",
@@ -771,7 +836,7 @@ def test_only_stop_turns_torque_off_without_confirmation(brain, hub, client):
         call(ws, "say", {"text": "응"})  # 질문이 없으면 받지 않는다
         call(ws, "teleop", {"pair": "a", "on": True})
         call(ws, "teleop", {"pair": "a", "on": False})
-        call(ws, "release")
+        assert call(ws, "release", {"stop_seq": hub.stop_seq})["ok"]
         call(ws, "beat")
         call(ws, "connect_all")
         assert all(a.torque_on is True for a in arms.values())  # 하나도 안 꺼졌다
@@ -1177,3 +1242,52 @@ def test_model_loading_locks_are_per_model():
     assert backend._get("t-llm", slow) == "LLM" and made == ["llm"]
     backend._CACHE.pop("t-llm", None)
     backend._CACHE.pop("t-asr", None)
+
+
+def test_side_palm_view_runs_only_after_side_frames_were_sent(brain, hub):
+    """Codex R-F7 (12/11): 측면 손바닥 추론은 측면 영상을 실제로 보낸 뒤에만 부른다."""
+    hub.connect_all()
+    calls = []
+    brain.palm_side_view = lambda: calls.append(1)
+    app = server.create_app(
+        brain, CFG, snapshot_hz=50.0, tick_s=None, mjpeg_max_frames=2, mjpeg_fps=50.0
+    )
+    srv = app.state.server
+    assert srv.overlay_side_shapes() == [] and calls == []  # 아무도 측면 영상을 안 받음
+    with TestClient(app, base_url=ORIGIN) as c:
+        assert c.get("/cam/side.mjpg").status_code == 200
+    srv.overlay_side_shapes()
+    assert calls == [1]
+
+
+def test_finish_waiting_in_line_carries_the_stop_number(brain, hub, client, monkeypatch):
+    """종료도 받아들인 순간의 정지 번호를 싣는다 (Codex F1)."""
+    got = []
+    monkeypatch.setattr(brain, "finish", lambda seen=None: got.append(seen) or {"ok": True})
+    with connect(client) as ws:
+        assert call(ws, "finish")["ok"]
+    assert got == [hub.stop_seq]
+
+
+def test_release_passes_the_arms_the_person_saw(brain, hub, client, monkeypatch):
+    got = []
+    real = brain.release
+    monkeypatch.setattr(
+        brain, "release", lambda s, holds_seen=None: got.append(holds_seen) or real(s)
+    )
+    with connect(client) as ws:
+        call(ws, "release", {"stop_seq": hub.stop_seq, "holds": ["follower_1"]})
+        assert not call(ws, "release", {"stop_seq": hub.stop_seq, "holds": "follower_1"})["ok"]
+    assert got == [["follower_1"]]
+
+
+def test_an_old_page_cannot_release_an_arm_it_does_not_show(brain, hub, client):
+    """선 팔 목록을 안 보내는 예전 화면은 사람이 확인할 팔을 못 푼다 (R20-F13)."""
+    hub.connect_all()
+    with connect(client) as ws:
+        hub.hold_arm("follower_1", "부하")
+        ack = call(ws, "release", {"stop_seq": hub.stop_seq})
+        assert not ack["ok"] and "새로고침" in ack["msg"]
+        assert "follower_1" in hub.arm_holds
+        ack = call(ws, "release", {"stop_seq": hub.stop_seq, "holds": ["follower_1"]})
+        assert ack["ok"] and not hub.arm_holds

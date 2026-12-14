@@ -231,13 +231,31 @@ def segment(rgb: np.ndarray, confidence: float, device: str | None = None):
     return out
 
 
+def app_top_h(rgb: np.ndarray):
+    """앱과 같은 위 카메라 H (팀 config/camera_calibration.yaml front + 이 PC 값, world_state.load_top_h).
+
+    12/09: 고정 H_TOP (12/02 보정) 은 마커가 25~53mm 어긋났고, 12/07 팀 값은 1.4mm 안이었다.
+    보정한 사진 크기와 이 사진 크기가 다르면 ValueError (H 가 화소 크기에 묶여 있음).
+    """
+    from app.vision import world_state as vw
+
+    H, size, why = vw.load_top_h()
+    if H is None:
+        raise ValueError(f"위 카메라 보정값을 못 읽음: {why}")
+    got = (int(rgb.shape[1]), int(rgb.shape[0]))
+    if size is not None and tuple(size) != got:
+        raise ValueError(f"위 카메라 보정 사진 크기 {tuple(size)} 와 지금 사진 {got} 이 다릅니다")
+    print(f"  {why}")
+    return H
+
+
 def find_pieces(
     rgb: np.ndarray, confidence: float = 0.5, fix_height: bool = True, H=None
 ) -> tuple[list[SeenPiece], dict]:
     """사진 한 장 → (본 조각들, 마커 맞춤 정보). H 를 주면 마커를 찾지 않는다 (시험용)."""
     info = {"H": H, "err_mean_mm": None, "err_max_mm": None} if H is not None else None
     if info is None:
-        info = mat_homography(rgb)
+        info = mat_homography(rgb, app_top_h(rgb))
     pieces = []
     for cls, score, mask in segment(rgb, confidence):
         if cls not in SHAPES:

@@ -8,20 +8,23 @@
 
 import math
 from dataclasses import replace
+from pathlib import Path
 
 import cv2
 import numpy as np
 import pytest
+import yaml
 
 from app.core.types import ObjectInfo
 from app.hw.mock_robot import MockJointArm
 from app.hw.robot import MotorStatus
-from app.hw.wrist_camera import HubWristCameras, MockWristCameras, WristCameras
+from app.hw.wrist_camera import HubWristCameras, MockWristCameras, WristCameras, rotations
 from app.skills import pick_place as pk
 from app.skills import wrist_grasp as wg
 from app.vision import wrist_align as wa
 from app.vision import wrist_ref as wr
 
+DEVICES = Path(__file__).resolve().parents[1] / "config" / "devices.yaml"
 OPEN, CLOSE = 40.0, 5.0
 WHOLE = ((0.0, 600.0), (0.0, 450.0))
 J = np.array([[3.0, 0.0], [0.0, -3.0]])  # 집게 1mm → 사진 3픽셀 (거울상)
@@ -276,6 +279,23 @@ def test_sag_uses_actual_joints_and_still_converges():
     assert photos(r)[-1]["joints_actual"][1] == pytest.approx(last_cmd[1] - 2.0)
 
 
+@pytest.mark.parametrize("droop", [2.0, 3.0, 0.0])
+def test_command_bias_in_solver_is_not_counted_twice(droop):
+    """팔 2: 명령 관절에 처짐 상쇄값(hold_bias_deg)이 이미 들어 있다 (ik.mat_to_joints).
+
+    가짜: solve 가 y 에 −2 를 더해 명령하고, 팔은 droop 만큼 처진다 (droop 2 = 딱 상쇄).
+    """
+
+    def biased(x, y, z, yaw, seed, down):
+        return (x, y - 2.0, z, yaw, 0.0)
+
+    sc = Scene()
+    al, arm, _, _ = make(sc, sag=(0.0, droop, 0.0, 0.0, 0.0, 0.0), solve=biased)
+    r = al.run(piece(158.0, 330.0))
+    assert r.status == "SUCCESS", r.reason
+    assert near(r.obj_corrected, sc.center(), 1.0)
+
+
 def test_rotated_piece_fixes_position_and_yaw():
     sc = Scene(theta=8.0)
     al, arm, _, _ = make(sc)
@@ -460,6 +480,23 @@ def test_not_converging_align_only_is_grasp_failed():
     [
         {"area": ((0.0, 100.0), (0.0, 450.0))},  # 보는 자리가 확인 범위 밖
         {"solve": lambda *a: None},  # IK 못 풂
+    ],
+)
+def test_wrist_cannot_see_skips_before_moving(kw):
+    """손목이 볼 수 없는 자리 → 움직이지 않고 지금 방식에 맡긴다 (12/08 사용자 결정)."""
+    sc = Scene()
+    al, arm, _, _ = make(sc, **kw)
+    o = piece(150.0, 330.0)
+    r = al.run(
+        o, grasp=lambda o: pytest.fail("집으면 안 됨"), approach=lambda: pytest.fail("가면 안 됨")
+    )
+    assert (r.status, r.code, r.wrist_aligned) == ("SKIPPED", None, False)
+    assert r.obj_corrected == o and arm.calls == 0 and r.reason
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
         {"pick_problem": lambda o: "S7: 이 팔로 집어 본 적 없음"},  # 팔 2 S7
     ],
 )
@@ -731,6 +768,33 @@ def test_wrist_cameras_wrapper_gives_nothing_when_read_fails():
     assert w.snapshot(CAM) == (None, None)
 
 
+class SeqCam:
+    """HP60C bridge 처럼 마지막 화면만 주고 순번(frame_seq)을 남기는 가짜 카메라."""
+
+    def __init__(self, clock, advance_after=None):
+        self.clock, self.advance_after = clock, advance_after
+        self.frame_seq, self.initial_seq, self.reads = 4, 4, 0
+
+    def read(self):
+        self.reads += 1
+        if self.advance_after is not None and self.reads > self.advance_after:
+            self.frame_seq = 6
+        return np.full((2, 2, 3), self.frame_seq, np.uint8), None
+
+
+def test_wrist_cameras_wrapper_refuses_a_frozen_bridge_frame():
+    # 12/09 Codex F5: bridge 가 멈추면 같은 화면 · 같은 순번이 계속 읽힌다 → 새 시각을 붙이지 않음
+    clock = Clock()
+    frozen = WristCameras({CAM: SeqCam(clock)}, clock, seq_wait_s=0.5, sleep=clock.sleep)
+    assert frozen.snapshot(CAM) == (None, None)
+    clock2 = Clock()
+    live = WristCameras({CAM: SeqCam(clock2, advance_after=3)}, clock2, sleep=clock2.sleep)
+    t_before = clock2.t
+    img, t = live.snapshot(CAM)
+    assert int(img[0, 0, 0]) == 6  # 시작 뒤에 bridge 가 쓴 화면
+    assert t_before - 0.1 < t <= t_before - 0.1 + 1e-3
+
+
 def test_hub_wrapper_takes_rgb_and_drops_frame_replaced_mid_read():
     # 12/07 Codex: hub.frame 은 (rgb, depth), frame 과 frame_time 사이에 새 사진이 올 수 있음
     class Hub:
@@ -867,3 +931,35 @@ def test_attempt_ended_by_hand_is_not_counted_as_retry():
     r = al.run(piece(158.0, 330.0), grasp=g)
     assert (r.status, r.code) == ("FAILED", "ARM_CONFLICT")
     assert r.attempts == 2 and r.retries == 0
+
+
+def test_arm2_wrist_picture_is_turned_by_config():
+    """팔 2 손목 사진은 devices.yaml 값만큼 돌려 준다. 팔 1 · 설정 없음은 그대로."""
+    rgb = np.arange(2 * 3 * 3, dtype=np.uint8).reshape(2, 3, 3)
+
+    class Cam:
+        def read(self):
+            return rgb, None
+
+    class Hub:
+        def frame(self, slot):
+            return rgb, None
+
+        def frame_time(self, slot):
+            return 100.0
+
+    rot = rotations(yaml.safe_load(DEVICES.read_text(encoding="utf-8")))
+    assert rot == {"right": 180}
+    for w in (
+        HubWristCameras(Hub(), rotate=rot),
+        WristCameras({"left": Cam(), "right": Cam()}, rotate=rot),
+    ):
+        assert np.array_equal(w.snapshot("left")[0], rgb)
+        assert np.array_equal(w.snapshot("right")[0], np.rot90(rgb, 2))
+    assert np.array_equal(HubWristCameras(Hub()).snapshot("right")[0], rgb)
+
+
+@pytest.mark.parametrize("bad", [{"right": 90}, {"right": "180"}, {"right": True}, 180])
+def test_bad_wrist_rotation_stops(bad):
+    with pytest.raises(ValueError):
+        rotations({"camera_rotate_deg": bad})

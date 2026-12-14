@@ -34,6 +34,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 import time
 from collections.abc import Callable, Sequence
@@ -42,12 +43,16 @@ import numpy as np
 
 from app.core import hand_zone as hz
 from app.core.types import SkillResult
-from app.skills import motion
+from app.skills import ik, motion
 from app.skills import pick_place as pk
 
 STANDBY_SPEED_PCT = motion.SPEED_PCT  # 저속 (Skill 기본과 같은 10%)
 FLOOR_MM = motion.CARRY_CLEAR_MM  # 27.5mm: 빈 집게라도 바닥 조각(25mm) 위로만 지난다
 STANDING_TOP_MM = 50.0  # 높이를 모르는 물체는 세운 조각(두 칸)으로 본다
+# 접힌 자세에서 바로 집으러 갈 때 높이 지나는 길의 바닥 (결정 4, 12/12): 가장 높은 조각 = 세운 L
+# (세 칸 75mm) + 여유. 카메라가 높이를 틀려도 (모르면 STANDING_TOP_MM 50 으로 봄) 닿지 않게
+# 본 높이와 상관없이 이만큼은 높게 지난다.
+PASS_OVER_MM = 75.0 + motion.CARRY_MARGIN_MM
 ENVELOPE_MARGIN_MM = 40.0  # 복귀 범위 = 확인 범위 둘레 이만큼 (area_problem 이 20mm 더 준다)
 ARM_SPLIT_X_MM = 300.0  # 팔 1 · 팔 2 경계 (D-20 건넴 띠 손 나누기와 같은 x)
 BAND_GAP_MM = 10.0  # 복귀 범위(여유 포함)를 건넴 띠에서 이만큼 더 떨어뜨린다
@@ -58,6 +63,7 @@ STEP_NAME = "대기 자세로"
 # 복귀 범위(매트 쪽) 밖이지만 사람 쪽이 아니라 로봇 뒤쪽이다. 손끝이 받침 축에서 이 거리 안이고
 # 복귀 범위 밖이면 "접힌 자세" 로 보고, 출발 · 지나는 길 범위를 복귀 범위 + 받침 둘레
 # (fold_envelope) 로 넓혀 대기 자세로 옮긴다. 실측 194mm + 여유.
+FOLD_BACK_Y_MM = 435.0  # 손끝이 이보다 로봇 쪽 (매트 y) 이어야 접힌 자리. 확인 범위를 넓혀도 그대로
 FOLD_RADIUS_MM = 230.0
 
 
@@ -180,12 +186,15 @@ def envelope(arm_id: str, zones: hz.Zones | None = None):
     else:
         x0 = max(x0, ARM_SPLIT_X_MM + gap)
     y0 = max(y0 - m, z.band_y_mm[1] + gap + BAND_GAP_MM)
-    return ((x0, x1), (y0, y1 + m))
+    # 뒤쪽 끝은 접힌 자리 앞까지만 — 확인 범위를 넓혀도 매트 뒤의 낮은 길 규칙이 밀리지 않게
+    return ((x0, x1), (y0, min(y1 + m, FOLD_BACK_Y_MM - gap)))
 
 
 def folded(tip: Callable, q: Sequence[float], arm_id: str, zones: hz.Zones | None = None) -> bool:
-    """지금 손끝이 접힌 자리인가: 받침 축에서 FOLD_RADIUS_MM 안 (가로 거리) 이고 복귀 범위 뒤 끝
-    (y1) + AREA_MARGIN_MM 보다 뒤쪽 (매트 뒤 · 받침 쪽). 매트 위 대기 자세는 접힌 자세가 아니다.
+    """지금 손끝이 접힌 자리인가: 받침 축에서 FOLD_RADIUS_MM 안 (가로 거리) 이고 FOLD_BACK_Y_MM
+    보다 뒤쪽 (매트 뒤 · 받침 쪽). 매트 위 대기 자세는 접힌 자세가 아니다.
+    집는 범위 (motion.CHECKED_AREA) 의 y 끝 + AREA_MARGIN_MM 은 FOLD_BACK_Y_MM 을 넘지 않아야 한다
+    (넘으면 집던 팔을 접힌 것으로 본다 — tests/test_fold_v2.py 가 확인).
     """
     try:
         bx, by = pk._pan_xy(arm_id)
@@ -196,7 +205,7 @@ def folded(tip: Callable, q: Sequence[float], arm_id: str, zones: hz.Zones | Non
         return False
     p = tip(q)
     x, y = float(p[0]), float(p[1])
-    return y > env[1][1] + motion.AREA_MARGIN_MM and math.hypot(x - bx, y - by) <= FOLD_RADIUS_MM
+    return y > FOLD_BACK_Y_MM and math.hypot(x - bx, y - by) <= FOLD_RADIUS_MM
 
 
 def fold_envelope(arm_id: str, env):
@@ -231,6 +240,7 @@ def obstacle_top(world: dict | None) -> float | None:
 
     pose_mm z 는 물체 가운데 높이 → 꼭대기 = 2z (pick_place.choose 와 같은 계산).
     높이를 못 읽는 물체는 세운 조각(STANDING_TOP_MM)으로 본다.
+    무엇인지 모르는 물건이 있는 칸은 가장 높이 세운 조각 (pick_place.UNKNOWN_TOP_MM) 으로 본다.
     """
     if not isinstance(world, dict) or world.get("valid") is False:
         return None  # 못 봤거나 믿을 수 없는 작업대 — 높이를 모름 (Codex 12/08 F1)
@@ -241,6 +251,9 @@ def obstacle_top(world: dict | None) -> float | None:
         except (AttributeError, IndexError, TypeError, ValueError):
             z = STANDING_TOP_MM
         top = max(top, z if math.isfinite(z) else STANDING_TOP_MM)
+    ids = {o.get("id") for o in world.get("objects") or [] if isinstance(o, dict)}
+    if pk.unknown_slots(world.get("slots") or {}, ids):
+        top = max(top, pk.UNKNOWN_TOP_MM)
     return top
 
 
@@ -276,6 +289,290 @@ def can_start(tip: Callable, q: Sequence[float], env, arm_id: str | None = None)
     return motion.inside(env, float(p[0]), float(p[1]), motion.AREA_MARGIN_MM)
 
 
+# ---------------- 어디에 있든 돌아오기 (12/13) ----------------
+# 결정 (12/11): 그 자리에서 수직으로 들기 → 높은 곳에서 이동 → 접기. 못 들 때만 사람에게 부탁.
+FAR_STEP_NAME = "높이 들어 제자리 쪽으로"
+FAR_STEP_MM = 20.0  # 받침 쪽으로 당길 때 들어갈 자리를 이 간격으로 찾는다
+FAR_MIN_RADIUS_MM = 120.0  # 받침 축에 이보다 가까이 당기지 않는다 (집게가 받침에 닿지 않게)
+FAR_TRIES = 12  # 들어갈 자리 후보 수 (가까운 것부터)
+FAR_ITERS = 60  # 바로 옆 자세만 찾으므로 (기본 300) 적게 — 안 되는 자리를 빨리 넘긴다
+ARM_GAP_MM = 100.0  # 경계를 넘어간 팔이 돌아올 때 두 팔 뼈대 사이 거리 (둘 다 접힌 자세가 119mm)
+# 처음부터 이보다 가까웠으면: 그때보다 이만큼 넘게 더 가까워지지만 않으면 된다
+ARM_GAP_SLACK_MM = 3.0
+
+
+def _cover_point(area, x: float, y: float):
+    """네모 area 를 점 (x, y) 까지 넓힌 네모."""
+    (x0, x1), (y0, y1) = area
+    return ((min(x0, x), max(x1, x)), (min(y0, y), max(y1, y)))
+
+
+def _far_lift(tip: Callable, start: Sequence[float], need: float, over, limits) -> list:
+    """그 자리에서 수직으로 need + FOLD_LIFT_MM 까지 드는 걸음들 ([] = 이미 높음). 못 들면
+    ValueError. tip 은 가장 낮은 손가락 끝 (motion.finger_low_tip).
+
+    한 번에 들면 옆으로 휘는 자세가 있어 (관절 공간 직선) 안 되면 여러 걸음으로 나눈다.
+    바닥 · 옆으로 벗어남 기준은 plan_fold 의 들기와 같다 (corridor_tip · LIFT_SAG_MM).
+    """
+    p0 = [float(v) for v in tip(start)[:3]]
+    top = float(need) + FOLD_LIFT_MM
+    if p0[2] >= top:
+        return []
+    grip = float(start[motion.GRIPPER])
+    lift_tip = corridor_tip(tip, p0[:2])
+    bad = ""
+    for n in (1, 2, 4):
+        steps, q = [], list(start)
+        for i in range(1, n + 1):
+            z = p0[2] + (top - p0[2]) * i / n
+            b = motion.reach_pose(tip, q, (p0[0], p0[1], z), limits)
+            pts = motion.path_tips(lift_tip, q, b)
+            floor = min(need, float(tip(q)[2]) - LIFT_SAG_MM)
+            bad = motion.area_problem(pts, over) or motion.floor_problem(pts, floor)
+            if bad:
+                break
+            q = [*[float(v) for v in b[:5]], grip]
+            steps.append(
+                motion.Step(
+                    FAR_STEP_NAME,
+                    tuple(q),
+                    guard_area=over,
+                    guard_floor_mm=floor,
+                    guard_tip=lift_tip,
+                )
+            )
+        if not bad:
+            return steps
+    raise ValueError(f"그 자리에서 똑바로 들 수 없습니다 ({bad})")
+
+
+def _reach_any(tip: Callable, q: Sequence[float], goal, limits):
+    """지금 자세 근처에서, 안 되면 팔꿈치를 편 반듯한 자세에서 찾은 관절 5개. 없으면 None."""
+    pan, roll = float(q[0]), float(q[4])
+    for seed in (q, [pan, 0.0, 0.0, 90.0, roll], [pan, -60.0, 60.0, 60.0, roll]):
+        try:
+            return motion.reach_pose(tip, seed, goal, limits, iters=FAR_ITERS)
+        except ValueError:
+            continue
+    return None
+
+
+def _far_pulls(tip: Callable, q: Sequence[float], arm_id: str, wide, need: float, limits):
+    """든 자세 q 에서 받침 쪽으로 똑바로 당겨 제 구역 (wide) 안으로 들어가는 자세들 (가까운 것부터).
+
+    높이는 지금 높이와 need + FOLD_LIFT_MM 두 가지. 걸음마다 [관절 6개, ...] (지나는 점들).
+    tip 은 가장 낮은 손가락 끝 (motion.finger_low_tip).
+    """
+    bx, by = pk._pan_xy(arm_id)
+    p = [float(v) for v in tip(q)[:3]]
+    r0 = math.hypot(p[0] - bx, p[1] - by)
+    if r0 < 1.0:
+        return
+    ux, uy = (p[0] - bx) / r0, (p[1] - by) / r0
+    grip = float(q[motion.GRIPPER])
+    n = 0
+    for z in dict.fromkeys((p[2], max(need + FOLD_LIFT_MM, min(p[2], need + 2 * FOLD_LIFT_MM)))):
+        way, cur, r = [], list(q), r0
+        while r > FAR_MIN_RADIUS_MM and n < FAR_TRIES:
+            r = max(FAR_MIN_RADIUS_MM, r - FAR_STEP_MM)
+            x, y = bx + ux * r, by + uy * r
+            b = _reach_any(tip, cur, (x, y, z), limits)
+            if b is None:
+                continue  # 이 거리에서는 그 높이가 안 됨 — 더 당겨 본다
+            cur = [*[float(v) for v in b[:5]], grip]
+            way.append(cur)
+            if motion.inside(wide, x, y):
+                n += 1
+                yield list(way)
+
+
+def far_plan(
+    tip: Callable,
+    start: Sequence[float],
+    near: Callable,
+    limits,
+    env,
+    arm_id: str,
+    obstacle_top_mm: float,
+    frame: Callable | None = None,
+) -> motion.Plan:
+    """어디에 있든 돌아오는 길 (12/13): 그 자리에서 수직으로 들기 → 높이 받침 쪽으로 → near.
+
+    near(q): 제 구역 안에서 쓰는 지금까지의 계획 (plan_fold · plan_standby). 지금 자세에서 그
+    계획이 되면 그대로 쓴다 (예전 동작과 같음). 안 되면 먼저 그 자리에서 들고, 받침 쪽으로 똑바로
+    당겨 제 구역 (fold_envelope) 안 높은 곳에 온 뒤 거기서 near 로 잇는다.
+    높이: 세운 L 위 (PASS_OVER_MM) 와 본 물체 위 (path_floor) 중 높은 쪽, 안 되면 본 물체 위.
+    높이는 가장 낮은 손가락 끝으로 잰다 (frame 을 줄 때 — 집게가 기울면 가운데보다 낮다).
+    지나는 범위: 제 구역을 지금 손끝까지 넓힌 네모 — 지금보다 더 사람 쪽 · 다른 팔 쪽으로 안 간다.
+    당기는 길이 없으면 옆으로 돌아가지 않고 거절한다. 다른 팔과의 거리는 여기서 보지 않는다
+    (return_order).
+    다 안 되면 ValueError — 사람이 손 · 원격조작으로 옮긴다.
+    """
+    try:
+        return near(start)
+    except ValueError as e:
+        first = e
+    if env is None:
+        raise first
+    wide = fold_envelope(arm_id, env)
+    p0 = [float(v) for v in tip(start)[:3]]
+    over = _cover_point(wide, p0[0], p0[1])
+    low = path_floor(obstacle_top_mm)
+    low_tip = tip if frame is None else motion.finger_low_tip(tip, frame)
+    grip = float(start[motion.GRIPPER])
+    why: ValueError | None = None
+    for need in dict.fromkeys((max(PASS_OVER_MM, low), low)):
+        try:
+            lifts = _far_lift(low_tip, start, need, over, limits)
+        except ValueError as e:
+            why = why or e
+            continue
+        q0 = list(lifts[-1].joints) if lifts else [*[float(v) for v in start[:5]], grip]
+        home = motion.inside(wide, p0[0], p0[1])  # 이미 제 구역 위면 당기지 않고 먼저 본다
+        ways = itertools.chain(
+            [([], wide)] if home else [],
+            ((w, wide) for w in _far_pulls(low_tip, q0, arm_id, wide, need, limits)),
+        )
+        for way, zone in ways:
+            pulls, a, bad = [], q0, ""
+            for b in way:
+                pts = motion.path_tips(low_tip, a, b)
+                bad = motion.area_problem(pts, over) or motion.floor_problem(pts, need)
+                if bad:
+                    break
+                pulls.append(
+                    motion.Step(
+                        FAR_STEP_NAME,
+                        tuple(b),
+                        guard_area=over,
+                        guard_floor_mm=need,
+                        guard_tip=low_tip,
+                    )
+                )
+                a = b
+            if bad:
+                why = ValueError(bad)
+                continue
+            try:
+                rest = near(a, zone)
+            except ValueError as e:
+                why = e
+                continue
+            note = (
+                f"지금 손끝 ({p0[0]:.0f}, {p0[1]:.0f}, {p0[2]:.0f}) 에서 "
+                + ("그 자리에서 들고 " if lifts else "")
+                + f"높이 {float(tip(a)[2]):.0f}mm 로 받침 쪽으로 온 뒤"
+            )
+            return motion.Plan([*lifts, *pulls, *rest.steps], [note, *rest.notes])
+    raise ValueError(
+        f"지금 손끝 ({p0[0]:.0f}, {p0[1]:.0f}, {p0[2]:.0f}) 에서 혼자 돌아올 길이 없습니다 — "
+        f"손이나 원격조작으로 팔을 들어 주세요 ({why or first})"
+    )
+
+
+def same_pose(q: Sequence[float], old: Sequence[float], tol_deg: float = 3.0) -> bool:
+    """관절 5개가 모두 tol_deg 안으로 그대로인가 (사람이 옮기지 않았나)."""
+    return all(abs(float(a) - float(b)) <= tol_deg for a, b in zip(q[:5], old[:5], strict=True))
+
+
+def arm_line(arm_id: str, q: Sequence[float]) -> np.ndarray:
+    """팔 뼈대: 어깨 축부터 관절들을 지나 손끝까지 점들 (매트 좌표 mm, FK)."""
+    c = ik.CALIB_MAT[arm_id]
+    m = c.mount
+    f = math.radians(m.forward_deg)
+    cf, sf = math.cos(f), math.sin(f)
+    t, pts = np.eye(4), []
+    for fixed, v, o in zip(ik._FIXED, q[:5], c.offsets_deg, strict=True):
+        t = t @ fixed @ ik._tf((0.0, 0.0, 0.0), ik._rpy(0.0, 0.0, math.radians(float(v) + o)))
+        pts.append(t[:3, 3].copy())
+    pts.append((t @ ik._tf(ik.TCP_MM, np.eye(3)))[:3, 3])
+    return np.array(
+        [
+            [b[0] * cf - b[1] * sf + m.x_mm, b[0] * sf + b[1] * cf + m.y_mm, b[2] + m.z_mm]
+            for b in pts
+        ]
+    )
+
+
+def lines_gap(a: np.ndarray, b: np.ndarray, n: int = 8) -> float:
+    """두 뼈대 (arm_line) 사이 가장 가까운 거리 (마디마다 n 점으로 나눠 봄, mm)."""
+    t = np.linspace(0.0, 1.0, n)[:, None]
+    pa, pb = (np.vstack([p[i] + (p[i + 1] - p[i]) * t for i in range(len(p) - 1)]) for p in (a, b))
+    return float(np.min(np.linalg.norm(pa[:, None] - pb[None], axis=2)))
+
+
+def crosses_split(arm_id: str, tips) -> bool:
+    """손끝 점들 중 다른 팔 쪽 (경계 x ARM_SPLIT_X_MM 너머) 이 있는가."""
+    left = pk._pan_xy(arm_id)[0] < ARM_SPLIT_X_MM
+    return any(float(p[0]) > ARM_SPLIT_X_MM if left else float(p[0]) < ARM_SPLIT_X_MM for p in tips)
+
+
+def line_crosses(arm_id: str, q: Sequence[float]) -> bool:
+    """팔 뼈대 (손끝만이 아니라 팔꿈치 · 손목까지) 가 다른 팔 쪽으로 넘어가 있는가."""
+    return crosses_split(arm_id, arm_line(arm_id, q))
+
+
+def on_user_side(arm_id: str, tip_mm, zones: hz.Zones | None = None) -> bool:
+    """손끝이 사람 구역 · 건넴 띠 쪽에 나가 있는가 (복귀 범위의 사람 쪽 끝보다 앞)."""
+    env = envelope(arm_id, zones)
+    return env is not None and float(tip_mm[1]) < env[1][0] - motion.AREA_MARGIN_MM
+
+
+def _clear_of(arm_id: str, qs, other_id: str, other_q) -> str:
+    """arm_id 가 qs 를 지나는 동안 가만히 있는 other 와 ARM_GAP_MM 이상 떨어지나. 아니면 이유."""
+    line = arm_line(other_id, other_q)
+    start = lines_gap(arm_line(arm_id, qs[0]), line)
+    need = min(ARM_GAP_MM, start - ARM_GAP_SLACK_MM)
+    low = min(lines_gap(arm_line(arm_id, q), line) for q in qs)
+    if low >= need:
+        return ""
+    return f"돌아오는 길이 다른 팔에서 {low:.0f}mm 까지 가까워집니다 (기준 {need:.0f}mm)"
+
+
+def return_order(plans: dict, starts: dict, unknown=()) -> list[tuple[str, ...]]:
+    """같이 돌아올 팔들의 차례 — [(같이 움직일 팔들), ...]. 어느 차례도 안 되면 ValueError.
+
+    plans: {팔 id: 이번에 움직일 계획}. starts: {팔 id: 지금 관절} — 안 움직이는 팔도 넣는다.
+    모두 제 쪽에서만 움직이면 예전처럼 한꺼번에 같이 간다 (범위가 겹치지 않음). 경계 x 300 을 넘어간
+    팔이 하나라도 있으면 한 팔씩, 움직이는 팔이 서 있는 팔의 뼈대와 떨어지는 차례로 간다.
+    unknown: 자리를 믿을 수 없는 팔 (연결 안 됨 · 못 읽음 · 이 작업이 잡지 않아 움직일 수 있음) —
+    넘어간 팔이 있으면 거절.
+    """
+    paths, over = {}, set()
+    for a, plan in plans.items():
+        qs, cur = [np.asarray(starts[a][:5], float)], starts[a]
+        for st in plan.steps:
+            qs += motion.path_qs(cur[:5], st.joints[:5])
+            cur = st.joints
+        paths[a] = qs
+        if any(line_crosses(a, q) for q in qs):
+            over.add(a)
+    for a, q in starts.items():  # 안 움직이는 팔이 넘어와 있을 때
+        if a not in plans and line_crosses(a, q):
+            over.add(a)
+    if not over:
+        return [tuple(plans)]
+    if unknown:
+        names = ", ".join(sorted(unknown))
+        raise ValueError(
+            f"다른 팔 쪽에 넘어와 있는데 {names} 위치를 모릅니다 (연결 안 됨 · 다른 일을 하는 중)"
+        )
+    why = ""
+    for order in itertools.permutations(plans):
+        now, bad = {a: list(q[:5]) for a, q in starts.items()}, ""
+        for a in order:
+            for b, q in now.items():
+                if b != a and not bad:
+                    bad = _clear_of(a, paths[a], b, q)
+            if bad:
+                break
+            now[a] = list(paths[a][-1])
+        if not bad:
+            return [(a,) for a in order]
+        why = why or bad
+    raise ValueError(f"{why} — 손이나 원격조작으로 팔을 떼어 주세요")
+
+
 def plan_standby(
     tip: Callable,
     start: Sequence[float],
@@ -288,8 +585,15 @@ def plan_standby(
     arm_id: str | None = None,
     roll: float | None = None,
     close_pct: float | None = None,
+    anywhere: bool = False,
+    start_env=None,
+    frame: Callable | None = None,
 ) -> motion.Plan:
     """지금 관절 6개(집게 포함) → 대기 자세 한 걸음. 못 쓰면 ValueError (이유를 담아).
+
+    anywhere: 참이면 (arm_id 도 줄 때) 이 길이 안 될 때 어디서든 돌아오는 길 (far_plan) 을 쓴다.
+    start_env: far_plan 만 준다 — 이미 높이 든 자리에서 잇는 길의 출발 · 길 범위 (env 대신).
+    frame: 관절 → 집게 축 (Kinematics.frame) — anywhere 길의 높이를 가장 낮은 손가락으로 잴 때.
 
     env: 복귀 범위 (envelope). 지금 손끝 · 지나는 길 모두 그 안이어야 한다. None 이면 거절.
     arm_id 를 주고 지금 팔이 접힌 자세(folded)면 출발 · 길 범위를 fold_envelope 로 넓힌다.
@@ -298,16 +602,36 @@ def plan_standby(
     close_pct: 빈 집게 닫은 값. 주면 도착 뒤 빈 집게 닫기 걸음 (shut_steps). 가는 동안 집게는
     지금 그대로 (열거나 닫지 않음).
     """
+    if anywhere and arm_id is not None:
+
+        def near(q, start_env=None):
+            return plan_standby(
+                tip,
+                q,
+                goal_mm,
+                area,
+                limits,
+                env=env,
+                obstacle_top_mm=obstacle_top_mm,
+                arm_id=arm_id,
+                roll=roll,
+                close_pct=close_pct,
+                start_env=start_env,
+            )
+
+        return far_plan(tip, start, near, limits, env, arm_id, obstacle_top_mm, frame)
     x, y, z = (float(v) for v in goal_mm[:3])
     if not all(math.isfinite(v) for v in (x, y, z)):
-        raise ValueError("대기 자세: 숫자가 아닙니다")
+        raise ValueError("준비 자세: 숫자가 아닙니다")
     if area is not None and not motion.inside(area, x, y, motion.AREA_MARGIN_MM):
-        raise ValueError(f"대기 자세 ({x:.0f}, {y:.0f}) 가 확인 범위 밖")
+        raise ValueError(f"준비 자세 ({x:.0f}, {y:.0f}) 가 확인 범위 밖")
     if env is None:
-        raise ValueError("이 팔은 대기 자세로 옮길 복귀 범위가 없습니다")
+        raise ValueError("이 팔은 준비 자세로 옮길 복귀 범위가 없습니다")
     p0 = [float(v) for v in tip(start)[:3]]
     fold = arm_id is not None and folded(tip, start, arm_id)
-    if arm_id is not None:
+    if start_env is not None:
+        env = start_env
+    elif arm_id is not None:
         env = start_envelope(tip, start, arm_id, env)
     if not can_start(tip, start, env):
         raise ValueError(
@@ -340,7 +664,7 @@ def plan_standby(
             floor = min(need, float(pts[0][2])) if rel else need
         bad = motion.area_problem(pts, env) or motion.floor_problem(pts, floor)
         if bad:
-            raise ValueError(f"지금 자세→대기 자세: {bad}")
+            raise ValueError(f"지금 자세→준비 자세: {bad}")
         lows.append(min(float(p[2]) for p in motion.path_tips(tip, a, b)))
         steps.append(
             motion.Step(
@@ -356,7 +680,7 @@ def plan_standby(
     shut = shut_steps(start, steps[-1], close_pct, open_g, tip, ARRIVE_TOL_MM)
     steps += shut
     notes = [
-        f"지금 손끝 ({p0[0]:.0f}, {p0[1]:.0f}, {p0[2]:.0f}) → 대기 자세 ({x:.0f}, {y:.0f}, {z:.0f})"
+        f"지금 손끝 ({p0[0]:.0f}, {p0[1]:.0f}, {p0[2]:.0f}) → 준비 자세 ({x:.0f}, {y:.0f}, {z:.0f})"
         f" · 가장 낮은 곳 {min(lows):.0f}mm (기준 {need:.1f}mm)"
         + (" · 접힌 자세에서 출발" if fold else "")
         + (f" · 먼저 {need + FOLD_LIFT_MM:.0f}mm 까지 들어 올림" if up is not None else "")
@@ -386,6 +710,8 @@ def go_standby(
     zones: hz.Zones | None = None,
     roll: float | None = None,
     close_pct: float | None = None,
+    anywhere: bool = False,
+    path_ok: Callable[[Sequence[float], motion.Plan], str] | None = None,
 ) -> SkillResult:
     """팔 하나를 대기 자세로 옮긴다. 결과는 Skill 과 같은 SkillResult.
 
@@ -396,6 +722,9 @@ def go_standby(
     obstacle_top_mm: 매트 위 가장 높은 물체 꼭대기. 모르면 세운 조각 높이 (기본).
     roll: 손목 돌림 (관절 5, 도, config wrist_roll). 주면 도착 때 관절 5 도 본다.
     close_pct: 빈 집게 닫은 값 (empty_close_pct). 주면 가며 집게를 닫고 도착 때 닫혔는지 본다.
+    anywhere: 제 구역 밖에서도 돌아온다 (far_plan, config fold_anywhere).
+    path_ok(지금 관절, 계획): 이번에 정말 갈 길을 움직이기 직전에 한 번 더 본다 (다른 팔과의 거리).
+      안 되는 까닭을 돌려주면 움직이지 않는다.
     """
     t0 = clock()
     obs: dict = {"arm": arm_id, "goal_mm": [float(v) for v in goal_mm[:3]]}
@@ -427,9 +756,13 @@ def go_standby(
             arm_id=arm_id,
             roll=roll,
             close_pct=close_pct,
+            anywhere=anywhere,
+            frame=getattr(k, "frame", None),
         )
+        if path_ok is not None and (bad := path_ok(start, plan)):
+            raise ValueError(bad)
     except ValueError as e:
-        return result("FAILED", "OUT_OF_REACH", reason=f"대기 자세로 못 감: {e}")
+        return result("FAILED", "OUT_OF_REACH", reason=f"준비 자세로 못 감: {e}")
     return _run(
         arm,
         k,
@@ -440,7 +773,7 @@ def go_standby(
         cancelled,
         danger,
         speed_pct,
-        "대기 자세",
+        "준비 자세",
         roll=roll,
         close_pct=close_pct,
     )
@@ -482,9 +815,43 @@ def _run(
     if cancelled():
         return result("HOLD", "ESTOP", reason="시작 전에 정지됨")
     d = danger(arm)
+    # 무엇이 세웠나 (B5): 부르는 쪽 취소(cancel)만으로 섰을 때만 observations["stop_cause"] =
+    # "cancel" 과 선 직후 관절(stop_joints)을 남긴다. 모터 위험 · 길 검사 · 그 밖의 정지는 남기지
+    # 않는다 — 같은 ESTOP 상태라도 이어 움직여도 되는 정지가 아니다
+    cause = {"v": ""}
 
     def check() -> str:
-        return d() or ("정지됨 (취소)" if cancelled() else "")
+        bad = d()
+        if bad:
+            cause["v"] = "danger"
+            return bad
+        if cancelled():
+            cause["v"] = cause["v"] or "cancel"
+            return "정지됨 (취소)"
+        return ""
+
+    base_guard = motion.step_guard(k.tip, area)
+
+    def guard(*a, **kw) -> str:
+        bad = base_guard(*a, **kw)
+        if bad:
+            cause["v"] = cause["v"] or "guard"
+        return bad
+
+    def mark_cancel() -> None:
+        # hub 가 팔을 세우면(arm.stop) 걸음이 check 전에 ESTOP 으로 끝날 수 있다 — 모터 위험 ·
+        # 길 검사로 선 것이 아니고 취소가 걸려 있으면 취소로 선 것이다
+        if not cause["v"] and cancelled():
+            cause["v"] = "cancel"
+        if cause["v"] != "cancel" or "stop_failed" in obs:
+            return
+        obs["stop_cause"] = "cancel"
+        try:
+            q = arm.read_joints()
+        except Exception:
+            q = None
+        if q:
+            obs["stop_joints"] = [float(v) for v in q]
 
     try:
         # 열기 · 닫기 (close · open) 걸음은 없다. 빈 집게 닫기 (shut) 는 걸음에 적힌 값을 쓴다
@@ -495,15 +862,19 @@ def _run(
             0.0,
             100.0,
             check,
-            guard=motion.step_guard(k.tip, area),
+            guard=guard,
         )
     except Exception as e:  # 통신 오류 등 — 팔을 세우고 사람 확인
         _stop(arm, obs)
         return result("HOLD", "STATE_INVALID", error=f"{type(e).__name__}: {e}")
     obs.update(run_status=r.status, run_at=r.at, run_message=r.message, notes=plan.notes)
+    if r.stop_failed:
+        # 걸음 중 세우며 보낸 첫 정지 명령이 실패했다 — 두 번째 정지가 돼도 남긴다 (Codex B5-F1)
+        obs["stop_failed"] = r.stop_failed
     if r.status != "DONE":
         _stop(arm, obs)  # 정지 결과를 남긴다 (F2)
         if r.status == "ESTOP":
+            mark_cancel()
             return result("HOLD", "ESTOP", reason=r.message or "정지")
         if r.status == "GRIP_BLOCKED":
             return result(
@@ -516,6 +887,8 @@ def _run(
             )
         return result("HOLD", "STATE_INVALID", reason=r.message or r.status)
     if cancelled():
+        cause["v"] = cause["v"] or "cancel"
+        mark_cancel()  # 명령은 다 갔지만 도착 확인 전 — 선 자리를 남긴다
         return result("HOLD", "ESTOP", reason="정지됨 (취소)")
     now = arm.read_joints()  # 명령이 끝났다 ≠ 도착했다 (F4)
     if now is None:
@@ -734,6 +1107,72 @@ def at_fold(
     return near <= FOLD_ARRIVE_TOL_MM and not roll_off(q, roll)
 
 
+def fold_approach(
+    tip: Callable,
+    start: Sequence[float],
+    arm_id: str,
+    obstacle_top_mm: float,
+    limits=motion.JOINT_LIMITS,
+    zones: hz.Zones | None = None,
+    frame: Callable | None = None,
+    start_area=None,
+) -> motion.Approach | None:
+    """접힌 자세에서 준비 자세를 거치지 않고 바로 집으러 갈 때의 앞부분 (결정 4, 12/12).
+
+    쓰는 때: 지금 팔이 접힌 자세 (folded) 이거나, 출발 범위 (start_area ± AREA_MARGIN_MM) 밖이면서
+    받침 둘레 범위 (fold_envelope) 안일 때 — 높이 지나다 손 때문에 선 자리에서 이어 갈 때
+    (Codex 12/13 F3, "어디에 있든 그 자리에서 들기 → 높은 곳에서 이동"). 그 밖이면 None —
+    집기 계획은 예전 그대로 출발한다 (범위 안이면 그냥 출발, 범위 밖이면 StartOutsideArea).
+    길 모양 (사람처럼): 그 자리에서 펴며 높이 들기 → 높은 곳으로 A 바로 위까지 → A 위 통로에서만
+    내려오기 (뒤의 둘은 motion.join_approach). 높이 지나는 길의 바닥 = PASS_OVER_MM (세운 L 위)
+    과 path_floor (본 것 중 가장 높은 물체 위) 중 높은 쪽.
+    들기: plan_standby 의 첫 걸음과 같은 기준으로 그 자리에서 수직으로, 바닥 + FOLD_LIFT_MM 까지,
+    옆으로 벗어나지 않게 (corridor_tip), 바닥 = 지금 높이 − LIFT_SAG_MM. 이미 그만큼 높으면 드는
+    걸음 없음. 지나도 되는 범위 = fold_envelope (받침 둘레 + 복귀 범위, 사람 쪽은 넓히지 않음).
+    obstacle_top_mm: 매트 위 가장 높은 물체 꼭대기 (모르면 부르는 쪽이 세운 조각 높이로).
+    들 수 없으면 ValueError.
+    """
+    env = envelope(arm_id, zones)
+    if env is None:
+        return None
+    wide = fold_envelope(arm_id, env)
+    p0 = [float(v) for v in tip(start)[:3]]
+    if not folded(tip, start, arm_id, zones):
+        if start_area is None or motion.inside(start_area, p0[0], p0[1], motion.AREA_MARGIN_MM):
+            return None
+        # 지나는 길 검사 (area_problem · step_guard) 와 같은 여유 (Codex 12/13 F3)
+        if not motion.inside(wide, p0[0], p0[1], motion.AREA_MARGIN_MM):
+            return None
+    need = max(PASS_OVER_MM, path_floor(obstacle_top_mm))
+    grip = float(start[motion.GRIPPER]) if len(start) > motion.GRIPPER else None
+    # 높이는 가장 낮은 손가락 끝으로 잰다 (집게가 기울면 가운데보다 낮다, Codex 12/13 F2)
+    low = None if frame is None else motion.finger_low_tip(tip, frame)
+    up = fold_up(low or tip, start, need, limits)
+    steps: list[motion.Step] = []
+    if up is not None:
+        if grip is None:
+            raise ValueError("접힌 자세에서 들기: 집게 값을 모릅니다")
+        lift_tip = corridor_tip(tip, p0[:2])
+        floor = min(need, p0[2] - LIFT_SAG_MM)
+        pts = motion.path_tips(lift_tip, start, up)
+        bad = motion.area_problem(pts, wide) or motion.floor_problem(pts, floor)
+        if bad:
+            raise ValueError(f"접힌 자세에서 들기: {bad}")
+        steps.append(
+            motion.Step(
+                motion.APPROACH_STEP_NAME,
+                (*[float(v) for v in up[:5]], grip),
+                guard_area=wide,
+                guard_floor_mm=floor,
+                guard_tip=lift_tip,
+            )
+        )
+    from_q = tuple(float(v) for v in (start if up is None else up)[:5])
+    return motion.Approach(
+        tuple(steps), from_q, wide, need, (p0[0], p0[1], p0[2]), grip, limits, low
+    )
+
+
 def plan_fold(
     tip: Callable,
     start: Sequence[float],
@@ -745,8 +1184,15 @@ def plan_fold(
     obstacle_top_mm: float = STANDING_TOP_MM,
     roll: float | None = None,
     close_pct: float | None = None,
+    anywhere: bool = False,
+    start_env=None,
+    frame: Callable | None = None,
 ) -> motion.Plan:
     """지금 관절 6개 → 접힌 자세 (관절 5개 또는 손끝 [x, y, z], fold_target). 못 쓰면 ValueError.
+
+    anywhere: 참이면 아래 길이 안 될 때 어디서든 돌아오는 길 (far_plan) 을 쓴다 (12/13).
+    start_env: far_plan 만 준다 — 이미 높이 든 자리에서 잇는 길의 출발 범위.
+    frame: plan_standby 와 같음.
 
     roll: 손끝 설정일 때 접힌 자세의 손목 돌림 (관절 5, 도). 관절 5개 설정이면 안 쓴다.
     close_pct: 빈 집게 닫은 값. 주면 도착 뒤 빈 집게 닫기 걸음 (plan_standby 와 같음).
@@ -758,6 +1204,23 @@ def plan_fold(
     """
     if env is None:
         raise ValueError("이 팔은 복귀 범위가 없습니다")
+    if anywhere:
+
+        def near(q, start_env=None):
+            return plan_fold(
+                tip,
+                q,
+                fold_q,
+                limits,
+                env=env,
+                arm_id=arm_id,
+                obstacle_top_mm=obstacle_top_mm,
+                roll=roll,
+                close_pct=close_pct,
+                start_env=start_env,
+            )
+
+        return far_plan(tip, start, near, limits, env, arm_id, obstacle_top_mm, frame)
     target = fold_target(tip, start, fold_q, limits, roll)
     lo, hi = limits
     for i, v in enumerate(target):
@@ -768,12 +1231,16 @@ def plan_fold(
             f"설정한 접힌 자세가 받침 가까이(받침 축에서 {FOLD_RADIUS_MM:.0f}mm 안)가 아닙니다"
         )
     p0 = [float(v) for v in tip(start)[:3]]
-    if not can_start(tip, start, env, arm_id):
+    if not (
+        can_start(tip, start, env, arm_id)
+        if start_env is None
+        else motion.inside(start_env, p0[0], p0[1], motion.AREA_MARGIN_MM)
+    ):
         raise ValueError(
             f"지금 손끝 ({p0[0]:.0f}, {p0[1]:.0f}) 이 이동 범위 밖입니다 (사람 구역 · "
             "건넴 띠 · 다른 팔 쪽) — 원격조작이나 손으로 팔을 매트 로봇 쪽 위로 옮겨 주세요"
         )
-    wide = fold_envelope(arm_id, env)
+    wide = fold_envelope(arm_id, env) if start_env is None else start_env
     need = path_floor(obstacle_top_mm)
     goal = [float(v) for v in tip(target)[:3]]
     if goal[2] < FOLD_MIN_Z_MM:
@@ -849,11 +1316,16 @@ def go_fold(
     zones: hz.Zones | None = None,
     roll: float | None = None,
     close_pct: float | None = None,
+    anywhere: bool = False,
+    path_ok: Callable[[Sequence[float], motion.Plan], str] | None = None,
 ) -> SkillResult:
     """팔 하나를 접힌 자세로 옮긴다. 결과 모양 · 정지 · 도착 확인은 go_standby 와 같다.
 
     roll: 손끝으로 정한 접힌 자세의 손목 돌림 (관절 5개 설정이면 안 씀).
     close_pct: 빈 집게 닫은 값 (go_standby 와 같음).
+    anywhere: 제 구역 밖에서도 돌아온다 (far_plan, config fold_anywhere).
+    path_ok(지금 관절, 계획): 이번에 정말 갈 길을 움직이기 직전에 한 번 더 본다 (다른 팔과의 거리).
+      안 되는 까닭을 돌려주면 움직이지 않는다.
     """
     t0 = clock()
     obs: dict = {"arm": arm_id, "fold": [float(v) for v in fold_q]}
@@ -884,7 +1356,11 @@ def go_fold(
             obstacle_top_mm=obstacle_top_mm,
             roll=roll,
             close_pct=close_pct,
+            anywhere=anywhere,
+            frame=getattr(k, "frame", None),
         )
+        if path_ok is not None and (bad := path_ok(start, plan)):
+            raise ValueError(bad)
     except ValueError as e:
         return result("FAILED", "OUT_OF_REACH", reason=f"접힌 자세로 못 감: {e}")
     target = [float(v) for v in plan.steps[-1].joints[:5]]
@@ -920,7 +1396,7 @@ def _stop(arm, obs: dict) -> None:
         obs["stop_failed"] = why
 
 
-def dry_run(
+def plan_for(
     kind: str,
     arm,
     arm_id: str,
@@ -931,21 +1407,21 @@ def dry_run(
     zones: hz.Zones | None = None,
     roll: float | None = None,
     close_pct: float | None = None,
-) -> str | None:
-    """움직이지 않고 지금 자세에서 계획만 세워 본다. 못 가면 이유, 갈 수 있으면 None.
+    anywhere: bool = False,
+) -> tuple[list, motion.Plan]:
+    """움직이지 않고 지금 자세에서 세운 계획 (지금 관절, Plan). 못 가면 ValueError (팔 이름 · 이유).
 
     kind: "standby" (target = 손끝 x, y, z) · "fold" (target = config fold 값).
-    roll: config wrist_roll (go_standby · go_fold 와 같은 값). close_pct 도 같은 값.
-    여러 팔을 같이 움직이기 전에 모든 팔이 갈 수 있는지 먼저 본다 (하나라도 못 가면 아무도 안 감).
+    roll: config wrist_roll (go_standby · go_fold 와 같은 값). close_pct · anywhere 도 같은 값.
     """
     start = arm.read_joints()
     if start is None:
-        return f"{arm_id}: 관절 읽기 실패"
+        raise ValueError(f"{arm_id}: 관절 읽기 실패")
     k = (kinematics or pk.real_kinematics)(arm_id)
     env = envelope(arm_id, zones)
     try:
         if kind == "standby":
-            plan_standby(
+            plan = plan_standby(
                 k.tip,
                 start,
                 target,
@@ -956,9 +1432,11 @@ def dry_run(
                 arm_id=arm_id,
                 roll=roll,
                 close_pct=close_pct,
+                anywhere=anywhere,
+                frame=getattr(k, "frame", None),
             )
         else:
-            plan_fold(
+            plan = plan_fold(
                 k.tip,
                 start,
                 target,
@@ -968,8 +1446,22 @@ def dry_run(
                 obstacle_top_mm=obstacle_top_mm,
                 roll=roll if len(target) == 3 else None,
                 close_pct=close_pct,
+                anywhere=anywhere,
+                frame=getattr(k, "frame", None),
             )
     except ValueError as e:
-        where = "대기 자세" if kind == "standby" else "접힌 자세"
-        return f"{arm_id}: {where}로 못 감: {e}"
+        where = "준비 자세" if kind == "standby" else "접힌 자세"
+        raise ValueError(f"{arm_id}: {where}로 못 감: {e}") from e
+    return [float(v) for v in start], plan
+
+
+def dry_run(kind: str, arm, arm_id: str, target, **kw) -> str | None:
+    """plan_for 로 계획만 세워 본다. 못 가면 이유, 갈 수 있으면 None (인자는 plan_for 와 같음).
+
+    여러 팔을 같이 움직이기 전에 모든 팔이 갈 수 있는지 먼저 본다 (하나라도 못 가면 아무도 안 감).
+    """
+    try:
+        plan_for(kind, arm, arm_id, target, **kw)
+    except ValueError as e:
+        return str(e)
     return None

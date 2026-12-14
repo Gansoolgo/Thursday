@@ -73,7 +73,9 @@ def test_p1_2_a_refused_way_back_keeps_the_mark_unless_away_from_the_slot(two):
     a.active, a.astray = True, {"follower_1"}
     a.tick(True, set())
     said = settle(a, two)
-    assert a.astray == {"follower_1"} and not a.active and "대기 자리로 돌리지 못했어요" in said[0]
+    assert (
+        a.astray == {"follower_1"} and not a.active and "기다리는 자리로 돌리지 못했어요" in said[0]
+    )
     away = {"stage": "plan", "reason": "x", "away_from_slot": True}
     sk.back = lambda arm, hand_ok: ("FAILED", "OUT_OF_REACH", away)
     a.start()
@@ -167,13 +169,16 @@ def test_p1_2_recheck_place_held_checks_that_the_arm_came_back():
     arm = LagArm([150.0, 235.0, 150.0, 0.0, 0.0, 15.0], stuck)
     r = drop_skill(arm).place_held("follower_1", "H1", HELD)
     assert r.status == "HOLD" and r.observations.get("released") is True  # 놓기는 했다
-    assert "떨어져 멈췄어요" in r.observations["reason"]
+    # 대기 자리에 안 왔으니 빈 집게를 닫지 않고 그 자리에 세운다 (12/09 빈 집게 닫기 전 도착 확인)
+    assert r.observations["run_status"] == "FAILED"
+    assert "집게 안 닫음" in r.observations["run_message"] and arm.stopped
+    assert arm.sent[-1][5] > 5.0  # 닫기 명령은 나가지 않았다
 
 
 def test_p1_2_recheck_assembly_keeps_the_away_mark_when_the_arm_did_not_arrive(two):
     clock = Clock()
     sk = DropSkills(ok_arms=("follower_1",))
-    short = {"stage": "run", "reason": "대기 자리에서 90mm 떨어져 멈췄어요"}
+    short = {"stage": "run", "reason": "기다리는 자리에서 90mm 떨어져 멈췄어요"}
     sk.back = lambda arm, hand_ok: ("HOLD", "STATE_INVALID", short)
     a = flow(two, sk, wsh(("soma_p", "S1")), clock)
     a.active, a.astray = True, {"follower_1"}
@@ -417,3 +422,29 @@ def test_restart_after_a_full_round_ignores_last_rounds_used_pieces(two):
     assert a._used() == [] and "soma_p" not in a.stale
     used["v"] = [*used["v"], "soma_p"]  # 이번 조립에서 P 를 씀
     assert a._used() == ["soma_p"]
+
+
+# ---------------- Codex 12/08 F4: 올려 맞춘 칸 위 자세로 되돌아오기 ----------------
+def test_f4_go_wait_reuses_the_above_pose_the_place_plan_actually_used():
+    """가르친 칸 위가 낮아 놓기 계획이 칸 위 자세를 올렸으면, 멈춘 뒤 복귀도 그 자세를 먼저 거친다.
+
+    새로 계산한 자세(옮기는 높이 + 0.5mm)는 실제 팔이 조금만 처져도 옆 이동 검사에 걸린다.
+    """
+    low_above = {"H1": {"follower_1": motion.TaughtPlace((60, 130, 35, 0, 0), (60, 130, 25, 0, 0))}}
+
+    def skill(arm):
+        sk = drop_skill(arm)
+        sk.handover_poses = low_above
+        return sk
+
+    # 놓기: 가르친 칸 위(쥔 조각 최저 22.5mm < 27.5)를 올려 맞춰 놓는다
+    place_arm = MockJointArm([150.0, 235.0, 150.0, 0.0, 0.0, 15.0], release_on_open=True)
+    r = skill(place_arm).place_held("follower_1", "H1", HELD)
+    assert r.status == "SUCCESS", r.observations
+    used = place_arm.sent[0][:5]  # 첫 걸음 = 놓기 계획이 쓴 칸 위 자세
+    assert used[2] > 35.0 and any("계산으로 올림" in n for n in r.observations["notes"])
+    # 놓다가 낮게 섬 (쥔 채) → 복귀는 실제 앱처럼 새 Skill 객체로 (runtime 이 매번 새로 만든다)
+    arm = MockJointArm([60.0, 130.0, 30.0, 0.0, 0.0, 15.0])
+    back = skill(arm).go_wait("follower_1", slot_id="H1", held=HELD)
+    assert back.status == "SUCCESS", back.observations
+    assert arm.sent[0][:5] == pytest.approx(list(used))  # 같은 칸 위 자세로 거슬러 올라감

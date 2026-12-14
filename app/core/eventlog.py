@@ -116,6 +116,19 @@ class EventLog:
             self._write({"type": "event", **row})
             return row
 
+    def note(self, kind: str, data: dict) -> dict:
+        """파일에만 남기는 참고 줄 {"type": kind, ...}. 진행 줄 · 상태(fsm) · 화면은 그대로다."""
+        with self._lock:
+            row = _jsonable(
+                {
+                    "at": round(self._clock() - self._t0, 1),
+                    "time": time.strftime("%H:%M:%S", time.localtime(self._clock())),
+                    **data,
+                }
+            )
+            self._write({"type": kind, **row})
+            return row
+
     def steps(self, last: int | None = None) -> list[dict]:
         """진행 줄 전체, 또는 마지막 last 개."""
         with self._lock:

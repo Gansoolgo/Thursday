@@ -503,3 +503,128 @@ def test_f4_old_no_hand_result_is_not_fresh_after_calibration_change(hub, monkey
     assert not brain._hand_fresh() and brain._hand_block() is not None
     brain.eyes([])
     assert brain._hand_fresh() and brain._hand_block() is None
+
+
+# ---------------- 분명히 틀어졌으면 팔 막기 (12/11 결정 2-3) ----------------
+def mm_shift(mm):
+    """매트 위에서 모든 마커가 x 로 mm 만큼 밀려 보이는 화면."""
+    inv = np.linalg.inv(TOP_H)
+    return {
+        i: tc.apply_h(inv, tc.ideal_corners(MARKERS["centers_mm"][i], MARKERS["size_mm"]) + [mm, 0])
+        for i in (0, 1, 2, 3)
+    }
+
+
+@pytest.fixture
+def blocking(monitor):
+    monitor.block_mm = 10.0
+    return monitor
+
+
+def test_block_clear_shift_at_start_blocks_until_refit(view, hub, blocking):
+    view["markers"] = mm_shift(20)
+    assert blocking.block_reason() is None and not blocking.checking()  # 카메라 없음
+    connect_top(hub)
+    assert blocking.checking()  # 첫 검사 전
+    blocking.poll()
+    blocking.poll()
+    assert not blocking.checking()
+    why = blocking.block_reason()
+    assert "20mm" in why and "보정을 다시 맞춰 주세요" in why
+    assert blocking.check("top")["status"] == "warn" and blocking.block_reason() == why  # 그대로
+    assert blocking.fit("top", force=True)["ok"]
+    assert blocking.block_reason() is None
+
+
+@pytest.mark.parametrize(
+    "markers",
+    [
+        mm_shift(0),
+        mm_shift(7),  # 알림 기준 (5mm) 은 넘지만 막는 기준 (10mm) 아래
+        {0: mm_shift(30)[0]},  # 가려서 모름 (마커 하나)
+        {**mm_shift(0), 2: mm_shift(30)[2]},  # 하나만 틀어짐 — 그 마커 쪽 문제일 수 있다
+        {},
+    ],
+)
+def test_block_only_when_it_is_clearly_off(view, hub, blocking, markers):
+    view["markers"] = markers
+    connect_top(hub)
+    blocking.poll()
+    blocking.poll()
+    assert blocking.block_reason() is None and not blocking.checking()
+
+
+def test_block_recheck_frees_it_and_never_starts_it(view, hub, blocking):
+    view["markers"] = mm_shift(20)
+    connect_top(hub)
+    blocking.poll()
+    blocking.poll()
+    assert blocking.block_reason()
+    view["markers"] = {0: mm_shift(0)[0]}  # 가려서 모름 — 풀지 않는다
+    blocking.check("top")
+    assert blocking.block_reason()
+    view["markers"] = {i: mm_shift(7)[i] for i in (0, 1)}  # 일부만 보임 — 풀지 않는다
+    blocking.check("top")
+    assert blocking.block_reason()
+    view["markers"] = mm_shift(7)
+    blocking.check("top")
+    assert blocking.block_reason() is None
+    view["markers"] = mm_shift(20)  # [다시 검사] 로는 새로 막지 않는다 (켤 때 · 다시 연결 때만)
+    assert blocking.check("top")["status"] == "warn" and blocking.block_reason() is None
+
+
+def test_block_reconnect_checks_again(view, hub, blocking):
+    connect_top(hub)
+    blocking.poll()
+    blocking.poll()
+    assert blocking.block_reason() is None
+    view["markers"] = mm_shift(20)
+    connect_top(hub)
+    assert blocking.checking()
+    blocking.poll()
+    blocking.poll()
+    assert blocking.block_reason()
+    assert hub.disconnect_cam("top").ok
+    assert blocking.block_reason() is None  # 카메라가 없으면 막을 까닭도 없다 (손 감지가 막는다)
+
+
+def test_block_stays_when_the_new_value_could_not_be_applied(view, hub, blocking):
+    """파일에는 새 값을 저장했지만 앱이 옛 값으로 돌면 풀지 않는다 (Codex R16 F12)."""
+    view["markers"] = mm_shift(20)
+    connect_top(hub)
+    blocking.poll()
+    blocking.poll()
+    assert blocking.block_reason()
+    works = blocking.on_change
+
+    def broken(*a):
+        raise RuntimeError("적용 실패")
+
+    blocking.on_change = broken
+    blocking.fit("top", force=True)
+    assert blocking.block_reason()
+    assert blocking.check("top")["status"] == "ok" and blocking.block_reason()  # [다시 검사] 로도
+    connect_top(hub)  # 다시 연결해 저절로 검사해도
+    blocking.poll()
+    blocking.poll()
+    assert blocking.block_reason()
+    blocking.on_change = works
+    assert blocking.fit("top", force=True)["ok"] and blocking.block_reason() is None
+
+
+def test_block_off_by_default_and_side_camera_never_blocks(view, hub, monitor):
+    view["markers"] = mm_shift(20)
+    connect_top(hub)
+    monitor.poll()
+    monitor.poll()
+    assert monitor.block_reason() is None
+
+
+def test_block_server_wires_the_setting_to_the_brain(hub, monitor):
+    from test_server_v2 import parts
+
+    from app.core import brain as br
+
+    brain = br.Brain(hub, parts(), config=from_dict({"calib_block_mm": 12}))
+    server.ScreenServer(brain, calib=monitor)
+    assert monitor.block_mm == 12 and brain.calib is monitor and hub.start_block is not None

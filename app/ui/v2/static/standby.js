@@ -1,5 +1,5 @@
-/* 한방 v2 설정 탭 — 팔 대기 자세 카드 (config/hanbang_v2.yaml standby).
-   - [대기 자세로]: 두뇌가 "옮길까요?" 를 묻기만 한다. 움직이는 것은 말 · 글자 칸의 "응" 뒤 (승인 버튼 없음).
+/* 한방 v2 설정 탭 — 팔 준비 자세 카드 (config/hanbang_v2.yaml standby).
+   - [준비 자세로]: 두뇌가 "옮길까요?" 를 묻기만 한다. 움직이는 것은 말 · 글자 칸의 "응" 뒤 (승인 버튼 없음).
    - [지금 자세 기록]: 지금 손끝을 설정 파일 모양으로 보여 준다. 파일은 사람이 고친다 (서버는 안 씀).
    - 글자는 모두 textContent 로 넣는다. settings.js 와 따로 둔다 (같은 파일을 여러 작업이 고치지 않게). */
 (() => {
@@ -53,9 +53,9 @@
     root.replaceChildren(
       ...ARMS.map(([arm, , label]) => {
         const card = el("div", "card dev");
-        const head = el("strong", "dev-name", `${label} 대기 자세`);
+        const head = el("strong", "dev-name", `${label} 준비 자세`);
         const value = el("p", "dev-line");
-        const go = button("대기 자세로", (b) => act(b, "standby_go", arm));
+        const go = button("준비 자세로", (b) => act(b, "standby_go", arm));
         const note = button("지금 자세 기록", (b) => act(b, "standby_note", arm));
         const row = el("div", "actions");
         row.append(go, note);
@@ -82,7 +82,7 @@
         : "비어 있음 — 기능 꺼짐 (config/hanbang_v2.yaml 의 standby)";
       setEnabled(
         c.go,
-        !v ? "대기 자세가 설정에 없어요" : !ok ? "연결돼 있지 않아요" : busy ? "작업 중이에요" : s.estop ? "정지 상태예요" : "",
+        !v ? "준비 자세가 설정에 없어요" : !ok ? "연결돼 있지 않아요" : busy ? "작업 중이에요" : s.estop ? "정지 상태예요" : "",
       );
       setEnabled(c.note, ok ? "" : "연결돼 있지 않아요");
     }

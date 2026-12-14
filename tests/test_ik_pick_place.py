@@ -32,12 +32,14 @@ def fake_tip(q):
 def test_plan_order_and_gripper():
     plan = pp.plan_pick_place(fake_solver(), fake_tip, [150, 330, 80, 0, 0, 40], A, B, 40, 5)
     names = [s.name for s in plan.steps]
-    assert names[0].startswith("A 위") and names[-1] == "B 위로 빠지기"
+    assert names[0].startswith("A 위") and names[-2] == "B 위로 빠지기"
+    assert names[-1] == "B 위 — 빈 집게 닫기"  # 놓고 빠진 뒤 빈 집게를 닫는다 (12/09)
     kinds = [s.kind for s in plan.steps]
-    assert kinds.count("close") == 1 and kinds.count("open") == 1
+    assert kinds.count("close") == 1 and kinds.count("open") == 1 and kinds[-1] == "shut"
     assert kinds.index("close") < kinds.index("open")
     grip = [s.joints[pp.GRIPPER] for s in plan.steps]
-    assert grip == [40, 40, 5, 5, 5, 5, 40, 40]
+    assert grip == [40, 40, 5, 5, 5, 5, 40, 40, 5]
+    assert plan.steps[-1].joints[:5] == plan.steps[-2].joints[:5]
     # 집기 · 놓기 자세는 잡는 높이, 위 자세는 ABOVE 높이
     assert plan.steps[1].joints[:3] == (150, 330, pp.GRASP_Z_MM)
     assert plan.steps[3].joints[:3] == (150, 330, pp.ABOVE_MM)
@@ -131,6 +133,7 @@ class FakeArm:
     ):
         self.jam_open = jam_open  # 한 번 닫은 뒤로 집게가 안 열림
         self.closed_once = False
+        self.piece = True  # 쥘 조각이 있음. 쥔 뒤 열면 빠진다 (빈 집게 닫기가 다 닫히게)
         self.joints = list(START)
         self.stuck = stuck_gripper  # 집게가 이 값에 걸려 안 움직임
         self.lag = lag  # (몇 번째 명령 뒤, 관절 번호, 어긋남) — 목표에 다 못 감 흉내
@@ -151,6 +154,8 @@ class FakeArm:
         self.joints = list(target)
         if target[pp.GRIPPER] < self.g_close:
             self.closed_once = True
+        elif self.closed_once and not self.jam_open:
+            self.piece = False  # 놓음
         if self.lag and len(self.sent) == self.lag[0]:
             self.joints[self.lag[1]] += self.lag[2]  # move_joints 는 그래도 SUCCESS
         return "SUCCESS"
@@ -161,7 +166,7 @@ class FakeArm:
             j[pp.GRIPPER] = self.stuck
         elif self.jam_open and self.closed_once:
             j[pp.GRIPPER] = self.g_close
-        elif j[pp.GRIPPER] < self.g_close:  # 조각이 있으면 이 이상 안 닫힘
+        elif self.piece and j[pp.GRIPPER] < self.g_close:  # 조각이 있으면 이 이상 안 닫힘
             j[pp.GRIPPER] = self.g_close
         return j
 
@@ -180,7 +185,7 @@ def test_execute_done():
     arm = FakeArm()
     r = pp.execute(arm, _plan(), 10, 5, 40, danger=lambda: "", settle_s=0)
     assert r.status == "DONE"
-    assert len(arm.sent) == 8 and arm.stops == 0
+    assert len(arm.sent) == 9 and arm.stops == 0
 
 
 def test_execute_missed_stops_after_close():
@@ -209,6 +214,18 @@ def test_execute_missed_without_stop_still_stops_when_gripper_unreadable():
             return None if getattr(self, "sent_close", False) else super().read_joints()
 
     arm = NoReadAfterClose(gripper_after_close=5.0)
+    r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0, stop_on_missed=False)
+    assert r.status == "MISSED" and arm.stops == 1
+
+
+def test_execute_missed_without_stop_still_stops_when_gripper_barely_moved():
+    # 집게가 거의 안 닫힘 (걸림 · 막힘) 은 "빈 집게가 다 닫힘" 이 아니다 → 세움 (12/09 Codex F2)
+    arm = FakeArm(gripper_after_close=39.0)  # 열기 40 → 39: 3% 도 안 닫힘
+    r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0, stop_on_missed=False)
+    assert r.status == "MISSED" and r.at == "집게 닫기"
+    assert len(arm.sent) == 3 and arm.stops == 1
+    # 닫기 전부터 닫기값 가까이 (7%) 에 걸려 안 움직임 — 다 닫힌 것처럼 보여도 세움 (재검토 F2)
+    arm = FakeArm(stuck_gripper=7.0)
     r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0, stop_on_missed=False)
     assert r.status == "MISSED" and arm.stops == 1
 
@@ -298,7 +315,7 @@ def test_guard_allows_normal_run():
     arm = FakeArm()
     arm.joints = [150, 330, 80, 0, 0, 40]
     r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0, guard=_guard())
-    assert r.status == "DONE" and len(arm.sent) == 8
+    assert r.status == "DONE" and len(arm.sent) == 9
 
 
 def test_a_b_too_close_rejected():
@@ -364,7 +381,7 @@ def test_execute_squeezes_lightly_after_grasp():
     r = pp.execute(arm, _plan(), 10, 5, 40, settle_s=0)
     assert r.status == "DONE" and "15.0 → 옮기는 동안 10.0" in r.message
     grips = [j[pp.GRIPPER] for j in arm.sent]
-    assert grips == [40, 40, 5, 10.0, 10.0, 10.0, 40, 40]
+    assert grips == [40, 40, 5, 10.0, 10.0, 10.0, 40, 40, 5]  # 끝: 빈 집게 닫기
 
 
 def test_squeeze_never_below_close():
@@ -607,12 +624,13 @@ def test_default_correction_reproduces_12_03_measurements():
     # 실제 팔 1 자세로: 쥐어 보기 4값 (A 12.75 · -8.75, B 10.25 · 5.75) 에서 닫힘 방향만 7mm
     # 고정 손가락 쪽으로 덜 뺀다 (20회의 틈) → A (12.75, -1.75), B (3.25, 5.75)
     # 그 뒤 4회에서 옆 방향 차이 10mm 를 반씩 → A x 7.75, B y 10.75
+    # 12/08 매트 보정 y 를 5mm 옮김 (MAT_BIAS_MM) → A y -6.75, B y 5.75
     solve = pp.mat_solver("follower_1")
     axes = lambda q: pp.grip_axes("follower_1", q)  # noqa: E731
     ga = pp.aim_grasp(solve, axes, pp.Spot(150, 330, 90), 50, None, bias=pp.MAT_BIAS_MM)
     gb = pp.aim_grasp(solve, axes, pp.Spot(220, 360, 0), 50, ga.seed, bias=pp.MAT_BIAS_MM)
-    assert abs(150 - ga.tip.x - 7.75) < 0.5 and abs(330 - ga.tip.y + 1.75) < 0.5
-    assert abs(220 - gb.tip.x - 3.25) < 0.5 and abs(360 - gb.tip.y - 10.75) < 0.5
+    assert abs(150 - ga.tip.x - 7.75) < 0.5 and abs(330 - ga.tip.y + 6.75) < 0.5
+    assert abs(220 - gb.tip.x - 3.25) < 0.5 and abs(360 - gb.tip.y - 5.75) < 0.5
 
 
 def test_place_error():
@@ -870,3 +888,68 @@ def test_cli_probe_ignores_place_height(monkeypatch):
             "--arm follower_2 --from 500 360 90 --open 90 --close 5 --probe --no-down-bias "
             "--grasp-z 40 --above 60".split()
         )
+
+
+def test_corner_display_and_error(monkeypatch):
+    """--corner: 모서리로 보이고, 사람이 넣은 차이를 그대로 오차로 쓴다 (팔 동작과 무관)."""
+    a = pp.Spot(366.25, 352.5, 90)
+    assert pp.corner_of(a, (-12.5, -12.5)) == (353.75, 340.0)
+    assert pp.fmt_mm(353.75) == "353.75" and pp.fmt_mm(340.0) == "340"
+    answers = iter(["+6.3", "0"])
+    monkeypatch.setattr("builtins.input", lambda _t: next(answers))
+    assert pp.ask_corner_error((433.75, 340.0)) == (6.3, 0.0)
+    answers = iter(["", "-2"])  # 모르는 축은 None
+    assert pp.ask_corner_error((433.75, 340.0)) == (None, -2.0)
+
+
+def test_leave_fold_moves_only_from_fold(monkeypatch):
+    """12/09: 접힌 자세면 확인을 받고 앱 대기 자세로 옮긴다. 아니면 움직이지 않고 계속."""
+    from app.core.types import SkillResult
+    from app.skills import standby as sb
+
+    class Arm:
+        error = ""
+
+        def __init__(self):
+            self.released = 0
+
+        def read_joints(self):
+            return [0.0] * 6
+
+        def release_stop(self):
+            self.released += 1
+
+    went = []
+    monkeypatch.setattr(pp, "app_standby", lambda _a: ((107.2, 313.8, 83.8), None))
+    monkeypatch.setattr(sb, "dry_run", lambda *a, **k: None)
+    monkeypatch.setattr(
+        sb,
+        "go_standby",
+        lambda arm, a, goal, **k: went.append(goal) or SkillResult("SUCCESS", None, {}, 0, 0),
+    )
+    answers = iter([""])
+    monkeypatch.setattr("builtins.input", lambda _t: next(answers))
+
+    monkeypatch.setattr(sb, "folded", lambda *a, **k: False)
+    assert pp.leave_fold(Arm(), "follower_1") and went == []  # 접히지 않음 → 그대로
+
+    monkeypatch.setattr(sb, "folded", lambda *a, **k: True)
+    arm = Arm()
+    assert pp.leave_fold(arm, "follower_1") and went == [(107.2, 313.8, 83.8)]
+    assert arm.released == 1
+
+    monkeypatch.setattr(sb, "dry_run", lambda *a, **k: "길이 낮음")  # 못 가면 묻지도 않고 멈춤
+    assert not pp.leave_fold(Arm(), "follower_1") and len(went) == 1
+
+    monkeypatch.setattr(sb, "dry_run", lambda *a, **k: None)
+    answers = iter(["q"])  # 사람이 q → 움직이지 않음
+    assert not pp.leave_fold(Arm(), "follower_1") and len(went) == 1
+
+
+def test_standby_start_is_app_standby():
+    """--plan-only 출발 = 접힌 자세에서 옮긴 앱 대기 자세 (설정 값 · 실제 기구학)."""
+    q = pp.standby_start("follower_1")
+    assert q is not None
+    goal, _ = pp.app_standby("follower_1")
+    got = pp.tip_mat("follower_1", q)[:3]
+    assert np.linalg.norm(np.asarray(got) - np.asarray(goal)) < 15.0

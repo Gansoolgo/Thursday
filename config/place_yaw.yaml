@@ -1,0 +1,63 @@
+# 수납칸 · 조각마다 다음에 다시 집을 수 있는 방향 (결정 29). 정리할 때 이 방향으로 돌려 놓는다.
+# 글자 하나 = 15°, 왼쪽부터 0° · 15° · … (조각 방향 yaw_deg). O = 집는 계획이 섬, . = 안 섬.
+# 계산으로 만든 값이다 (옆 칸이 모두 찼을 때, 팔은 안 움직임). 손으로 고치지 않는다.
+# 집게를 똑바로 세워 집는 것만 센다 — 기울여야 (tilt_max_deg) 집히는 방향은 . 이다.
+# 기본 자세 (app/skills/grasp.py SHAPES) 로 누운 조각만이다 — 뒤집히거나 선 조각은 돌리지 않는다.
+# 다시 만들기: spikes/place_yaw_table.py 맨 위 설명.
+
+S1:
+  soma_v: "OOOOOOOOOOOOOOOOOOOOOOOO"
+  soma_l: "OOOOOOOOOOOOOOOOOOOOOOOO"
+  soma_t: "OOOOOOOOOOOOOOOOOOOOOOOO"
+  soma_z: "OOOOOOOOOOOOOOOOOOOOOOOO"
+  soma_p: "OOOOOOOOOOOOOOOOOOOOOOOO"
+  soma_a: "...OOOOOOOOOOOOOOO......"
+  soma_b: "OOOOO.........OOOOOOOOOO"
+S2:
+  soma_v: ".OOOOOOOOOO.OOOOOOOOO..."
+  soma_l: "OOOOOOOOOOOOOOOOOOOOOOOO"
+  soma_t: "OOOOOOOOOOOOOOOOOOOOO.OO"
+  soma_z: "OOOOO....OOOOOOOO....OOO"
+  soma_p: ".OOOOOOOOOO.OOOOOOOO...."
+  soma_a: "..OOOOOOOOO......O......"
+  soma_b: "...OO........OOOOOOOO..."
+S3:
+  soma_v: "OOOOOOOOOOOOOOOOOOOOOOOO"
+  soma_l: "OOOOOOOOOOOOOOOOOOOOOOOO"
+  soma_t: "OOOOOOOOOOOOOOOOOOOOOOOO"
+  soma_z: "OOOOOOOOOOOOOOOOOOOOOOOO"
+  soma_p: "OOOOOOOOOOOOOOOO.OOOOOOO"
+  soma_a: "OOOOOOOO........OOOOOOOO"
+  soma_b: "..OOOOOOOOOOOOOOO......."
+S4:
+  soma_v: "OOOO......OOOOOOOOOOOOOO"
+  soma_l: "OOOOOOOOOOOOOOOOO..OOOOO"
+  soma_t: "OOO..OOOOOOOOOOOOOOOOOOO"
+  soma_z: "....OOOOOOOO....OOOOOOOO"
+  soma_p: "OOOOOOOOOOOOOOOOOOOOOOOO"
+  soma_a: "OOOOO....OOOOOOOOO.OOOOO"
+  soma_b: "OOOOO....OOOOOOOOOOOOOOO"
+S5:
+  soma_v: "...OOOOOOOOOOOOOOOOOOOOO"
+  soma_l: "OOOOOOOOOOOOOOOOOOOOOOOO"
+  soma_t: "OOOOOOOOOOOOOOOOOOOOO.OO"
+  soma_z: "OOOOOO...OOOOOOOOO...OOO"
+  soma_p: "...OOOOOOOOOOOOOOOOOOOO."
+  soma_a: "..OOOOOOOOOO............"
+  soma_b: ".............OOOOOOOOOOO"
+S6:
+  soma_v: ".....OOOO.........OOOO.."
+  soma_l: ".OOOOOOO.......OOOOOOO.."
+  soma_t: "O.OOOOOO....OOOOOO...OOO"
+  soma_z: "OOOOO.....OOOOOOO.....OO"
+  soma_p: "....OOOOO.........OOOOO."
+  soma_a: "................OOOOOOO."
+  soma_b: "....OOOOOO.............."
+S7:
+  soma_v: "OOOOOOOOOOOOOOOO....OOOO"
+  soma_l: "OOOOOOOOOOOOOOOOOOOOOOOO"
+  soma_t: "OOOOOOOOOOOOOOO.OOOOOOOO"
+  soma_z: "...OOOOOOOOO...OOOOOOOOO"
+  soma_p: "OOOOOOOOOOOOOOO.O...OOOO"
+  soma_a: "OOOOOOOOOOO.........OOOO"
+  soma_b: "O......OOOOOOOOO....OOOO"

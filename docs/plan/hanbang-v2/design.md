@@ -181,6 +181,15 @@ intent에 적힌 대로 호출 장면 애니메이션 때문에 Streamlit은 쓰
 - 모든 진행 줄을 `logs/hanbang2/<날짜>.jsonl`에 쓴다. 완료 · 보류 · 정지 · 거절은 `important: true`로 표시한다.
 - 그래프 자료: 사건마다 단계별 시간, 팔마다 모터 온도(켜진 뒤부터 메모리에).
 - 음성 원본 · 얼굴 · 손짓 카메라 화면은 저장하지 않는다.
+- 작업대 보기가 결과를 못 내는 까닭이 바뀔 때마다 같은 파일에 `{"type": "world", ...}` 한 줄을 쓴다 (글 · 숫자만). 진행 줄 · 화면에는 보이지 않는다. `src`는 `loop`(보기 스레드가 버림 · 못 믿음) 또는 `read`(읽는 순간 못 씀)이고, `reason`이 null이면 정상으로 돌아온 것이다.
+
+**실물 시험 뒤 "작업대 칸 상태를 아직 몰라요" · STATE_INVALID 원인 보기** (파일만 읽는다):
+
+```powershell
+.venv\Scripts\python.exe -X utf8 spikes\world_reason_summary.py logs\hanbang2\<날짜>.jsonl
+```
+
+`[막힌 때의 까닭 합계]`에서 가장 많은 까닭부터 본다. 칸 · 점수는 그 시각의 `world` 줄 `notes`에 있다. `정상`으로 나오면 같은 줄의 "앞 까닭"을 보고, 그것도 없으면 팔 연결 · 보정(Gate의 쓸 수 있는 팔)을 확인한다.
 
 ### app/core/recorder.py — 녹화 · 사진 (F14)
 
@@ -208,7 +217,7 @@ intent에 적힌 대로 호출 장면 애니메이션 때문에 Streamlit은 쓰
 ## 5. 설정
 
 - `config/hanbang_v2.yaml`: 작업대 종류(`world`: soma), 음성(`voice`: 호출어 `wake_words`, 대답 대기 8초 `answer_timeout_s`, 이어 듣기 10초 `follow_up_s`, 끼어들기 `barge_in`), 확인 창 10초(`confirm_timeout_s`), 안전(`safety`: 화면 소식 3초 · 손 감지 4초 · 눈 주기 · 작업대 보기 주기), 손짓 카메라(`gesture`), Pico 포트(`pico`), 서버 포트(`server`), 녹화 fps · 최대 길이 · 디스크 하한(`record`).
-- 준비 · 쉬는 자세 · 확인 키: `standby`(대기 자세 손끝 좌표), `fold`(접힌 자세 관절 5개), `rest_fold_s`(일이 끝나고 접기까지 60초), `wrist_roll`(쉬는 자리 손목 돌림), `confirm_commands`(사람이 시킨 일을 묻고 실행할지, 기본 false), `connect_at_start`(앱을 켜면 팔 · 카메라 연결, 기본 true), `camera_assist`(측면 · 손목 카메라로 집기 돕기, 기본 꺼짐). 값 · 기본값은 파일의 주석을 따른다.
+- 준비 · 쉬는 자세 · 확인 키: `standby`(대기 자세 손끝 좌표), `fold`(접힌 자세 관절 5개), `rest_fold_s`(일이 끝나고 접기까지 초, 0 = 바로), `start_fold`(켜면 접기), `fold_anywhere`(범위 밖에서도 스스로 돌아오기), `calib_block_mm`(보정이 이만큼 틀어지면 팔 막기), `auto_tidy_s`(칸 밖 조각을 손이 이 초 없으면 스스로 정리), `wrist_roll`(쉬는 자리 손목 돌림), `confirm_commands`(사람이 시킨 일을 묻고 실행할지, 기본 false), `connect_at_start`(앱을 켜면 팔 · 카메라 연결, 기본 true), `camera_assist`(측면 · 손목 카메라로 집기 돕기, 기본 꺼짐). 값 · 기본값은 파일의 주석을 따른다.
 - 기존 `config/devices.yaml`은 읽기만 하고 고치지 않는다.
 - 비밀값은 없다. 외부 서비스와 통신하지 않는다.
 

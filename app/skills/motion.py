@@ -16,12 +16,18 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from app.core import grasp_config
 from app.skills import ik
+from app.skills.sag import SagStuck
 
-# 집어 옮기기를 실제 팔로 확인한 매트 범위 (IK 좌표). 이 밖은 --allow-outside 가 있어야 한다.
+# 집어 옮기기를 실제 팔로 확인한 매트 범위. 조각이 놓인 매트 자리 (잡는 점 · 놓는 점, 매트 어긋남
+# 보정 전 좌표) 로 본다. 보정 (ArmSetup.mat_bias) 을 더한 IK 목표는 범위를 보정만큼 넘을 수 있다 —
+# follower_2 는 12/09 보정 (-21, 8) · (-21, 14) 로 IK 목표 x 482~488 까지 실물로 옮겼다
+# (2026-12-03_4_ik-pick-place.md 12/09 절 · 2026-12-09_183_vision-pick-to-handover.md).
+# 보정 뒤 경로는 이 범위 + motion.AREA_MARGIN_MM 안에서만 (path 검사). 이 밖은 --allow-outside.
 # follower_2 는 12/04 에 조각 가운데 (390, 370) · (470, 370) · (390, 290) 사이를 옮긴 범위 ± 10mm
-# (docs/records/experiments/2026-12-03_4_ik-pick-place.md 12/04 절). 이 네모 안이라도 칸마다 확인한
-# 값이 따로 있다 → Skill 은 pick_place.FOLLOWER_2_GRIPS 에 있는 칸 · 방향만 쓴다.
+# (docs/records/experiments/2026-12-03_4_ik-pick-place.md 12/04 절). 12/09 부터 Skill 은 팔 1 처럼
+# 이 네모 안이면 방향과 상관없이 잡는다 (pick_place.DEFAULT_SETUPS, 12/09 실물 시험).
 CHECKED_AREA = {
     "follower_1": ((95.0, 255.0), (260.0, 375.0)),
     "follower_2": ((380.0, 480.0), (280.0, 375.0)),
@@ -29,9 +35,10 @@ CHECKED_AREA = {
 # 재기(--probe · --probe-grasp)만 해도 되는 범위. follower_2 는 12/03 경윤 님이 IK 명령으로 보낸
 # 10점의 범위 (PR 158) 로, 집어 옮기기 확인 범위보다 넓다.
 PROBE_AREA = {**CHECKED_AREA, "follower_2": ((345.0, 525.0), (235.0, 375.0))}
-# 시험 도구에서 매트 가까이 내려가려면 (--grasp-z) --allow-outside 가 있어야 하는 팔과 그 높이.
-# follower_2 는 12/04 에 확인한 칸 · 방향에서만 잡는 높이 9~11mm 로 옮겼다. 시험 도구는 아무 자리 ·
-# 방향 · 보정이나 받으므로 그대로 막고, Skill 은 확인한 칸 · 방향의 높이만 낮게 쓴다.
+# 시험 도구의 재기 · 칸 사이 옮기기에서 매트 가까이 내려가려면 (--grasp-z) --allow-outside 가 있어야
+# 하는 팔과 그 높이. 이 두 모드는 아무 자리 (재기는 확인 범위보다 넓은 PROBE_AREA) · 높이 · 보정이나
+# 받으므로 그대로 막는다. 전달 칸 모드 (--to-slot) 는 Skill 기본값 (pick_place.DEFAULT_SETUPS) 을
+# 따르고, 팔 2 도 12/09 부터 확인 범위 안이면 낮게 잡는다.
 LOW_Z_UNCHECKED_MM = {"follower_2": 30.0}
 SPEED_PCT, SPEED_MAX = 10.0, 20.0
 GRASP_Z_MM = 12.5  # 손가락 끝 사이 점 높이 = 바닥에 놓인 25mm 칸의 가운데
@@ -50,9 +57,6 @@ HOLD_LIMIT_S = (
 )
 HOLD_MARGIN_PCT = 3.0  # 닫은 뒤 집게가 닫기값보다 이만큼 덜, 열기값보다 이만큼 더 닫혔으면 "쥐었다"
 AREA_MARGIN_MM = 20.0  # 지나는 길은 확인한 범위에서 이만큼까지 벗어나도 된다
-# 빈 집게 닫기 걸음(shut) 도착 기준 — standby.py 가 기본값으로 읽는다. 닫기 걸음 자체(shut_step)는
-# 아직 main 에 없어 두뇌는 close_pct 를 주지 않는다 (12/11, 신재석 브랜치에서 접기만 가져옴)
-SHUT_ARRIVE_MM = 15.0
 CORRIDOR_MM = (
     MAX_DESCENT_DRIFT_MM + 10
 )  # 낮은 자리로 들어가고 나오는 길이 그 자리 위에서 벗어나도 되는 거리
@@ -78,7 +82,9 @@ IK_YAW_OFFSET_DEG = 90.0
 # (닫힘 방향은 그대로).
 # 네 값 모두 A (150, 330) · B (220, 360) 두 자리에 맞춘 것이라 다른 자리에서는 확인하지 않았다.
 GRASP_SHIFT_MM = (8.5, -4.0)  # 집게 x · y 축 (mm)
-MAT_BIAS_MM = (-0.75, 2.25)  # 매트 x · y (mm)
+# 12/08 팔 1 다시 보정(#213) 뒤 T 집기에서 집게가 조각보다 사용자 쪽으로 약 5mm 모자람 (재석 눈대중)
+# → 손끝 목표를 +y 로 5mm (손끝 목표 = 조각 - 보정이라 y 값을 5 뺌). 한 칸에서만 본 값.
+MAT_BIAS_MM = (-0.75, -2.75)  # 매트 x · y (mm)
 GRIPPER = 5  # 관절 순서에서 집게 자리
 
 # ---------------- 다른 조각과 부딪히지 않기 (#16 · 정리 경로) ----------------
@@ -111,7 +117,8 @@ class Spot:
 class Step:
     name: str
     joints: tuple[float, ...]  # 관절 6개 (도, 집게 %) — 팔에 그대로 보내는 값
-    kind: str = "move"  # "move" | "close" | "open"
+    # "move" | "close" | "open" | "shut" (빈 집게 닫기 — 쉬는 자리에서, 안 닫히면 GRIP_BLOCKED)
+    kind: str = "move"
     # 집기 · 놓기 자리 위에서 수직으로만 움직이는 걸음 (내려가기 · 들기 · 집게) 이면
     # 그 자리 매트 x · y
     spot_xy: tuple[float, float] | None = None
@@ -124,11 +131,21 @@ class Step:
     # 내려가지만 않으면 된다. 출발점이 기준 이상이면 기준 그대로 (Codex R9).
     # 칸 위 ↔ 놓기 · 집게 열기처럼 비어 있는 칸에서만 쓴다.
     guard_floor_rel: bool = False
+    # 처짐 보정 (execute 에 sag 를 줄 때만): "measure" = 도착 뒤 읽고 다시 명령,
+    # "apply" = 앞에서 구한 값을 더해 보냄, "" = 안 씀 (app/skills/sag.py)
+    sag: str = ""
     # 옆 조각 위를 지나는 걸음: (장애물들, 손끝에서 쥔 것 · 손가락이 닿는 수평 반지름 mm,
     # 쥔 조각 가장 낮은 점 함수 또는 None, 지금 자세에서 떠나는 빈 집게 걸음인가,
     # 쥔 조각 칸 함수 (held_shapes) 또는 None — 있으면 원 대신 이것으로 본다).
     # step_guard 가 지금 자세에서 다시 본다 (clear_problem).
     guard_clear: tuple | None = None
+    # 빈 집게 닫기 (shut) 만: 닫기 전 손끝이 그 걸음 자세의 손끝에서 arrive_tol_mm 안에 와야 한다.
+    # arrive_tip = 관절 5개 → 손끝 (x, y, z) mm. 없으면 관절만 본다 (SHUT_ARRIVE_DEG)
+    arrive_tip: object = None
+    arrive_tol_mm: float | None = None
+    # 빈 집게 닫기 (shut) 만: 손끝 (x, y, z) → 아직 닫으면 안 되는 이유 (예: "건넴 띠 안") 또는 "".
+    # 도착 기준 안이어도 이유가 있으면 기다리고, 시간 안에 안 풀리면 닫지 않고 세운다
+    arrive_away: object = None
 
 
 @dataclass
@@ -186,9 +203,42 @@ def finger_polys(
     return out
 
 
+def lean_of(r: np.ndarray) -> tuple[float, float]:
+    """집게 축 (frame) → 손끝에서 1mm 올라갈 때 집게가 옆으로 나가는 거리 (매트 x, y). 수직 = 0."""
+    return float(r[0, 2] / r[2, 2]), float(r[1, 2] / r[2, 2])
+
+
+def leaning(poly, lean: Sequence[float], height_mm: float):
+    """기운 손가락이 손끝부터 height_mm 위까지 위에서 덮는 둘레. 수직이면 poly 그대로."""
+    if height_mm <= 0 or (lean[0] == 0 and lean[1] == 0):
+        return poly
+    dx, dy = lean[0] * height_mm, lean[1] * height_mm
+    return tuple(hull([*poly, *((x + dx, y + dy) for x, y in poly)]))
+
+
 def _proj(poly, ax: float, ay: float) -> tuple[float, float]:
     v = [p[0] * ax + p[1] * ay for p in poly]
     return min(v), max(v)
+
+
+def hull(pts: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    """볼록 껍질 (monotone chain). 점이 셋보다 적으면 []."""
+    p = sorted(set(pts))
+    if len(p) < 3:
+        return []
+
+    def cross(o, a, b) -> float:
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower: list = []
+    upper: list = []
+    for seq, out in ((p, lower), (reversed(p), upper)):
+        for q in seq:
+            while len(out) >= 2 and cross(out[-2], out[-1], q) <= 0:
+                out.pop()
+            out.append(q)
+    got = lower[:-1] + upper[:-1]
+    return got if len(got) >= 3 else []
 
 
 def polys_overlap(p, q, gap: float = 0.0) -> bool:
@@ -281,30 +331,45 @@ def held_shapes(
     frame: Callable[[Sequence[float]], np.ndarray],
     q_grasp: Sequence[float],
     corners: Sequence[Sequence[float]],
+    finger_gap_mm: float | None = None,
 ) -> Callable[[Sequence[float]], list[tuple[tuple, float]]]:
-    """쥔 조각의 칸들이 자세 q 에서 어디 있나 → [(위에서 본 네모, 그 칸의 가장 낮은 z)].
+    """쥔 조각의 칸들이 자세 q 에서 어디 있나 → [(위에서 본 둘레, 그 칸의 가장 낮은 z)].
 
     corners 는 grasp.piece_corners (칸마다 8점). held_low 와 같은 기준으로 옮긴다.
+    둘레는 8점 모두의 볼록 껍질 — 집게가 기울면 칸 윗면이 밑면보다 옆으로 나온다 (Codex R14-F5).
+    finger_gap_mm: 주면 그만큼 벌린 손가락 두 개의 끝도 한 칸처럼 넣는다 (조각 옆으로 나온 손가락).
     """
+    corners = [tuple(float(v) for v in p) for p in corners]
+    if finger_gap_mm is not None:
+        c0, r0 = np.asarray(tip(q_grasp), float), np.asarray(frame(q_grasp), float)
+        w, r = FINGER_WIDTH_MM / 2, finger_gap_mm / 2 + FINGER_THICK_MM
+        # 한 칸처럼 8점 (네모 꼭짓점마다 두 번). 닫히는 축 = 집게 y, 높이는 손끝
+        for u in (-w, w):
+            for v in (-r, r):
+                corners += [tuple(c0 + r0 @ np.array([u, v, 0.0]))] * 2
     pts_at = held_points(tip, frame, q_grasp, corners)
 
     def f(q: Sequence[float]) -> list[tuple[tuple, float]]:
         pts = pts_at(q)
-        polys = cell_polys(pts)
+        cells = [pts[i : i + 8] for i in range(0, len(pts), 8)]
         return [
-            (poly, min(float(p[2]) for p in pts[8 * i : 8 * i + 8])) for i, poly in enumerate(polys)
+            (tuple(hull([(float(p[0]), float(p[1])) for p in c])), min(float(p[2]) for p in c))
+            for c in cells
         ]
 
     return f
 
 
-def shapes_problem(qs, shape_at: Callable, obstacles: Sequence[Obstacle]) -> str:
+def shapes_problem(
+    qs, shape_at: Callable, obstacles: Sequence[Obstacle], extra_mm: float = 0.0
+) -> str:
     """지나는 자세마다 쥔 조각 칸 (shape_at) 이 옆 물체와 위에서 겹치면서 꼭대기 + 여유보다
-    낮으면 이유, 아니면 "". 조각의 실제 칸 모양을 쓴다 (원으로 넓히지 않음)."""
+    낮으면 이유, 아니면 "". 조각의 실제 칸 모양을 쓴다 (원으로 넓히지 않음).
+    extra_mm: 여유에 더할 높이 (계획할 때 팔 처짐 몫)."""
     for q in qs:
         for poly, low in shape_at(q):
             for ob in obstacles:
-                need = ob.top_mm + CARRY_MARGIN_MM
+                need = ob.top_mm + CARRY_MARGIN_MM + extra_mm
                 if low >= need:
                     continue
                 if polys_overlap(poly, ob.poly, CLEAR_XY_MM):
@@ -328,15 +393,18 @@ Solver = Callable[
 ]
 
 
-def mat_solver(arm_id: str, down_bias: bool = True) -> Solver:
+def mat_solver(arm_id: str, down_bias: bool = True, tilt_deg: float = 0.0) -> Solver:
     """매트 좌표 → 명령 관절 5개. 내려가는 자세(down=True)는 팔꿈치 명령 보정을 더한다 (12/02).
 
     down_bias=False 면 보정을 넣지 않는다. 12/02 보정은 접힌 자세에서 내려올 때 잰 값이라
     바로 위에서 내려올 때도 맞는지는 아직 모른다 (12/03 잡는 점이 바깥쪽으로 약 16mm 어긋남).
+    tilt_deg: 위 · 아래 자세 모두 집게를 이만큼 기울인다 (ik.mat_to_joints).
     """
 
     def solve(x, y, z, yaw, seed, down):
-        r = ik.mat_to_joints(arm_id, x, y, z, yaw, seed_deg=seed, from_folded=down and down_bias)
+        r = ik.mat_to_joints(
+            arm_id, x, y, z, yaw, seed_deg=seed, from_folded=down and down_bias, tilt_deg=tilt_deg
+        )
         return None if r is None else r.q_deg
 
     return solve
@@ -370,9 +438,14 @@ def aim_grasp(
     q = solve(s.x, s.y, above, yaw_ik, None if seed is None else list(seed[:5]), False)
     if q is None:
         raise ValueError(f"({s.x:.0f}, {s.y:.0f}) 위를 집게 수직으로 풀 수 없습니다")
+    return _aim_from(axes, q, s, shift, bias)
+
+
+def _aim_from(axes: Axes, q: Sequence[float], s: Spot, shift, bias) -> GraspAim:
+    """손목이 관절 q 쪽일 때 조각 가운데 s 를 쥐는 손끝 목표."""
     gx, gy = axes(q)
     off = shift[0] * np.asarray(gx) + shift[1] * np.asarray(gy) + np.asarray(bias, dtype=float)
-    tip = Spot(float(s.x - off[0]), float(s.y - off[1]), yaw_ik)
+    tip = Spot(float(s.x - off[0]), float(s.y - off[1]), s.yaw - IK_YAW_OFFSET_DEG)
     return GraspAim(tip, (float(gy[0]), float(gy[1])), tuple(float(v) for v in q))
 
 
@@ -393,6 +466,37 @@ def jaw_problem(axes: Axes, q: Sequence[float], aim: GraspAim) -> str:
             " — 쥐는 점이 어긋나므로 출발하지 않습니다"
         )
     return ""
+
+
+def plan_grasp(
+    axes: Axes,
+    make: Callable[[GraspAim], Plan],
+    aim: GraspAim,
+    s: Spot,
+    shift: Sequence[float],
+    bias: Sequence[float] = (0.0, 0.0),
+) -> Plan:
+    """make(aim) 로 계획한다. 내려간 자세의 손목이 aim 과 반대쪽이면 그쪽 기준으로 밀림을 다시
+    계산해 한 번 더 계획한다 (결정 15, grasp.yaml wrist_again). 그래도 어긋나면 ValueError.
+
+    계획의 "A 로 내려감" 걸음과 바로 앞 걸음 (A 위) 을 본다. 다시 계획한 것은 둘이 같은 쪽이어야
+    한다 — 내려가면서 손목이 180° 돌면 옆 조각을 친다.
+    """
+    plan = make(aim)
+    i = next(n for n, st in enumerate(plan.steps) if st.name == "A 로 내려감")
+    bad = jaw_problem(axes, plan.steps[i].joints, aim)
+    if not bad:
+        return plan
+    if not grasp_config.load().wrist_again:
+        raise ValueError(bad)
+    aim = _aim_from(axes, plan.steps[i].joints[:5], s, shift, bias)
+    plan = make(aim)
+    i = next(n for n, st in enumerate(plan.steps) if st.name == "A 로 내려감")
+    for st in plan.steps[max(0, i - 1) : i + 1]:
+        bad = jaw_problem(axes, st.joints, aim)
+        if bad:
+            raise ValueError(bad)
+    return plan
 
 
 def grip_axes(arm_id: str, q5: Sequence[float]) -> tuple[np.ndarray, np.ndarray]:
@@ -421,6 +525,26 @@ def grip_frame(arm_id: str, q5: Sequence[float]) -> np.ndarray:
     a = math.radians(m.forward_deg)
     ca, sa = math.cos(a), math.sin(a)
     return np.array([[ca, -sa, 0.0], [sa, ca, 0.0], [0.0, 0.0, 1.0]]) @ r
+
+
+def turned_seed(axes: Axes, q: Sequence[float], turn_deg: float) -> tuple[float, ...]:
+    """관절 q 에서 집게를 turn_deg (위에서 봐서 반시계) 돌린 손목 — 놓는 자세 IK 시작값."""
+
+    def yaw(r: Sequence[float]) -> float:
+        gx = axes(r)[0]
+        return math.degrees(math.atan2(float(gx[1]), float(gx[0])))
+
+    out = [float(v) for v in q[:5]]
+    step = out[:4] + [out[4] + 1.0]
+    sign = 1.0 if (yaw(step) - yaw(out) + 180.0) % 360.0 > 180.0 else -1.0
+    out[4] += sign * turn_deg
+    return tuple(out)
+
+
+def turned_by(frame: Callable, q_from: Sequence[float], q_to: Sequence[float]) -> float:
+    """쥔 조각이 자세 q_from → q_to 에서 매트 위로 돈 각도 (°, 반시계, -180 ~ 180)."""
+    r = np.asarray(frame(q_to[:5]), float) @ np.asarray(frame(q_from[:5]), float).T
+    return math.degrees(math.atan2(float(r[1, 0]), float(r[0, 0])))
 
 
 def describe_aim(name: str, s: Spot, g: GraspAim) -> str:
@@ -499,6 +623,28 @@ def tip_mat(arm_id: str, q5: Sequence[float]) -> np.ndarray:
     return np.array([b[0] * ca - b[1] * sa + m.x_mm, b[0] * sa + b[1] * ca + m.y_mm, b[2] + m.z_mm])
 
 
+def finger_low_tip(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    frame: Callable[[Sequence[float]], np.ndarray],
+    gap_mm: float = OPEN_GAP_MM,
+) -> Callable[[Sequence[float]], np.ndarray]:
+    """손끝 함수: 손가락 끝 사이 점 대신 가장 낮은 손가락 끝 (x · y 는 가운데 그대로).
+
+    집게가 기울면 닫히는 축 (집게 y 축, IK_YAW_OFFSET_DEG 참고) 을 따라 한쪽 손가락이 가운데보다
+    낮아진다. 집게 값을 mm 로 바꾸지 못하므로 다 벌렸다고 (gap_mm) 보고 손가락 바깥 끝까지
+    (+ FINGER_THICK_MM) 본다 (Codex 12/13 F2: 높이 지나는 길).
+    """
+    reach = gap_mm / 2 + FINGER_THICK_MM
+
+    def f(q):
+        p = np.array(tip(q), dtype=float)
+        ax = np.asarray(frame(q), float)[:, 1]  # 닫히는 축 = 집게 y
+        p[2] -= abs(float(ax[2])) * reach
+        return p
+
+    return f
+
+
 def path_tips(tip: Callable, q_from, q_to, n: int = 12) -> list[np.ndarray]:
     """관절 공간에서 똑바로 갈 때 (move_joints 와 같은 방식) 지나는 손가락 끝 위치."""
     a, b = np.asarray(q_from[:5], float), np.asarray(q_to[:5], float)
@@ -540,6 +686,27 @@ def height_problem(grasp_z: float, above: float, place_z: float | None = None) -
     if place_z < grasp_z:
         return "높이: 놓는 높이는 잡는 높이 이상"
     return ""
+
+
+def carry_heights(grasp_z: float, above: float, obstacle_top_mm: float) -> tuple[float, float]:
+    """쥐고 옮기는 길의 바닥과 A 위 높이 → (carry_z, above). 안전 범위 밖이면 ValueError.
+
+    A 위: 쥔 조각 바닥 (손끝 − grasp_z) 이 carry_z 이상이게 먼저 올린 **뒤에** 높이를 본다
+    (결정 12) — 2층 칸 (37.5mm) 을 잡으면 기본 50mm 가 모자라지만 올리면 되는데, 올리기 전 값으로
+    보면 늘 거절됐다.
+    """
+    if not math.isfinite(float(obstacle_top_mm)):
+        raise ValueError("높이: 숫자가 아닙니다")
+    carry_z = max(float(obstacle_top_mm), 25.0) + CARRY_MARGIN_MM
+    above = max(float(above), carry_z + grasp_z)
+    bad = height_problem(grasp_z, above)
+    if bad:
+        raise ValueError(bad)
+    return carry_z, above
+
+
+class AboveTooHigh(ValueError):
+    """A 위 · B 위 자세가 안 풀림 — 더 높은 위 높이는 해 볼 것 없다."""
 
 
 def plan_pick_place(
@@ -603,6 +770,9 @@ def plan_pick_place(
             plan = _plan_ab(
                 solve, tip, start, a, b, open_pct, close_pct, grasp_z, h, area, place_z, seeds
             )
+        except AboveTooHigh as e:  # 팔을 편 쪽이 막힌 것이라 더 높으면 더 멀다 (12/13 계산)
+            why.append(f"위 {h:.0f}mm: {e}")
+            break
         except ValueError as e:
             why.append(f"위 {h:.0f}mm: {e}")
             continue
@@ -682,7 +852,7 @@ def _plan_ab(
             sd = seed
         q = solve(s.x, s.y, z, s.yaw, None if sd is None else list(sd[:5]), down)
         if q is None:
-            raise ValueError(
+            raise (ValueError if down else AboveTooHigh)(
                 f"{key}: ({s.x:.0f}, {s.y:.0f}, 높이 {z:.0f}mm, 방향 {s.yaw:.0f}°) 를 "
                 "집게 수직으로 풀 수 없습니다 — 다른 자리나 낮은 --above 를 쓰세요"
             )
@@ -701,6 +871,8 @@ def _plan_ab(
         Step("B 로 내려감", j("b_down", close_pct), spot_xy=(b.x, b.y)),
         Step("집게 열기", j("b_down", open_pct), "open", spot_xy=(b.x, b.y)),
         Step("B 위로 빠지기", j("b_above", open_pct), spot_xy=(b.x, b.y)),
+        # 놓고 빠진 뒤 B 위에서 빈 집게를 닫는다 — 다음 집기는 A 위에서 다시 연다 (12/09)
+        shut_step("B 위 — 빈 집게 닫기", poses["b_above"], close_pct, tip=tip),
     ]
 
     # 경로 검사: 내려가기는 수직선 가까이, 옮기기 · 출발은 너무 낮게 지나지 않게,
@@ -780,6 +952,35 @@ def held_low(
     return f
 
 
+def held_turning(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    frame: Callable[[Sequence[float]], np.ndarray],
+    aim: Spot,
+    bias: Sequence[float],
+    corners: Sequence[Sequence[float]],
+) -> tuple[Callable, Callable]:
+    """조각을 돌려 놓을 때의 (held_low, held_shapes) — 집는 자세를 받아 쥔 조각 함수를 준다.
+
+    쥔 조각과 함께 도는 것은 실제 손끝 = 보낸 목표 aim + 매트 쪽 보정 bias 다. 계산 손끝에는 bias 와
+    내려갈 때의 관절 명령 보정이 빠져 있어, 그대로 쓰면 그 차이까지 조각과 함께 돈다. 돌리지 않으면
+    집는 쪽 · 놓는 쪽이 같아 드러나지 않는다.
+    """
+    off = np.array([float(bias[0]), float(bias[1]), 0.0])
+
+    def real(q: Sequence[float]) -> np.ndarray:
+        return np.asarray(tip(q), float) + off
+
+    def moved(q_grasp: Sequence[float]) -> list[np.ndarray]:
+        t = np.asarray(tip(q_grasp), float)
+        d = np.array([t[0] - aim.x, t[1] - aim.y, 0.0])
+        return [np.asarray(p, float) + d for p in corners]
+
+    return (
+        lambda q: held_low(real, frame, q, moved(q)),
+        lambda q: held_shapes(real, frame, q, moved(q)),
+    )
+
+
 def held_points(
     tip: Callable[[Sequence[float]], np.ndarray],
     frame: Callable[[Sequence[float]], np.ndarray],
@@ -832,6 +1033,11 @@ def taught_problem(t: TaughtPlace, limits=JOINT_LIMITS) -> str:
 
 
 LIFT_MM = 50.0  # 가르친 자세로 옮기기 전, A 위에서 쥔 채 더 들어 올리는 높이 (12/04)
+# 먼 칸에서는 50mm 를 다 못 든다 (관절 범위) → 되는 만큼만 (결정 13). 옆 물체 높이를 알 때만 쓴다
+LOWER_LIFTS_MM = (40.0, 30.0)
+# 실제 팔은 계산보다 처진다 (RELEASE_CLEAR_MM 과 같은 12/04 값). 덜 들면 이만큼 더 남아야 한다
+CARRY_SAG_MM = 15.0
+HELD_GAP_MM = 25.0  # 조각 한 칸을 쥔 손가락 사이
 
 
 def lift_pose(
@@ -850,7 +1056,7 @@ def lift_pose(
     goal = np.asarray(tip(x), float) + np.array([0.0, 0.0, float(dz)])
     for _ in range(100):
         f = np.asarray(tip(x), float) - goal
-        if np.linalg.norm(f) < tol_mm / 10:
+        if math.hypot(*f) < tol_mm / 10:  # np.linalg.norm 은 되풀이하면 다른 스레드를 굶긴다
             break
         jac = np.zeros((3, 3))
         for k, i in enumerate((1, 2, 3)):
@@ -858,11 +1064,96 @@ def lift_pose(
             d[i] = 1e-3
             jac[:, k] = (np.asarray(tip(x + d), float) - np.asarray(tip(x), float)) / 1e-3
         x[[1, 2, 3]] += np.linalg.solve(jac.T @ jac + np.eye(3), -jac.T @ f)
-    if np.linalg.norm(np.asarray(tip(x), float) - goal) > tol_mm:
+    if math.hypot(*(np.asarray(tip(x), float) - goal)) > tol_mm:
         raise ValueError(f"A 위에서 {dz:.0f}mm 더 들어 올릴 수 없습니다")
     if limits is not None and not all(limits[0][i] <= x[i] <= limits[1][i] for i in range(5)):
         raise ValueError(f"A 위에서 {dz:.0f}mm 더 들어 올리면 관절 범위 밖입니다")
     return tuple(float(v) for v in x)
+
+
+# 가르친 놓는 자세를 계산으로 올려 맞추기 (12/08, 아무 방향으로 놓인 조각 건네기).
+# 가르친 자세는 집게가 기울어 있어, 조각을 어느 칸 · 방향으로 쥐었느냐에 따라 쥔 조각 끝이
+# 매트 아래로 내려가는 계산이 나온다 (12/08 실물: 대각선 T → -11 ~ -25mm 로 거절).
+# 그럴 때 손끝 x, y 는 그대로 두고 (관절 2 · 3 · 4 만) 쥔 조각 가장 낮은 점이 아래 높이가 될
+# 때까지 올린다. 가르친 자세에서 이만큼 넘게 올려야 하면 쓰지 않는다 (실물 확인 전 값).
+# 올려 맞춘 놓는 자세에서 쥔 조각 가장 낮은 점 (계산). 실제 팔은 놓는 자세에서 계산보다 처진다
+# (12/04 팔 2: 계산 31 → 읽은 16mm, 15mm) → 처져도 매트를 누르지 않게 그만큼 남긴다.
+# 가르친 놓는 자세도 조각 바닥 약 1cm 위로 가르쳤다 (TaughtPlace). 놓을 때 이 높이에서 떨어진다.
+RELEASE_CLEAR_MM = 15.0
+MAX_TAUGHT_RAISE_MM = 40.0  # 가르친 자세에서 올려도 되는 손끝 높이 상한
+TAUGHT_GAP_MM = 10.0  # 칸 위 자세 손끝은 놓는 자세 손끝보다 이만큼은 높게
+# 올려 맞출 때 기준보다 이만큼 더 (검사는 기준 그대로 — 경계에서 떨어지지 않게, Codex 12/08 P2)
+LIFT_BUFFER_MM = 0.5
+
+
+def lift_held(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    held: Callable[[Sequence[float]], np.ndarray],
+    q: Sequence[float],
+    need: float,
+    what: str,
+    z0: float | None = None,
+    limits=JOINT_LIMITS,
+) -> tuple[float, ...]:
+    """q 를 손끝 x, y 그대로 (관절 2 · 3 · 4) 올려 쥔 조각 가장 낮은 점이 need + LIFT_BUFFER_MM.
+
+    이미 need 이상이면 그대로. z0 (가르친 손끝 높이, None 이면 q 의 높이) 에서 MAX_TAUGHT_RAISE_MM
+    넘게 올려야 하면 ValueError. 손목이 기울어 있어 올리면 쥔 조각 기울기도 조금 바뀐다 →
+    몇 번 다시 맞춘다.
+    """
+    q = tuple(float(v) for v in q[:5])
+    if float(held(q)[2]) >= need:
+        return q
+    z0 = float(tip(q)[2]) if z0 is None else float(z0)
+    goal = need + LIFT_BUFFER_MM
+    for _ in range(4):
+        gap = goal - float(held(q)[2])
+        if gap <= 0.05:
+            break
+        rise = float(tip(q)[2]) + gap - z0
+        if rise > MAX_TAUGHT_RAISE_MM:
+            raise ValueError(
+                f"{what}를 쥔 조각에 맞추려면 가르친 자세보다 {rise:.0f}mm 올려야 합니다 "
+                f"(상한 {MAX_TAUGHT_RAISE_MM:.0f}mm)"
+            )
+        try:
+            q = lift_pose(tip, q, gap, limits)
+        except ValueError as e:
+            raise ValueError(f"{what}를 {gap:.0f}mm 올릴 수 없습니다 ({e})") from None
+    if float(held(q)[2]) < need:
+        raise ValueError(f"{what}를 쥔 조각에 맞게 올리지 못했습니다")
+    return q
+
+
+def raise_taught(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    held: Callable[[Sequence[float]], np.ndarray],
+    t_up: Sequence[float],
+    t_rel: Sequence[float],
+    carry_z: float,
+    limits=JOINT_LIMITS,
+) -> tuple[tuple[float, ...], tuple[float, ...], float, float]:
+    """가르친 두 자세 (칸 위 t_up · 놓는 t_rel) 를 쥔 조각에 맞게 올린다.
+
+    - 놓는 자세: 쥔 조각 가장 낮은 점 < 0 이면 RELEASE_CLEAR_MM (처짐 여유) 이 되게 올린다.
+    - 칸 위 자세: 가장 낮은 점 < carry_z 이거나 놓는 자세보다 TAUGHT_GAP_MM 높지 않으면 올린다.
+    손끝 x, y 는 그대로 (lift_pose: 관절 2 · 3 · 4). 이미 맞으면 그대로 돌려준다.
+    돌려주는 값: (칸 위, 놓는 자세, 칸 위 올린 mm, 놓는 자세 올린 mm). 못 맞추면 ValueError.
+    """
+    up = tuple(float(v) for v in t_up[:5])
+    rel = tuple(float(v) for v in t_rel[:5])
+    z_rel0, z_up0 = float(tip(rel)[2]), float(tip(up)[2])
+
+    if float(held(rel)[2]) < 0.0:
+        rel = lift_held(tip, held, rel, RELEASE_CLEAR_MM, "놓는 자세", z_rel0, limits)
+    need_up = carry_z
+    # 칸 위 → 놓는 자세가 위에서 내려오는 걸음이 되게 (놓는 자세를 올렸으면 칸 위도 따라 올림)
+    gap_up = float(tip(rel)[2]) + TAUGHT_GAP_MM - float(tip(up)[2])
+    if gap_up > 0:
+        need_up = max(need_up, float(held(up)[2]) + gap_up)
+    if float(held(up)[2]) < need_up:
+        up = lift_held(tip, held, up, need_up, "칸 위 자세", z_up0, limits)
+    return up, rel, float(tip(up)[2]) - z_up0, float(tip(rel)[2]) - z_rel0
 
 
 def reach_pose(
@@ -885,7 +1176,7 @@ def reach_pose(
     hi = None if limits is None else np.asarray(limits[1], float)
     for _ in range(iters):
         f = np.asarray(tip(x), float) - goal
-        if np.linalg.norm(f) < tol_mm / 10:
+        if math.hypot(*f) < tol_mm / 10:  # np.linalg.norm 은 되풀이하면 다른 스레드를 굶긴다
             break
         jac = np.zeros((3, 4))
         for k in range(4):
@@ -895,13 +1186,82 @@ def reach_pose(
         x[:4] += np.linalg.solve(jac.T @ jac + 0.5 * np.eye(4), -jac.T @ f)
         if lo is not None:
             x = np.clip(x, lo, hi)
-    err = float(np.linalg.norm(np.asarray(tip(x), float) - goal))
+    err = math.hypot(*(np.asarray(tip(x), float) - goal))
     if not math.isfinite(err) or err > tol_mm:
         raise ValueError(
             f"손끝을 ({goal[0]:.0f}, {goal[1]:.0f}, 높이 {goal[2]:.0f}) 로 보낼 수 없습니다 "
             f"(남는 거리 {err:.0f}mm)"
         )
     return tuple(float(v) for v in x)
+
+
+# ---------------- 팔마다 집게 상태 (빈손 기록, 12/09) ----------------
+# execute 가 집게 걸음을 확인할 때마다 팔 객체에 적는다 (JobArm 은 진짜 팔에 적는다):
+# "empty" = 다 닫힘을 확인함 (빈 집게 닫기 shut · 놓친 집기), "held" = 쥔 것을 확인함,
+# None = 모름 (집게 열기만 확인한 것 포함 — 열린 집게에 조각이 끼여 남을 수 있다).
+# 대기 · 접기에서 빈 집게를 닫는 것은 "empty" 인 팔만 (Codex 재검토 F3 — 집게 값만으로는
+# 쥔 조각과 빈 집게를 가를 수 없다). 원격조작 · 토크 끄기는 robot 쪽에서 None 으로 지운다.
+GRIP_EMPTY = "empty"
+GRIP_HELD = "held"
+
+
+def note_grip(arm, state: str | None) -> None:
+    """팔에 집게 상태를 적는다. 적을 수 없는 팔 (가짜 등) 이면 그냥 지나간다."""
+    try:
+        arm.grip_state = state
+    except Exception:
+        pass
+
+
+def grip_state(arm) -> str | None:
+    """팔에 적힌 집게 상태. 적힌 적이 없거나 읽을 수 없으면 None (모름)."""
+    try:
+        v = getattr(arm, "grip_state", None)
+    except Exception:
+        return None
+    return v if v in (GRIP_EMPTY, GRIP_HELD) else None
+
+
+SHUT_ARRIVE_DEG = 8.0  # 빈 집게 닫기 전 그 자리에 왔다: 관절 5개 모두 이만큼 안 (처짐 포함)
+SHUT_ARRIVE_S = 3.0  # 그만큼 기다려도 안 오면 닫지 않고 세운다
+SHUT_ARRIVE_MM = 15.0  # 손끝 기준 (tip 을 줄 때): 그 걸음 자세의 손끝에서 이만큼 안
+
+
+def shut_step(
+    name: str,
+    q: Sequence[float],
+    close_pct: float,
+    guard: dict | None = None,
+    tip: Callable | None = None,
+    tol_mm: float = SHUT_ARRIVE_MM,
+    away: Callable | None = None,
+) -> Step:
+    """쉬는 자리 q (관절 5개) 에서 빈 집게를 닫는 걸음 (kind "shut", 12/09).
+
+    팔은 움직이지 않는다 (앞 걸음 목표와 같은 관절). guard 는 앞 걸음의 범위 · 바닥을 그대로 쓰되
+    "지금보다 더 내려가지 않음" (guard_floor_rel) 으로 — 도착해 처진 팔에서 닫기가 막히지 않게.
+    tip 을 주면 닫기 전 실제 손끝이 q 의 손끝에서 tol_mm 안이어야 한다 (execute arrived —
+    관절 몇 도 차이로도 손끝이 띠 위에 남을 수 있다, Codex 재검토 NEW-1).
+    away(손끝) 를 주면 (tip 필요) 그 이유가 "" 일 때만 닫는다 — 대기 자리가 띠 끝에 붙어 있어
+    도착 기준 안인데 손끝이 아직 띠 안인 경우 (Codex 4차 NEW-1).
+    close_pct · tol_mm 이 숫자가 아니거나 범위 밖이면 ValueError.
+    """
+    c = float(close_pct)
+    if not math.isfinite(c) or not 0.0 <= c <= 100.0:
+        raise ValueError(f"집게 닫기값 {close_pct} 이 0~100 밖입니다")
+    t = float(tol_mm)
+    if not math.isfinite(t) or t <= 0:
+        raise ValueError(f"도착 기준 {tol_mm} mm 가 0 보다 커야 합니다")
+    g = dict(guard or {})
+    if g.get("guard_area") is not None or g.get("guard_floor_mm") is not None:
+        g["guard_floor_rel"] = True
+    if away is not None and tip is None:
+        raise ValueError("away 는 tip (손끝 계산) 과 같이 줘야 합니다")
+    if tip is not None:
+        g["arrive_tip"], g["arrive_tol_mm"] = tip, t
+    if away is not None:
+        g["arrive_away"] = away
+    return Step(name, (*(float(v) for v in q[:5]), c), "shut", **g)
 
 
 def park_pose(
@@ -912,17 +1272,34 @@ def park_pose(
     area,
     guard: dict,
     limits=JOINT_LIMITS,
+    roll: float | None = None,
 ) -> tuple[float, ...]:
     """놓은 뒤 쉬는 자세: 손끝을 park (x, y, z) 로 (reach_pose, seed 에서 출발). 못 쓰면 ValueError.
 
-    - park 손끝은 확인 범위 area 안 (여유 없이) → 다음 명령의 출발 검사를 넉넉히 통과한다.
+    - park 손끝은 확인 범위 area ± AREA_MARGIN_MM 안 → 다음 명령의 출발 검사(같은 여유)를 통과한다.
     - q_from (전달 칸 위) → 쉬는 자세 길이 guard (guard_area · guard_floor_mm) 를 지킨다.
+    - roll: 쉬는 자세의 손목 돌림 (관절 5, 도, config wrist_roll). 주면 관절 5 를 그 값으로 두고
+      손끝을 맞춘다 — 놓을 때 돌린 손목(RELEASE_ROLLS)이 쉬는 자리에 남지 않게 (12/08).
+      돌리는 걸음도 같은 guard 로 본다. None 이면 seed 의 손목 그대로 (예전 동작).
     """
     x, y, z = (float(v) for v in park[:3])
     if not all(math.isfinite(v) for v in (x, y, z)):
         raise ValueError("쉬는 자리: 숫자가 아닙니다")
-    if area is not None and not inside(area, x, y):
+    # 대기 자세 설정(config_v2._standby)과 같은 기준: 확인 범위 ± AREA_MARGIN_MM (칸 바로 옆에
+    # 쉬어 위 카메라에서 칸을 가리지 않게, 12/08). 그 길은 아래 guard 로 따로 본다.
+    if area is not None and not inside(area, x, y, AREA_MARGIN_MM):
         raise ValueError(f"쉬는 자리 ({x:.0f}, {y:.0f}) 가 확인 범위 밖")
+    seed = [float(v) for v in seed[:5]]
+    if roll is not None:
+        r = float(roll)
+        if not math.isfinite(r):
+            raise ValueError(f"쉬는 자리 손목 돌림 {roll} 이 숫자가 아닙니다")
+        # 범위로 잘려 다른 값으로 조용히 가지 않게 (reach_pose 는 관절 범위로 자른다).
+        # limits None (가짜 IK) 이면 범위 검사 없음
+        if limits is not None and not limits[0][4] <= r <= limits[1][4]:
+            lo, hi = limits[0][4], limits[1][4]
+            raise ValueError(f"쉬는 자리 손목 돌림 {roll} 도가 관절 5 범위 ({lo:g}~{hi:g}) 밖")
+        seed[4] = r
     q = reach_pose(tip, seed, (x, y, z), limits)
     pts = path_tips(tip, q_from, q)
     bad = area_problem(pts, guard.get("guard_area")) or floor_problem(
@@ -963,6 +1340,10 @@ def plan_pick_taught(
     lift_mm: float = LIFT_MM,
     a_seed: Sequence[float] | None = None,
     park: Sequence[float] | None = None,
+    park_roll: float | None = None,
+    lower_lifts: Sequence[float] = (),
+    obstacles: Sequence[Obstacle] | None = None,
+    shape_at: Callable[[Sequence[float]], Callable] | None = None,
 ) -> Plan:
     """A 에서 수직으로 집어, 손으로 가르친 자세(place)로 전달 칸(slot_area)에 놓는 자세 목록.
 
@@ -983,24 +1364,28 @@ def plan_pick_taught(
       위 카메라에서 A 칸을 가려 다음 명령이 조각을 못 본다 (12/07 통합 시험).
       손끝이 확인 범위 area 안이고, 칸 위 → 그 자리 길이 돌아오는 길 기준을 지킬 때만 쓴다.
       못 가면 예전처럼 A 위로 돌아오고 notes 에 이유.
+    park_roll: 쉬는 자리의 손목 돌림 (관절 5, 도). None 이면 A 위 자세의 손목 그대로 (park_pose).
     실제로 움직일 때도 같은 기준으로 걸음마다 다시 본다
     (Step.guard_area · guard_floor_mm · guard_tip).
     lift_mm: A 위에서 쥔 채 이만큼 더 들어 올린 뒤 (lift_pose) 칸 위로 옮긴다. A 위 (수직 IK,
     50mm 안팎) 에서 바로 옮기면 집게가 기우는 동안 쥔 조각이 낮게 지나고, 팔이 처지면
     옮기는 길 기준(carry)을 못 넘는다 (12/04 실제 팔: 계획 30mm → 처진 출발 11mm). 0 이면 안 함.
+    lower_lifts: lift_mm 로 안 되면 차례로 해 볼 낮은 들기 (LOWER_LIFTS_MM, 결정 13). 든 자세에서
+    쥔 조각이 옮기는 길 기준보다 CARRY_SAG_MM 넘게 높을 때만 쓴다.
+    obstacles · shape_at: 매트 위 다른 물체 (칸마다) · 집는 자세 → 쥔 조각 칸 함수 (held_shapes).
+    덜 들었을 때 전달 칸 위까지 가는 길 전체가 옆 물체 높이 + 여유 + CARRY_SAG_MM 위인지 보고,
+    움직일 때도 걸음마다 다시 본다 (Codex R14-F6). 둘 중 하나라도 None 이면 lower_lifts 를 안 쓴다.
     a_seed: A 위 IK 시작값 (쥐는 점 계산의 해). 주면 start 대신 써서 출발 자세와 상관없이 같은
     손목 해를 고른다 (plan_pick_place 의 seeds 와 같은 이유).
     rolls: 가르친 두 자세의 손목 돌리기(관절 5)에 더해 볼 각도, 앞에서부터 처음 되는 것을 쓴다.
     가르친 자세는 집게가 기울어 있어, 잡은 칸 옆으로 뻗은 조각은 기운 쪽 끝이 매트에 닿는다.
     손목을 돌리면 뻗은 쪽이 기울지 않는 축으로 가서 들린다 (손끝 위치는 거의 그대로).
     """
-    bad = gripper_problem(open_pct, close_pct) or height_problem(grasp_z, above)
-    bad = bad or taught_problem(place, limits)
+    bad = gripper_problem(open_pct, close_pct) or taught_problem(place, limits)
     if bad:
         raise ValueError(bad)
-    carry_z = max(float(obstacle_top_mm), 25.0) + CARRY_MARGIN_MM
     # A 위: 쥔 조각 바닥(손끝 − grasp_z)이 carry_z 이상 — 세운 조각이 있으면 더 높게
-    above = max(above, carry_z + grasp_z)
+    carry_z, above = carry_heights(grasp_z, above, obstacle_top_mm)
     seed = None if start is None else list(start[:5])
     if a_seed is not None:  # 쥐는 점을 계산할 때와 같은 손목 해 (plan_pick_place seeds)
         seed = list(a_seed[:5])
@@ -1020,10 +1405,19 @@ def plan_pick_taught(
             t = np.asarray(tip(q), float)
             return np.array([t[0], t[1], t[2] - grasp_z])
 
-    hi_q = lift_pose(tip, up, lift_mm, limits) if lift_mm > 0 else up
     lift_guard = {"guard_area": area, "guard_floor_mm": float(tip(up)[2]) - 5.0}
 
-    def build(t_up: tuple[float, ...], t_rel: tuple[float, ...], droll: float) -> Plan:
+    near_by = tuple(obstacles or ())
+    shape = shape_at(dn) if near_by and shape_at is not None else None
+
+    def build(
+        hi_q: tuple[float, ...],
+        less: bool,
+        t_up: tuple[float, ...],
+        t_rel: tuple[float, ...],
+        droll: float,
+        raised: tuple[float, float] = (0.0, 0.0),
+    ) -> Plan:
         tip_up, tip_rel = tip(t_up), tip(t_rel)
         low_up, low_rel = float(held(t_up)[2]), float(held(t_rel)[2])
         if not inside(slot_area, tip_rel[0], tip_rel[1]):
@@ -1058,6 +1452,7 @@ def plan_pick_taught(
             f"가르친 칸 위 손끝 {tip_up[2]:.0f}mm (조각 최저 {low_up:.0f}mm) · "
             f"놓는 자세 손끝 {tip_rel[2]:.0f}mm (조각 최저 {low_rel:.0f}mm)"
             + (f" · 손목 {droll:+.0f}° 돌려 놓음" if droll else "")
+            + _raised_note(raised)
         ]
         pts = path_tips(tip, up, dn)
         bad = area_problem(pts, area)
@@ -1069,6 +1464,11 @@ def plan_pick_taught(
         out = {"guard_area": area, "guard_floor_mm": MIN_PATH_Z_MM}  # 출발 (빈 집게)
         # 쥐고 옮기는 걸음 · 칸 위에서 쥔 채 내리는 걸음 (높이 = 쥔 조각 포함 가장 낮은 점)
         carry = {"guard_area": wide, "guard_floor_mm": carry_z, "guard_tip": held}
+        if less and shape is not None:
+            bad = shapes_problem(path_qs(hi_q, t_up), shape, near_by, CARRY_SAG_MM)
+            if bad:
+                raise ValueError(f"들어 올린 자세→전달 칸 위: {bad}")
+            carry["guard_clear"] = (near_by, 0.0, held, False, shape)
         # 실제 팔은 놓는 자세에서 처진다 (12/04 팔 2: 계산 31 → 읽은 16mm) → 칸 쪽 걸음은
         # 계획 때는 절대 기준, 움직일 때는 "지금보다 더 내려가지 않음" 도 받는다 (guard_floor_rel)
         near = {
@@ -1091,7 +1491,7 @@ def plan_pick_taught(
             # (Codex R-park F2).
             park_guard = {"guard_area": wide, "guard_floor_mm": max(MIN_PATH_Z_MM, carry_z)}
             try:
-                rest = park_pose(tip, up, t_up, park, area, park_guard, limits)
+                rest = park_pose(tip, up, t_up, park, area, park_guard, limits, park_roll)
                 rest_name, rest_guard = "쉬는 자리로 비키기 (칸을 가리지 않게)", park_guard
             except ValueError as e:
                 rest = up
@@ -1132,27 +1532,213 @@ def plan_pick_taught(
             Step("집게 열기", j(t_rel, open_pct), "open", **near),
             Step("전달 칸 위로 빠지기", j(t_up, open_pct), **leave),
             Step(rest_name, j(rest, open_pct), **rest_guard),
+            # 쉬는 자리에 온 뒤 빈 집게를 닫는다 (다 안 닫히면 GRIP_BLOCKED 로 세움, 12/09).
+            # 다음 집기는 첫 걸음(A 위)에서 다시 연다
+            shut_step(f"{rest_name} — 빈 집게 닫기", rest, close_pct, rest_guard, tip=tip),
         ]
         return Plan(steps, notes)
 
+    def one(hi_q: tuple[float, ...], less: bool) -> Plan:
+        def attempt(t_up, t_rel, droll, raised):
+            return build(hi_q, less, t_up, t_rel, droll, raised)
+
+        return try_taught(place, rolls, limits, attempt, held, tip, carry_z)
+
+    lower = () if obstacles is None or shape_at is None else lower_lifts
+    return try_lifts(tip, up, lift_mm, lower, limits, held, carry_z, one)
+
+
+def try_lifts(
+    tip: Callable[[Sequence[float]], np.ndarray],
+    up: tuple[float, ...],
+    lift_mm: float,
+    lower_lifts: Sequence[float],
+    limits,
+    held: Callable[[Sequence[float]], np.ndarray],
+    carry_z: float,
+    make: Callable[[tuple[float, ...], bool], Plan],
+) -> Plan:
+    """A 위 (up) 에서 lift_mm, 안 되면 lower_lifts 차례로 들어 make(든 자세, 덜 들었나) 가 되는
+    첫 계획.
+
+    낮은 들기는 든 자세에서 쥔 조각 가장 낮은 점이 carry_z + CARRY_SAG_MM 이상일 때만.
+    모두 안 되면 처음 들기 (lift_mm) 와 마지막 들기의 이유.
+    출발 자세 문제 (StartOutsideArea) 는 들기와 상관없어 바로 올려 보낸다.
+    """
+    if lift_mm <= 0:
+        return make(up, False)
+    why: list[str] = []
+    for lift in (lift_mm, *(v for v in lower_lifts if 0 < v < lift_mm)):
+        try:
+            hi_q = lift_pose(tip, up, lift, limits)
+            low = float(held(hi_q)[2])
+            if lift < lift_mm and low < carry_z + CARRY_SAG_MM:
+                raise ValueError(f"{lift:.0f}mm 만 들면 쥔 조각이 {low:.0f}mm 라 낮음")
+            plan = make(hi_q, lift < lift_mm)
+        except StartOutsideArea:
+            raise
+        except ValueError as e:
+            why.append(str(e))
+            continue
+        if lift < lift_mm:
+            plan.notes.append(f"{lift_mm:.0f}mm 를 못 들어 {lift:.0f}mm 만 듦 ({why[0]})")
+        return plan
+    raise ValueError(" / ".join(dict.fromkeys((why[0], why[-1]))))
+
+
+def _raised_note(raised: tuple[float, float]) -> str:
+    up, rel = raised
+    if up <= 0.05 and rel <= 0.05:
+        return ""
+    return f" · 가르친 자세를 계산으로 올림 (칸 위 +{up:.0f}mm, 놓는 자세 +{rel:.0f}mm)"
+
+
+def try_taught(
+    place: TaughtPlace,
+    rolls: Sequence[float],
+    limits,
+    attempt: Callable[..., Plan],
+    held: Callable[[Sequence[float]], np.ndarray],
+    tip: Callable[[Sequence[float]], np.ndarray],
+    carry_z: float,
+) -> Plan:
+    """가르친 자세 후보를 차례로 시도한다 (plan_pick_taught · plan_place_held 공통).
+
+    1차: 가르친 자세 그대로, 손목 rolls 순서대로 (예전과 같음 — 실물 확인한 자세 먼저).
+    2차: 1차가 모두 안 되면 같은 손목 순서로, 쥔 조각에 맞게 계산으로 올린 자세 (raise_taught).
+    attempt(t_up, t_rel, droll, raised) 가 ValueError 를 내면 다음 후보. 다 안 되면 이유를 모아
+    ValueError.
+    """
     errors: list[str] = []
     lo, hi = (None, None) if limits is None else limits
-    for droll in rolls:
-        t_up = tuple(float(v) for v in place.above)
-        t_rel = tuple(float(v) for v in place.release)
-        if droll:
-            t_up = (*t_up[:4], t_up[4] + float(droll))
-            t_rel = (*t_rel[:4], t_rel[4] + float(droll))
-            if lo is not None and not (lo[4] <= t_up[4] <= hi[4] and lo[4] <= t_rel[4] <= hi[4]):
-                errors.append(f"손목 {droll:+.0f}°: 관절 5 범위 ({lo[4]:.0f} ~ {hi[4]:.0f}) 밖")
-                continue
-        try:
-            return build(t_up, t_rel, float(droll))
-        except StartOutsideArea:
-            raise  # 출발 자세 문제는 손목 후보와 상관없다 — 이유를 그대로 올려 보낸다
-        except ValueError as e:
-            errors.append(f"손목 {droll:+.0f}°: {e}" if droll else str(e))
+    for fit in (False, True):
+        for droll in rolls:
+            t_up = tuple(float(v) for v in place.above)
+            t_rel = tuple(float(v) for v in place.release)
+            label = f"손목 {droll:+.0f}°" if droll else ""
+            if fit:
+                label = f"{label} 올려 맞춤".strip()
+            if droll:
+                t_up = (*t_up[:4], t_up[4] + float(droll))
+                t_rel = (*t_rel[:4], t_rel[4] + float(droll))
+                if lo is not None and not (
+                    lo[4] <= t_up[4] <= hi[4] and lo[4] <= t_rel[4] <= hi[4]
+                ):
+                    if not fit:  # 같은 이유를 두 번 적지 않는다
+                        errors.append(f"{label}: 관절 5 범위 ({lo[4]:.0f} ~ {hi[4]:.0f}) 밖")
+                    continue
+            raised = (0.0, 0.0)
+            try:
+                if fit:
+                    t_up2, t_rel2, du, dr = raise_taught(tip, held, t_up, t_rel, carry_z, limits)
+                    if du <= 0.05 and dr <= 0.05:
+                        continue  # 올릴 게 없음 → 1차에서 본 그대로
+                    t_up, t_rel, raised = t_up2, t_rel2, (du, dr)
+                return attempt(t_up, t_rel, float(droll), raised)
+            except StartOutsideArea:
+                raise
+            except ValueError as e:
+                errors.append(f"{label}: {e}" if label else str(e))
     raise ValueError(" / ".join(errors))
+
+
+@dataclass(frozen=True)
+class Approach:
+    """확인 범위 밖 (접힌 자세) 에서 바로 A 위로 출발하는 앞부분 (결정 4, 12/12).
+
+    준비 자세를 거치지 않고, 움직이기 전에 집기 계획 전체 (앞부분 + A 위부터) 를 한 번에 세운다.
+    길 모양 (사람처럼): 그 자리에서 펴며 높이 들기 → 높은 곳으로 A 바로 위까지 → A 위 통로
+    안에서만 A 위 높이로 내려오기. 높이 지나는 동안은 집게가 수직이 아니어도 된다.
+    만드는 곳: standby.fold_approach (접힌 자세일 때만). 붙이는 곳: join_approach.
+    steps: 지금 자세 → from_q (그 자리에서 높이 들기). 이미 높으면 빈 튜플.
+    from_q: 앞부분이 끝난 자세 (관절 5개) — 여기서 높은 곳으로 A 위까지 간다.
+    area: 지나도 되는 범위 (확인 범위 + 받침 둘레, 사람 쪽은 넓히지 않음).
+    floor_mm: 높이 지나는 길의 가장 낮은 높이 (standby.PASS_OVER_MM 이상).
+    start_tip: 지금 손끝 (x, y, z) — 못 가면 StartOutsideArea 에 담는다.
+    grip: 높이 지나는 동안의 집게 값 (지금 값 그대로). limits: 관절 범위.
+    low_tip: 높이 지나는 길을 볼 손끝 함수 — 집게를 다 벌렸다고 보고 가장 낮은 손가락 끝
+        (finger_low_tip). 집게 축을 모르면 None (손가락 끝 사이 점만 봄).
+    """
+
+    steps: tuple
+    from_q: tuple[float, ...]
+    area: object
+    floor_mm: float
+    start_tip: tuple[float, float, float]
+    grip: float | None = None
+    limits: object = JOINT_LIMITS
+    low_tip: Callable | None = None
+
+
+APPROACH_STEP_NAME = "그 자리에서 높이 들기"
+APPROACH_HIGH_NAME = "높은 곳으로 A 위까지"
+# A 바로 위 높은 점: 지나는 길 바닥 + 이 값 (처짐 여유). 큰 값부터 해 보고 관절이 안 닿으면 줄인다.
+APPROACH_HIGH_MARGINS_MM = (20.0, 10.0, 5.0)
+
+
+def join_approach(tip: Callable[[Sequence[float]], np.ndarray], plan: Plan, ap: Approach) -> Plan:
+    """ap 의 앞부분 뒤에 plan 을 잇는다. plan 은 start=None 으로 세운 계획 (출발 길 검사 없음).
+
+    plan 첫 걸음 (A 위, 집게 수직) 바로 위 높은 점 (손끝 x · y 그대로, 관절 2 · 3 · 4 만
+    바꿈 = lift_pose) 을 넣는다.
+    - from_q → 높은 점: ap.area 안 · 모든 점이 ap.floor_mm 이상 (매트 위 무엇보다 높이).
+    - 높은 점 → A 위: A 위 수직 통로 (CORRIDOR_MM) 안에서만 내려온다. 첫 걸음에 옆 물체 검사
+      (guard_clear) 가 있으면 그것도 본다.
+    계획 검사와 실제로 움직이기 직전 검사 (step_guard) 가 같은 기준이다. 못 가면
+    StartOutsideArea — 부르는 쪽 (두뇌) 은 예전처럼 대기 자세로 편 뒤 다시 한다.
+    """
+    first = plan.steps[0]
+    q1 = tuple(float(v) for v in first.joints[:5])
+    p1 = np.asarray(tip(q1), float)
+    spot = (float(p1[0]), float(p1[1]))
+    guard = step_guard(tip, ap.area)
+    why: list[str] = []
+    low_tip = ap.low_tip or tip  # 높이는 가장 낮은 손가락 끝으로 잰다 (F2)
+    for margin in APPROACH_HIGH_MARGINS_MM:
+        dz = ap.floor_mm + margin - float(np.asarray(low_tip(q1), float)[2])
+        try:
+            hi = lift_pose(low_tip, q1, dz, ap.limits) if dz > 0 else q1
+        except ValueError as e:
+            why.append(f"A 위 {ap.floor_mm + margin:.0f}mm: {e}")
+            continue
+        bad = guard(ap.from_q, hi, None, ap.area, ap.floor_mm, ap.low_tip)
+        if bad:
+            why.append(f"높이 지나기: {bad}")
+            continue
+        bad = guard(hi, q1, spot, ap.area, None, None, False, first.guard_clear)
+        if bad:
+            why.append(f"A 위로 내려오기: {bad}")
+            continue
+        break
+    else:
+        raise StartOutsideArea(
+            "접힌 자세에서 바로 A 위로: " + " / ".join(why[-2:]), ap.start_tip, ap.start_tip
+        )
+    grip = float(first.joints[GRIPPER]) if ap.grip is None else float(ap.grip)
+    high = Step(
+        APPROACH_HIGH_NAME,
+        (*hi, grip),
+        guard_area=ap.area,
+        guard_floor_mm=ap.floor_mm,
+        guard_tip=ap.low_tip,
+    )
+    # 내려오는 걸음: 바닥 대신 A 위 수직 통로로 본다 (guard_floor_mm 이 있으면 통로를 안 봄)
+    lead = replace(
+        first,
+        guard_area=ap.area,
+        guard_floor_mm=None,
+        guard_floor_rel=False,
+        guard_tip=None,
+        spot_xy=spot,
+    )
+    low = min(float(p[2]) for p in path_tips(low_tip, ap.from_q, hi))
+    hz = float(np.asarray(tip(hi), float)[2])
+    notes = [
+        f"준비 자세 안 거치고 바로 출발 · 높이 지나기 가장 낮은 손가락 끝 {low:.0f}mm "
+        f"(기준 {ap.floor_mm:.1f}mm) · A 바로 위 {hz:.0f}mm → A 위 {float(p1[2]):.0f}mm",
+        *plan.notes,
+    ]
+    return Plan([*ap.steps, high, lead, *plan.steps[1:]], notes)
 
 
 class StartOutsideArea(ValueError):
@@ -1269,10 +1855,12 @@ def held(
 
 @dataclass
 class RunResult:
-    status: str  # "DONE" | "ESTOP" | "MISSED" | "NOT_RELEASED" | "FAILED"
+    status: str  # "DONE" | "ESTOP" | "MISSED" | "NOT_RELEASED" | "GRIP_BLOCKED" | "FAILED"
     at: str
     seconds: float
     message: str = ""
+    # 세우며 보낸 정지 명령이 실패했으면 그 이유 (False · 예외). 부르는 쪽이 모두 정지로 올린다
+    stop_failed: str = ""
 
 
 def execute(
@@ -1286,6 +1874,7 @@ def execute(
     guard: Callable[..., str] | None = None,
     squeeze_pct: float = SQUEEZE_PCT,
     stop_on_missed: bool = True,
+    sag=None,
 ) -> RunResult:
     """자세를 차례로 보낸다. arm = app.hw.robot.SO101Arm 과 같은 모양 (테스트는 가짜 팔).
 
@@ -1297,6 +1886,8 @@ def execute(
     stop_on_missed: False 면 집게가 다 닫혀도 (MISSED) 팔을 세우지 않는다 (손목 다시 잡기용,
         docs/plan/proposals/2026-12-07_wrist-grasp-auto.md Q3). 그래도 그 걸음에서 바로 MISSED 를
         돌려주고 남은 걸음은 보내지 않는다. 손 · 부하 · 온도 · step_guard 로 세우는 것은 그대로다.
+    sag: app.skills.sag.SagComp. 주면 Step.sag 표시대로 읽은 관절로 다시 명령한다.
+        None (기본) 이면 표시를 보지 않고 지금과 똑같이 돈다.
     """
     t0 = time.time()
 
@@ -1305,7 +1896,10 @@ def execute(
 
     def settle() -> str:
         """집게가 다 닫히고 / 열리기를 기다리며 모터 검사."""
-        end = time.time() + settle_s
+        return wait(settle_s)
+
+    def wait(seconds: float) -> str:
+        end = time.time() + seconds
         while True:
             msg = check()
             left = end - time.time()
@@ -1316,8 +1910,58 @@ def execute(
     notes: list[str] = []
 
     def halt(status: str, at: str, msg: str) -> RunResult:
-        arm.stop()  # 남은 목표가 있어도 그 자리에 멈추게
-        return RunResult(status, at, time.time() - t0, " · ".join([msg, *notes]))
+        try:  # 남은 목표가 있어도 그 자리에 멈추게
+            failed = "" if arm.stop() is not False else "정지 명령 실패"
+        except Exception as e:
+            failed = f"정지 명령 실패: {type(e).__name__}: {e}"
+        text = " · ".join([msg, *notes, *([failed] if failed else [])])
+        return RunResult(status, at, time.time() - t0, text, failed)
+
+    def off_spot(st: Step, now: Sequence[float], target: list[float]) -> str:
+        """빈 집게 닫기 (shut) 자리에서 벗어난 이유 (관절 · 손끝 · 띠 안), 제자리면 ""."""
+        off = max(abs(float(now[i]) - float(target[i])) for i in range(GRIPPER))
+        if not off <= SHUT_ARRIVE_DEG:
+            return f"관절 {off:.0f}° 차이 (기준 {SHUT_ARRIVE_DEG:.0f}°)"
+        if st.arrive_tip is None:
+            return ""
+        try:
+            got = np.asarray(st.arrive_tip(list(now[:GRIPPER])), float)[:3]
+            goal = np.asarray(st.arrive_tip(list(target[:GRIPPER])), float)[:3]
+            mm = float(np.linalg.norm(got - goal))
+        except Exception as e:  # 계산이 깨지면 도착을 모르는 것 — 닫지 않는다
+            return f"{type(e).__name__}: {e}"
+        tol = float(st.arrive_tol_mm or SHUT_ARRIVE_MM)
+        if not mm <= tol:  # nan 도 여기서 걸린다
+            return f"손끝 {mm:.0f}mm 차이 (기준 {tol:.0f}mm)"
+        if st.arrive_away is not None:
+            try:
+                return str(st.arrive_away(got) or "")
+            except Exception as e:  # 판단이 깨지면 닫지 않는다
+                return f"{type(e).__name__}: {e}"
+        return ""
+
+    def arrived(st: Step, target: list[float]) -> RunResult | None:
+        """빈 집게 닫기 (shut) 전에 팔이 그 자리에 왔나 (move_joints 는 보내기만 하고 끝남).
+
+        SHUT_ARRIVE_S 동안 0.2초마다 위험을 보며 off_spot 이 "" 이 되기를 기다린다 (관절 5개
+        SHUT_ARRIVE_DEG 안 · 손끝 arrive_tol_mm 안 · away 이유 없음). 못 읽음 · 시간 넘김이면
+        세우고 FAILED — 물러나는 길 (손 가까이) 에서 닫지 않게. 닫기 명령 직전에 send 가 같은
+        검사를 한 번 더 한다 (그사이 다시 띠 안으로 처지는 경우, Codex 5차).
+        """
+        end = time.time() + SHUT_ARRIVE_S
+        while True:
+            msg = check()
+            if msg:
+                return halt("ESTOP", st.name, msg)
+            now = arm.read_joints()
+            if now is None:
+                return halt("FAILED", st.name, "관절 읽기 실패 — 도착 확인 못 해 집게 안 닫음")
+            why = off_spot(st, now, target)
+            if not why:
+                return None
+            if time.time() >= end:
+                return halt("FAILED", st.name, f"자리에 안 옴 — {why} — 집게 안 닫음")
+            time.sleep(0.2)
 
     n = {"i": 0}
     why = {"msg": ""}
@@ -1329,17 +1973,14 @@ def execute(
         why["msg"] = danger()
         return bool(why["msg"])
 
-    hold: float | None = None  # 쥔 뒤 집게 명령
-    for st in plan.steps:
-        target = list(st.joints)
-        if hold is not None and st.kind == "move" and target[GRIPPER] == close_pct:
-            target[GRIPPER] = hold
+    def send(st: Step, target: list[float]) -> tuple[list[float] | None, RunResult | None]:
+        """검사 → 한 걸음 보내기. → (출발 때 읽은 관절, 문제면 끝낸 결과)."""
         msg = check()
         if msg:
-            return halt("ESTOP", st.name, msg)
+            return None, halt("ESTOP", st.name, msg)
         cur = arm.read_joints()
         if cur is None:
-            return halt("FAILED", st.name, "관절 읽기 실패")
+            return None, halt("FAILED", st.name, "관절 읽기 실패")
         if guard is not None:
             if st.guard_area is None and st.guard_floor_mm is None:
                 # 옆 물체 검사가 있는 걸음만 clear 를 넘긴다 (예전 모양의 guard 도 그대로 받게)
@@ -1353,11 +1994,66 @@ def execute(
                     cur, target, st.spot_xy, st.guard_area, st.guard_floor_mm, st.guard_tip, **extra
                 )
             if bad:
-                return halt("ESTOP", st.name, bad)
+                return cur, halt("ESTOP", st.name, bad)
+        if st.kind == "shut":
+            # 닫기 명령 직전에 읽은 자세로 다시 본다 — arrived 뒤에 다시 띠 안 · 자리 밖이면 안 닫음
+            off = off_spot(st, cur, target)
+            if off:
+                return cur, halt("FAILED", st.name, f"자리에서 벗어남 — {off} — 집게 안 닫음")
         res = arm.move_joints(target, speed, should_stop)
         if res != "SUCCESS":
             msg = why["msg"] or getattr(arm, "error", "")
-            return halt("ESTOP" if res == "ESTOP" else "FAILED", st.name, msg)
+            return cur, halt("ESTOP" if res == "ESTOP" else "FAILED", st.name, msg)
+        return cur, None
+
+    def correct(st: Step, target: list[float]) -> RunResult | None:
+        """도착한 관절을 읽어 처진 만큼 다시 명령한다 (상한 · 걸림 검사는 sag)."""
+        tries = 0
+        while True:
+            msg = wait(sag.config.settle_s)
+            if msg:
+                return halt("ESTOP", st.name, msg)
+            now = arm.read_joints()
+            if now is None:
+                return halt("FAILED", st.name, "관절 읽기 실패")
+            try:
+                if tries >= sag.config.max_tries:
+                    sag.check_stuck(st.joints, now)  # 마지막으로 읽은 값도 걸림 검사
+                    break
+                again = sag.update(st.joints, now)
+            except SagStuck as e:
+                return halt("FAILED", st.name, str(e))
+            if not again:
+                break
+            moved_to = sag.command(st.joints)
+            moved_to[GRIPPER] = target[GRIPPER]
+            _, done = send(st, moved_to)
+            if done is not None:
+                return done
+            tries += 1
+        notes.append(sag.record(st.name, st.joints, now, tries))
+        return None
+
+    hold: float | None = None  # 쥔 뒤 집게 명령
+    for st in plan.steps:
+        target = list(st.joints)
+        if sag is not None and st.sag:
+            target = sag.command(target)
+        if hold is not None and st.kind == "move" and target[GRIPPER] == close_pct:
+            target[GRIPPER] = hold
+        if st.kind == "shut":  # 앞 걸음 자리에 실제로 온 뒤에만 닫는다 (Codex 재검토)
+            done = arrived(st, target)
+            if done is not None:
+                return done
+        if st.kind != "move":
+            note_grip(arm, None)  # 집게를 움직인다 — 확인할 때까지 쥔 것을 모름
+        cur, done = send(st, target)
+        if done is not None:
+            return done
+        if sag is not None and st.sag == "measure" and st.kind == "move":
+            done = correct(st, target)
+            if done is not None:
+                return done
         if st.kind in ("close", "open"):
             msg = settle()
             if msg:
@@ -1366,12 +2062,21 @@ def execute(
             g = None if now is None else now[GRIPPER]
             if st.kind == "close" and not held(cur[GRIPPER], g, close_pct):
                 msg = f"집게 닫기 전 {cur[GRIPPER]} → 뒤 {g} (닫기 {close_pct}, 열기 {open_pct})"
-                # 남은 걸음은 보내지 않고, 팔은 세우지 않음. 집게를 못 읽었으면 (g None) MISSED 가
-                # 확인된 게 아니므로 예전대로 세운다 (12/07 Codex)
-                if not stop_on_missed and g is not None:
+                # 남은 걸음은 보내지 않고, 팔은 세우지 않음. 집게를 못 읽었거나
+                # (g None, 12/07 Codex) 닫기값 가까이까지 닫히지 않았으면 (걸림 · 막힘,
+                # 12/09 Codex F2) 빈 집게가 다 닫힌 MISSED 가 확인된 게 아니므로 예전대로 세운다.
+                # 닫기 전부터 닫기값 가까이에 걸려 안 움직인 것도 다 닫힘이 아니다 (재검토 F2)
+                empty = (
+                    g is not None
+                    and g < close_pct + HOLD_MARGIN_PCT
+                    and cur[GRIPPER] - g >= HOLD_MARGIN_PCT
+                )
+                note_grip(arm, GRIP_EMPTY if empty else None)  # 다 닫힘 = 빈 집게
+                if not stop_on_missed and empty:
                     return RunResult("MISSED", st.name, time.time() - t0, msg)
                 return halt("MISSED", st.name, msg)
             if st.kind == "close":
+                note_grip(arm, GRIP_HELD)
                 hold = max(close_pct, g - max(0.0, squeeze_pct))  # 음수면 집게가 열린다
                 notes.append(f"쥔 집게 {g:.1f} → 옮기는 동안 {hold:.1f}")
             if st.kind == "open" and (
@@ -1381,6 +2086,30 @@ def execute(
             ):
                 # 안 열린 채 빠지면 조각을 들고 나간다 (열기 전보다 실제로 열렸고, 열기값 가까이)
                 return halt("NOT_RELEASED", st.name, f"집게 {g} (열기 {open_pct})")
+            if st.kind == "open":
+                # 놓았다 — 쥔 집게 값(hold)은 끝. 연 것만으로는 빈 집게라고 적지 않는다: 열린 집게에
+                # 조각이 끼여 남을 수 있다 (Codex 4차 F3). 빈 집게는 뒤의 shut 이 다 닫혀야 적는다
+                hold = None
+                note_grip(arm, None)
+        if st.kind == "shut":
+            # 빈 집게 닫기 (12/09): 쉬는 자리에 온 뒤 닫고, 다 닫혔는지 본다. 끼였거나 (조각 ·
+            # 손가락) 못 읽었거나 그사이 정지됐으면 세운다 — robot.stop 은 목표를 지금 위치로
+            # 써서 집게가 더 조이지 않는다 (12/03 과열과 같은 이유)
+            msg = settle()
+            if msg:
+                return halt("ESTOP", st.name, msg)
+            if getattr(arm, "stopped", False):
+                return halt("ESTOP", st.name, "정지")
+            now = arm.read_joints()
+            g = None if now is None else now[GRIPPER]
+            # held() 는 닫기 + margin 이상을 쥠으로 본다 — 같은 경계값은 빈 집게 아님 (Codex 5차)
+            if g is None or not g < target[GRIPPER] + HOLD_MARGIN_PCT:
+                return halt(
+                    "GRIP_BLOCKED",
+                    st.name,
+                    f"빈 집게가 다 닫히지 않음 {g} (닫기 {target[GRIPPER]}) — 끼인 것 확인",
+                )
+            note_grip(arm, GRIP_EMPTY)  # 다 닫혔다 — 여전히 빈 집게
     return RunResult("DONE", plan.steps[-1].name, time.time() - t0, " · ".join(notes))
 
 
