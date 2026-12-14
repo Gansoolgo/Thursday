@@ -965,3 +965,14 @@ def test_one_useful_sentence(out, want):
 )
 def test_extra_spoken_forms(text, part):
     test_brief_conversation(text, part)
+
+
+@pytest.mark.parametrize(
+    "text", ["오늘 날씨 좀 알려 줘", "지금 날씨가 어떤가요?", "오늘 날씨 어때요?"]
+)
+def test_offline_weather_question_gets_a_short_answer(text):
+    test_brief_conversation(text, "지금 날씨는 확인할 수 없어요.")
+
+
+def test_weather_rule_does_not_swallow_a_piece_request():
+    assert an._brief("날씨말고노란조각줘") is None
