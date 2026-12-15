@@ -14,7 +14,7 @@ MODELS = ROOT / "logs" / "detect" / "models"
 CLIPS_YAML = Path(__file__).with_name("clips.yaml")
 
 # 번호 고정 (YOLO 클래스 번호 = 순서)
-NAMES = ["soma_v", "soma_l", "soma_t", "soma_z", "soma_a", "soma_b", "soma_p"]
+NAMES = ["soma_v", "soma_l", "soma_t", "soma_z", "soma_b", "soma_a", "soma_p"]
 CAMS = ["top", "side", "left", "right"]
 
 

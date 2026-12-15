@@ -152,19 +152,39 @@ def assign_slots(prev: dict[str, str], votes: dict[str, tuple[int, dict[str, int
     return keep
 
 
+# 색표 파일에 적는 A · B 약속. 12/15 전 파일은 이 표시가 없고 갈색을 A 로 적었다
+# (실물은 초록 A · 갈색 B, app/vision/backend.py soma_segmentation).
+AB_KEY, AB_GREEN_A = "_ab", "green_a"
+_AB_SWAP = {"soma_a": "soma_b", "soma_b": "soma_a"}
+
+
+def _swap_ab(name: str) -> str:
+    for old, new in _AB_SWAP.items():
+        if name == old or name.startswith(old + "_"):
+            return new + name[len(old) :]
+    return name
+
+
 def save_colors(tables: dict[str, cc.ColorTable], path: Path) -> None:
-    data = {
+    data: dict = {
         k: {"names": t.names, "lab": np.asarray(t.lab).tolist(), "max_dist": t.max_dist}
         for k, t in tables.items()
     }
+    data[AB_KEY] = AB_GREEN_A
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def load_colors(path: Path) -> dict[str, cc.ColorTable]:
+    """색표 파일을 읽는다. 12/15 전 파일 (갈색을 A 로 적음) 은 A · B 이름을 맞바꿔 읽는다."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
+    old = data.pop(AB_KEY, None) != AB_GREEN_A
     return {
-        k: cc.ColorTable(list(v["names"]), np.asarray(v["lab"], float), float(v["max_dist"]))
+        k: cc.ColorTable(
+            [_swap_ab(n) if old else n for n in v["names"]],
+            np.asarray(v["lab"], float),
+            float(v["max_dist"]),
+        )
         for k, v in data.items()
     }
 
@@ -283,7 +303,7 @@ class CubeCameras:
 
     def storage_seen(self, h, X, Y, top_rgb) -> frozenset[str]:
         """보관대 구역 솟은 덩어리마다 색 다수결 → 확실히 보이는 조각.
-        전체 색을 한꺼번에 세면 갈색 A 의 어두운 곳을 보라 P 로 셌다 (12/09)."""
+        전체 색을 한꺼번에 세면 갈색 B 의 어두운 곳을 보라 P 로 셌다 (12/09)."""
         hi = self._hi_storage(h, X, Y)
         n, lab, stats, _ = cv2.connectedComponentsWithStats(hi.astype(np.uint8), connectivity=8)
         seen = set()

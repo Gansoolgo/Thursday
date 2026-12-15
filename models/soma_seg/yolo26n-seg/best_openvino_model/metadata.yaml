@@ -16,8 +16,8 @@ names:
   1: soma_l
   2: soma_t
   3: soma_z
-  4: soma_a
-  5: soma_b
+  4: soma_b
+  5: soma_a
   6: soma_p
 args:
   data: null

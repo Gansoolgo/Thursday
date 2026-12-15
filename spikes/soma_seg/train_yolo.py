@@ -25,7 +25,7 @@ def train(a) -> None:
         device=a.device,
         workers=8,
         fliplr=0.0,
-        flipud=0.0,  # A(왼나사) · B(오른나사)는 거울상 → 뒤집으면 서로 바뀜
+        flipud=0.0,  # A(오른나사) · B(왼나사)는 거울상 → 뒤집으면 서로 바뀜
         hsv_h=0.005,
         hsv_s=0.5,
         hsv_v=0.4,  # 색이 조각 구분 단서 → 색조는 조금만

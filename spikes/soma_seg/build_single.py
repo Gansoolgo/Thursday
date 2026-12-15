@@ -120,7 +120,7 @@ def label_frame(
     sm, pt0 = P.sam_mask(f, rule, cam, cls)
     if pt0 is None or sm.sum() == 0:
         return None, "empty", {}
-    if cls == "soma_a":
+    if cls == "soma_b":
         sm = P.merge_dark_side(sm, rule, cam)
     sm = P.largest_filled(sm)
     h, w = sm.shape

@@ -87,6 +87,20 @@ def test_colors_round_trip(tmp_path):
     assert np.allclose(back["top"].lab, t.lab)
 
 
+def test_old_colors_file_swaps_a_and_b(tmp_path):
+    """12/15 전 색표 (갈색을 soma_a 로 적음) 는 A · B 를 맞바꿔 읽는다 — 실물은 초록 A · 갈색 B."""
+    import json
+
+    f = tmp_path / "old.json"
+    lab = [[30.0, 140, 150], [50, 90, 140], [60, 160, 90]]
+    old = {"top": {"names": ["soma_a", "soma_b", "soma_v"], "lab": lab, "max_dist": 28.0}}
+    f.write_text(json.dumps(old), encoding="utf-8")
+    assert cam.load_colors(f)["top"].names == ["soma_b", "soma_a", "soma_v"]
+    t = cc.ColorTable(["soma_a", "soma_b"], np.array(lab[:2]), 28.0)
+    cam.save_colors({"top": t}, f)  # 새 파일은 표시를 남겨 다시 바꾸지 않는다
+    assert cam.load_colors(f)["top"].names == ["soma_a", "soma_b"]
+
+
 class FakeCams:
     """사진 대신 가짜 장면을 관찰로 — CubeLive.step 이 사진을 cams.observe 로 넘기는지만 본다."""
 
@@ -128,3 +142,15 @@ def test_hand_away_from_cube_does_not_block():
         assert (
             not region[(X > 270) & (X < 305) & (Y > 100) & (Y < 135)].any() or near
         )  # 큐브는 손 아님
+
+
+def test_team_colors_file_is_already_green_a():
+    """레포에 있는 팀 색표는 이미 새 이름 (갈색 = soma_b) 이라 다시 맞바꾸지 않는다."""
+    from pathlib import Path
+
+    t = cam.load_colors(Path(__file__).resolve().parents[1] / "config/cube_live/soma_colors.json")
+    top = t["top"]
+    brown = top.names.index("soma_b")
+    green = top.names.index("soma_a")
+    # 갈색은 초록보다 a(빨강 쪽) 값이 크다 (LAB a 축, 128 = 무채색)
+    assert top.lab[brown][1] > 128 > top.lab[green][1]

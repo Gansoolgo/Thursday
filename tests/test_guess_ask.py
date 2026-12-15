@@ -217,7 +217,7 @@ def test_piece_only_guess_not_for_unsafe_or_two(text):
 @pytest.mark.parametrize(
     "text, obj",
     [("저기 빨간 거 줘", "soma_v"), ("저기요, 파란 조각 줘", "soma_z"),
-     ("감사합니다. 오른 나사 줘.", "soma_b")],
+     ("감사합니다. 오른 나사 줘.", "soma_a")],  # 오른나사 = 초록 A (12/15)
 )  # fmt: skip
 def test_leading_filler_dropped(text, obj):
     plan = pl.rule_plan(text, SOMA, SKILLS, SLOTS)

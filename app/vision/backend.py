@@ -204,7 +204,8 @@ def soma_segmentation(
         mask_image = mask_image.crop((x, y, x + w, y + h))
         mask_image = mask_image.resize((width, height), Image.Resampling.NEAREST)
         if mask_image.getbbox():
-            piece_id = f"soma_{'vltzabp'[classes[idx]]}_0"
+            # 반 4 = 갈색 조각, 반 5 = 초록 조각으로 학습했다. 12/15 팀 결정으로 초록 = A, 갈색 = B.
+            piece_id = f"soma_{'vltzbap'[classes[idx]]}_0"
             detections.append((piece_id, float(scores[idx]), np.asarray(mask_image)))
     return detections
 
