@@ -797,7 +797,8 @@ def test_move_waits_a_little_for_a_late_arrival():
 
     def read(name, **kw):
         goals = _goals(arm)
-        if name == "Present_Position" and goals and goals[-1]["shoulder_pan"] == pytest.approx(12.0):
+        last = goals[-1]["shoulder_pan"] if goals else None
+        if name == "Present_Position" and last == pytest.approx(12.0):
             late.append(1)
             if len(late) >= 3:  # 끝 목표를 보낸 뒤 세 번째 읽기에서야 닿음
                 arm.bus.pos["shoulder_pan"] = 12.0
@@ -823,7 +824,7 @@ def test_move_succeeds_with_sag_inside_the_limit():
 
 
 def _after_last_goal(arm, target_pan, fn):
-    """마지막 목표 (shoulder_pan == target_pan) 를 보낸 뒤의 Present_Position 읽기마다 fn(번째) 를 부른다.
+    """마지막 목표 (shoulder_pan == target_pan) 를 보낸 뒤 위치 읽기마다 fn(번째) 를 부른다.
 
     fn 이 dict 를 돌려주면 그 읽기 값에 덮어쓰고, 예외를 돌려주면 그 읽기에서 던진다.
     """
@@ -831,7 +832,8 @@ def _after_last_goal(arm, target_pan, fn):
 
     def read(name, **kw):
         goals = _goals(arm)
-        if name == "Present_Position" and goals and goals[-1]["shoulder_pan"] == pytest.approx(target_pan):
+        last = goals[-1]["shoulder_pan"] if goals else None
+        if name == "Present_Position" and last == pytest.approx(target_pan):
             n.append(1)
             got = fn(len(n))
             if isinstance(got, Exception):
@@ -873,7 +875,8 @@ def test_should_stop_is_still_checked_while_waiting_to_arrive():
     arm = connected_arm()
     arm.bus.follow = False
     reads = _after_last_goal(arm, 12.0, lambda k: None)
-    assert arm.move_joints([12.0, 0, 0, 0, 0, 0], speed_pct=30, should_stop=lambda: bool(reads)) == "ESTOP"
+    res = arm.move_joints([12.0, 0, 0, 0, 0, 0], speed_pct=30, should_stop=lambda: bool(reads))
+    assert res == "ESTOP"
     assert arm.stopped
 
 
