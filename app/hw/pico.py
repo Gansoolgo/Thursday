@@ -45,6 +45,24 @@ class PicoStatus:
     # 풀기(재시작) 버튼을 눌렀지만 Pico 가 거절한 횟수와 마지막 까닭 (RELEASE_BLOCKED, 12/14)
     blocked: int = 0
     blocked_reasons: list[str] = field(default_factory=list)
+    # 정지 3가지 상태 (#273 LinkState.phase 와 같은 값): "pressed" 비상 정지 눌림 ·
+    # "waiting_restart" 버튼은 풀렸고 초록(재시작) 버튼 기다림 · "run" · "?" 연결 끊김 · 모름
+    phase: str = "?"
+
+
+def phase_of(connected: bool, state: str, ready: bool | None, estop_open: bool | None) -> str:
+    """정지 3가지 상태. 옛 펌웨어(ready 없음)는 비상 정지 버튼 핀으로 대신 본다 (#273 과 같음)."""
+    if not connected:
+        return "?"
+    if state == "RUN":
+        return "run"
+    if state != "STOP":
+        return "?"
+    if ready is None and estop_open is not None:
+        ready = not estop_open
+    if ready is None:
+        return "?"
+    return "waiting_restart" if ready else "pressed"
 
 
 def load_link_module():
@@ -150,6 +168,12 @@ class PicoMonitor:
                 estop_open=pins.get("estop_open") if pins else None,
                 ready=getattr(state, "ready", None) if connected and known else None,
                 error=state.error,
+                phase=phase_of(
+                    connected,
+                    state.state if connected and known else "?",
+                    getattr(state, "ready", None) if connected and known else None,
+                    pins.get("estop_open") if pins else None,
+                ),
                 blocked=self._blocked,
                 blocked_reasons=list(self._blocked_reasons),
             )
@@ -269,6 +293,7 @@ class MockPico:
             reasons=list(self._reasons),
             estop_open=self._open,
             ready=self._ready,
+            phase=phase_of(self._connected, self._state, self._ready, self._open),
             blocked=self._blocked,
             blocked_reasons=list(self._blocked_reasons),
         )

@@ -1077,6 +1077,7 @@ class Brain:
         self.fold_todo: dict | None = None
         self.fold_after = False  # "○○ 하고 접어" — 이번 일이 잘 끝나면 바로 접는다 (then_fold)
         self.pico_voice = PicoVoice()  # Pico 비상 정지를 말로 안내 (12/14)
+        self.pico_phase = "?"  # Pico 정지 3가지 상태 (pico_seen)
         self.rest_wait_once: float | None = None  # 이번 끝난 뒤 접기만 쓰는 기다림 (초)
         self.fin = Finish(self)  # [종료] 버튼 (app/core/finish.py)
         self.fold_seen: set[str] = set()  # 앱을 켠 뒤 한 번 연결된 팔 (켤 때 접기는 팔마다 한 번)
@@ -1125,26 +1126,37 @@ class Brain:
     def _event(self, label: str, res: str, lat: dict, asked: int = 0) -> dict:
         return self.log.event(label, res, lat, asked)
 
-    def pico_seen(self, st) -> None:
-        """Pico 비상 정지 상태 (PicoStatus) 를 받아 바뀌었으면 말로 알린다.
+    def pico_seen(self, st) -> str | None:
+        """Pico 비상 정지 상태를 받아 바뀌었으면 말로 알린다 (12/14 휘성 님과 맞춘 흐름).
 
-        Pico 가 막 정지하면 앱도 하던 일을 세운다 (■ 정지와 같음). 안 그러면 Pico 를 재시작하는
-        순간 앱이 하던 동작을 이어 보내 팔이 움직일 수 있다 (#273 알려진 문제). Pico 에는
-        명령을 보내지 않는다. 앱 정지는 사람이 따로 푼다.
+        ① 비상 정지 눌림 (run → pressed · waiting_restart): 앱도 하던 일을 세운다 (■ 정지와 같음).
+           안 그러면 Pico 를 재시작하는 순간 앱이 하던 동작을 이어 보내 팔이 움직일 수 있다.
+        ② 버튼을 돌려 풂 (waiting_restart): 작업대를 정리하고 초록 버튼을 누르라고 안내한다.
+        ③ 초록 버튼 (pressed · waiting_restart → run): "restart" 를 돌려준다. 화면 서버가 앱을
+           다시 켜는 종료 코드로 끝난다 (런처가 다시 켬). 앱 정지를 여기서 풀지 않는다.
+        연결이 있다가 끊기면 (→ "?") 앱도 세운다. 처음부터 Pico 가 없으면 세우지 않는다.
+        Pico 에는 명령을 보내지 않는다.
         """
-        was = self.pico_voice.stopped
-        stopping = (
-            st is not None
-            and getattr(st, "connected", False)
-            and st.state == "STOP"
-            and was is not True
-        )
-        if stopping and not self.hub.estop:
+        if st is None:
+            return None
+        phase = getattr(st, "phase", "?") or "?"
+        was, self.pico_phase = self.pico_phase, phase
+        held = ("pressed", "waiting_restart")
+        if phase in held and was not in held and not self.hub.estop:
             self.stop("pico", quiet=True)  # 말은 아래 Pico 안내 한 번만
+        elif phase == "?" and was in ("run", *held):
+            if not self.hub.estop:
+                self.stop("pico-cut", quiet=True)
+            self._step("see", "OBSERVE", "Pico: 연결 끊김 — 앱도 세움")
+            self._talk(pv.CUT_SAY)
         line = self.pico_voice.step(st, app_stopped=bool(self.hub.estop))
         if line:
             self._step("see", "OBSERVE", f"Pico: {st.state} {'|'.join(st.reasons or [])}")
             self._talk(line)
+        if phase == "run" and was in held:
+            self._step("app", "RESTART", "Pico 초록 버튼 — 앱을 다시 켬 (팔은 움직이지 않음)")
+            return "restart"
+        return None
 
     def _talk(self, text: str, aloud: bool = True) -> None:
         """자막(said)에 남기고, aloud 면 소리로도 낸다 (맨 위 설명의 "소리로 내는 말")."""

@@ -17,15 +17,16 @@ TURN_FIRST_SAY = "빨간 버튼을 먼저 돌려 주세요."
 DANGER_SAY = "위험 신호가 있어서 아직 못 풀어요."
 BLOCKED_SAY = "아직 풀 수 없어요. 화면을 봐 주세요."
 RELEASED_SAY = "비상정지가 풀렸어요."
-START_SAY = " 앱이 다시 켜지면 팔이 처음 자세로 돌아가요."
+# 초록 버튼을 누르면 화면 서버가 다시 켜진다 (brain.pico_seen → "restart", 12/14 휘성 님 흐름).
+# 새로 켠 앱은 장치를 연결만 하고 팔을 움직이지 않는다 (tests/test_connect_at_start.py)
+START_SAY = " 앱을 다시 켤게요. 팔은 움직이지 않아요."
+CUT_SAY = "비상정지 장치 연결이 끊겨서 멈췄어요. 장치 선을 확인해 주세요."
 HOW_SAY = "빨간 버튼을 돌린 뒤 " + CLEAR_TABLE
 NOT_STOPPED_SAY = "지금은 비상정지가 걸려 있지 않아요."
 # 무슨 버튼인지 묻는 말 ("미상정지 버튼은 뭐야?") — 정지가 아닐 때는 상태 대신 버튼을 설명한다
 STOP_WHAT_SAY = "빨간 버튼이 비상정지 버튼이에요. 누르면 팔이 바로 멈춰요."
 RESTART_WHAT_SAY = "초록 버튼은 비상정지를 푸는 버튼이에요. 빨간 버튼을 돌린 뒤 눌러요."
 _WHAT = re.compile(r"뭐야|뭔데|뭐예요|뭐에요|뭐지|무슨버튼|무엇|뭐하는|뭘하는|어떤버튼|용도")
-# Pico 가 정지할 때 앱도 세운다 (brain.pico_seen) — 풀린 뒤 앱 정지는 사람이 따로 푼다
-APP_STOP_SAY = " 다시 움직이려면 '정지 풀어 줘' 해 주세요."
 
 
 # 버튼을 부르는 여러 이름 (띄어쓰기 · 문장부호 뺀 꼴, 음성 인식이 자주 틀리는 꼴 포함)
@@ -127,9 +128,7 @@ class PicoVoice:
             self._blocked_line = None
             if was_stopped:
                 # 앱 재시작과 초기 자세 복귀는 외부 시작 절차가 맡는다. 여기서는 말만 한다.
-                if app_stopped:
-                    return RELEASED_SAY + APP_STOP_SAY
-                return RELEASED_SAY + (START_SAY if self._button_stop else "")
+                return RELEASED_SAY + START_SAY  # 버튼이 아닌 정지가 풀려도 앱을 다시 켠다
             return None
 
         button_only = set(st.reasons or []) == {"BUTTON"}

@@ -1,12 +1,13 @@
 """Pico 비상 정지를 말로 안내 (12/14): 눌림 → 정지 버튼 돌리기 → 재시작 버튼 → 풀림."""
 
 import queue
+import threading
 
 import pytest
 
 from app.core import brain as br
 from app.core import pico_voice as pv
-from app.hw.pico import MockPico, PicoStatus
+from app.hw.pico import MockPico, PicoStatus, phase_of
 from tests.test_brain_v2 import clock, hub, make, said, world  # noqa: F401
 from tests.test_pico_v2 import FakeLink, make_monitor
 
@@ -15,6 +16,7 @@ def _st(state="STOP", reasons=("BUTTON",), opened=True, blocked=0, why=(), conne
     return PicoStatus(
         connected=connected, state=state, reasons=list(reasons), estop_open=opened,
         blocked=blocked, blocked_reasons=list(why),
+        phase=phase_of(connected, state, None, opened),
     )  # fmt: skip
 
 
@@ -28,10 +30,10 @@ def test_full_release_story():
     assert v.step(_st("RUN", (), False, blocked=1)) == pv.RELEASED_SAY + pv.START_SAY
 
 
-def test_released_tells_app_stop_too():
+def test_released_tells_app_restart():
     v = pv.PicoVoice()
     v.step(_st())
-    assert v.step(_st("RUN", (), False), app_stopped=True) == pv.RELEASED_SAY + pv.APP_STOP_SAY
+    assert v.step(_st("RUN", (), False), app_stopped=True) == pv.RELEASED_SAY + pv.START_SAY
 
 
 def test_other_reasons():
@@ -153,7 +155,7 @@ def test_red_button_release_is_not_motion_or_a_new_question(hub, world, clock, s
     assert "버튼이 해제" in said[1]
     assert said[1].index("작업대") < said[1].index("정리") < said[1].index("초록 버튼")
     # Pico 정지 때 앱도 세웠다 — 풀린 뒤 앱 정지는 사람이 따로 푼다 (12/15)
-    assert said[2] == pv.RELEASED_SAY + pv.APP_STOP_SAY
+    assert said[2] == pv.RELEASED_SAY + pv.START_SAY
     assert b.question is None and not hub.busy()
     assert not world.plan_calls and not world.run_calls
 
@@ -186,7 +188,7 @@ def test_another_stop_cause_does_not_invite_restart():
     v.step(_st())
     assert v.step(_st(reasons=("BUTTON", "DANGER"), opened=False)) == pv.OTHER_SAY
     assert v.guide() == pv.OTHER_SAY
-    assert v.step(_st("RUN", (), False)) == pv.RELEASED_SAY
+    assert v.step(_st("RUN", (), False)) == pv.RELEASED_SAY + pv.START_SAY
 
 
 def test_blocked_and_red_button_release_together():
@@ -281,3 +283,97 @@ def test_mock_pico_ready():
     p = MockPico()
     p.set_ready(True)
     assert p.status().ready is True
+
+
+# ---------- 12/14 휘성 님과 맞춘 흐름: 정지 3가지 상태 · 초록 버튼 재실행 · 끊김 ----------
+@pytest.mark.parametrize(
+    "connected, state, ready, opened, phase",
+    [
+        (True, "RUN", None, False, "run"),
+        (True, "STOP", False, None, "pressed"),
+        (True, "STOP", True, None, "waiting_restart"),
+        (True, "STOP", None, True, "pressed"),  # 옛 펌웨어: 핀으로
+        (True, "STOP", None, False, "waiting_restart"),
+        (True, "STOP", None, None, "?"),
+        (False, "STOP", True, False, "?"),
+        (True, "?", None, None, "?"),
+    ],
+)
+def test_phase_of(connected, state, ready, opened, phase):
+    assert phase_of(connected, state, ready, opened) == phase
+
+
+def test_green_button_asks_restart_once(hub, world, clock, said):  # noqa: F811
+    b = make(hub, world, clock, said)
+    assert b.pico_seen(_st("RUN", (), False)) is None
+    assert b.pico_seen(_st()) is None and hub.estop  # ① 눌림 → 앱도 정지
+    assert b.pico_seen(_st(opened=False)) is None  # ② 돌려 풂 → 안내만
+    assert said[-1] == pv.TURNED_SAY
+    assert b.pico_seen(_st("RUN", (), False)) == "restart"  # ③ 초록 버튼 → 앱 다시 켜기
+    assert hub.estop  # 앱 정지를 스스로 풀지 않는다 (다시 켠 앱이 새로 시작)
+    assert b.pico_seen(_st("RUN", (), False)) is None  # 한 번만
+
+
+def test_restart_not_asked_without_stop(hub, world, clock, said):  # noqa: F811
+    b = make(hub, world, clock, said)
+    for st in (_st("?", (), None, connected=False), _st("RUN", (), False)):
+        assert b.pico_seen(st) is None
+    assert not hub.estop
+
+
+def test_cut_after_connected_stops_app(hub, world, clock, said):  # noqa: F811
+    b = make(hub, world, clock, said)
+    b.pico_seen(_st("RUN", (), False))
+    b.pico_seen(_st("?", (), None, connected=False))
+    assert hub.estop and said[-1] == pv.CUT_SAY
+    n = len(said)
+    b.pico_seen(_st("?", (), None, connected=False))  # 같은 끊김은 다시 말하지 않는다
+    assert len(said) == n
+
+
+def test_never_connected_pico_does_not_stop(hub, world, clock, said):  # noqa: F811
+    b = make(hub, world, clock, said)
+    for _ in range(3):
+        b.pico_seen(PicoStatus(error="Pico 를 찾을 수 없어요"))  # Pico 없이 돌림
+    assert not hub.estop and not said
+
+
+def test_server_green_button_ends_with_restart_code(hub, world, clock, said, monkeypatch):  # noqa: F811
+    from app.ui.v2 import server as sv
+
+    b = make(hub, world, clock, said)
+    pico = MockPico()
+    pico.start()
+    pico.set_state("STOP", ["BUTTON"])
+    pico.set_button(True)
+    scr = sv.ScreenServer(b, pico=pico, tick_s=0.01)
+    scr.RESTART_DELAY_S = 0.0
+
+    class Uv:
+        should_exit = False
+
+    scr.uv = Uv()
+    scr._tick_stop.set()  # 시계 스레드 대신 한 번씩 직접 돌린다
+    b.pico_seen(pico.status())
+    assert hub.estop
+    pico.set_button(False)
+    pico.set_state("RUN")
+    assert b.pico_seen(pico.status()) == "restart"
+    scr.ask_restart()
+    for _ in range(100):
+        if scr.uv.should_exit:
+            break
+        threading.Event().wait(0.01)
+    assert scr.uv.should_exit and scr.exit_code == sv.RESTART_EXIT == 75
+    assert scr.closing.is_set()
+    scr.ask_restart()  # 두 번 불러도 한 번만
+    assert scr.exit_code == sv.RESTART_EXIT
+
+
+def test_main_returns_restart_code(monkeypatch):
+    from app.ui.v2 import __main__ as entry
+    from app.ui.v2 import server as sv
+
+    monkeypatch.setattr(sv, "serve", lambda *a, **k: sv.RESTART_EXIT)
+    monkeypatch.setattr(entry.runtime, "warm_llm", lambda: None)
+    assert entry.main(["--mock"]) == sv.RESTART_EXIT
