@@ -15,7 +15,7 @@
 
 ```powershell
 python -m spikes.soma_seg.build_single      # 1. 조각 하나만 찍은 영상 → logs/detect/dataset/soma_seg_v1 (새로 만듦)
-python -m spikes.soma_seg.dark_fix single   # 2. 갈색 A · 보라 P 손목 카메라 어두운 면 채우기
+python -m spikes.soma_seg.dark_fix single   # 2. 갈색 B · 보라 P 손목 카메라 어두운 면 채우기
 python -m spikes.soma_seg.build_mixed       # 3. 섞인 영상 → 같은 폴더에 더함
 python -m spikes.soma_seg.dark_fix mixed    # 4. 섞인 장면의 갈색 · 보라 어두운 면
 python -m spikes.soma_seg.validate          # 5. 테이프가 섞인 윤곽 등 찾기 (보기만)
@@ -41,7 +41,7 @@ OTX(Geti 학습 엔진)용 COCO: `python -m spikes.soma_seg.to_coco`. 노트북 
 | 윤곽 | 색 덩어리 → SAM 상자 + 포함 점 2~3개 + 테이프 위 제외 점 | 같음 |
 | 버림 | 화면 끝에 닿음 · 크기가 색 덩어리와 많이 다름 · 그 색 35% 미만 · 둘레가 매트 아님 | 조각 하나라도 실패 · 두 윤곽이 15% 넘게 겹침 · 테이프 띠 모양 |
 
-- 좌우 뒤집기 증강을 끈다: A(왼나사)와 B(오른나사)는 거울상이라 뒤집으면 서로 바뀐다.
+- 좌우 뒤집기 증강을 끈다: A(오른나사)와 B(왼나사)는 거울상이라 뒤집으면 서로 바뀐다.
 - 검증 나누기: 긴 영상은 뒤쪽 20%, 짧은 영상은 5개 중 1개를 통째로 (바로 옆 프레임이 학습 · 검증에 섞이지 않게).
 
 ## 한계

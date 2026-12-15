@@ -19,7 +19,7 @@ from app.vision.cube_reader import CUBE_MM, CubePose, TopView
 POSE = CubePose(262.5, 92.5, 0.0)  # sim_world.CUBE_ORIGIN_MM 과 같은 자리
 MM_PER_PX = 2.0
 MARGIN_MM = 30.0
-DARK = {"soma_a", "soma_v"}  # 갈색 · 보라 — 깊이 카메라 빛을 잘 먹어 구멍이 나기 쉬운 색으로 가정
+DARK = {"soma_b", "soma_v"}  # 갈색 · 보라 — 깊이 카메라 빛을 잘 먹어 구멍이 나기 쉬운 색으로 가정
 LOOK_ALIKE = {
     "soma_a": "soma_z",
     "soma_z": "soma_a",
