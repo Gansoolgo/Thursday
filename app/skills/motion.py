@@ -1561,6 +1561,24 @@ def plan_pick_taught(
 
     lift_guard = {"guard_area": area, "guard_floor_mm": float(tip(up)[2]) - 5.0}
 
+    # 낮은 곳 (놓친 자리 등) 에서 출발하면 먼저 그 자리에서 A 위 높이까지 수직으로 든다
+    # (band_handover.plan_pick_hold 와 같음). 12/14 팔 1 깊게 잡기 뒤 놓친 자리가 손끝 10mm 라
+    # "출발→A 위" 바닥 기준 (MIN_PATH_Z_MM) 에 걸려 다시 집기가 거절됐다 (12/15, a8)
+    s0 = None if start is None else tuple(float(v) for v in start[:5])
+    rise, first, rise_note = None, [], ""
+    if s0 is not None:
+        t0 = np.asarray(tip(s0), float)
+        if float(t0[2]) < MIN_PATH_Z_MM:
+            rise = lift_pose(tip, s0, above - float(t0[2]), limits)
+            pts = path_tips(tip, s0, rise)
+            _start_area_problem("출발→그 자리에서 들기", pts, area)
+            bad = step_guard(tip, area)(s0, rise, (float(t0[0]), float(t0[1])))
+            if bad:
+                raise ValueError(f"출발→그 자리에서 들기: {bad}")
+            grip0 = float(start[GRIPPER]) if len(start) > GRIPPER else open_pct
+            first = [Step("그 자리에서 들기", (*rise, grip0), spot_xy=(t0[0], t0[1]))]
+            rise_note = f"출발 손끝 {float(t0[2]):.0f}mm → 그 자리에서 먼저 듦"
+
     near_by = tuple(obstacles or ())
     shape = shape_at(dn) if near_by and shape_at is not None else None
 
@@ -1606,7 +1624,8 @@ def plan_pick_taught(
             f"가르친 칸 위 손끝 {tip_up[2]:.0f}mm (조각 최저 {low_up:.0f}mm) · "
             f"놓는 자세 손끝 {tip_rel[2]:.0f}mm (조각 최저 {low_rel:.0f}mm)"
             + (f" · 손목 {droll:+.0f}° 돌려 놓음" if droll else "")
-            + _raised_note(raised)
+            + _raised_note(raised),
+            *([rise_note] if rise_note else []),
         ]
         pts = path_tips(tip, up, dn)
         bad = area_problem(pts, area)
@@ -1657,8 +1676,8 @@ def plan_pick_taught(
             ("놓는 자세→전달 칸 위 (빈 집게)", t_rel, t_up, leave),
             ("전달 칸 위→돌아오기", t_up, rest, rest_guard),
         ]
-        if start is not None:
-            paths.insert(0, ("출발→A 위", tuple(start[:5]), up, out))
+        if s0 is not None:
+            paths.insert(0, ("출발→A 위", s0 if rise is None else rise, up, out))
         for name, q0, q1, g in paths:
             pts = path_tips(g.get("guard_tip") or tip, q0, q1)
             if name.startswith("출발"):
@@ -1672,6 +1691,7 @@ def plan_pick_taught(
             return (*q, float(grip))
 
         steps = [
+            *first,
             Step("A 위 (집게 열기)", j(up, open_pct)),
             Step("A 로 내려감", j(dn, open_pct), spot_xy=(a.x, a.y)),
             Step("집게 닫기", j(dn, close_pct), "close", spot_xy=(a.x, a.y)),

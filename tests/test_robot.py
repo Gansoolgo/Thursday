@@ -322,7 +322,8 @@ def test_gripper_goal_does_not_jump_on_one_misread(misread):
     arm.bus.pos["gripper"] = 20.0
     arm.bus.follow = False  # 쥔 채
     arm.bus.glitches = [None, None, None, {"gripper": misread}]
-    assert arm.move_joints([9, 0, 0, 0, 0, 20], speed_pct=30) == "SUCCESS"
+    # follow False 는 관절도 안 따라온다 → 도착 확인 (ARRIVE_DEG 8°) 안으로 6° 만 움직인다 (12/15)
+    assert arm.move_joints([6, 0, 0, 0, 0, 20], speed_pct=30) == "SUCCESS"
     assert all(g["gripper"] == pytest.approx(20.0) for g in _goals(arm))
 
 
@@ -763,3 +764,122 @@ def test_move_path_stops_like_move_joints():
     res = arm.move_path(WAY, 15, should_stop=lambda: asked.append(1) or len(asked) > 3)
     assert res[0] == "ESTOP" and arm.stopped
     assert arm.move_path(WAY, 15) == ("ESTOP", 0)
+
+
+# ---- 12/15 도착 확인 (ARRIVE_DEG) ----
+# 12/15 12:16 Pico 정지 중 팔 1 '쥔 채 들기' 14.6° 가 전혀 안 움직였는데 SUCCESS 였다
+# (걸음 사이 검사 FOLLOW_STOP_DEG 15° 에 안 걸림).
+
+
+@pytest.mark.parametrize("how", ["joints", "path"])
+def test_move_fails_when_the_arm_never_arrives(how):
+    """쓰기가 막혀 (Pico 정지) 팔이 안 움직이면 FAILED. 그 자리 유지만 쓰고 정지 표시는 안 한다."""
+    arm = connected_arm()
+    arm.bus.pos["gripper"] = 20.0
+    arm.bus.follow = False
+    target = [12.0, 0, 0, 0, 0, 20.0]  # 12° — 걸음 사이 검사 (15°) 에는 안 걸린다
+    if how == "joints":
+        assert arm.move_joints(target, speed_pct=30) == "FAILED"
+    else:
+        assert arm.move_path([[6.0, 0, 0, 0, 0, 20.0], target], 15)[0] == "FAILED"
+    assert "못 닿음" in arm.error and "shoulder_pan" in arm.error
+    assert not arm.stopped  # 다음 명령을 막지 않는다
+    hold = _goals(arm)[-1]
+    assert hold["shoulder_pan"] == 0.0  # 지금 자리 유지 (남은 길을 나중에 가지 않게)
+    assert "gripper" not in hold  # 쥔 조각을 놓치지 않게 집게는 건드리지 않는다
+
+
+def test_move_waits_a_little_for_a_late_arrival():
+    """마지막 목표를 보낸 뒤 조금 늦게 닿아도 (ARRIVE_WAIT_S 안) SUCCESS."""
+    arm = connected_arm()
+    arm.bus.follow = False
+    orig, late = arm.bus.sync_read, []
+
+    def read(name, **kw):
+        goals = _goals(arm)
+        if name == "Present_Position" and goals and goals[-1]["shoulder_pan"] == pytest.approx(12.0):
+            late.append(1)
+            if len(late) >= 3:  # 끝 목표를 보낸 뒤 세 번째 읽기에서야 닿음
+                arm.bus.pos["shoulder_pan"] = 12.0
+        return orig(name, **kw)
+
+    arm.bus.sync_read = read
+    assert arm.move_joints([12.0, 0, 0, 0, 0, 0], speed_pct=30) == "SUCCESS"
+    assert len(late) >= 3 and arm.error == ""
+
+
+def test_move_succeeds_with_sag_inside_the_limit():
+    """처짐처럼 목표에서 조금 (8° 안) 모자라게 서도 SUCCESS (실물 정상 최대 5.4°)."""
+    arm = connected_arm()
+    orig_write = arm.bus.sync_write
+
+    def write(name, values):
+        orig_write(name, values)
+        if name == "Goal_Position" and "shoulder_lift" in values:
+            arm.bus.pos["shoulder_lift"] = values["shoulder_lift"] + 5.4
+
+    arm.bus.sync_write = write
+    assert arm.move_joints([0, -20.0, 0, 0, 0, 0], speed_pct=30) == "SUCCESS"
+
+
+def _after_last_goal(arm, target_pan, fn):
+    """마지막 목표 (shoulder_pan == target_pan) 를 보낸 뒤의 Present_Position 읽기마다 fn(번째) 를 부른다.
+
+    fn 이 dict 를 돌려주면 그 읽기 값에 덮어쓰고, 예외를 돌려주면 그 읽기에서 던진다.
+    """
+    orig, n = arm.bus.sync_read, []
+
+    def read(name, **kw):
+        goals = _goals(arm)
+        if name == "Present_Position" and goals and goals[-1]["shoulder_pan"] == pytest.approx(target_pan):
+            n.append(1)
+            got = fn(len(n))
+            if isinstance(got, Exception):
+                raise got
+            out = orig(name, **kw)
+            return {**out, **(got or {})}
+        return orig(name, **kw)
+
+    arm.bus.sync_read = read
+    return n
+
+
+def test_one_misread_inside_the_target_does_not_count_as_arrived():
+    """안 움직인 팔이 한 번만 목표 안으로 읽혀도 SUCCESS 가 아니다 (Codex R1215-F6)."""
+    arm = connected_arm()
+    arm.bus.follow = False
+    _after_last_goal(arm, 12.0, lambda k: {"shoulder_pan": 12.0} if k == 1 else None)
+    assert arm.move_joints([12.0, 0, 0, 0, 0, 0], speed_pct=30) == "FAILED"
+    assert "못 닿음" in arm.error
+
+
+def test_a_read_error_while_waiting_still_holds_the_arm():
+    """도착 확인 중 읽기 예외도 '못 닿음' 으로 보고 그 자리 유지를 쓴다 (Codex R1215-F5)."""
+    arm = connected_arm()
+    arm.bus.follow = False
+    _after_last_goal(arm, 12.0, lambda k: OSError("응답 없음") if k == 1 else None)
+    assert arm.move_joints([12.0, 0, 0, 0, 0, 0], speed_pct=30) == "FAILED"
+    assert "못 닿음" in arm.error and _goals(arm)[-1]["shoulder_pan"] == 0.0
+
+
+def test_a_read_error_once_then_arrival_is_success():
+    arm = connected_arm()
+    _after_last_goal(arm, 12.0, lambda k: OSError("응답 없음") if k == 1 else None)
+    assert arm.move_joints([12.0, 0, 0, 0, 0, 0], speed_pct=30) == "SUCCESS"
+
+
+def test_should_stop_is_still_checked_while_waiting_to_arrive():
+    """마지막 목표 뒤 기다리는 사이 손 · 앱 끄기가 오면 ESTOP (Codex R1215-F4)."""
+    arm = connected_arm()
+    arm.bus.follow = False
+    reads = _after_last_goal(arm, 12.0, lambda k: None)
+    assert arm.move_joints([12.0, 0, 0, 0, 0, 0], speed_pct=30, should_stop=lambda: bool(reads)) == "ESTOP"
+    assert arm.stopped
+
+
+def test_gripper_misread_does_not_fail_the_arrival():
+    """도착 확인은 집게를 보지 않는다 — 집게 값만 엉뚱해도 팔은 도착 (Codex R1215-F10)."""
+    arm = connected_arm()
+    arm.bus.pos["gripper"] = 20.0
+    _after_last_goal(arm, 12.0, lambda k: {"gripper": -500.0})
+    assert arm.move_joints([12.0, 0, 0, 0, 0, 20.0], speed_pct=30) == "SUCCESS"

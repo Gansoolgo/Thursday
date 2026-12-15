@@ -56,6 +56,13 @@ FOLLOW_STOP_DEG = 15.0
 STOP_AGREE_DEG = 8.0  # 두 읽기 사이(약 16 ms) 최고 속도로 움직여도 5° 안
 AGREE_RETRY = 3  # 두 읽기가 안 맞을 때 더 읽는 횟수
 MIN_GAP = 0.8  # 늦은 걸음 뒤에도 다음 걸음과 사이를 TICK_S 의 이만큼은 둔다 (나머지는 읽는 시간)
+# 도착 확인 (12/15): 마지막 걸음 뒤 ARRIVE_WAIT_S 안에 집게 뺀 관절이 모두 마지막 목표의
+# ARRIVE_DEG 안에 와야 SUCCESS. 걸음 사이 검사(FOLLOW_STOP_DEG)만으로는 총 이동이 15° 안인
+# 걸음은 팔이 전혀 안 움직여도 SUCCESS 였다 (12/15 12:16 Pico 정지 중 팔 1 들기 14.6°).
+# 실물 정상 이동 776번 (12/14 · 12/15) 의 끝 오차는 최대 5.4° (99% 4.9°, 처짐) → 8°.
+ARRIVE_DEG = 8.0
+ARRIVE_WAIT_S = 0.5  # 서보가 마지막 목표를 따라잡는 시간
+ARRIVE_GAP_S = 0.05  # 도착 확인 읽기 사이
 # 모터 상태 읽기 (12/03): 팔 1 집게가 조각을 쥔 채 150 °C · 76 °C 로 읽혔고 같은 때 화면은 39 °C.
 # 통신이 한 번 끊기면 다시 보내고(READ_RETRY), 말이 안 되는 값은 None(못 믿을 값)으로 둔다.
 READ_RETRY = 1  # sync_read 통신 실패(응답 없음 · 체크섬) 때 한 번 더
@@ -434,6 +441,9 @@ class SO101Arm:
         - 늦게 깨어나도(CPU 밀림) 밀린 걸음을 몰아 보내지 않고 박자를 다시 잡는다.
         - 시작 자리는 두 번 읽어 맞을 때만 쓴다. 정지는 위치를 읽은 **뒤, 목표를 쓰기 바로 전에**
           다시 본다 — 읽는 사이 걸린 정지 뒤에 목표가 나가지 않게.
+        - 마지막 걸음 뒤 도착을 확인한다 (12/15). ARRIVE_WAIT_S 안에 집게 뺀 관절이 모두 마지막
+          목표의 ARRIVE_DEG 안에 오지 않으면 그 자리 유지 목표를 쓰고 (정지 표시는 하지 않음)
+          "FAILED". Pico 정지(쓰기만 막힘) · 토크 꺼짐 · 걸림에서 SUCCESS 로 넘어가지 않게.
         """
         if self.role != "follower" or not self.ok:
             return "UNAVAILABLE"
@@ -565,6 +575,20 @@ class SO101Arm:
                 if nxt < t:
                     nxt = t + TICK_S
                 time.sleep(max(0.0, nxt - t))
+            # 도착 확인 (12/15, 작업지시서 세션이 넣은 것 — move_joints 를 _drive 로 옮기며 여기로)
+            far = self._arrive_problem(sent, should_stop)
+            if self.stopped:  # 기다리는 사이 걸린 정지 — stop() 이 세웠다
+                result = "ESTOP"
+                return result, done
+            if far:
+                held = self._hold_here()
+                self.error = (
+                    f"이동 멈춤: 목표에 {ARRIVE_DEG:.0f}° 안으로 못 닿음 {far} "
+                    "— Pico 정지 · 토크 꺼짐 · 걸림일 수 있어요"
+                    + ("" if held else " (그 자리 유지 목표를 다 쓰지 못함)")
+                )
+                log.warning("%s %s", self.arm_id, self.error)
+                return result, done
             result, done = "SUCCESS", len(ends)
             return result, done
         except Exception as e:
@@ -604,6 +628,91 @@ class SO101Arm:
             if n != "gripper" and abs(float(pos[n]) - s) > FOLLOW_STOP_DEG
         ]
         return f"목표와 {FOLLOW_STOP_DEG:.0f}° 넘게 벌어짐 {', '.join(far)}" if far else ""
+
+    def _arrive_problem(
+        self, goal: list[float], should_stop: Callable[[], bool] | None = None
+    ) -> str:
+        """마지막 걸음 뒤 도착 확인. 문제 설명, 없으면 "".
+
+        ARRIVE_WAIT_S 동안 ARRIVE_GAP_S 마다 읽어, 집게 뺀 관절이 **연달아 두 번** goal 의
+        ARRIVE_DEG 안이고 두 읽기가 서로 맞으면 (agreed_position) "". 한 번 엉뚱하게 읽힌 값으로
+        도착을 정하지 않는다 (Codex R1215-F6). 못 믿을 값 · 읽기 예외는 도착 못 한 번으로 치고
+        다시 읽는다 (F5 — 예외로 빠지면 그 자리 유지를 못 한다). 집게 값은 보지 않는다 (F10).
+        기다리는 사이 should_stop (손 · 앱 끄기) 이 참이면 stop() 하고 "" — 부르는 쪽이
+        self.stopped 를 보고 ESTOP 으로 끝낸다 (F4). ■ 정지 (self.stopped) 도 "".
+        """
+        arm_joints = [n for n in JOINTS if n != "gripper"]
+        t_end = time.perf_counter() + ARRIVE_WAIT_S
+        why, prev = "", None  # prev: 바로 앞 읽기가 목표 안이었으면 그 값
+        while not self.stopped:
+            if should_stop is not None and should_stop():
+                self.stop()
+                return ""
+            try:
+                with self.lock:
+                    pos = self.bus.sync_read("Present_Position")
+            except Exception as e:
+                pos, why = None, f"위치 읽기 실패: {e}"
+            if pos is not None:
+                bad = [f"{n} {pos.get(n)}" for n in arm_joints if not position_ok(n, pos.get(n))]
+                if bad:
+                    pos, why = None, f"못 믿을 위치 {', '.join(bad)}"
+            if pos is not None:
+                off = [
+                    f"{n} 위치 {float(pos[n]):.1f} · 목표 {g:.1f}"
+                    for n, g in zip(JOINTS, goal, strict=True)
+                    if n != "gripper" and abs(float(pos[n]) - g) > ARRIVE_DEG
+                ]
+                if off:
+                    pos, why = None, ", ".join(off)
+                elif prev is not None and all(
+                    agreed_position(n, prev[n], pos[n]) for n in arm_joints
+                ):
+                    return ""
+                else:
+                    why = "목표 안으로 한 번만 읽힘 (다시 읽어 확인 중)"
+            prev = pos
+            if time.perf_counter() >= t_end:
+                return why
+            time.sleep(ARRIVE_GAP_S)
+        return ""
+
+    def _hold_here(self) -> bool:
+        """정지 표시 없이 그 자리 유지 (도착 못 함 뒤). 집게는 건드리지 않는다 (쥔 조각을 놓치지 않게).
+
+        stop() 과 같은 규칙: 토크가 켜진 모터에만, 두 번 읽어 맞는 값으로만 쓴다.
+        다 쓰지 못했으면 False (+ 기록).
+        """
+        try:
+            with self.lock:
+                hold, skip = self._hold_joints([n for n in JOINTS if n != "gripper"])
+        except Exception as e:
+            mlog.log(self, "hold", hold=None, error=f"그 자리 유지 실패: {e}")
+            return False
+        mlog.log(self, "hold", hold={n: round(float(v), 1) for n, v in hold.items()}, skip=skip)
+        return not skip
+
+    def _hold_joints(self, joints: list[str]) -> tuple[dict, list[str]]:
+        """잠금을 쥔 채로 부른다. joints 중 토크가 켜진 모터의 목표를 지금 위치로 쓴다.
+
+        위치를 두 번 읽어, 둘 다 범위 안이고 STOP_AGREE_DEG 안으로 맞는 모터에만 쓴다.
+        안 맞은 모터는 AGREE_RETRY 번까지 더 읽어 맞으면 그때 쓴다. → (쓴 값, 못 쓴 모터 설명).
+        """
+        tq = self.bus.sync_read("Torque_Enable", normalize=False)
+        pos = self.bus.sync_read("Present_Position")
+        again = self.bus.sync_read("Present_Position")
+        hold, left = {}, [n for n in joints if tq.get(n)]
+        for k in range(1 + AGREE_RETRY):
+            if k:  # 믿을 수 있는 모터를 먼저 세운 뒤 나머지만 다시 읽는다
+                pos, again = again, self.bus.sync_read("Present_Position")
+            now = {n: again.get(n) for n in left if agreed_position(n, pos.get(n), again.get(n))}
+            if now:
+                self.bus.sync_write("Goal_Position", now)
+            hold.update(now)
+            left = [n for n in left if n not in now]
+            if not left:
+                break
+        return hold, [f"{n} {pos.get(n)} · {again.get(n)}" for n in left]
 
     def teleop_reset(self) -> None:
         """원격조작을 새로 시작할 때: 다음 명령은 팔로워의 지금 위치에서부터 다가간다."""
@@ -675,25 +784,7 @@ class SO101Arm:
             return False
         try:
             with self.lock:
-                tq = self.bus.sync_read("Torque_Enable", normalize=False)
-                pos = self.bus.sync_read("Present_Position")
-                again = self.bus.sync_read("Present_Position")
-                hold, left = {}, [n for n in JOINTS if tq.get(n)]
-                for k in range(1 + AGREE_RETRY):
-                    if k:  # 믿을 수 있는 모터를 먼저 세운 뒤 나머지만 다시 읽는다
-                        pos, again = again, self.bus.sync_read("Present_Position")
-                    now = {
-                        n: again.get(n)
-                        for n in left
-                        if agreed_position(n, pos.get(n), again.get(n))
-                    }
-                    if now:
-                        self.bus.sync_write("Goal_Position", now)
-                    hold.update(now)
-                    left = [n for n in left if n not in now]
-                    if not left:
-                        break
-                skip = [f"{n} {pos.get(n)} · {again.get(n)}" for n in left]
+                hold, skip = self._hold_joints(JOINTS)
         except Exception as e:
             self.error = f"정지 실패: {e}"
             mlog.log(self, "stop", hold=None, error=self.error)

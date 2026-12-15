@@ -858,6 +858,26 @@ def test_low_finger_stays_above_things_on_the_way_home():
     assert away and min(away) >= sb.path_floor(top) - 1
 
 
+@pytest.mark.parametrize(("top", "floor"), [(25, sb.PASS_OVER_MM - sb.FAR_SAG_MM), (80, 82.5)])
+def test_pull_home_step_check_allows_sag_but_not_below_seen_things(top, floor):
+    """받침 쪽으로 당기는 걸음의 '움직이기 직전 검사' 는 처진 만큼 낮게 받는다 (12/15, 26번).
+
+    12/14 실물: 계획 78mm → 처진 팔 1 을 읽으면 69.6~76.5mm 라 늘 거절. 계획 검사는 그대로
+    PASS_OVER_MM 이고, 본 물체 위 (path_floor) 보다는 낮추지 않는다.
+    """
+    k = pk.real_kinematics("follower_1")
+    kw = dict(env=sb.envelope("follower_1"), arm_id="follower_1", obstacle_top_mm=top)
+    plan = sb.plan_fold(
+        k.tip, USER_1, REPO.fold_joints("follower_1"), k.limits, anywhere=True, frame=k.frame, **kw
+    )
+    xy0 = k.tip(USER_1[:5])[:2]
+    far = [s for s in plan.steps if s.name == sb.FAR_STEP_NAME]
+    # 당기는 걸음 = 그 자리 (수직으로 드는 통로) 를 떠나는 걸음
+    pulls = [s for s in far if np.abs(k.tip(s.joints[:5])[:2] - xy0).max() > motion.CORRIDOR_MM]
+    assert pulls and all(s.guard_floor_mm == pytest.approx(floor) for s in pulls)
+    assert floor >= sb.path_floor(top)
+
+
 def test_no_detour_when_the_arm_cannot_be_pulled_home(monkeypatch):
     """받침 쪽으로 당길 길이 없으면 옆으로 돌아가지 않고 거절한다 (F10)."""
     monkeypatch.setattr(sb, "_far_pulls", lambda *a: iter(()))

@@ -293,6 +293,83 @@ def test_stop_arm_stops_only_that_arm_and_its_job(hub):
     assert wait_until(lambda: m2["done"])
 
 
+def _stops_itself(arm_id, msg):
+    """motion.execute halt 처럼 팔을 스스로 세우고 끝나는 작업."""
+    from app.core.types import SkillResult
+
+    def work(_cancelled, arms):
+        arms[arm_id].stop()
+        obs = {"arm": arm_id, "run_message": msg}
+        return [SkillResult("HOLD", "ESTOP", obs, 0.0, 0.0)]
+
+    return work
+
+
+def test_arm_left_stopped_by_its_job_is_freed_by_the_next_job(hub):
+    """작업이 팔을 스스로 세우고 끝나면 (길 검사 · 모터 위험) 다음 작업 때 푼다 (12/15, 25번).
+
+    예전에는 팔에만 stopped 가 남고 아무도 풀지 않아 다음 명령이 모두 ESTOP.
+    arm_stops 에는 적지 않는다 — 조립 · 두뇌는 그것을 '손 · 정지로 hub 가 세움' 으로 본다.
+    """
+    _, f1 = connect_pair(hub, "a")
+    _, f2 = connect_pair(hub, "b")
+    work = _stops_itself("follower_1", "지나는 길에서 손가락 끝이 76.5mm 까지")
+    _, m = hub.start_job("팔 접기", work, pick=hub.skill_arms, heartbeat_s=None)
+    assert wait_until(lambda: m["done"])
+    assert f1.stopped and not f2.stopped and not hub.estop and hub.arm_stops == {}
+    assert hub.status()["left_stopped"] == {
+        "follower_1": "팔 접기 중 섬 — 지나는 길에서 손가락 끝이 76.5mm 까지"
+    }
+    seen = []
+    _, m = hub.start_job(
+        "준비 자세",
+        lambda _c, arms: seen.append(arms["follower_1"].stopped) or [],
+        pick=hub.skill_arms,
+        arms={"follower_1"},
+        heartbeat_s=None,
+    )
+    assert wait_until(lambda: m["done"])
+    assert seen == [False] and hub.left_stopped == {}  # 다음 작업이 풀린 팔로 시작
+
+
+@pytest.mark.parametrize("by", ["guard", "start_block"])
+def test_left_stop_is_kept_when_the_next_job_is_refused(hub, by):
+    """시작이 거절된 작업 (손 · 보정) 은 남은 정지를 풀지 않는다 (Codex R1215-F8)."""
+    _, f1 = connect_pair(hub, "a")
+    _, m = hub.start_job(
+        "팔1", _stops_itself("follower_1", "길"), pick=hub.skill_arms, heartbeat_s=None
+    )
+    assert wait_until(lambda: m["done"])
+    kw = {"guard": lambda: "손"} if by == "guard" else {}
+    if by == "start_block":
+        hub.start_block = lambda: "보정 틀어짐"
+    res = hub.start_job("팔1", lambda _c, _a: [], arms={"follower_1"}, heartbeat_s=None, **kw)
+    assert res[0] == "BLOCKED"
+    assert f1.stopped and "follower_1" in hub.left_stopped
+
+
+def test_left_stop_is_not_freed_during_estop_or_by_other_arms_job(hub):
+    """■ 정지 중 · 손 정지 (arm_stops) 팔은 풀지 않고, 다른 팔만 잡는 작업도 그 팔을 안 푼다."""
+    _, f1 = connect_pair(hub, "a")
+    _, f2 = connect_pair(hub, "b")
+    _, m = hub.start_job(
+        "팔1", _stops_itself("follower_1", "길"), pick=hub.skill_arms, heartbeat_s=None
+    )
+    assert wait_until(lambda: m["done"])
+    _, m = hub.start_job("팔2", lambda _c, _a: [], arms={"follower_2"}, heartbeat_s=None)
+    assert wait_until(lambda: m["done"])
+    assert f1.stopped and "follower_1" in hub.left_stopped  # 팔 2 작업은 팔 1 을 안 푼다
+    assert hub.stop_arm("follower_1", "로봇 구역 손")
+    assert hub.start_job("팔1", lambda _c, _a: [], arms={"follower_1"})[0] == "ARM_STOPPED"
+    assert f1.stopped  # 손 정지는 hub 기록대로 (release_arm)
+    assert hub.release_arm("follower_1").ok and not f1.stopped
+    assert "follower_1" not in hub.left_stopped  # 풀린 팔 기록은 남지 않는다 (R1215-F13)
+    hub.stop_all()
+    assert hub.start_job("팔1", lambda _c, _a: [], arms={"follower_1"})[0] == "ESTOP"
+    assert f1.stopped and f2.stopped
+    assert hub.release_all().ok and hub.left_stopped == {}
+
+
 def test_stop_arm_turns_off_its_teleop_only(hub):
     connect_pair(hub, "a")
     connect_pair(hub, "b")

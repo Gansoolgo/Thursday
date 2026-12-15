@@ -53,6 +53,11 @@ STANDING_TOP_MM = 50.0  # 높이를 모르는 물체는 세운 조각(두 칸)�
 # (세 칸 75mm) + 여유. 카메라가 높이를 틀려도 (모르면 STANDING_TOP_MM 50 으로 봄) 닿지 않게
 # 본 높이와 상관없이 이만큼은 높게 지난다.
 PASS_OVER_MM = 75.0 + motion.CARRY_MARGIN_MM
+# 어디서든 돌아오는 길 (far_plan) 의 받침 쪽으로 당기는 걸음: 움직이기 직전 검사 (step_guard) 는
+# 실제로 읽은 자세로 보므로 처진 만큼 낮게 나온다. 계획 검사는 PASS_OVER_MM 그대로, 걸음 검사만
+# 이만큼 낮게 받는다 (본 물체 위 path_floor 보다는 안 낮춤). 12/14 실물: 팔 1 뻗은 자세 계획 78mm
+# → 읽은 69.6~76.5mm 로 늘 거절 (26번, 12/15 사용자 결정)
+FAR_SAG_MM = 10.0
 ENVELOPE_MARGIN_MM = 40.0  # 복귀 범위 = 확인 범위 둘레 이만큼 (area_problem 이 20mm 더 준다)
 ARM_SPLIT_X_MM = 300.0  # 팔 1 · 팔 2 경계 (D-20 건넴 띠 손 나누기와 같은 x)
 BAND_GAP_MM = 10.0  # 복귀 범위(여유 포함)를 건넴 띠에서 이만큼 더 떨어뜨린다
@@ -447,7 +452,8 @@ def far_plan(
                         FAR_STEP_NAME,
                         tuple(b),
                         guard_area=over,
-                        guard_floor_mm=need,
+                        # 처진 팔 여유 (계획 검사는 need). 본 물체 위 (low) 보다는 안 낮춘다
+                        guard_floor_mm=max(need - FAR_SAG_MM, low),
                         guard_tip=low_tip,
                     )
                 )
