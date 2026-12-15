@@ -415,7 +415,7 @@ def test_a_fold_stopped_by_a_hand_goes_on_after_it_leaves(make, clock, said):
     assert wait_for(lambda: not hub.busy())
     assert "follower_1" in hub.arm_stops and "follower_2" in hub.arm_stops
     see(b, clock, near_1)
-    assert "이어서 접을게요" in said[-1] and b.fold_todo["arms"] == set(BOTH)
+    assert "이어 접을게요" in said[-1] and b.fold_todo["arms"] == set(BOTH)
     for _ in range(3):
         see(b, clock, near_1, dt=2)
     assert not hub.busy() and hub.arm_stops  # 손이 있는 동안은 그대로

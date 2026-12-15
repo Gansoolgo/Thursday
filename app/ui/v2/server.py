@@ -273,6 +273,11 @@ def encode_jpeg(rgb, quality: int = 70) -> bytes | None:
     return buf.tobytes() if ok else None
 
 
+# Pico 초록 버튼을 누르면 이 코드로 끝난다 → 런처가 서버를 다시 켠다 (desktop/main.js 와 맞출 값).
+# 다른 종료 코드와 겹치지 않게: 1 오류 · 2 설정 오류 · 3 PORT_BUSY (run_v2.py)
+RESTART_EXIT = 75
+
+
 class ScreenServer:
     """화면 서버 한 대의 상태 (두뇌 · 스레드 · 연결 수). create_app 이 만든다."""
 
@@ -339,12 +344,41 @@ class ScreenServer:
         self._tick_thread: threading.Thread | None = None
         self._connect_thread: threading.Thread | None = None  # 켤 때 다 연결 (connect_at_start)
         self.connect_error: str | None = None
+        self.exit_code = 0  # 서버가 끝날 때 돌려줄 종료 코드 (RESTART_EXIT = 런처가 다시 켬)
+        self.uv = None  # uvicorn 서버 (make_uvicorn_server 가 넣음)
+
+    # ---------- Pico 초록 버튼 → 앱 다시 켜기 (12/14 휘성 님과 맞춘 흐름) ----------
+    RESTART_DELAY_S = 3.0  # "앱을 다시 켤게요" 를 다 말할 시간
+
+    def ask_restart(self) -> None:
+        """앱을 다시 켜는 종료 코드로 서버를 끝낸다. 다시 켜는 것은 런처(desktop/main.js)가 한다.
+
+        끝내기 전에 ■ 정지를 한 번 더 보낸다. 새로 켠 앱은 장치를 연결만 하고 팔을 움직이지
+        않는다 (tests/test_connect_at_start.py).
+        """
+        if self.exit_code == RESTART_EXIT or self.closing.is_set():
+            return
+        self.exit_code = RESTART_EXIT
+        if not self.brain.hub.estop:
+            self.brain.stop("pico", quiet=True)
+        t = threading.Timer(self.RESTART_DELAY_S, self._exit_now)
+        t.daemon = True
+        t.start()
+
+    def _exit_now(self) -> None:
+        self.begin_close()
+        if self.uv is not None:
+            self.uv.should_exit = True
 
     # ---------- 두뇌 시계 ----------
     def _tick_loop(self) -> None:
         assert self.tick_s is not None
         while not self._tick_stop.wait(self.tick_s):
             try:
+                if self.pico is not None and hasattr(self.brain, "pico_seen"):
+                    # 비상 정지 → 앱도 정지 · 말로 안내, 초록 버튼 → 앱 다시 켜기 (Pico 는 읽기만)
+                    if self.brain.pico_seen(self.pico.status()) == "restart":
+                        self.ask_restart()
                 self.brain.tick()
                 self.tick_error = None
             except Exception as e:  # 시계가 죽으면 손 감지 정지 · 확인 시간이 멈춘다 — 계속 돈다
@@ -591,6 +625,7 @@ class ScreenServer:
                 "state": st.state,
                 "reasons": list(st.reasons),
                 "estop_open": st.estop_open,
+                "phase": getattr(st, "phase", "?"),
                 "error": st.error,
             }
         except Exception as e:
@@ -1036,12 +1071,16 @@ def make_uvicorn_server(app: Starlette, cfg: V2Config):
             screen.begin_close()
             super().handle_exit(sig, frame)
 
-    return _Server(uvicorn_config(app, cfg))
+    uv = _Server(uvicorn_config(app, cfg))
+    screen.uv = uv  # Pico 초록 버튼으로 끝낼 때 쓴다 (ask_restart)
+    return uv
 
 
-def serve(brain: Brain, cfg: V2Config, **kw: Any) -> None:
-    """화면 서버를 띄운다 (끝날 때까지 돌아오지 않는다)."""
-    make_uvicorn_server(create_app(brain, cfg, **kw), cfg).run()
+def serve(brain: Brain, cfg: V2Config, **kw: Any) -> int:
+    """화면 서버를 띄운다 (끝날 때까지 돌아오지 않는다). 종료 코드를 돌려준다."""
+    app = create_app(brain, cfg, **kw)
+    make_uvicorn_server(app, cfg).run()
+    return app.state.server.exit_code
 
 
 __all__ = [

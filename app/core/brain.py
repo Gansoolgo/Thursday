@@ -61,12 +61,14 @@ from app.core import assembly as asm
 from app.core import errand as er
 from app.core import grasp_config
 from app.core import hand_zone as hz
+from app.core import pico_voice as pv
 from app.core import readiness as rd
 from app.core import safety_gate as sg
 from app.core.config_v2 import V2Config, from_dict
 from app.core.estop import is_release_request, is_stop_command
 from app.core.eventlog import EventLog
 from app.core.finish import BUSY_SAY, Finish
+from app.core.pico_voice import PicoVoice
 from app.core.planner import is_handover_id
 from app.core.recorder import RecorderControl
 from app.core.used_watch import UsedWatch
@@ -122,6 +124,27 @@ SKILL_NAMES = [  # v1 pages_think.SKILL_NAMES 와 같다 (그 파일은 Streamli
 ]
 
 
+# 질문을 다시 해 달라는 말 (띄어쓰기 · 문장부호 뺀 꼴)
+_AGAIN = re.compile(
+    r"(?:방금|아까)?(?:다시(?:한번만?더?)?|한번만?더|한번만?다시|천천히)(?:말해|말씀해|얘기해|들려|물어)"
+    r"(?:줘|줄래|주세요|줄래요|봐)?요?|(?:방금|아까)뭐(?:랬어|라고했어|라고했지)요?|"
+    r"뭐(?:라고|라구)(?:요|했어|했어요|하셨어요)?|잘못들었어요?|못들었어요?|"
+    r"뭐(?:라고)?하셨어요|다시요"
+)
+# 짐작한 조각이 작업대 상태로 막혔을 때만 짐작을 말한다 (이름이 틀린 것 · 위험 · 금지는 빼고)
+_GUESS_STATE = {"HANDOVER_FULL", "HANDOVER_MINE_FULL", "OUT_OF_AREA", "OUT_OF_REACH",
+                "NOT_VISIBLE", "SLOT_OCCUPIED", "HAND_IN_AREA"}  # fmt: skip
+
+
+def _has_batchim(word: str) -> bool:
+    c = (word or " ")[-1]
+    return "가" <= c <= "힣" and (ord(c) - 0xAC00) % 28 != 0
+
+
+# 버튼을 묻는 말이어도 이 말이 있으면 정지가 먼저다 ("멈춰! 비상정지 어디야?")
+_STRONG_STOP = re.compile(r"멈춰|멈춰요|멈추라|스톱|스탑|stop|그만|위험|서\s*[!]|세워")
+
+
 def reply_kind(text: str) -> str | None:
     """'응' 류면 "yes", '아니' 류면 "no", 그 밖은 None (새 명령)."""
     if "?" in text or "？" in text:
@@ -131,7 +154,7 @@ def reply_kind(text: str) -> str | None:
 
 
 # "조립 시작" 뒤 "조각 전달을 시작할까요?" 의 대답 (F3 · 12/10 사용자 결정)
-START_ASK = "조각 전달을 시작할까요? 첫 조각을 직접 놓으시려면 '내가 할게'라고 해 주세요."
+START_ASK = "조각 전달을 시작할까요?"  # "내가 할게" 도 그대로 받는다
 START_YES = YES | {"시작", "시작해", "시작해줘", "전달해", "전달해줘", "줘"}
 START_CANCEL = {"취소", "취소해줘", "하지마", "됐어"}  # 조립을 시작하지 않는다
 START_PERSON = ("아니", "아뇨", "싫어", "내가", "제가", "직접")  # 이 말로 시작하면 사람이 첫 조각
@@ -169,10 +192,9 @@ _CODE_WORDS = {
 
 
 def code_words(why) -> str:
-    """이유가 실패 코드 하나뿐이면 사람 말로 바꾼다 (코드는 괄호로 남김). 아니면 그대로."""
+    """이유가 실패 코드 하나뿐이면 사람 말로 바꾼다 (코드 이름은 읽지 않음). 아니면 그대로."""
     text = str(why or "").strip()
-    words = _CODE_WORDS.get(text)
-    return f"{words} ({text})" if words else text
+    return _CODE_WORDS.get(text) or text
 
 
 @dataclass(frozen=True)
@@ -414,7 +436,7 @@ _POSE_WORD = re.compile(
     r"(?:첫|두|세|네)번째|리더)(?:로봇)?(?:팔)?(?:들)?(?:을|를|은|는|도|만|이랑|랑|하고|와|과)?|"
     r"(?:로봇)?팔(?:로워)?(?:\d+번?)?(?:하나)?(?:들)?(?:을|를|은|는|도|만|이랑|랑|하고|와|과)?|"
     # 자세
-    r"(?:대[기개게]|준비|집기전|접힌|맨?처음|원래|시작|기본|홈)(?:자[세새셰]|상태|자리|위치|포지션)|"
+    r"(?:대[기개게]|준비|집기전|접[힌는]|맨?처음|원래|시작|기본|홈)(?:자[세새셰]|상태|자리|위치|포지션)|"
     r"대기|원위치|제자리|(?:으?로|에)|"
     # 시키는 동사
     r"(?:돌아가|가있어|가|해|시켜|펴|일어나|일어서|접어|옮겨|보내|움직여)"
@@ -439,7 +461,7 @@ _POSE_DO = re.compile(
 _POSE_BARE = re.compile(
     r"(?:(?:왼|오른|양)(?:쪽)?(?:로봇)?팔?|둘다|두팔다?|[\d일이삼사오육칠팔구]+번(?:로봇)?팔?|"
     r"팔(?:로워)?\d*번?|모두|전부|다)*"
-    r"(?:대[기개게]|준비|집기전|접힌|맨?처음|원래|시작|기본|홈)(?:자[세새셰]|상태|자리|위치|포지션)|"
+    r"(?:대[기개게]|준비|집기전|접[힌는]|맨?처음|원래|시작|기본|홈)(?:자[세새셰]|상태|자리|위치|포지션)|"
     r"(?:(?:왼|오른|양)(?:쪽)?(?:로봇)?팔?|둘다|두팔다?)*(?:원위치|제자리)"
 )
 
@@ -519,7 +541,7 @@ def standby_request(text: str, world: dict | None = None, wake_words=()) -> str 
 # "팔 좀 접어 줄래" · "두 팔 다 접자" · "접힌 자세로 가" 처럼 팔 + 접 / 접힌 자세 를 알아듣는다
 _FOLD_SAY = re.compile(
     r"팔\S{0,3}(?:\s+(?:좀|다|모두|전부|둘\s*다))?\s*(?:다\s*)?접[어자을]|"
-    r"접힌\s*자\s*[세새셰]|접어\s*(?:둬|놔|줘|주세요)"
+    r"접[힌는]\s*자\s*[세새셰]|접어\s*(?:둬|놔|줘|주세요)"
 )
 _FOLD_NOT = re.compile(
     r"뭐|뭔|무슨|어떻게|왜|설명|어디|지\s*마|지\s*말|말고|않|안\s*접|못\s*접|조각|칸|종이|상자|박스"
@@ -554,6 +576,78 @@ def fold_request(text: str, world: dict | None = None, wake_words=()) -> str | N
             if _piece_target(planner.parse_utterance(t, world)):
                 return None
     return _said_arm(t)
+
+
+# 말로 [종료] (12/14): "종료해 줘" · "그만하자" · "끝내자" · "마무리하자" · "오늘은 여기까지"
+# 처럼 일을 끝내자는 말이면 [종료] 버튼과 같이 하던 일을 세우고,
+# 쥔 조각을 놓은 뒤 팔을 접는다 (finish.py).
+# "그만" · "그만해" 한 마디는 지금처럼 정지다 — 놀라서 한 말에 팔이 접으러 움직이지 않게.
+# 말 전체가 아래 낱말로만 된 말일 때만 받는다 (띄어쓰기 · 문장부호 뺀 글).
+_END_LEAD = (
+    r"(?:이제|그럼|그러면|자|좋아|됐어|오케이|수고했어요?|수고하셨어요|오늘(?:은|도)?|"
+    r"일단|그냥|우리|다|작업|조립|일)*"
+)
+_END_CORE = (
+    r"(?:종료|셧다운)(?:해|하자|할게요?|합시다|해줘요?|해주세요|해요|하세요|할래|시켜(?:줘)?)?|"
+    r"끝(?:내|내자|내요|내줘요?|내주세요|냅시다|낼게요?|낼래|이야|이에요|이다|났어요?|났다|났습니다)?|"
+    r"그만(?:하자|할게요?|합시다|하세요|할래|쉬어|쉬자|하고쉬어)|"
+    r"마무리(?:하자|해|해줘요?|할게요?|합시다|하세요)?|"
+    r"(?:이만|여기까지)(?:하자|할게요?|합시다|해요?|야|요)?|"
+    r"(?:쉬어|쉬자|쉬세요|들어가|들어가자|들어가세요|퇴근(?:하자|해|할게요?|합시다)?)(?:요)?"
+)
+_END_SAY = re.compile(rf"{_END_LEAD}(?:{_END_CORE})")
+_END_NOT = re.compile(r"지마|지말|말고|않|안끝|안해|아직|못")
+
+
+def end_request(text: str, world: dict | None = None, wake_words=()) -> bool:
+    """일을 끝내자는 말("종료해 줘" · "그만하자" · "끝내자")이면 True.
+
+    묻는 말 · 안 하겠다는 말 · 조각 · 칸 이름이 섞인 말은 아니다.
+    """
+    from app.skills import standby as sb
+
+    t = _strip_call(text, wake_words)
+    if not t or "?" in t or _is_asking(t):  # "끝났어?" 는 묻는 말
+        return False
+    if sb.is_fold_request(t):  # "다 끝났어" · "팔 접어 줘" 는 원래 접기 길 (confirm_commands 따름)
+        return False
+    flat = _pose_flat(t)
+    if _END_NOT.search(flat) or not _END_SAY.fullmatch(flat):
+        return False
+    if world:
+        from app.core import planner
+
+        if _piece_target(planner.parse_utterance(t, world)):
+            return False
+    return True
+
+
+# "빨간 거 S4에 갖다 놓고 접어" · "파란 거 주고 종료해" (12/14): 앞 일을 먼저 하고,
+# 잘 끝나면 접는다. 앞 일은 원래 길(계획기 · Gate)을 그대로 지나고, 접기는 끝난 뒤 접기(rest)로.
+_THEN_WORD = r"(?:그리고|그\s*다음에?|다음에|하고\s*나서|그러고\s*나서|끝나면)"
+_THEN = re.compile(rf"(?<=고)\s+|\s+(?={_THEN_WORD}\s)")
+_THEN_TAIL = re.compile(rf"\s*{_THEN_WORD}$")
+_THEN_NOT = re.compile(r"말고|지\s*마|지\s*말|않")  # "놓지 말고 접어" 는 떼지 않는다 (되묻기)
+_THEN_LEAD = re.compile(rf"^(?:{_THEN_WORD}|나서)\s*,?\s*")
+
+
+def then_fold(text: str, world: dict | None = None, wake_words=()) -> str | None:
+    """'○○ 하고 접어 · 종료해' 꼴이면 앞의 일 (말), 아니면 None. 앞 일에 조각 · 칸이 있어야 한다."""
+    t = _strip_call(text, wake_words)
+    for m in reversed(list(_THEN.finditer(t))):
+        head, tail = t[: m.start()].strip(" ,"), _THEN_LEAD.sub("", t[m.end() :].strip())
+        head = _THEN_TAIL.sub("", head).strip(" ,")  # "빨간 거 줘 그리고" → "빨간 거 줘"
+        if not head or not tail or _THEN_NOT.search(head):
+            continue
+        if fold_request(tail, world) is None and not end_request(tail, world):
+            continue
+        if world:
+            from app.core import planner
+
+            if not _piece_target(planner.parse_utterance(head, world)):
+                return None
+        return head
+    return None
 
 
 def _human_todo(r) -> str:
@@ -733,7 +827,28 @@ def _join_target(q: dict, text: str) -> str | None:
         return None
     world = planner.load_world("soma")
     objs = planner.parse_utterance(planner.color_words_to_piece(joined, world), world)
-    return joined if objs.get("objects") else None
+    if objs.get("objects"):
+        return joined
+    # "어떤 걸 드릴까요?" 바로 뒤 짧은 대답은 조각 이름이 잘못 들려도("발간 거" · "초로 거")
+    # 조각을 고르는 대답으로 본다. 대답 길(잡담)로 보내지 않고 계획기로 — 계획기가 못 정하면
+    # 다시 묻고, 모델이 짐작하면 "○○ 드릴까요?" 로 한 번 더 묻는다 (바로 실행하지 않음)
+    if "드릴까요" in prompt and "칸에 있는" not in prompt and _looks_like_piece_reply(text):
+        return joined
+    return None
+
+
+_NOT_PIECE_REPLY = re.compile(
+    r"뭐|뭘|무슨|어디|어느|몇|왜|누구|언제|어때|어떻|알아|몰라|모르|"
+    r"고마|감사|안녕|잘했|수고|미안|좋아|대단|잠깐|기다|나중|취소|아무|둘\s*다|전부|모두|다\s*줘"
+)
+
+
+def _looks_like_piece_reply(text: str) -> bool:
+    """조각을 고르는 짧은 대답으로 볼 수 있는가 (질문 · 인사 · 미루기 말은 아님)."""
+    t = (text or "").strip()
+    if HANDOVER_TARGET.fullmatch(t):  # "아니, 노란색으로" 는 원래 길이 "노란색 줘" 로 바꾼다
+        return False
+    return bool(t) and not t.endswith("?") and not _NOT_PIECE_REPLY.search(t)
 
 
 def _piece_name(obj) -> str:
@@ -766,6 +881,16 @@ def _describe(steps) -> str:
         else:
             parts.append(_SKILL_SAY.get(skill, "그 동작을 할게요"))
     return ", ".join(parts)
+
+
+def _guess_question(plan: dict) -> str:
+    """모델 추측을 확인하는 질문: "파란 Z 조각 드릴까요?" · "빨간 V 조각을 S2 칸에 놓을까요?"."""
+    s = (plan.get("steps") or [{}])[0]
+    a = s.get("args") or {}
+    obj, slot = a.get("object_id") or s.get("object_id"), a.get("slot_id") or s.get("slot_id")
+    if s.get("skill") == "pick_place" and slot:
+        return f"{_piece_name(obj)}을 {slot} 칸에 놓을까요?"
+    return f"{_piece_name(obj)} 드릴까요?"
 
 
 def _spoken(plan: dict) -> str:
@@ -885,6 +1010,7 @@ class Brain:
         self._lock = threading.RLock()
         self.question: dict | None = None  # 질문 자리는 하나 (kind: plan | app)
         self._piece_reference: tuple[str, int, float] | None = None
+        self._last_reply: tuple[dict, int, int, float] | None = None
         self.qid = 0
         self.job: dict | None = None
         self.gen = 0  # 말 세대 — 새 말 · 정지가 오면 늘어 생각 중이던 계획을 버린다
@@ -949,6 +1075,10 @@ class Brain:
         # 켤 때 접기 (start_fold, 12/11 결정) · 손 때문에 멈춘 쉬는 접기 이어 가기:
         # {"arms": 접을 팔, "seq": 정지 번호, "tries": 이어 간 횟수, "next": 이 시각부터} 또는 None
         self.fold_todo: dict | None = None
+        self.fold_after = False  # "○○ 하고 접어" — 이번 일이 잘 끝나면 바로 접는다 (then_fold)
+        self.pico_voice = PicoVoice()  # Pico 비상 정지를 말로 안내 (12/14)
+        self.pico_phase = "?"  # Pico 정지 3가지 상태 (pico_seen)
+        self.rest_wait_once: float | None = None  # 이번 끝난 뒤 접기만 쓰는 기다림 (초)
         self.fin = Finish(self)  # [종료] 버튼 (app/core/finish.py)
         self.fold_seen: set[str] = set()  # 앱을 켠 뒤 한 번 연결된 팔 (켤 때 접기는 팔마다 한 번)
         self.rest_next = float("-inf")  # 접는다는 말을 다시 해도 되는 시각 (손이 들락거릴 때)
@@ -995,6 +1125,38 @@ class Brain:
 
     def _event(self, label: str, res: str, lat: dict, asked: int = 0) -> dict:
         return self.log.event(label, res, lat, asked)
+
+    def pico_seen(self, st) -> str | None:
+        """Pico 비상 정지 상태를 받아 바뀌었으면 말로 알린다 (12/14 휘성 님과 맞춘 흐름).
+
+        ① 비상 정지 눌림 (run → pressed · waiting_restart): 앱도 하던 일을 세운다 (■ 정지와 같음).
+           안 그러면 Pico 를 재시작하는 순간 앱이 하던 동작을 이어 보내 팔이 움직일 수 있다.
+        ② 버튼을 돌려 풂 (waiting_restart): 작업대를 정리하고 초록 버튼을 누르라고 안내한다.
+        ③ 초록 버튼 (pressed · waiting_restart → run): "restart" 를 돌려준다. 화면 서버가 앱을
+           다시 켜는 종료 코드로 끝난다 (런처가 다시 켬). 앱 정지를 여기서 풀지 않는다.
+        연결이 있다가 끊기면 (→ "?") 앱도 세운다. 처음부터 Pico 가 없으면 세우지 않는다.
+        Pico 에는 명령을 보내지 않는다.
+        """
+        if st is None:
+            return None
+        phase = getattr(st, "phase", "?") or "?"
+        was, self.pico_phase = self.pico_phase, phase
+        held = ("pressed", "waiting_restart")
+        if phase in held and was not in held and not self.hub.estop:
+            self.stop("pico", quiet=True)  # 말은 아래 Pico 안내 한 번만
+        elif phase == "?" and was in ("run", *held):
+            if not self.hub.estop:
+                self.stop("pico-cut", quiet=True)
+            self._step("see", "OBSERVE", "Pico: 연결 끊김 — 앱도 세움")
+            self._talk(pv.CUT_SAY)
+        line = self.pico_voice.step(st, app_stopped=bool(self.hub.estop))
+        if line:
+            self._step("see", "OBSERVE", f"Pico: {st.state} {'|'.join(st.reasons or [])}")
+            self._talk(line)
+        if phase == "run" and was in held:
+            self._step("app", "RESTART", "Pico 초록 버튼 — 앱을 다시 켬 (팔은 움직이지 않음)")
+            return "restart"
+        return None
 
     def _talk(self, text: str, aloud: bool = True) -> None:
         """자막(said)에 남기고, aloud 면 소리로도 낸다 (맨 위 설명의 "소리로 내는 말")."""
@@ -1070,9 +1232,31 @@ class Brain:
         if not text:
             return "ignored"
         stop_status = STOP_STATUS.fullmatch(text)
+        button = None if stop_status else pv.button_talk(text)
+        pico_held = self.pico_voice.stopped and is_release_request(text)
+        if (button == "how" and not _STRONG_STOP.search(text)) or pico_held:
+            # "비상정지 어떻게 풀어?" · "빨간 버튼 어디 있어?" 는 정지 명령이 아니라 물음이다.
+            # Pico 비상 정지는 노트북이 풀 수 없다 — "정지 풀어 줘" 에도 버튼 푸는 법을 알린다
+            with self._lock:
+                self._step("hear", "OBSERVE", f'들음: "{text}"', utt.asr_ms, source=utt.source)
+            self._talk(self.pico_voice.explain(text))
+            return "answer"
+        if not stop_status and end_request(text, self._catalog(), self.cfg.wake_words):
+            # 말로 [종료]: "그만하자" 처럼 정지 말과 겹쳐도 버튼과 같이 세운 뒤 놓고 접는다
+            with self._lock:
+                self._step("hear", "OBSERVE", f'들음: "{text}"', utt.asr_ms, source=utt.source)
+            self.finish()
+            return "fold"
         if not stop_status and self._is_stop(text):  # 기록보다 먼저 — 정지는 기다리지 않는다
             self.stop("voice" if utt.source == "voice" else "text", heard=text)
+            if button == "told":  # "비상정지 버튼 눌렀어" — 세운 뒤 푸는 법도 알린다
+                self._talk(self.pico_voice.guide())
             return "stop"
+        if button == "told":  # "리셋 버튼 눌렀어" · "빨간 버튼 돌렸어"
+            with self._lock:
+                self._step("hear", "OBSERVE", f'들음: "{text}"', utt.asr_ms, source=utt.source)
+            self._talk(self.pico_voice.guide())
+            return "answer"
         record = None
         with self._lock:
             self.t_active = self.clock()
@@ -1113,6 +1297,22 @@ class Brain:
                 )
                 return "app"
             q = self.question
+            again = _AGAIN.fullmatch("".join(ch for ch in text if ch.isalnum()))
+            if again and q is None and self._last_reply:
+                # 말로만 답한 마지막 문장만 다시 읽는다. 명령이나 확인을 재실행하지 않는다.
+                last, gen, seq, original_at = self._last_reply
+                if (
+                    self.said
+                    and self.said[-1] is last
+                    and self.gen == gen
+                    and seq == self._stop_seq()
+                    and 0 <= self.clock() - original_at <= 20
+                    and (utt.started_at is None or utt.started_at >= last["t"])
+                ):
+                    self._talk(last["text"])
+                    self._last_reply = (self.said[-1], gen, seq, original_at)
+                    self._step("say", self.log.fsm, "직전 대답 다시 읽기")
+                    return "answer"
             reference = self._piece_reference
             self._piece_reference = None
             if (
@@ -1128,9 +1328,21 @@ class Brain:
                 )
                 if followup:
                     text = f"{reference[0]} {followup[1]}"
+                elif re.fullmatch(
+                    r"(?:그거|그건|그게|그조각|그블록)(?:은|는|이|가)?(?:지금)?"
+                    r"(?:어디(?:야|예요|지|죠|에있어|있지|있죠|에있나요)|몇번칸(?:이야|이에요|이지|에있어))",
+                    re.sub(r"[\s.!?~]", "", text),
+                ):
+                    # 위치는 직전 대답을 복사하지 않고 새 작업대 화면으로 다시 확인한다.
+                    text = f"{reference[0]} 어디 있어?"
             if q is None and utt.source == "text" and utt.seen_q is not None and reply_kind(text):
                 self._note("이미 끝난 질문에 대한 대답이라 받지 않았어요.", self.log.fsm)
                 return "ignored"
+            if q is not None and again:
+                # 질문 뒤 "다시 말해 줘" · "뭐라고?" → 같은 질문을 다시 한다 (12/14 되묻기 조사)
+                if self._after_question(q, utt):
+                    self._ask(q["prompt"])
+                    return "answer"
             if q is not None and q["kind"] == "asm_start":
                 kind = start_reply(text)  # "응" · "내가 할게" · "취소" (F3)
             else:
@@ -1214,6 +1426,12 @@ class Brain:
                 self.thinking = None
                 self._voice_pose(which)
                 return "standby"
+            # "빨간 거 S4에 갖다 놓고 접어" → 앞 일만 계획하고, 잘 끝나면 바로 접는다 (_rest_due)
+            head = then_fold(text, self._catalog(), self.cfg.wake_words)
+            self.fold_after = head is not None
+            if head is not None:
+                self._step("hear", "OBSERVE", f'"{head}" 를 한 뒤 접기')
+                text = head
             cmd = self.app.parse(text)
             if cmd is not None:
                 self.thinking = None
@@ -1347,7 +1565,7 @@ class Brain:
         - 원격조작 켜기(teleop): 로봇 구역 손이 있으면 막는다 (어느 팔을 움직일지 사람이 정함).
         """
         if not self._hand_fresh():
-            return "손 감지가 안 돌아요. 정면 카메라와 손 모델을 확인해 주세요."
+            return "손 감지가 꺼져 있어요."
         hands, views = self.hand_seen
         if not hands:
             return None
@@ -1557,6 +1775,7 @@ class Brain:
                     self._piece_reference = (reference, self._stop_seq(), self.clock())
                 self._step("say", self.log.fsm, f'대답: "{said}"', r["answer"].get("ms"))
                 self._talk(said)
+                self._last_reply = (self.said[-1], self.gen, self._stop_seq(), self.said[-1]["t"])
                 self._event(text, "ANSWER", r["lat"])
                 return
             if "hold" in r:  # 자동 정리가 옮기던 조각을 놓지 못함
@@ -1668,6 +1887,7 @@ class Brain:
         else:
             r = self.parts.plan(text, dict(ctx, world_state=ws))
             plan, raw, plan_ms = r.get("plan"), r.get("raw", ""), r.get("ms")
+            guess = r.get("guess")
         g0 = time.perf_counter()
         if sc:
             g = (
@@ -1680,9 +1900,22 @@ class Brain:
             held = self._held_by_assembly(g.get("checked"))
             if g["v"] == "OK" and held:  # 시나리오 A3 — 말하기 · 확인 묻기 전에 거절
                 g = {"v": "REJECT", "at": 4, "code": "HELD_BY_ASSEMBLY", "msg": held}
+        guess_ok = guess_why = None
+        if not sc and guess and g["v"] == "ASK":
+            # 잘못 들린 조각 이름을 모델이 짐작한 계획: 이름 대조만 빼고 Gate 를 모두 지나야
+            # "○○ 드릴까요?" 로 묻는다. 실행은 사람이 "응" 한 뒤에만 (그때 Gate 를 다시 본다)
+            gg = self._gate(text, guess, False, ws, ctx)
+            held = self._held_by_assembly(gg.get("checked"))
+            if gg["v"] == "OK" and not held:
+                guess_ok = guess
+            elif held or (gg["v"] != "OK" and gg.get("code") in _GUESS_STATE):
+                # 작업대 상태로 막힌 짐작 — 버리지 않고 짐작과 까닭을 말한다 (12/14 되묻기 조사)
+                guess_why = (guess, held or gg.get("msg", ""))
         gate_ms = round((time.perf_counter() - g0) * 1000, 2)
         checked = g.get("checked")
         return {
+            "guess": guess_ok,
+            "guess_why": guess_why,
             "plan": plan,
             # 이 말을 검사한 작업대의 집을 조각 자리 — 쉬는 자세로 접는 사이 바뀌었는지 본다
             "src0": _sources(checked["steps"], ws) if isinstance(checked, dict) else None,
@@ -1710,11 +1943,29 @@ class Brain:
         lat = r["lat"]
         if r["v"] == "REJECT":
             if r.get("code") == "ESTOP":  # 멈춘 뒤 무엇을 하면 되는지도 알려 준다 (시연 대화 12/10)
-                self._say(f"{r['msg']}. 다시 움직이려면 '정지 풀어 줘' 라고 말씀해 주세요.")
+                self._say("정지 중이에요. '정지 풀어 줘' 해 주세요.")
                 self._event(text, "REJECT", lat)
                 return
             self._say(r["msg"])
             self._event(text, "REJECT", lat)
+            return
+        if r["v"] == "ASK" and r.get("guess"):
+            prompt = _guess_question(r["guess"])
+            self._step("ask", "ASK", f"확인 못 한 모델 추측을 물음: {prompt}")
+            self.question = self._new_q(
+                "plan", prompt, text=text, plan=r["guess"], check=False, lat=lat, guess=True
+            )
+            self._ask(prompt)
+            self._event(text, "ASK", lat, asked=1)
+            return
+        if r["v"] == "ASK" and r.get("guess_why"):
+            gp, why = r["guess_why"]
+            st = (gp.get("steps") or [{}])[0]
+            name = _piece_name((st.get("args") or {}).get("object_id") or st.get("object_id"))
+            say = f"{name}{'이요' if _has_batchim(name) else '요'}? {why}".strip()
+            self._step("ask", "ASK", f"짐작은 했지만 작업대 상태로 막힘: {say}")
+            self._ask(say)
+            self._event(text, "ASK", lat, asked=1)
             return
         if r["v"] == "ASK":
             if (
@@ -1747,10 +1998,7 @@ class Brain:
             return
         skills = [x.get("skill") for x in plan.get("steps") or []]
         if "optimize_layout" in skills and len(skills) > 1:  # 정리 뒤 단계가 사라지지 않게 (#16)
-            self._ask(
-                "정리는 다른 동작과 같이 할 수 없어요. "
-                "다른 동작을 먼저 말하고, 정리해 줘는 따로 말해 주세요."
-            )
+            self._ask("정리는 따로 말해 주세요.")
             self._event(text, "ASK", lat, asked=1)
             return
         if is_layout_plan(plan):
@@ -1791,7 +2039,7 @@ class Brain:
         if p.get("todo") or (isinstance(p.get("errand"), er.Errand) and p["errand"].auto):
             return  # 켤 때 접기 · 이어 접기 · 자동 정리: 로봇이 먼저 하는 일 — 조금 뒤 다시 본다
         self._event(p["text"], "FAILED", dict(p["lat"], motion=None), asked)
-        self._say(f"지금은 움직이지 않을게요. {why}", "HOLD")
+        self._say(f"지금은 못 움직여요. {why}", "HOLD")
 
     def _execute(self, q: dict, asked: int) -> None:
         """'응': 정리 제안이면 다시 계산 · 검사, 그다음 실행."""
@@ -2079,6 +2327,8 @@ class Brain:
         was_blocked = self.tidy.blocked
         if not ok and not p.get("errand"):
             self.tidy.blocked = True  # 일이 못 끝났다 — 자동 정리가 먼저 나서지 않게
+        if not ok and not p.get("rest"):
+            self.fold_after = False  # 앞 일이 못 끝났다 — "하고 접어" 는 하지 않는다
         if p.get("rest") and not ok:
             self.rest_fail_gen = self.gen  # 이 접기 중에 들은 일은 시작하지 않는다 (재검토 F10)
         if ok:
@@ -2098,10 +2348,10 @@ class Brain:
             and not self.hub.estop
         ):
             if self._keep_resume(job, statuses):
-                self._talk("손 때문에 팔을 멈췄어요. 손이 비키면 하던 것을 이어서 할게요.")
+                self._talk("손 때문에 멈췄어요. 비키면 이어 할게요.")
             elif self._keep_fold(job, statuses):
                 self.tidy.blocked = was_blocked  # 곧 이어 접는다
-                self._talk("손 때문에 팔을 멈췄어요. 손이 비키면 이어서 접을게요.")
+                self._talk("손 때문에 멈췄어요. 비키면 이어 접을게요.")
             elif p.get("errand"):
                 # 맡긴 정리: 손이 빠지면 지금 작업대로 다시 계산해 이어 간다 (12/10 사용자 결정).
                 # 조각을 쥔 채 멈췄을 수 있으면 더 하지 않고 바로 알린다 (집게를 열면 떨어뜨린다)
@@ -2114,15 +2364,9 @@ class Brain:
                     # 그사이 새 말 · 정지로 끝난 맡김 — 이어 가지 않고 보고에 넣는다 (R-errand 3 F9)
                     self._errand_result(job, "손 때문에 멈춤")
                 else:
-                    self._talk(
-                        "손 때문에 팔을 멈췄어요. "
-                        "손이 비키면 작업대를 다시 보고 정리를 이어 갈게요."
-                    )
+                    self._talk("손 때문에 멈췄어요. 비키면 이어 정리할게요.")
             else:
-                self._talk(
-                    "손 때문에 팔을 멈춰서 끝내지 못했어요. 손이 비키면 팔이 다시 풀려요. "
-                    "필요하면 다시 말해 주세요."
-                )
+                self._talk("손 때문에 멈췄어요. 다시 말해 주세요.")
         elif job.get("stopped") == "finish" and not m.get("lost") and not self.hub.estop:
             pass  # [종료] 로 멈춤 — 종료가 이미 말했고 이어서 놓고 접는다
         elif res == "ESTOP" or m.get("lost") or job.get("stopped"):
@@ -2156,12 +2400,9 @@ class Brain:
                 p["errand"].end("stopped")
         elif self._regrasp_due(job, m):
             name = self._missed_name(job)
-            self._talk(f"{name} 놓쳤어요. 작업대를 다시 보고 한 번 더 집어 볼게요.")
+            self._talk(f"{name} 놓쳤어요. 다시 집을게요.")
         elif _missed(m) and p.get("regrasp"):
-            self._talk(
-                f"두 번 집어 봤는데 {self._missed_name(job)} 놓쳤어요. "
-                "조각이 칸 안에 바로 놓였는지 봐 주시고, 다시 말해 주세요."
-            )
+            self._talk(f"{self._missed_name(job)} 두 번 놓쳤어요. 칸을 봐 주세요.")
         else:
             why = next((w for w in reversed(whys) if w), res)
             if p.get("errand"):
@@ -2268,7 +2509,7 @@ class Brain:
             return
         if self.clock() - r["t"] > RESUME_WINDOW_S:
             self.resume = None  # "이어서 할게요" 라고 했으니 그만둔 것도 말한다
-            self._talk("시간이 지나서 하던 것을 이어 가지 않았어요. 필요하면 다시 말해 주세요.")
+            self._talk("하던 일은 그만둘게요.")
             return
         if self.hub.arm_stops or self.job is not None or self.hub.busy():
             return  # 아직 멈춘 팔이 있거나 작업이 도는 중 — 다음에 다시 본다
@@ -2371,7 +2612,7 @@ class Brain:
             return
         if self.clock() - g["t"] > REGRASP_WAIT_S:
             self.regrasp = None
-            self._talk("작업대를 다시 보지 못해서 다시 집지 않았어요. 필요하면 다시 말해 주세요.")
+            self._talk("다시 집지 않을게요.")
             return
         if self.hub.arm_stops or self.job is not None or self.hub.busy():
             return
@@ -2987,7 +3228,7 @@ class Brain:
         g, gate_ms = self._gate_layout(text, plan)
         if g["v"] != "OK":
             if not quiet:
-                self._say(f"정리 제안이 가드레일 검사를 못 지났어요: {g.get('msg', '')}")
+                self._say("지금은 정리할 수 없어요.")
             return
         moves = ", ".join(
             f"{a['args']['object_id']} → {a['args']['slot_id']}" for a in plan["steps"]
@@ -3276,7 +3517,7 @@ class Brain:
             self._step(
                 "see", "HOLD", f"봄: 로봇 구역 사람 손 ({why}) → {names}만 정지 (손이 비키면 풀림)"
             )
-            self._talk(f"손이 가까워서 {names}을 멈췄어요. 손이 비키면 다시 풀려요.")
+            self._talk(f"손이 가까워서 {names}을 멈췄어요.")
 
     def _auto_release(self, views: list[dict] | None) -> None:
         """팔 하나만 세운 팔: 그 팔 가까이 로봇 구역 손이 release_frames 번 연속 안 보이면 푼다.
@@ -3329,10 +3570,7 @@ class Brain:
                     elif self.resume is not None:
                         # 새 화면을 기다리는 동안에도 곧 움직인다는 것을 미리 알린다 (F11).
                         # 팔이 곧 다시 움직이므로 소리로 낸다
-                        self._talk(
-                            f"손이 비켜서 {names} 정지를 풀었어요. "
-                            "작업대를 다시 보고 이어서 할게요."
-                        )
+                        self._talk("손이 비켜서 이어 할게요.")
 
     def tick(self) -> None:
         """주기적으로: 실행 결과 기록 · 손 감지 멈춤 정지 · 토크 확인 시간 · 먼저 말 걸기."""
@@ -3371,7 +3609,8 @@ class Brain:
                     said = self.assembly.tick(fresh, _robot_arms(self.hand_seen[1]))
                 except Exception as e:  # 조립 오류로 두뇌 시계가 멈추지 않게 — 조립만 멈춘다
                     self.assembly.stop()
-                    said = [f"조립 흐름에 오류가 나서 멈췄어요. ({type(e).__name__}: {e})"]
+                    self._step("act", "HOLD", f"조립 오류: {type(e).__name__}: {e}")
+                    said = ["조립에 오류가 나서 멈췄어요."]  # 오류 내용은 기록에만
                 if self.hub.estop and not was:  # 조립이 모두 세웠다 (모터 · 집게 이상 등)
                     self._note_stop()
                     self._expire_after_stop()
@@ -3448,16 +3687,12 @@ class Brain:
                 self._drop_question()
             self.gen += 1
             self.thinking = None
-            x, y, z = goal
             if not self.cfg.confirm_commands:  # 사람이 누른 버튼 — 바로 (D-18)
                 self._say(f"{_arm_name(arm_id)}을 준비 자세로 천천히 옮길게요.")
                 if not self._go_now("standby", (arm_id,), f"{_arm_name(arm_id)} 준비 자세로"):
                     return {"ok": False, "msg": "지금은 움직이지 않아요 (이유는 말로 알려요)."}
                 return {"ok": True, "msg": "준비 자세로 옮겨요."}
-            prompt = (
-                f"{_arm_name(arm_id)}을 준비 자세 ({x:.0f}, {y:.0f}, 높이 {z:.0f})로 "
-                "천천히 옮길까요?"
-            )
+            prompt = f"{_arm_name(arm_id)}을 준비 자세로 옮길까요?"
             self._ask_standby((arm_id,), prompt)
             return {"ok": True, "msg": f"{prompt} 말이나 글자 칸으로 '응' 하면 움직여요."}
 
@@ -3523,14 +3758,16 @@ class Brain:
         seq = self._stop_seq() if seq is None else seq
         names = ", ".join(_arm_name(a) for a in arm_ids)
         what = "접힌 자세" if kind == "fold" else "준비 자세"
-        together = " 같이" if len(arm_ids) > 1 else ""
+        # 말은 짧게 (12/14): "팔을 접을게요" · "팔 1을 준비 자세로 옮길게요"
+        who = "두 팔을 같이" if len(arm_ids) > 1 else f"{names}을"
+        act = "접을" if kind == "fold" else "준비 자세로 옮길"
         skip = _left_note(left)
         if not self.cfg.confirm_commands:
-            self._say(f"{skip}{names}을 {what}로{together} 천천히 옮길게요.")
+            self._say(f"{skip}{who} {act}게요.")
             if not self._go_now(kind, arm_ids, f"{names} {what}로", seq=seq):
                 return {"ok": False, "msg": "지금은 움직이지 않아요 (이유는 말로 알려요)."}
             return {"ok": True, "msg": f"{what}로 옮겨요."}
-        prompt = f"{skip}{names}을 {what}로{together} 천천히 옮길까요?"
+        prompt = f"{skip}{who} {act}까요?"
         lat = {"asr": None, "plan": None, "gate": None}
         self.question = self._new_q(
             "plan", prompt, text=f"{names} {what}로", plan=None, lat=lat, **{kind: arm_ids}
@@ -3612,13 +3849,11 @@ class Brain:
                 out.append((arm_id, tip))
         if not out:
             return
-        where = ", ".join(
-            f"{_arm_name(a)} (지금 손끝 {tip[0]:.0f}, {tip[1]:.0f})" for a, tip in out
-        )
+        where = ", ".join(_arm_name(a) for a, _ in out)  # 손끝 mm 는 기록에만
         together = " 같이" if len(out) > 1 else ""
         self._ask_standby(
             tuple(a for a, _ in out),
-            f"{why}{where}이 매트 확인 범위 밖에 있어요. 준비 자세로{together} 천천히 옮길까요?",
+            f"{why}{where}이 매트 밖이에요. 준비 자세로{together} 옮길까요?",
         )
 
     def _offer_standby_after(self, job: dict) -> None:
@@ -3980,7 +4215,9 @@ class Brain:
 
         seq: 그 일을 시작할 때 정지 번호 (없으면 지금). 그 뒤 정지가 있었으면 접지 않는다.
         """
-        if self.cfg.rest_fold_s is None or not self.cfg.fold or self.fin.on:
+        told, self.fold_after = self.fold_after, False
+        self.rest_wait_once = 0.0 if told else None  # "○○ 하고 접어" — 바로 접는다
+        if (self.cfg.rest_fold_s is None and not told) or not self.cfg.fold or self.fin.on:
             return  # 종료하는 중이면 접을 팔 · 두는 팔은 종료가 정한다
         self.rest_since = self.clock()
         self.rest_seq = self._stop_seq() if seq is None else seq
@@ -4123,6 +4360,8 @@ class Brain:
             self._rest_go()
             return
         since, wait = self.rest_since, self.cfg.rest_fold_s
+        if self.rest_wait_once is not None:
+            wait = self.rest_wait_once
         if since is None or wait is None:
             return
         if self.closing or self.rest_seq != self._stop_seq() or self.hub.estop:
@@ -4137,15 +4376,13 @@ class Brain:
             return
         if state == "wait":
             return
-        self.rest_since = None
+        self.rest_since = self.rest_wait_once = None
         names = ", ".join(_arm_name(a) for a in arms)
         together = " 같이" if len(arms) > 1 else ""
         quiet = f"할 일이 끝나고 {wait:.0f}초 조용함" if wait else "할 일이 끝남"
         self._step("see", "OBSERVE", f"봄: {quiet} → 접힌 자세로 (R5)")
         self._say_then_fold(
-            f"할 일이 없어서 {names}을 접힌 자세로{together} 천천히 옮길게요."
-            if wait
-            else FOLD_SAY,
+            f"할 일이 없어서 {names}을{together} 접을게요." if wait else FOLD_SAY,
             arms,
             self.rest_seq,
         )
@@ -4657,10 +4894,15 @@ class Brain:
         """화면이 살아 있다 (0.5초마다). 끊기면 hub 감시 스레드가 팔을 세운다 (안전 5)."""
         self.hub.beat()
 
-    def stop(self, source: str = "screen", heard: str | None = None) -> dict[str, str]:
-        """■ 정지 (화면 · "멈춰" · 손짓). 팔을 먼저 세우고 그다음 기록한다. 실패한 팔을 돌려준다.
+    def stop(
+        self, source: str = "screen", heard: str | None = None, quiet: bool = False
+    ) -> dict[str, str]:
+        """■ 정지 (화면 · "멈춰" · 손짓 · Pico). 팔을 먼저 세우고 그다음 기록한다.
 
-        heard: 정지를 부른 말 (기록에 남김).
+        세우지 못한 팔을 돌려준다.
+
+        heard: 정지를 부른 말 (기록에 남김). quiet: "멈췄어요." 를 말하지 않음 (Pico 가 따로 안내,
+        세우지 못한 팔이 있으면 그래도 말한다).
         """
         failed = self.hub.stop_all()  # 브레인 잠금을 기다리지 않는다
         with self._lock:
@@ -4668,6 +4910,7 @@ class Brain:
             self.gen += 1  # 생각 중이던 계획은 버린다
             self.thinking = None
             self.resume = None  # ■ 정지 뒤에는 이어 가지 않는다
+            self.fold_after = False  # "하고 접어" 약속도 버린다
             self.regrasp = None
             if self.errand is not None:
                 self.errand.end("stopped")  # 맡김도 끝 (A17) — 결과는 tick 에서 한 번 말함
@@ -4688,7 +4931,8 @@ class Brain:
             self._step("act", "ESTOP", f"■ 정지 ({source}{said}) — 팔로워 정지 · 리더 토크 풀림")
             lat = {"asr": None, "plan": None, "gate": None}
             self._event(f"정지 ({source}{said})", "STOPPED", lat)
-            self._talk(self._stopped_words("멈췄어요.", failed))
+            if not quiet or failed:
+                self._talk(self._stopped_words("멈췄어요.", failed))
         return failed
 
     def finish(self, stop_seen: int | None = None) -> dict:
@@ -5307,15 +5551,19 @@ def default_parts(cfg: V2Config, world_state: Callable[[], dict | None] = lambda
             messages = ai.with_world_state(messages, c.get("world_state"))
             return backend.llm_generate_json(path, ai.default_device("llm"), messages, schema)
 
+        guess: dict = {}
         plan_json, raw, route = planner.plan_hybrid(
-            text, cfg.world, world, c["skills"], c["slots"], generate
+            text, cfg.world, world, c["skills"], c["slots"], generate, guess=guess
         )
-        return {
+        out = {
             "plan": logic.from_plan_json(plan_json),
             "raw": raw,
             "ms": int((time.perf_counter() - t0) * 1000),
             "route": route,
         }
+        if guess.get("plan"):  # 확인 못 한 모델 추측 — 실행하지 않고 사람에게 묻는 데만 쓴다
+            out["guess"] = logic.from_plan_json(guess["plan"])
+        return out
 
     def answer(text: str, c: dict) -> dict | None:
         """질문 · 인사면 Phi 가 작업대 사실을 보고 말로 대답 (작업 3.5). 아니면 None → 계획기."""

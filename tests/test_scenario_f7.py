@@ -37,7 +37,7 @@ def test_a6_both_handover_slots_full_asks_to_take_the_pieces():
         finally:
             fr.close()
     assert fr.log.moves == [], says
-    assert any("전달 칸이 모두 차 있어요" in s and "가져가" in s for s in says), says
+    assert any("전달 칸이 차 있어요" in s and "가져가" in s for s in says), says
     assert not any("다른 칸을 말씀해" in s for s in says), says
 
 
@@ -114,7 +114,7 @@ def _a8_run(misses: int) -> tuple[list[str], flow.FlowRig]:
 def test_a8_missed_voice_grasp_tries_once_more():
     """집게가 빈 채 닫히면 새 작업대 화면으로 한 번 더 집어 전달 칸에 놓는다."""
     says, fr = _a8_run(misses=1)
-    assert any("한 번 더 집어 볼게요" in s for s in says), says
+    assert any("다시 집을게요" in s for s in says), says
     # 전달 칸에 놓였다 (가짜 사람이 바로 가져가면 person)
     assert "soma_t" in fr.table.landed or fr.table.where["soma_t"][0] == "person", fr.table.where
     assert any("다 했어요" in s for s in says), says
@@ -123,6 +123,6 @@ def test_a8_missed_voice_grasp_tries_once_more():
 def test_a8_missed_twice_stops_and_tells():
     """두 번째도 놓치면 더 하지 않고 사람이 볼 것을 말한다 (코드 대신 말로)."""
     says, fr = _a8_run(misses=2)
-    assert sum("한 번 더 집어 볼게요" in s for s in says) == 1, says
-    assert any("두 번 집어 봤는데" in s for s in says), says
+    assert sum("다시 집을게요" in s for s in says) == 1, says
+    assert any("두 번 놓쳤어요" in s for s in says), says
     assert not any("GRASP_FAILED" in s for s in says), says

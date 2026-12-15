@@ -106,13 +106,13 @@ def test_folded_start_is_not_counted_as_a_failed_pick(monkeypatch):
 
 
 def test_folded_assembly_start_leaves_no_piece_out():
-    """접힌 자세에서 '조립 시작' 해도 조각을 '두 번 못 집어서 뺄게요' 로 빼지 않는다.
+    """접힌 자세에서 '조립 시작' 해도 조각을 빼지 않는다 ('직접 가져가 주세요').
 
     bcfd9db 에서는 팔이 안 움직인 채 조각마다 실패로 세어 뺐다. R.3(펴기를 첫 걸음으로)에서 고침.
     """
     out = flow.run(flow.Case("fold", "asm"))
     assert out.error == "", out.error
-    dropped = [s for _, s in out.says if "못 집어서 뺄게요" in s]
+    dropped = [s for _, s in out.says if "직접 가져가 주세요" in s]
     assert dropped == []
 
 

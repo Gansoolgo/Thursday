@@ -215,7 +215,7 @@ def test_a15_hand_during_tidy_stops_then_the_rest_continues(eb, hub, world, cloc
     이어 가기(_try_resume)가 아니라 맡김이 지금 작업대로 다시 계산한다 (R-errand F5)."""
     _hand_stops_first_step(eb, hub, world, clock)
     assert eb.errand is not None and eb.errand.ended is None and eb.resume is None
-    assert "작업대를 다시 보고 정리를 이어 갈게요" in said[-1]
+    assert "이어 정리할게요" in said[-1]
     _beat(eb, hub, world, clock, n=16)  # 손이 빠짐 → 풀림 → 다시 계산
     done = [c[0]["args"]["object_id"] for c in world.run_calls]
     assert done.count("soma_t_0") == 2 and done[-1] == "soma_l_0", done

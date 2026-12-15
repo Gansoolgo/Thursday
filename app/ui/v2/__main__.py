@@ -77,10 +77,12 @@ def main(argv: list[str] | None = None) -> int:
     kind = "가짜 장비" if args.mock else "실장비"
     print(f"Thursday ({kind}) http://{cfg.host}:{cfg.port} — 끄려면 Ctrl+C", flush=True)
     try:
-        server.serve(brain, cfg, pico=runtime.build_pico(cfg, mock=args.mock), calib=monitor)
+        code = server.serve(brain, cfg, pico=runtime.build_pico(cfg, mock=args.mock), calib=monitor)
     finally:
         hub.close()
-    return 0
+    if code == server.RESTART_EXIT:
+        print("Pico 초록 버튼 — 앱을 다시 켜는 코드로 끝내요", flush=True)
+    return code
 
 
 if __name__ == "__main__":

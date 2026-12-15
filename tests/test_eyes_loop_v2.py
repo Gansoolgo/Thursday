@@ -133,7 +133,7 @@ def test_camera_gone_does_not_report_no_hands_so_starts_are_blocked(b, hub, worl
     assert "정면 카메라 화면이 없어요" in lp.status()["reason"]
     voice(b, ROBOT, clock)
     voice(b, "응", clock)
-    assert hub.motion is None and "손 감지가 안 돌아요" in said[-1]
+    assert hub.motion is None and "손 감지가 꺼져 있어요" in said[-1]
 
 
 def test_camera_gone_while_a_job_runs_stops_the_job(b, hub, world, clock, said):
@@ -194,7 +194,7 @@ def test_missing_model_stops_the_loop_and_never_reports(b, hub, world, clock, sa
     clock.t += 4.5
     voice(b, ROBOT, clock)
     voice(b, "응", clock)
-    assert hub.motion is None and "손 감지가 안 돌아요" in said[-1]
+    assert hub.motion is None and "손 감지가 꺼져 있어요" in said[-1]
     lp.stop()
 
 
@@ -261,7 +261,7 @@ def test_never_started_means_no_start(b, hub, world, clock, said):
     b.hand_at = float("-inf")
     voice(b, ROBOT, clock)
     voice(b, "응", clock)
-    assert hub.motion is None and "손 감지가 안 돌아요" in said[-1]
+    assert hub.motion is None and "손 감지가 꺼져 있어요" in said[-1]
 
 
 # ---------------- 연결 · 모양 ----------------
