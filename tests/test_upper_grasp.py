@@ -5,6 +5,7 @@
 
 import argparse
 import json
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -21,7 +22,7 @@ SETUP = pk.DEFAULT_SETUPS["follower_1"]
 AT, YAW = (207.8, 367.7), 142.9  # 계산에서 두 방법이 모두 되던 T 자세 2 자리
 
 
-def real(method, at=AT, yaw=YAW, piece="soma_t", posture=2):
+def real(method, at=AT, yaw=YAW, piece="soma_t", posture=2, setup=SETUP):
     kin = pk.real_kinematics("follower_1")
     settings = bh.load_settings()
     wait = settings.wait_mm["follower_1"]
@@ -29,7 +30,7 @@ def real(method, at=AT, yaw=YAW, piece="soma_t", posture=2):
     p = ug.plan(
         kin,
         "follower_1",
-        SETUP,
+        setup,
         tried.posture_cells(piece, posture),
         at,
         yaw,
@@ -204,3 +205,21 @@ def test_plan_only_opens_no_arm(monkeypatch, capsys):
     )  # fmt: skip
     out = capsys.readouterr().out
     assert code == 0 and "수직 (낮은 접근)" in out and "위층" in out
+
+
+@pytest.mark.parametrize("method", ug.METHODS)
+def test_tip_fix_moves_the_upper_grasp_target(method):
+    """위치별 손끝 보정 (12/14): 위층 잡기도 손끝 목표가 keep_ref 만큼 옮겨진다."""
+    _, old = real(method, setup=replace(SETUP, tip_fix=None))  # 앱 기본값은 12/14 부터 보정 켬
+    fix = motion.TipFix(m=((0.03, 0.0), (0.0, 0.03)), c=(0.0, 0.0), ref=(150.0, 320.0))
+    _, new = real(method, setup=replace(SETUP, tip_fix=fix))
+    assert new.xy == pytest.approx(fix.keep_ref(*old.xy), abs=0.5)
+
+
+def test_tilt_refuses_an_unchecked_tip_spot():
+    """Codex 12/14 재검토 F1: 기울여 위층 집기도 확인 안 한 손끝 자리는 거절.
+
+    (60, 265) 를 집는 손끝 (57, 276) 은 손끝으로 찍은 네모 (y 290 부터) 밖이다.
+    """
+    with pytest.raises(ValueError, match="확인한 손끝 자리 밖"):
+        real("tilt", at=(60.0, 265.0), yaw=0.0, posture=1)

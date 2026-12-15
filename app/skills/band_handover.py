@@ -1363,6 +1363,14 @@ class BandHandover:
             return True
         return float(now[motion.GRIPPER]) >= float(start[motion.GRIPPER]) + motion.HOLD_MARGIN_PCT
 
+    def _held_tip(self, arm_id: str, tip):
+        """쥔 조각 위치 계산용 손끝: 그 팔의 위치별 손끝 보정을 자세마다 더한다 (Codex 12/14 F2).
+
+        집기 (pick_hold) 와 같은 기준으로 놓기 · 되돌리기 · 기다리는 자리까지 쓴다.
+        """
+        s = self.setups.get(arm_id)
+        return motion.real_tip(tip, getattr(s, "tip_fix", None))
+
     def pick_hold(
         self,
         arm_id: str,
@@ -1502,9 +1510,12 @@ class BandHandover:
                     reasons.append(bad)
                     continue
             try:
-                ga = motion.aim_grasp(kin.solve, kin.axes, a, s.above_mm, None, shift, s.mat_bias)
+                ga = motion.aim_grasp(
+                    kin.solve, kin.axes, a, s.above_mm, None, shift, s.mat_bias, s.tip_fix
+                )
+                held_tip = motion.real_tip(kin.tip, s.tip_fix)  # 자세마다 위치별 어긋남 (F2)
 
-                def make(aim, gz=gz, kin=kin):
+                def make(aim, gz=gz, kin=kin, held_tip=held_tip):
                     return plan_pick_hold(
                         kin.solve,
                         kin.tip,
@@ -1518,17 +1529,17 @@ class BandHandover:
                         s.above_mm,
                         s.area,
                         kin.limits,
-                        lambda q, c=corners: motion.held_low(kin.tip, kin.frame, q, c),
+                        lambda q, c=corners: motion.held_low(held_tip, kin.frame, q, c),
                         obstacle_top_mm,
                         a_seed=aim.seed,
                         obstacles=near,
                         shape_at=lambda q, c=corners: motion.held_shapes(
-                            kin.tip, kin.frame, q, c, motion.HELD_GAP_MM
+                            held_tip, kin.frame, q, c, motion.HELD_GAP_MM
                         ),
                         less_ok=less_ok,
                     )
 
-                plan = motion.plan_grasp(kin.axes, make, ga, a, shift, s.mat_bias)
+                plan = motion.plan_grasp(kin.axes, make, ga, a, shift, s.mat_bias, s.tip_fix)
                 down = next(st for st in plan.steps if st.name == "A 로 내려감")
                 if tilt:
                     r = kin.frame(down.joints[:5])
@@ -1875,9 +1886,9 @@ class BandHandover:
         start = self.arms[arm_id].read_joints()
         if start is None:
             return self._result("HOLD", "STATE_INVALID", {**obs, "reason": "관절 읽기 실패"}, t0)
-        low = motion.held_low(kin.tip, kin.frame, q_grasp, corners)
+        low = motion.held_low(self._held_tip(arm_id, kin.tip), kin.frame, q_grasp, corners)
         mid = np.mean(np.asarray(corners, float), axis=0)
-        mids = motion.held_points(kin.tip, kin.frame, q_grasp, [mid])
+        mids = motion.held_points(self._held_tip(arm_id, kin.tip), kin.frame, q_grasp, [mid])
         wide = self._wide(arm_id)
         try:
             plan = plan_place_held(
@@ -1966,8 +1977,8 @@ class BandHandover:
             return self._result("HOLD", "STATE_INVALID", {**obs, "reason": "관절 읽기 실패"}, t0)
         box = self._hold_box(arm_id)
         try:
-            low = motion.held_low(kin.tip, kin.frame, q_grasp, corners)
-            shape = motion.held_shapes(kin.tip, kin.frame, q_grasp, corners)
+            low = motion.held_low(self._held_tip(arm_id, kin.tip), kin.frame, q_grasp, corners)
+            shape = motion.held_shapes(self._held_tip(arm_id, kin.tip), kin.frame, q_grasp, corners)
             if at_mm is not None:
                 q_lift, q_above, q_grasp = self._shift_held(
                     arm_id, kin, held, (q_lift, q_above, q_grasp), corners, at_mm, others
@@ -2037,6 +2048,15 @@ class BandHandover:
         dx, dy = float(at_mm[0]) - float(mid[0]), float(at_mm[1]) - float(mid[1])
         t_dn, t_up, t_hi = (np.asarray(kin.tip(q), float) for q in (q_grasp, q_above, q_lift))
         x, y = float(t_dn[0]) + dx, float(t_dn[1]) + dy
+        fix = getattr(s, "tip_fix", None)
+        if fix is not None:
+            # 쥔 조각은 실제 손끝을 따라간다: 놓는 자리의 위치별 몫이 집은 자리와 다르면 그만큼
+            # 손끝 목표를 덜 옮긴다 (Codex 12/14 재검토 F2, 아래 got 검사와 같은 기준)
+            base = fix.held_shift(float(t_dn[0]), float(t_dn[1]))
+            gx, gy = x, y
+            for _ in range(3):  # 1차식 몫이라 몇 번이면 1mm 안
+                d = fix.held_shift(x, y) - base
+                x, y = gx - float(d[0]), gy - float(d[1])
         z = float(t_dn[2]) + motion.PLACE_LIFT_MM
         if s.slot_grips is not None:
             pk._measured(s, self.slots, motion.Spot(x, y, yaw), pk.CUBE_MM / 2, "놓는 곳")
@@ -2059,7 +2079,7 @@ class BandHandover:
             raise ValueError(f"다른 칸 ({at_mm[0]:.0f}, {at_mm[1]:.0f}) 에 놓는 자세를 못 풂")
         up, dn = [float(v) for v in up[:5]], [float(v) for v in dn[:5]]
         want = [np.asarray(c, float) + (dx, dy, z - float(t_dn[2])) for c in corners]
-        got = motion.held_points(kin.tip, kin.frame, q_grasp, corners)(dn)
+        got = motion.held_points(self._held_tip(arm_id, kin.tip), kin.frame, q_grasp, corners)(dn)
         off = max(float(np.linalg.norm(a - b)) for a, b in zip(got, want, strict=True))
         if off > SHIFT_TOL_MM:
             raise ValueError(f"다른 칸에서는 쥔 조각이 {off:.0f}mm 어긋남 (손목이 돎)")
@@ -2129,8 +2149,10 @@ class BandHandover:
                     raise ValueError(f"집게 {grip:.1f} — 쥔 조각 없음")
                 q_grasp = [float(v) for v in held["q_grasp"]]
                 corners = [[float(v) for v in c] for c in held["corners"]]
-                low = motion.held_low(kin.tip, kin.frame, q_grasp, corners)
-                shape = motion.held_shapes(kin.tip, kin.frame, q_grasp, corners)
+                low = motion.held_low(self._held_tip(arm_id, kin.tip), kin.frame, q_grasp, corners)
+                shape = motion.held_shapes(
+                    self._held_tip(arm_id, kin.tip), kin.frame, q_grasp, corners
+                )
             # 팔이 가린 자기 칸은 카메라에 모르는 물건으로 보일 수 있다 — 손끝이 이미 든 칸은 뺀다
             here = _square(kin.tip(start[:5]), 1.0)
             near = [
@@ -2200,7 +2222,7 @@ class BandHandover:
             plan = plan_set_down(
                 kin.tip,
                 start,
-                motion.held_low(kin.tip, kin.frame, q_ref, corners),
+                motion.held_low(self._held_tip(arm_id, kin.tip), kin.frame, q_ref, corners),
                 tilt,
                 box,
                 s.open_pct,
@@ -2208,7 +2230,11 @@ class BandHandover:
                 kin.limits,
                 obstacles=near,
                 shape_at=motion.held_shapes(
-                    kin.tip, kin.frame, q_ref, corners, finger_gap_mm=motion.OPEN_GAP_MM
+                    self._held_tip(arm_id, kin.tip),
+                    kin.frame,
+                    q_ref,
+                    corners,
+                    finger_gap_mm=motion.OPEN_GAP_MM,
                 ),
                 away=band_away(self.band_y),
                 finger=motion.finger_low_tip(kin.tip, kin.frame),
@@ -2319,7 +2345,7 @@ class BandHandover:
         if held and kin.frame is not None:
             try:
                 low = motion.held_low(
-                    kin.tip,
+                    self._held_tip(arm_id, kin.tip),
                     kin.frame,
                     [float(v) for v in held["q_grasp"]],
                     [[float(v) for v in c] for c in held["corners"]],

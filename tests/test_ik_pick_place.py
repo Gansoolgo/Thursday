@@ -953,3 +953,51 @@ def test_standby_start_is_app_standby():
     goal, _ = pp.app_standby("follower_1")
     got = pp.tip_mat("follower_1", q)[:3]
     assert np.linalg.norm(np.asarray(got) - np.asarray(goal)) < 15.0
+
+
+def test_probe_with_tip_fix_sends_the_corrected_tip_and_logs_it(monkeypatch, tmp_path):
+    """--tip-fix 재기: 손끝이 목표에 실제로 닿도록 fix.command 자리로 보내고, 보낸 자리를 남긴다."""
+    import json
+
+    args, arm = _probe_setup(monkeypatch)
+    args.no_down_bias = True  # 한 번만
+    args.fix = pp.TipFix(m=((0.05, 0.0), (0.0, -0.03)), c=(-4.0, 2.0), ref=(175.0, 317.5))
+    answers = iter(["", "150", "330", "30", "q"])
+    monkeypatch.setattr("builtins.input", lambda _t="": next(answers))
+    log = tmp_path / "log.jsonl"
+    pp.run_probe(arm, args, pp.Spot(150, 330, 90), None, None, fake_tip, log)
+    want = args.fix.command(150.0, 330.0)
+    assert arm.sent[1][:2] == pytest.approx(want)  # 내려간 자세 (가짜 IK: 관절 = 매트 손끝)
+    row = json.loads(log.read_text(encoding="utf-8").splitlines()[0])
+    assert row["tip_fix"] is True and row["sent_xy"] == pytest.approx(want, abs=0.01)
+    assert row["target"]["x"] == 150 and row["target"]["y"] == 330
+
+
+def test_probe_without_tip_fix_logs_the_target_as_sent(monkeypatch, tmp_path):
+    import json
+
+    args, arm = _probe_setup(monkeypatch)
+    args.no_down_bias = True
+    answers = iter(["", "150", "330", "30", "q"])
+    monkeypatch.setattr("builtins.input", lambda _t="": next(answers))
+    log = tmp_path / "log.jsonl"
+    pp.run_probe(arm, args, pp.Spot(150, 330, 90), None, None, fake_tip, log)
+    row = json.loads(log.read_text(encoding="utf-8").splitlines()[0])
+    assert row["tip_fix"] is False and row["sent_xy"] == [150.0, 330.0]
+
+
+def test_cli_tip_fix_moves_the_planned_tips(capsys):
+    pp.main("--from 150 330 0 --to 220 360 0 --open 40 --close 5 --plan-only".split())
+    plain = capsys.readouterr().out
+    pp.main("--from 150 330 0 --to 220 360 0 --open 40 --close 5 --plan-only --tip-fix".split())
+    fixed = capsys.readouterr().out
+    assert "손끝 목표" in plain and plain != fixed
+
+
+def test_cli_tip_fix_refuses_sag_comp(monkeypatch):
+    monkeypatch.setattr(pp, "connect", _no_connect)
+    with pytest.raises(SystemExit, match="sag-comp"):
+        pp.main(
+            "--arm follower_2 --from 430 330 0 --open 90 --close 5 --probe --sag-comp"
+            " --grasp-z 30 --tip-fix".split()
+        )

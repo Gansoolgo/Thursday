@@ -534,7 +534,11 @@ class FlowRig:
         # 팔마다 잰 자리 보정 (mat_bias, 팔 2 약 25mm) 을 더해야 손가락이 실제로 있는 자리다.
         # 안 더하면 칸 가장자리 쪽을 잡을 때 (예: S6 의 B 조각을 기울여 잡기) 놓쳤다고 잘못 센다
         x, y, _z = tip(arm_id, q)
-        bx, by = pk.DEFAULT_SETUPS[arm_id].mat_bias
+        s = pk.DEFAULT_SETUPS[arm_id]
+        bx, by = s.mat_bias
+        if s.tip_fix is not None:  # 12/14 위치별 손끝 보정: 그 자리에서 더 어긋나는 몫도 더한다
+            dx, dy = s.tip_fix.held_shift(x, y)
+            bx, by = bx + float(dx), by + float(dy)
         x, y = x + bx, y + by
         best, dist = None, GRIP_NEAR_MM
         with self.lock:
