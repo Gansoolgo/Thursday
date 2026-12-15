@@ -710,3 +710,56 @@ def test_broken_motion_log_does_not_break_the_move(tmp_path):
     arm.release_stop()
     arm.motion_log = MotionLog(tmp_path / "file.txt")  # 폴더 자리에 파일 → 쓰기 실패
     assert arm.move_joints([5, 0, 0, 0, 0, 0]) == "SUCCESS"
+
+
+# ---- 12/15 빈 집게 이어 움직이기 (path_steps · move_path) ----
+WAY = [[20.0, 0, 0, 0, 0, 0], [20.0, 20.0, 0, 0, 0, 0], [0.0, 20.0, 0, 0, 0, 0]]
+
+
+def test_one_waypoint_path_is_the_same_as_steps_toward():
+    steps, legs = rb.path_steps([0] * 6, [[27, 0, 0, 0, 0, 0]], 30)
+    assert steps == rb.steps_toward([0] * 6, [27, 0, 0, 0, 0, 0], 30) and set(legs) == {0}
+
+
+def test_path_does_not_stop_at_the_corners_and_keeps_the_step_limit():
+    """목표마다 서지 않는다: 꺾는 점 근처 걸음도 출발 · 끝 걸음보다 크다. 한 걸음 상한은 그대로."""
+    steps, legs = rb.path_steps([0] * 6, WAY, 15)
+    pts = [[0.0] * 6, *steps]
+    d = [
+        max(abs(b - a) for a, b in zip(p, q, strict=True))
+        for p, q in zip(pts, pts[1:], strict=False)
+    ]
+    assert steps[-1] == pytest.approx(WAY[-1]) and max(d) <= 15 / 100 * 9 + 1e-9
+    assert legs == sorted(legs) and set(legs) == {0, 1, 2}
+    corner = [d[i] for i in range(1, len(legs)) if legs[i] != legs[i - 1]]
+    assert len(corner) == 2 and min(corner) > 3 * max(d[0], d[-1])  # 꺾는 점에서 속도가 살아 있다
+    # 목표 사이 관절 직선 위만 지난다 (첫 구간은 관절 1 만, 둘째는 관절 2 만 바뀜)
+    assert all(s[1] == 0.0 for s, k in zip(steps, legs, strict=True) if k == 0)
+    assert all(s[0] == pytest.approx(20.0) for s, k in zip(steps, legs, strict=True) if k == 1)
+
+
+def test_move_path_goes_through_all_targets():
+    arm = connected_arm()
+    seen = []
+    res = arm.move_path(WAY, 15, leg_ok=lambda k, now: seen.append(k) or "")
+    assert res == ("SUCCESS", 3) and seen == [1, 2]
+    assert [arm.bus.pos[n] for n in rb.JOINTS] == pytest.approx(WAY[-1])
+
+
+def test_move_path_holds_at_the_corner_when_the_next_leg_is_refused():
+    """다음 구간 검사에 걸리면 지난 목표에서 멈추고 HELD — 그 너머로는 한 걸음도 안 보낸다."""
+    arm = connected_arm()
+    res = arm.move_path(WAY, 15, leg_ok=lambda k, now: "낮음" if k == 2 else "")
+    assert res == ("HELD", 2) and "낮음" in arm.error
+    goals = _goals(arm)
+    assert [goals[-1][n] for n in rb.JOINTS] == pytest.approx(WAY[1])
+    assert all(g["shoulder_pan"] >= 20.0 - 1e-9 for g in goals if g["shoulder_lift"] > 0)
+    assert not arm.stopped  # 정지가 아니다 — 부르는 쪽이 한 걸음씩 다시 본다
+
+
+def test_move_path_stops_like_move_joints():
+    arm = connected_arm()
+    asked = []
+    res = arm.move_path(WAY, 15, should_stop=lambda: asked.append(1) or len(asked) > 3)
+    assert res[0] == "ESTOP" and arm.stopped
+    assert arm.move_path(WAY, 15) == ("ESTOP", 0)

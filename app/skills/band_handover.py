@@ -1102,6 +1102,10 @@ class _Sent:
         object.__setattr__(self, "_arm", arm)
         object.__setattr__(self, "_log", log)
 
+    # 빈 집게 이어 움직이기 (motion.execute → move_path) 는 쓰지 않는다 — 넘기면 이 감싸기의
+    # 검사 · 기록을 건너뛴다. None 이면 execute 가 예전처럼 한 걸음씩 move_joints 로 간다 (12/15)
+    move_path = None
+
     def __getattr__(self, name):
         return getattr(self._arm, name)
 
@@ -1136,6 +1140,10 @@ class _HandChecked:
         object.__setattr__(self, "_arm", arm)
         object.__setattr__(self, "_hand", hand)
         object.__setattr__(self, "_last", last)
+
+    # 빈 집게 이어 움직이기 (motion.execute → move_path) 는 쓰지 않는다 — 넘기면 이 감싸기의
+    # 검사 · 기록을 건너뛴다. None 이면 execute 가 예전처럼 한 걸음씩 move_joints 로 간다 (12/15)
+    move_path = None
 
     def __getattr__(self, name):
         return getattr(self._arm, name)

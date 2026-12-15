@@ -175,6 +175,29 @@ class MockSO101Arm:
                 time.sleep(self.step_s)
         return "SUCCESS"
 
+    def move_path(
+        self,
+        targets: list[list[float]],
+        speed_pct: float = 20,
+        should_stop: Callable[[], bool] | None = None,
+        leg_ok: Callable[[int, list[float]], str] | None = None,
+    ) -> tuple[str, int]:
+        """목표 여러 개를 차례로 (SO101Arm.move_path 모양, 12/15). 가짜라 목표마다 move_joints.
+
+        leg_ok(k, 지금 관절) 가 이유를 주면 목표 k − 1 에서 멈추고 ("HELD", k).
+        """
+        self.calls.append(("move_path",))
+        for k, t in enumerate(targets):
+            if k and leg_ok is not None:
+                why = leg_ok(k, self.read_joints() or [])
+                if why:
+                    self.error = f"이어 가기 멈춤 (목표 {k}): {why}"
+                    return "HELD", k
+            res = self.move_joints(t, speed_pct, should_stop)
+            if res != "SUCCESS":
+                return res, k
+        return "SUCCESS", len(targets)
+
     def _grip_event(self, g: float, p: float) -> float | None:
         """release_on_open: 집게 명령 g 로 상태를 바꾸고, 이번 명령에 막힐 조각 값 (없으면 None)."""
         st = self._grip_state

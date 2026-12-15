@@ -165,6 +165,11 @@ TIP_FIX = {
 # 따르고, 팔 2 도 12/09 부터 확인 범위 안이면 낮게 잡는다.
 LOW_Z_UNCHECKED_MM = {"follower_2": 30.0}
 SPEED_PCT, SPEED_MAX = 10.0, 20.0
+# 빈 집게 (다 닫혀 확인된 집게, 쥔 것 없음) 로 가는 이동 걸음의 속도 · 이어 보내기
+# (12/15 사용자 결정 "빈 집게는 15%, 툭툭 끊기지 않게"). 쥔 동작 · 집게를 움직이는 걸음은
+# SPEED_PCT 그대로
+EMPTY_SPEED_PCT = 15.0
+HELD_SETTLE_S = 0.3  # 이어 가다 길 검사에 걸려 멈춘 뒤, 한 걸음씩 다시 보기 전에 기다리는 시간
 GRASP_Z_MM = 12.5  # 손가락 끝 사이 점 높이 = 바닥에 놓인 25mm 칸의 가운데
 ABOVE_MM = 50.0  # 내려가기 전 · 든 뒤 높이
 # 놓는 높이 = 잡는 높이 + 이만큼. 위에서 내려올 때 팔이 계획보다 0~5mm 낮게 도착해 (12/03 쥐어 보기
@@ -2122,7 +2127,24 @@ def execute(
         why["msg"] = danger()
         return bool(why["msg"])
 
-    def send(st: Step, target: list[float]) -> tuple[list[float] | None, RunResult | None]:
+    def step_bad(st: Step, cur: Sequence[float], target: Sequence[float]) -> str:
+        """그 걸음 길 검사 (step_guard) — cur 에서 target 까지. 문제면 이유, 없으면 ""."""
+        if guard is None:
+            return ""
+        if st.guard_area is None and st.guard_floor_mm is None:
+            # 옆 물체 검사가 있는 걸음만 clear 를 넘긴다 (예전 모양의 guard 도 그대로 받게)
+            extra = {} if st.guard_clear is None else {"clear": st.guard_clear}
+            return guard(cur, target, st.spot_xy, **extra)
+        extra = {"floor_rel": True} if st.guard_floor_rel else {}
+        if st.guard_clear is not None:
+            extra["clear"] = st.guard_clear
+        return guard(
+            cur, target, st.spot_xy, st.guard_area, st.guard_floor_mm, st.guard_tip, **extra
+        )
+
+    def send(
+        st: Step, target: list[float], spd: float | None = None
+    ) -> tuple[list[float] | None, RunResult | None]:
         """검사 → 한 걸음 보내기. → (출발 때 읽은 관절, 문제면 끝낸 결과)."""
         msg = check()
         if msg:
@@ -2130,30 +2152,74 @@ def execute(
         cur = arm.read_joints()
         if cur is None:
             return None, halt("FAILED", st.name, "관절 읽기 실패")
-        if guard is not None:
-            if st.guard_area is None and st.guard_floor_mm is None:
-                # 옆 물체 검사가 있는 걸음만 clear 를 넘긴다 (예전 모양의 guard 도 그대로 받게)
-                extra = {} if st.guard_clear is None else {"clear": st.guard_clear}
-                bad = guard(cur, target, st.spot_xy, **extra)
-            else:
-                extra = {"floor_rel": True} if st.guard_floor_rel else {}
-                if st.guard_clear is not None:
-                    extra["clear"] = st.guard_clear
-                bad = guard(
-                    cur, target, st.spot_xy, st.guard_area, st.guard_floor_mm, st.guard_tip, **extra
-                )
-            if bad:
-                return cur, halt("ESTOP", st.name, bad)
+        bad = step_bad(st, cur, target)
+        if bad:
+            return cur, halt("ESTOP", st.name, bad)
         if st.kind == "shut":
             # 닫기 명령 직전에 읽은 자세로 다시 본다 — arrived 뒤에 다시 띠 안 · 자리 밖이면 안 닫음
             off = off_spot(st, cur, target)
             if off:
                 return cur, halt("FAILED", st.name, f"자리에서 벗어남 — {off} — 집게 안 닫음")
-        res = arm.move_joints(target, speed, should_stop)
+        res = arm.move_joints(target, speed if spd is None else spd, should_stop)
         if res != "SUCCESS":
             msg = why["msg"] or getattr(arm, "error", "")
             return cur, halt("ESTOP" if res == "ESTOP" else "FAILED", st.name, msg)
         return cur, None
+
+    # 빈 집게 이어 움직이기 (12/15): 빈 집게 (shut 으로 다 닫혀 확인됨 · 쥔 것 없음) 로 가는 이동
+    # 걸음은 EMPTY_SPEED_PCT 로, 이어지는 것은 서지 않고 한 번에 (arm.move_path) 보낸다.
+    # 연 것만으로는 빈 집게로 보지 않는다 (끼인 조각, Codex 4차 F3)
+    # → 놓은 직후 물러나는 길은 예전대로.
+    fast = max(speed, EMPTY_SPEED_PCT) if speed >= SPEED_PCT else speed
+    path = getattr(arm, "move_path", None)
+
+    def empty_move(st: Step) -> bool:
+        if st.kind != "move" or hold is not None or (sag is not None and st.sag):
+            return False
+        return grip_state(arm) == GRIP_EMPTY
+
+    def joinable(st: Step) -> bool:
+        # 집기 · 놓기 자리 수직 걸음은 잇지 않는다 — 모서리를 둥글게 돌면 옆에서 쓸고 들어간다
+        return empty_move(st) and st.spot_xy is None
+
+    def run_path(i: int, j: int) -> tuple[RunResult | None, int]:
+        """걸음 i..j 를 서지 않고 이어 보낸다. → (문제면 끝낸 결과, 다음에 볼 걸음 번호).
+
+        출발 전: 첫 걸음은 지금 읽은 자세로, 나머지는 계획 자세로 길 검사 — 하나라도 안 되면
+        이어 보내지 않는다 (-1 → 한 걸음씩). 움직이는 동안: 다음 걸음으로 넘어가기 바로 전에 그때
+        읽은 자세로 그 걸음 길 검사 (move_path leg_ok) — 걸리면 지난 목표에서 멈추고 (HELD) 잠깐
+        기다린 뒤 그 걸음부터 예전처럼 한 걸음씩 다시 본다.
+        """
+        group = plan.steps[i : j + 1]
+        targets = [list(s.joints) for s in group]
+        msg = check()
+        if msg:
+            return halt("ESTOP", group[0].name, msg), i
+        cur = arm.read_joints()
+        if cur is None:
+            return halt("FAILED", group[0].name, "관절 읽기 실패"), i
+        bad = step_bad(group[0], cur, targets[0])
+        if bad:
+            return halt("ESTOP", group[0].name, bad), i
+        legs = zip(group[1:], targets[:-1], targets[1:], strict=True)
+        if any(step_bad(s, a, b) for s, a, b in legs):
+            return None, -1
+
+        def leg_ok(k: int, now: Sequence[float]) -> str:
+            return step_bad(group[k], now, targets[k])
+
+        res, n_done = path(targets, fast, should_stop, leg_ok)
+        if res == "SUCCESS":
+            return None, j + 1
+        if res == "HELD" and 0 < n_done <= len(group):
+            msg = wait(HELD_SETTLE_S)  # 처진 팔이 지난 목표에 닿을 때까지 — 위험은 계속 본다
+            if msg:
+                return halt("ESTOP", group[n_done - 1].name, msg), i
+            notes.append(f"이어 가다 '{group[n_done].name}' 앞에서 멈춰 다시 봄")
+            return None, i + n_done
+        msg = why["msg"] or getattr(arm, "error", "")
+        at = group[min(n_done, len(group) - 1)].name
+        return halt("ESTOP" if res == "ESTOP" else "FAILED", at, msg), i
 
     def correct(st: Step, target: list[float]) -> RunResult | None:
         """도착한 관절을 읽어 처진 만큼 다시 명령한다 (상한 · 걸림 검사는 sag)."""
@@ -2184,7 +2250,24 @@ def execute(
         return None
 
     hold: float | None = None  # 쥔 뒤 집게 명령
-    for st in plan.steps:
+    i, alone = 0, -1  # alone: 이 번호까지는 잇지 않고 한 걸음씩 (이어 가기 검사에 걸린 뒤)
+    while i < len(plan.steps):
+        st = plan.steps[i]
+        if path is not None and i > alone and joinable(st):
+            j = i
+            while j + 1 < len(plan.steps) and joinable(plan.steps[j + 1]):
+                j += 1
+            if j > i:
+                done, nxt = run_path(i, j)
+                if done is not None:
+                    return done
+                if nxt < 0:  # 계획 자세로 본 길이 안 됨 — 이 묶음은 예전처럼 한 걸음씩
+                    alone = j
+                    continue
+                alone = nxt if nxt <= j else alone  # 멈춘 걸음은 한 걸음씩 다시 본다
+                i = nxt
+                continue
+        i += 1
         target = list(st.joints)
         if sag is not None and st.sag:
             target = sag.command(target)
@@ -2196,7 +2279,7 @@ def execute(
                 return done
         if st.kind != "move":
             note_grip(arm, None)  # 집게를 움직인다 — 확인할 때까지 쥔 것을 모름
-        cur, done = send(st, target)
+        cur, done = send(st, target, fast if empty_move(st) else speed)
         if done is not None:
             return done
         if sag is not None and st.sag == "measure" and st.kind == "move":

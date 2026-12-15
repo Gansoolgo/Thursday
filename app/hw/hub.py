@@ -330,6 +330,8 @@ class JobArm:
         object.__setattr__(self, "_quitting", quitting or (lambda: False))
 
     def __getattr__(self, name):
+        if name == "move_path":  # 감싸지 않고 넘기면 '명령 중인 팔' 표시 · 앱 끄기를 건너뛴다
+            return self._wrapped_move_path()
         return getattr(self._arm, name)
 
     def __setattr__(self, name, value):
@@ -349,6 +351,22 @@ class JobArm:
     def send_joints(self, *args, **kw):
         self._mark()
         return self._arm.send_joints(*args, **kw)
+
+    def _wrapped_move_path(self):
+        """move_path (빈 집게 이어 움직이기, 12/15): move_joints 와 같이 적고 앱 끄기를 본다.
+
+        원래 팔에 move_path 가 없으면 AttributeError — motion.execute 는 한 걸음씩 간다.
+        """
+        path = self._arm.move_path
+
+        def move_path(targets, speed_pct=20, should_stop=None, leg_ok=None):
+            def stop() -> bool:
+                return self._quitting() or bool(should_stop and should_stop())
+
+            self._mark()
+            return path(targets, speed_pct, stop, leg_ok)
+
+        return move_path
 
 
 # ---------------- 장치 모음 ----------------

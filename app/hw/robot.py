@@ -148,6 +148,47 @@ def steps_toward(cur: list[float], target: list[float], speed_pct: float) -> lis
     ]
 
 
+def path_steps(
+    cur: list[float], waypoints: list[list[float]], speed_pct: float
+) -> tuple[list[list[float]], list[int]]:
+    """지금 → 목표들을 차례로 지나는 걸음 (12/15, 빈 집게 이어 움직이기).
+
+    목표 사이 관절 직선을 그대로 지나되, 속도 곡선 (S 곡선) 은 전체에 하나만 — 처음에만 천천히
+    출발하고 끝에서만 천천히 선다 (목표마다 서지 않음). 길이는 걸음마다 가장 많이 도는 관절로 잰다
+    (steps_toward 와 같은 기준) → 한 걸음 상한 (속도 % × 0.09°) 은 그대로 지킨다.
+    → (걸음들, 걸음마다 향하는 목표 번호). 목표가 하나면 steps_toward 와 같다.
+    """
+    if len(waypoints) == 1:
+        steps = steps_toward(cur, list(waypoints[0]), speed_pct)
+        return steps, [0] * len(steps)
+    speed = max(1.0, min(float(MAX_SPEED_PCT), float(speed_pct)))
+    step = speed / 100.0 * 9.0
+    pts = [list(cur), *[list(w) for w in waypoints]]
+    seg = [
+        max(abs(b - a) for a, b in zip(p, q, strict=True))
+        for p, q in zip(pts, pts[1:], strict=False)
+    ]
+    total = sum(seg)
+    if total <= 0.0:
+        return [list(pts[-1])], [len(waypoints) - 1]
+    n = max(1, int(1.5 * total / step + 0.999))
+
+    def s(x: float) -> float:
+        return x * x * (3.0 - 2.0 * x)
+
+    out, legs, k, start = [], [], 0, 0.0  # k: 지금 지나는 구간, start: 그 구간이 시작하는 길이
+    for i in range(1, n + 1):
+        d = total * s(i / n)
+        while k < len(seg) - 1 and (i == n or d > start + seg[k]):  # 마지막은 끝 목표에
+            start += seg[k]
+            k += 1
+        f = 1.0 if i == n else (0.0 if seg[k] <= 0.0 else min(1.0, (d - start) / seg[k]))
+        a, b = pts[k], pts[k + 1]
+        out.append([x + (y - x) * f for x, y in zip(a, b, strict=True)])
+        legs.append(k)
+    return out, legs
+
+
 @dataclass(frozen=True)
 class PortInfo:
     """직렬 포트 하나. serial = USB 보드 시리얼 번호 (없으면 "")."""
@@ -401,16 +442,73 @@ class SO101Arm:
         cur = self._read_start()
         if cur is None:
             return "FAILED"
-        t0 = time.perf_counter()
-        result = "FAILED"
-        sent = list(cur)  # 직전 목표 (처음은 지금 위치)
-        g = JOINTS.index("gripper")
         try:
             end = clamp(target)
             steps = steps_toward(cur, end, speed_pct)
-            mlog.log(self, "move", **{"from": cur, "to": end, "speed": speed_pct}, n=len(steps))
+        except Exception as e:
+            self.error = f"이동 실패: {e}"
+            return "FAILED"
+        return self._drive(cur, [end], steps, [0] * len(steps), speed_pct, should_stop, None)[0]
+
+    def move_path(
+        self,
+        targets: list[list[float]],
+        speed_pct: float = 20,
+        should_stop: Callable[[], bool] | None = None,
+        leg_ok: Callable[[int, list[float]], str] | None = None,
+    ) -> tuple[str, int]:
+        """목표 여러 개를 서지 않고 차례로 지난다 (12/15, 빈 집게 이어 움직이기, path_steps).
+
+        걸음마다 하는 검사 (위치 · 정지 · should_stop) 는 move_joints 와 같다.
+        leg_ok(k, 지금 위치): 다음 목표 k 쪽 구간으로 넘어가기 바로 전에 부른다 (k ≥ 1). 이유를
+            돌려주면 목표 k − 1 에서 멈추고 (그 목표를 보내고 더 안 감) "HELD" — 부르는 쪽이 거기서
+            예전처럼 한 걸음씩 다시 본다. 이유는 self.error 에.
+        → (결과, 다 보낸 목표 수). 결과: "SUCCESS" | "HELD" | "ESTOP" | "UNAVAILABLE" | "FAILED".
+        """
+        if self.role != "follower" or not self.ok:
+            return "UNAVAILABLE", 0
+        if self.stopped:
+            return "ESTOP", 0
+        if not targets:
+            return "SUCCESS", 0
+        cur = self._read_start()
+        if cur is None:
+            return "FAILED", 0
+        try:
+            ends = [clamp(t) for t in targets]
+            steps, legs = path_steps(cur, ends, speed_pct)
+        except Exception as e:
+            self.error = f"이동 실패: {e}"
+            return "FAILED", 0
+        return self._drive(cur, ends, steps, legs, speed_pct, should_stop, leg_ok)
+
+    def _drive(
+        self,
+        cur: list[float],
+        ends: list[list[float]],
+        steps: list[list[float]],
+        legs: list[int],
+        speed_pct: float,
+        should_stop: Callable[[], bool] | None,
+        leg_ok: Callable[[int, list[float]], str] | None,
+    ) -> tuple[str, int]:
+        """걸음들을 박자에 맞춰 보낸다 (move_joints · move_path 공통). → (결과, 다 보낸 목표 수)."""
+        t0 = time.perf_counter()
+        result, done = "FAILED", 0
+        sent = list(cur)  # 직전 목표 (처음은 지금 위치)
+        g = JOINTS.index("gripper")
+        try:
+            via = {"via": ends[:-1]} if len(ends) > 1 else {}
+            mlog.log(
+                self,
+                "move",
+                **{"from": cur, "to": ends[-1], "speed": speed_pct},
+                n=len(steps),
+                **via,
+            )
             nxt = time.perf_counter()
             last = None
+            leg = 0  # 지금 향하는 목표 번호
             for i, j in enumerate(steps):
                 pos = bad = None
                 if not self.stopped:
@@ -421,19 +519,27 @@ class SO101Arm:
                 if self.stopped or (not bad and should_stop and should_stop()):
                     self.stop()
                     result = "ESTOP"
-                    return result
+                    return result, done
                 if bad:
                     self.error = f"이동 멈춤: {bad}"
                     log.warning("%s 이동 멈춤: %s", self.arm_id, bad)
-                    return result
-                goal = list(j)
+                    return result, done
+                held = ""
+                while leg < legs[i]:  # 이번 걸음에서 다음 목표 쪽 구간으로 넘어간다
+                    held = leg_ok(leg + 1, [float(pos[n]) for n in JOINTS]) if leg_ok else ""
+                    if held:
+                        break
+                    leg += 1
+                    done = leg
+                want = list(ends[leg]) if held else list(j)  # 걸리면 지난 목표에서 멈춘다
+                goal = list(want)
                 p = float(pos["gripper"])
                 cut = max(p - MAX_STEP_DEG, min(p + MAX_STEP_DEG, goal[g]))
-                goal[g] = max(min(sent[g], j[g]), min(max(sent[g], j[g]), cut))
+                goal[g] = max(min(sent[g], want[g]), min(max(sent[g], want[g]), cut))
                 with self.lock:
                     if self.stopped:  # 그 사이 걸린 정지 — stop() 이 세웠거나 곧 세운다
                         result = "ESTOP"
-                        return result
+                        return result, done
                     now = time.perf_counter()  # 버스에 실제로 보내는 때 (Codex R-F9)
                     self.bus.sync_write("Goal_Position", dict(zip(JOINTS, goal, strict=True)))
                 sent = goal
@@ -447,6 +553,10 @@ class SO101Arm:
                     gap_ms=None if last is None else (now - last) * 1000,
                 )
                 last = now
+                if held:
+                    self.error = f"이어 가기 멈춤 (목표 {leg + 1}): {held}"
+                    result, done = "HELD", leg + 1
+                    return result, done
                 # 걸음 간격 고정: 명령 보내는 데 걸린 시간만큼 덜 쉰다 (#96 — 들쭉날쭉 방지).
                 # 늦게 보냈으면 따라잡지 않는다 (12/11 — 몰아 보내면 빨라짐): 실제로 보낸 때에서
                 # MIN_GAP 박자는 띄우고, 한 박자 넘게 늦었으면 지금부터 다시 센다
@@ -455,11 +565,11 @@ class SO101Arm:
                 if nxt < t:
                     nxt = t + TICK_S
                 time.sleep(max(0.0, nxt - t))
-            result = "SUCCESS"
-            return result
+            result, done = "SUCCESS", len(ends)
+            return result, done
         except Exception as e:
             self.error = f"이동 실패: {e}"
-            return "FAILED"
+            return "FAILED", done
         finally:
             mlog.log(self, "end", result=result, ms=(time.perf_counter() - t0) * 1000)
 
