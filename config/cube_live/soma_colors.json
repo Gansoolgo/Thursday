@@ -1,8 +1,8 @@
 {
  "top": {
   "names": [
-   "soma_a",
    "soma_b",
+   "soma_a",
    "soma_l",
    "soma_p",
    "soma_t",
@@ -50,8 +50,8 @@
  },
  "side": {
   "names": [
-   "soma_a",
    "soma_b",
+   "soma_a",
    "soma_l",
    "soma_p",
    "soma_t",

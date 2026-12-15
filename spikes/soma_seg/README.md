@@ -15,7 +15,7 @@
 
 ```powershell
 python -m spikes.soma_seg.build_single      # 1. 조각 하나만 찍은 영상 → logs/detect/dataset/soma_seg_v1 (새로 만듦)
-python -m spikes.soma_seg.dark_fix single   # 2. 갈색 A · 보라 P 손목 카메라 어두운 면 채우기
+python -m spikes.soma_seg.dark_fix single   # 2. 갈색 B · 보라 P 손목 카메라 어두운 면 채우기
 python -m spikes.soma_seg.build_mixed       # 3. 섞인 영상 → 같은 폴더에 더함
 python -m spikes.soma_seg.dark_fix mixed    # 4. 섞인 장면의 갈색 · 보라 어두운 면
 python -m spikes.soma_seg.validate          # 5. 테이프가 섞인 윤곽 등 찾기 (보기만)

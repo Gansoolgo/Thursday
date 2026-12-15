@@ -59,7 +59,7 @@ def problem(r: dict, out: Path, clips: dict, cache: dict) -> str:
         if a > (3000 if wrist else 0) and opened.sum() < (0.6 if wrist else 0.75) * a:
             return f"{NAMES[c]} 가는 띠"
         col = C.in_ranges(hsv, C.COLORS[NAMES[c]])
-        if NAMES[c] in ("soma_a", "soma_p"):  # 그늘진 면(어둡고 약간 색 있음)도 그 조각 색
+        if NAMES[c] in ("soma_b", "soma_p"):  # 그늘진 면(어둡고 약간 색 있음)도 그 조각 색
             col |= (v < ref - 60) & (hsv[..., 1] > 25)
         if NAMES[c] == "soma_p":
             col |= (hsv[..., 0] >= 115) & (hsv[..., 0] <= 170) & (hsv[..., 1] > 22)

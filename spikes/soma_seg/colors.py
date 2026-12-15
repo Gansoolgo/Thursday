@@ -13,15 +13,15 @@ COLORS = {
     "soma_l": [(6, 18, 150, 255, 100, 255)],  # 주황
     "soma_t": [(18, 35, 110, 255, 110, 255)],  # 노랑
     "soma_z": [(100, 130, 110, 255, 30, 255)],  # 진파랑
-    "soma_a": [(0, 22, 70, 255, 15, 95), (165, 179, 70, 255, 15, 95)],  # 갈색 (어두움)
-    "soma_b": [(40, 90, 60, 255, 50, 255)],  # 초록
+    "soma_b": [(0, 22, 70, 255, 15, 95), (165, 179, 70, 255, 15, 95)],  # 갈색 (어두움)
+    "soma_a": [(40, 90, 60, 255, 50, 255)],  # 초록
     "soma_p": [(120, 165, 50, 255, 25, 230)],  # 보라 (12/01 오후 흰색에서 바꿈)
 }
 NARROW_HUE = (
     "soma_v",
     "soma_l",
     "soma_t",
-    "soma_a",
+    "soma_b",
 )  # 빨간 테이프와 섞이지 않게 넓힐 때 색상 허용폭을 좁게
 
 
@@ -74,8 +74,8 @@ def grow(bgr: np.ndarray, blob: np.ndarray, cls: str) -> np.ndarray:
     hm = int(np.median(hh[b]))
     dh = np.minimum(np.abs(hh - hm), 180 - np.abs(hh - hm))
     tol = 6 if cls in NARROW_HUE else 12
-    rel = (dh <= tol) & (ss >= (50 if cls == "soma_a" else 40)) & (vv >= 20)
-    if cls == "soma_a":
+    rel = (dh <= tol) & (ss >= (50 if cls == "soma_b" else 40)) & (vv >= 20)
+    if cls == "soma_b":
         rel &= vv <= 120
     m = cv2.morphologyEx((rel | b).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
     _, lbl, _, _ = cv2.connectedComponentsWithStats(m)
@@ -108,7 +108,7 @@ def color_frac(bgr: np.ndarray, mask: np.ndarray, cls: str, blob: np.ndarray) ->
     hm = int(np.median(hh[blob > 0]))
     dh = np.minimum(np.abs(hh - hm), 180 - np.abs(hh - hm))
     ok = (dh <= 12) & (ss >= 40)
-    if cls == "soma_a":
+    if cls == "soma_b":
         ok &= vv <= 140
     return float(ok[mask > 0].mean())
 

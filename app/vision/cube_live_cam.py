@@ -251,7 +251,7 @@ class CubeCameras:
 
     def storage_seen(self, h, X, Y, top_rgb) -> frozenset[str]:
         """보관대 구역 솟은 덩어리마다 색 다수결 → 확실히 보이는 조각.
-        전체 색을 한꺼번에 세면 갈색 A 의 어두운 곳을 보라 P 로 셌다 (12/09)."""
+        전체 색을 한꺼번에 세면 갈색 B 의 어두운 곳을 보라 P 로 셌다 (12/09)."""
         hi = self._hi_storage(h, X, Y)
         n, lab, stats, _ = cv2.connectedComponentsWithStats(hi.astype(np.uint8), connectivity=8)
         seen = set()

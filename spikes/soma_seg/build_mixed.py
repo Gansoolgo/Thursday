@@ -178,7 +178,7 @@ def run_cam(
                 break
             sm = (
                 P.merge_dark_side(sm, rule, cam)
-                if c in ("soma_a", "soma_p")
+                if c in ("soma_b", "soma_p")
                 else P.largest_filled(sm)
             )
             if not 0.6 <= sm.sum() / max(1, int(rule.sum())) <= 3.0:
