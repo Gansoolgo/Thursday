@@ -83,10 +83,7 @@ NO_WAY = "이 조각으로는 완성할 수 있는 경우가 없어요. 원래 �
 KEEP_ASK = "계속 받으시겠습니까?"
 
 # 조립 흐름이 집어 들고 기다린다는 안내 (시작 · 사람 첫 조각 뒤)
-HOLD_WORDS = (
-    "다음 조각을 집어 들고 띠 근처에서 기다릴게요. "
-    "받을 때는 건넴 띠 위에 손을 펴고 잠깐 멈춰 주세요."
-)
+HOLD_WORDS = "띠 위에 손을 펴면 드릴게요."  # 핵심만 (12/14)
 
 
 def is_start(text: str) -> bool:
@@ -411,22 +408,13 @@ class Assembly(EndFlow):
             p for p in self.pieces if p not in self.placed and p not in held and p not in seen
         ]
         self.person_first = person_first and not self._used()
-        first = (
-            f"조립을 이어서 할게요 ({len(self.placed)}개 건넴)."
-            if self.placed
-            else "조립을 시작할게요."
-        )
+        first = "조립 이어서 할게요." if self.placed else "조립 시작할게요."
         if self.person_first:
-            words = (
-                "알겠어요. 첫 조각은 수납칸에서 직접 가져가 놓아 주세요. "
-                "가져가신 조각을 보고 다음 조각부터 집어서 드릴게요."
-            )
+            words = "첫 조각은 직접 가져가 주세요."
         else:
             words = f"{first} {HOLD_WORDS}"
         if missing:
-            words += (
-                f" {' · '.join(piece_name(p) for p in missing)}이 안 보여요. 수납칸에 놓아 주세요."
-            )
+            words += f" {' · '.join(piece_name(p) for p in missing)}이 안 보여요."
         return words
 
     def stop(self) -> None:
@@ -545,7 +533,7 @@ class Assembly(EndFlow):
             if not used:
                 return say  # 사람이 첫 조각을 가져갈 때까지 집지도 펴지도 않는다 (F3)
             self.person_first = False
-            say.append(f"{piece_name(used[0])}을 가져가셨네요. {HOLD_WORDS}")
+            say.append(f"{piece_name(used[0])}을 가져가셨네요. 다음 조각 들고 기다릴게요.")
         due = self._due()
         giving = any(j.kind in ("give", "drop") for j in self.jobs.values())
         for arm, (piece, _) in list(self.holding.items()):
@@ -674,7 +662,7 @@ class Assembly(EndFlow):
         for arm, (piece, _) in self.holding.items():
             if piece == due:
                 side = "왼쪽" if arm == self.settings.left_arm else "오른쪽"
-                return f"{piece_name(piece)}부터 받아 주세요. 건넴 띠 {side}에 손을 멈춰 주세요."
+                return f"{side}의 {piece_name(piece)}부터 받아 주세요."
         if due is not None:
             return f"{piece_name(due)}을 먼저 집는 중이에요. 잠시 기다려 주세요."
         names = " · ".join(piece_name(p) for p, _ in self.holding.values())
@@ -2173,12 +2161,7 @@ class Assembly(EndFlow):
             if ok and j.kind == "pick":
                 self._hold(arm, j, obs)
                 side = "왼쪽" if arm == self.settings.left_arm else "오른쪽"
-                words = (
-                    f"{name}을 들고 기다릴게요. 건넴 띠 {side}에 손을 펴고 잠깐 멈추면 놓아 드려요."
-                )
-                slot = self.handover_slot.get(arm)
-                if slot is not None:
-                    words += f" 손이 없으면 {wb.slot_word(slot)}이 빌 때 거기에 놓을게요."
+                words = f"{name} 들고 있어요. {side}에 손을 펴 주세요."
                 if obs.get("wrist_aligned") is False and obs.get("wrist_reason"):
                     # 맞추기를 켰는데 못 쓰고 위 카메라 값으로 집음
                     # — 맞춘 성공으로 세지 않게 (12/09 Codex F7)
@@ -2265,12 +2248,12 @@ class Assembly(EndFlow):
                 # 손목 맞추기가 Skill 안에서 이미 다시 잡아 봤다 → 또 집지 않고 뺀다
                 # (12/09 Codex F3, 설계 docs/plan/proposals/2026-12-07_wrist-grasp-auto.md 3))
                 self.excluded.add(j.piece)
-                return [f"{name}을 {tried}번 못 집어서 뺄게요. 사람이 직접 가져가 주세요. ({why})"]
+                return [f"{name}은 직접 가져가 주세요."]  # 까닭은 기록에 (말은 짧게)
             self.fails[j.piece] = self.fails.get(j.piece, 0) + 1
             if self.fails[j.piece] >= TRIES:
                 self.excluded.add(j.piece)
-                return [f"{name}을 두 번 못 집어서 뺄게요. 사람이 직접 가져가 주세요. ({why})"]
-            return [f"{name}을 못 집었어요. 한 번 더 해 볼게요. ({why})"]
+                return [f"{name}은 직접 가져가 주세요."]
+            return [f"{name} 다시 집을게요."]
         if j.kind == "drop":
             return self._dropped(arm, j, r, ok, stopped, latched, why)
         if j.kind == "back":

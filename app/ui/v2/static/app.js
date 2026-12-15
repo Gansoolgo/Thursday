@@ -285,7 +285,12 @@
   }
 
   /* ---------- 상태 그리기 (틀에 있는 것만) ---------- */
-  const FSM_LABEL = {
+  // Pico 비상 정지 상태별 화면 문구 (app/core/pico_voice.py 의 음성 안내와 같은 뜻)
+const PICO_STOP_TEXT = {
+  pressed: "비상정지 버튼이 눌렸어요. 주변을 확인하고 빨간 버튼을 돌려 주세요.",
+  waiting_restart: "빨간 버튼이 풀렸어요. 작업대를 정리하고 손을 뺀 뒤 초록 버튼을 눌러 주세요. 앱이 다시 켜져요.",
+};
+const FSM_LABEL = {
     IDLE: ["대기", "idle"],
     OBSERVE: ["듣는 중", "busy"],
     PLAN: ["계획 중", "busy"],
@@ -342,6 +347,10 @@
     const picoCut = Boolean(pico) && pico.connected === false;
     $("#pico-chip").hidden = !picoCut;
     $("#banner-pico").hidden = !picoCut;
+    // Pico 비상 정지 3가지 상태 (12/14 휘성 님과 맞춘 흐름) — 음성 안내와 같은 말
+    const picoStop = PICO_STOP_TEXT[pico && pico.phase] || "";
+    $("#banner-pico-stop").hidden = !picoStop;
+    $("#banner-pico-stop").textContent = picoStop;
     // 정지 명령이 실패한 팔 (멀티탭 경고)
     const failed = Object.keys(s.stop_failed || {});
     $("#banner-stopfail").hidden = failed.length === 0;

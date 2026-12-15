@@ -73,7 +73,13 @@ def test_status_run():
     monitor = make_monitor(link)
     monitor.start()
     assert monitor.status() == PicoStatus(
-        connected=True, port="COM11", state="RUN", reasons=[], estop_open=False, error=""
+        connected=True,
+        port="COM11",
+        state="RUN",
+        reasons=[],
+        estop_open=False,
+        error="",
+        phase="run",
     )
 
 
@@ -185,7 +191,7 @@ def test_loading_does_not_change_sys_path():
 def test_mock_pico_set_state():
     mock = MockPico()
     mock.start()
-    assert mock.status() == PicoStatus(connected=True, state="RUN")
+    assert mock.status() == PicoStatus(connected=True, state="RUN", phase="run")
     mock.set_state("STOP", ["ESTOP"])
     status = mock.status()
     assert status.state == "STOP"

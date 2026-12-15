@@ -26,7 +26,7 @@ from tests.test_standby_v2 import (
 )
 
 REST_S = 30.0
-SAY = "할 일이 없어서 팔 1을 접힌 자세로 천천히 옮길게요."
+SAY = "할 일이 없어서 팔 1을 접을게요."
 
 
 @pytest.fixture
@@ -785,5 +785,43 @@ def test_a_finished_assembly_also_rests(tmp_path, clock):
         later(b, clock, REST_S + 1)
         assert said[-1] == SAY
         wait_fold(b, hub)
+    finally:
+        hub.close()
+
+
+def test_told_fold_after_a_job_folds_right_away(tmp_path, clock):
+    """'T 조각 주고 접어' (12/14): 앞 일만 하고, 잘 끝나면 rest_fold_s 가 꺼져 있어도 바로 접기."""
+    said: list = []
+    hub = make_hub(tmp_path, joints=standby_q1())
+    world = SkillWorld()
+    try:
+        b = brain(hub, clock, said, world, rest=None)
+        connect(b)
+        hear(b, clock, "T 조각 주고 팔 접어")
+        assert b.fold_after  # 앞 일만 계획 · 실행 중, 끝나면 접는다
+        finish(b, hub)
+        assert b.log.events()[-1]["res"] == "OK"
+        later(b, clock, 0.5)
+        assert hub.busy() and "접을게요" in said[-1]
+        wait_fold(b, hub)
+        np.testing.assert_allclose(arm_tip(hub), tip1(FOLD_LOW_1), atol=1.5)
+    finally:
+        hub.close()
+
+
+def test_told_fold_is_dropped_when_the_job_fails(tmp_path, clock):
+    said: list = []
+    hub = make_hub(tmp_path, joints=standby_q1())
+    world = SkillWorld()
+    world.run_steps = lambda steps, ws, arms, cancelled: [
+        SkillResult("FAILED", "GRASP_FAILED", {"arm": "follower_1"}, 0.0, 0.0)
+    ]
+    try:
+        b = brain(hub, clock, said, world, rest=None)
+        connect(b)
+        hear(b, clock, "T 조각 주고 팔 접어")
+        finish(b, hub)
+        later(b, clock, 5)
+        assert not hub.busy() and not any("접을게요" in s for s in said)
     finally:
         hub.close()

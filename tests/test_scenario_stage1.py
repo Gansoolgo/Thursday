@@ -45,7 +45,7 @@ def test_a0_give_right_after_boot_waits_asks_and_unfolds():
         says = sc.says(fr)
     assert sc.given(fr, "soma_t"), says
     assert [c["text"] for c in fr.cmd_log] == ["T 조각 줘", "응"], says  # 다시 말하지 않아도 됨
-    assert not any("지금은 움직이지 않을게요" in s or "OUT_OF_REACH" in s for s in says), says
+    assert not any("지금은 못 움직여요" in s or "OUT_OF_REACH" in s for s in says), says
 
 
 # ---------------------------------------------------------------- A1 · C4 글자 칸
@@ -106,7 +106,7 @@ def test_a5_own_handover_slot_full_says_take_the_piece():
         _give(fr, s=3.0)
         says = sc.says(fr)
     assert fr.log.moves == [], says
-    assert any("전달 칸 1에만" in s and "가져가" in s for s in says), says
+    assert any("전달 칸 1에 조각이 있어요" in s and "가져가" in s for s in says), says
     assert not any("닿는 로봇팔이 없어요" in s for s in says), says
 
 

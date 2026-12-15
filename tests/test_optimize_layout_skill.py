@@ -112,7 +112,7 @@ def test_piece_on_handover_slot_is_not_tidied(h):
     p = ol.propose(_world(dict(NOW, soma_l=h)))
     assert p["steps"] == [] and p["moves"] == 0
     assert p["skip_reasons"] == {"soma_l": "전달 칸(사람에게 준 조각)"}
-    assert "soma_l: 전달 칸(사람에게 준 조각)" in p["message"]
+    assert p["message"] == "옮길 조각이 없어요."  # 뺀 까닭은 기록(skip_reasons)에만 — 말은 짧게
 
 
 def test_loose_piece_in_arm_area_is_tidied():
@@ -166,7 +166,7 @@ def test_arm_bound_to_slot_grips_skips_loose_piece(monkeypatch):
     p = ol.propose(_world(dict(L_LOOSE, soma_p=(430.0, 330.0))))
     assert p["steps"] == [{"skill": "pick_place", "object_id": "soma_l", "slot_id": "S2"}]
     assert p["skip_reasons"] == {"soma_p": ARM2_ONLY_SLOTS}
-    assert f"soma_p: {ARM2_ONLY_SLOTS}" in p["message"]
+    assert "soma_p" not in p["message"]  # 코드 이름을 말하지 않는다
 
 
 def test_loose_piece_never_goes_to_the_other_arms_slot(both_arms_pick_loose):
@@ -285,7 +285,7 @@ def test_pieces_outside_or_held_are_skipped_and_named():
     p = ol.propose(world)
     assert set(p["skipped"]) == {"soma_l", "soma_t"}
     assert all(s["object_id"] not in ("soma_l", "soma_t") for s in p["steps"])
-    assert "soma_l" in p["message"] and "soma_t" in p["message"]
+    assert "soma_" not in p["message"]
 
 
 def test_slot_taken_by_other_object_is_not_a_target():
@@ -375,7 +375,7 @@ def test_core_gate_says_where_the_far_piece_is():
     }
     ws = _world(dict(NOW, soma_l=None))
     g = lg.core_gate("L 조각 S2 에 넣어 줘", plan, ws, ["pick_place"], sl.soma_reach())
-    assert g["code"] == "OUT_OF_REACH" and "팔이 닿지 않는 곳" in g["msg"]
+    assert g["code"] == "OUT_OF_REACH" and "팔이 안 닿는 곳" in g["msg"]
 
 
 # ---------------- Codex 3차 검증 ----------------
@@ -487,11 +487,11 @@ def test_both_reasons_when_slot_blocked_and_one_arm_overflows():
 
 
 def test_message_says_nearest_slot_and_distance():
-    """안내는 거리 하나로: 'L 을 가까운 빈칸에, 팔이 옮기는 거리 약 N mm'."""
+    """안내는 짧게: '1개를 가까운 빈칸으로 옮길까요?' (거리는 travel_mm 기록에만, 12/14)."""
     p = ol.propose(_world(L_LOOSE))
     assert p["steps"] == [{"skill": "pick_place", "object_id": "soma_l", "slot_id": "S2"}]
-    assert p["message"].startswith("가까운 빈칸으로 1번 옮길게요 (팔이 옮기는 거리 약 ")
-    assert p["travel_mm"] > 0 and "옮길까요" in p["message"]
+    assert p["message"] == "1개를 가까운 빈칸으로 옮길까요?"
+    assert p["travel_mm"] > 0
 
 
 # ---------------- PR #175 리뷰: 팔이 닿는지 확인 안 한 전달 칸 ----------------
@@ -574,7 +574,7 @@ def test_all_pieces_skipped_tells_names_and_reasons(conf, held, slot, why):
     p = ol.propose(ws)
     assert p["steps"] == [] and p["skipped"] == ["soma_l"]
     assert why in p["skip_reasons"]["soma_l"]
-    assert "soma_l" in p["message"] and why in p["message"]
+    assert "soma_" not in p["message"]  # 이름 · 까닭은 skip_reasons 에 (말은 짧게)
     r = ol.execute(STEP, ws)
     assert r.status == "HOLD"  # 실패가 아니라 알림
 
@@ -583,4 +583,4 @@ def test_skip_reason_shown_next_to_moves():
     ws = _world(dict(L_LOOSE, soma_v=None))  # V 는 팔이 닿지 않는 (300, 200)
     p = ol.propose(ws)
     assert p["skip_reasons"] == {"soma_v": "팔이 닿지 않는 곳에 있음"}
-    assert "soma_v: 팔이 닿지 않는 곳에 있음" in p["message"] and "옮길까요" in p["message"]
+    assert "soma_v" not in p["message"] and "옮길까요" in p["message"]

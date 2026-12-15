@@ -39,7 +39,30 @@ class PicoStatus:
     state: str = "?"  # "RUN" | "STOP" | "?"
     reasons: list[str] = field(default_factory=list)
     estop_open: bool | None = None  # 비상 정지 버튼이 눌려 회로가 열림
+    # STOP 중 원인이 모두 사라져 풀기(재시작) 버튼만 누르면 되나 (#273 새 펌웨어, 옛것은 None)
+    ready: bool | None = None
     error: str = ""
+    # 풀기(재시작) 버튼을 눌렀지만 Pico 가 거절한 횟수와 마지막 까닭 (RELEASE_BLOCKED, 12/14)
+    blocked: int = 0
+    blocked_reasons: list[str] = field(default_factory=list)
+    # 정지 3가지 상태 (#273 LinkState.phase 와 같은 값): "pressed" 비상 정지 눌림 ·
+    # "waiting_restart" 버튼은 풀렸고 초록(재시작) 버튼 기다림 · "run" · "?" 연결 끊김 · 모름
+    phase: str = "?"
+
+
+def phase_of(connected: bool, state: str, ready: bool | None, estop_open: bool | None) -> str:
+    """정지 3가지 상태. 옛 펌웨어(ready 없음)는 비상 정지 버튼 핀으로 대신 본다 (#273 과 같음)."""
+    if not connected:
+        return "?"
+    if state == "RUN":
+        return "run"
+    if state != "STOP":
+        return "?"
+    if ready is None and estop_open is not None:
+        ready = not estop_open
+    if ready is None:
+        return "?"
+    return "waiting_restart" if ready else "pressed"
 
 
 def load_link_module():
@@ -86,6 +109,8 @@ class PicoMonitor:
         self._error = ""
         self._restarted_at = -RESTART_WAIT_S
         self._mask = None  # 끊겼다 다시 붙은 뒤 새 응답이 오기 전까지 가릴 이전 값 (reasons, pins)
+        self._blocked = 0  # 풀기 거절 (RELEASE_BLOCKED) 횟수 — 말로 안내하려고 센다
+        self._blocked_reasons: list[str] = []
         self._lock = threading.Lock()
 
     def start(self) -> None:
@@ -141,7 +166,16 @@ class PicoMonitor:
                 state=state.state if connected and known else "?",
                 reasons=list(state.reasons) if connected and known else [],
                 estop_open=pins.get("estop_open") if pins else None,
+                ready=getattr(state, "ready", None) if connected and known else None,
                 error=state.error,
+                phase=phase_of(
+                    connected,
+                    state.state if connected and known else "?",
+                    getattr(state, "ready", None) if connected and known else None,
+                    pins.get("estop_open") if pins else None,
+                ),
+                blocked=self._blocked,
+                blocked_reasons=list(self._blocked_reasons),
             )
         except Exception as error:
             return PicoStatus(error=f"Pico 상태 읽기 실패: {error}")
@@ -156,6 +190,9 @@ class PicoMonitor:
                     ev = events.get_nowait()
                     if isinstance(ev, dict) and ev.get("kind") == "disconnected":
                         saw = True
+                    elif isinstance(ev, dict) and ev.get("kind") == "release_blocked":
+                        self._blocked += 1
+                        self._blocked_reasons = list(ev.get("reasons") or [])
             except Exception:  # queue.Empty — 다 읽었다 (큐가 쌓이기만 하지 않게 비운다)
                 pass
         if saw:
@@ -221,10 +258,27 @@ class MockPico:
         self._connected = connected
         self._state = state
         self._reasons: list[str] = []
+        self._open: bool | None = None
+        self._ready: bool | None = None
+        self._blocked = 0
+        self._blocked_reasons: list[str] = []
 
     def set_state(self, state: str, reasons: list[str] | None = None) -> None:
         self._state = state
         self._reasons = list(reasons or [])
+
+    def set_button(self, estop_open: bool | None) -> None:
+        """비상 정지 버튼 핀 (True = 눌림 · 열림, False = 돌려 올림)."""
+        self._open = estop_open
+
+    def set_ready(self, ready: bool | None) -> None:
+        """새 펌웨어의 ready (True = 재시작 버튼만 누르면 됨)."""
+        self._ready = ready
+
+    def block(self, reasons: list[str]) -> None:
+        """풀기 버튼을 눌렀는데 Pico 가 거절함 (RELEASE_BLOCKED)."""
+        self._blocked += 1
+        self._blocked_reasons = list(reasons)
 
     def start(self) -> None:
         pass
@@ -237,4 +291,9 @@ class MockPico:
             connected=self._connected,
             state=self._state,
             reasons=list(self._reasons),
+            estop_open=self._open,
+            ready=self._ready,
+            phase=phase_of(self._connected, self._state, self._ready, self._open),
+            blocked=self._blocked,
+            blocked_reasons=list(self._blocked_reasons),
         )

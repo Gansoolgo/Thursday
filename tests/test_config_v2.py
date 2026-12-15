@@ -261,3 +261,19 @@ def test_wrist_roll_defaults_to_off_and_loads():
 def test_bad_wrist_roll_stops(value, why):
     with pytest.raises(ValueError, match=why):
         cv.from_dict({"wrist_roll": value})
+
+
+def test_turn_taking_defaults_and_checks():
+    """서로 한마디씩 (12/14): 끝 쉼 0.8초 · 최대 15초 · "네?" · 되묻기 켬."""
+    c = cv.from_dict(None)
+    assert (c.end_silence_s, c.max_speech_s, c.ack_wake, c.reprompt) == (0.8, 15.0, True, True)
+    off = cv.from_dict({"voice": {"ack_wake": False, "reprompt": False, "end_silence_s": 0.5}})
+    assert off.ack_wake is False and off.reprompt is False and off.end_silence_s == 0.5
+    for bad in (
+        {"end_silence_s": 0.1},
+        {"max_speech_s": 60},
+        {"ack_wake": "yes"},
+        {"tail_s": 0.4, "end_silence_s": 0.3},
+    ):
+        with pytest.raises(ValueError):
+            cv.from_dict({"voice": bad})

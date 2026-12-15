@@ -374,7 +374,7 @@ def test_a5_arm2_own_handover_slot_full_tells_to_take_the_piece():
     give_yellow = plan(("hand_over", "block_yellow_0", None))
     d = check(give_yellow, a5_world(h2="piece_y"), rules=A5_RULES)
     assert (d.verdict, d.reason_code) == ("REJECT", "SLOT_OCCUPIED")
-    assert "전달 칸 2에만" in d.message, d.message
+    assert "전달 칸 2에 조각이 있어요" in d.message, d.message
 
 
 def test_a5_no_arm_reaches_the_piece_is_still_out_of_reach():
@@ -538,7 +538,7 @@ def test_7_loose_object_can_be_put_in_slot():
 def test_7_loose_object_outside_checked_area_rejects(xy):
     d = check(GIVE_BLUE, _loose_blue(*xy))
     assert (d.verdict, d.reason_code) == ("REJECT", "OUT_OF_REACH")
-    assert "팔이 닿지 않는 곳" in d.message and d.message.startswith("파랑 블록이")
+    assert "팔이 안 닿는 곳" in d.message and d.message.startswith("파랑 블록이")
 
 
 def test_7_loose_object_arm_must_also_reach_target():
@@ -552,7 +552,7 @@ def test_7_loose_object_arm_must_be_usable():
     w = _loose_blue(175.0, 300.0)
     w.robots["follower_1"].calibrated = False  # 범위의 팔(팔 1)이 미보정 → 팔 2 는 범위 밖
     d = check(GIVE_BLUE, w)
-    assert d.reason_code == "OUT_OF_REACH" and "팔이 닿지 않는 곳" in d.message
+    assert d.reason_code == "OUT_OF_REACH" and "팔이 안 닿는 곳" in d.message
 
 
 def test_7_loose_object_without_checked_area_rejects():

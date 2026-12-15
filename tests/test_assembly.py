@@ -152,7 +152,7 @@ def test_picks_the_next_piece_holds_it_and_hands_it_to_a_still_band_hand(two):
     assert sk.calls == [("pick", "follower_1", "soma_p", ["follower_1"])]
     said = settle(a, two)
     assert a.holding == {"follower_1": ("soma_p", "soma_p_0")}
-    assert "P 조각을 들고 기다릴게요" in said[0] and "왼쪽" in said[0]
+    assert "P 조각 들고 있어요" in said[0] and "왼쪽" in said[0]
     a.tick(True, set())
     assert len(sk.calls) == 1  # 쥐고 기다림 — 손이 없으면 아무것도 안 함
     a.seen["views"] = [dict(LEFT_HAND, still=False)]
@@ -215,7 +215,7 @@ def test_waits_and_says_why_when_only_an_unchecked_arm_can_reach(two):
 def test_start_names_pieces_it_cannot_see(two):
     a = flow(two, Skills(), lambda: ws(("soma_p", "S1")))
     words = a.start()
-    assert "조립을 시작할게요" in words and "L 조각" in words and "P 조각" not in words
+    assert "조립 시작할게요" in words and "L 조각" in words and "P 조각" not in words
 
 
 def test_a_piece_that_fails_twice_is_left_out(two):
@@ -225,9 +225,9 @@ def test_a_piece_that_fails_twice_is_left_out(two):
     a.start()
     a.tick(True, set())
     said = settle(a, two)
-    assert "한 번 더" in said[0]
+    assert "다시 집을게요" in said[0]
     said = settle(a, two)
-    assert "두 번 못 집어서 뺄게요" in said[0] and a.excluded == {"soma_p"}
+    assert "직접 가져가 주세요" in said[0] and a.excluded == {"soma_p"}
     assert [c[2] for c in sk.calls] == ["soma_p", "soma_p", "soma_t"]
 
 
@@ -243,7 +243,7 @@ def test_a_piece_the_wrist_retries_used_up_is_left_out_at_once(two):
     a.start()
     a.tick(True, set())
     said = settle(a, two)
-    assert "3번 못 집어서 뺄게요" in said[0] and a.excluded == {"soma_p"}
+    assert "직접 가져가 주세요" in said[0] and a.excluded == {"soma_p"}
     settle(a, two)
     assert [c[2] for c in sk.calls] == ["soma_p", "soma_t"]
 
@@ -257,7 +257,7 @@ def test_a_pick_without_wrist_alignment_says_why(two):
     a.start()
     a.tick(True, set())
     said = settle(a, two)
-    assert "들고 기다릴게요" in said[0] and "손목 맞추기 없이 집었어요: 정답 세트 없음" in said[0]
+    assert "들고 있어요" in said[0] and "손목 맞추기 없이 집었어요: 정답 세트 없음" in said[0]
 
 
 def test_a_pick_refused_while_planning_waits_for_the_piece_to_move(two):
@@ -473,7 +473,7 @@ def test_a_missed_grasp_parks_the_arm_and_retries_after_release(two):
     a.start()
     a.tick(True, set())
     said = settle(a, two)
-    assert "한 번 더" in said[0] and "follower_1" in two.arm_stops and not two.estop
+    assert "다시 집을게요" in said[0] and "follower_1" in two.arm_stops and not two.estop
     a.tick(True, set())
     assert len(sk.calls) == 1  # 세운 팔로는 다시 집지 않는다
     assert two.release_arm("follower_1").ok
@@ -688,7 +688,7 @@ def test_a_folded_arm_unfolds_then_picks_without_counting_a_failure(two):
     said = settle(a, two)  # 폈다 → 이 tick 에서 새 작업대 · Gate 로 다시 골라 집기 시작
     assert said == [] and a.fails == {} and len(sk.calls) == 2
     said = settle(a, two)
-    assert "들고 기다릴게요" in said[0]
+    assert "들고 있어요" in said[0]
     assert seen == [("OUT_OF_REACH", ["follower_1"], True)]
     assert a.fails == {} and a.excluded == set() and a.unpickable == {}
     assert a.holding["follower_1"][0] == "soma_p"
@@ -824,7 +824,7 @@ def test_without_unfolding_the_old_failure_count_stays(two):
     a.start()
     a.tick(True, set())
     said = settle(a, two)
-    assert "한 번 더" in said[0] and a.fails == {"soma_p": 1}  # tick 이 곧 다시 집는다
+    assert "다시 집을게요" in said[0] and a.fails == {"soma_p": 1}  # tick 이 곧 다시 집는다
 
 
 def test_an_arm_that_cannot_unfold_is_left_until_restart(two):
@@ -900,7 +900,7 @@ def test_start_assembly_by_voice_asks_first_then_yes_starts(b2, two, clock, said
     b2.tick()
     assert b2.skills.calls == []  # 대답 전에는 움직이지 않는다
     assert voice(b2, "응", clock) == "answer"
-    assert b2.question is None and b2.assembly.active and "조립을 시작할게요" in said[-1]
+    assert b2.question is None and b2.assembly.active and "조립 시작할게요" in said[-1]
     assert b2.log.events()[-1]["res"] == "OK"
     b2.tick()
     assert wait_until(lambda: b2.skills.calls)
