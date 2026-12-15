@@ -381,6 +381,7 @@ def test_hand_leaving_the_band_stops_that_arm_and_it_retries_after_release(two):
     a.tick(True, set())
     said = settle(a, two)
     assert "손이 놓을 곳에서 벗어나서 팔 1을 세웠어요" in said[0]
+    assert "(받을 손이 빠짐)" in said[0]  # 정확한 이유도 기록에 남긴다 (12/14 7판)
     assert "follower_1" in two.arm_stops and a.holding  # 쥔 채
     a.tick(True, set())
     assert sk.calls[-1][0] == "give" and len(sk.calls) == 2  # 세운 팔로는 안 감
@@ -638,6 +639,7 @@ def test_released_while_the_hand_left_counts_and_parks_only_that_arm(two):
     a.tick(True, set())
     said = settle(a, two)
     assert a.placed == ["soma_p"] and "조각을 확인해 주세요" in said[0]
+    assert "(받을 손이 빠짐)" in said[0]  # 여는 중 멈춤도 정확한 이유를 남긴다 (Codex 12/14 F8)
     assert "follower_1" in two.arm_stops and not two.estop
 
 
