@@ -638,14 +638,25 @@
     if (r && r.error) info.textContent += ` (오류: ${r.error})`;
   }
 
+  /* 로봇이 한 말: said_split.js 가 있으면 팔 1 · 팔 2 · 공통 줄로, 없으면 예전처럼 마지막 말 한 줄 */
+  function renderSaid(node, s, prefix, oldLabel) {
+    if (!node) return;
+    if (window.HBSaid) {
+      window.HBSaid.render(node, s.said, s.assembly, prefix);
+      return;
+    }
+    const said = (s.said || []).slice(-1)[0];
+    node.textContent = said ? `${oldLabel}${said.text}` : "";
+    node.title = said ? said.text : "";
+  }
+
   /* 음성 카드: 마이크 소리 크기(막대), 알아들은 말, 로봇이 한 말, 안 되는 이유 */
   function renderVoice(s) {
     const v = s.voice;
     const cv = $("#wave");
     const heard = $("#voice-heard");
     const note = $("#voice-note");
-    const said = (s.said || []).slice(-1)[0];
-    $("#voice-said").textContent = said ? `로봇: ${said.text}` : "";
+    renderSaid($("#voice-said"), s, "로봇 · ", "로봇: ");
     if (!v) {
       heard.textContent = "";
       note.textContent = "이 서버에는 음성 기능이 없어요";
@@ -827,9 +838,8 @@
     const ask = q && q.voice_only ? q : null;
     $("#ops-ask").hidden = !ask;
     if (ask) $("#ops-ask-text").textContent = ask.prompt;
-    const said = (s.said || []).slice(-1)[0];
-    $("#said").textContent = said ? `마지막으로 한 말: ${said.text}` : "";
-    $("#said").title = said ? said.text : "";
+    // 마지막으로 한 말을 팔 1 · 팔 2 · 공통으로 나눠 보인다 (12/14, said_split.js)
+    renderSaid($("#said"), s, "", "마지막으로 한 말: ");
     renderNow(s, ask);
     renderCalibFold();
     renderFolds(s);

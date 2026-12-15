@@ -628,3 +628,9 @@ body:has(:is(#banner-estop, #banner-stopsend, #banner-stopfail):not([hidden])) .
 .calib-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
 .calib-table th, .calib-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
 .calib-table th { color: var(--muted); font-weight: 650; white-space: nowrap; }
+
+/* 로봇이 한 말: 팔 1 · 팔 2 · 공통 줄 (said_split.js, 12/14) */
+.said-box:empty { display: none; }
+.said-line { margin: 2px 0 0; display: flex; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
+.said-arm { flex: none; min-width: 3.2em; font-weight: 600; color: var(--muted); }
+.said-text { flex: 1; }

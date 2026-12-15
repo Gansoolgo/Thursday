@@ -5493,7 +5493,7 @@ class Brain:
             "stop_failed": dict(self.hub.stop_failed),
             "hand_fresh": self._hand_fresh(),
             "hands": len(self.hands),
-            "said": list(self.said[-5:]),
+            "said": list(self.said[-10:]),  # 화면이 팔별로 나눔 (said_split.js)
             "speak_error": self.speak_error,
             "steps": steps,
             "tab": {"name": self.tab, "seq": self.tab_seq},

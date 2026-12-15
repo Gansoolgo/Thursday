@@ -111,7 +111,7 @@
             <span id="fsm-chip" class="chip" data-state="idle">대기</span>
           </div>
           <p id="doing" class="now-text">시키실 일을 기다리고 있어요.</p>
-          <p id="said" class="now-sub"></p>
+          <div id="said" class="now-sub said-box"></div>
           <!-- 로봇이 물으면 이 자리에 질문이 나온다: 말로만 대답하는 질문이라 화면 밖에 있으면 놓친다 -->
           <div id="ops-ask" hidden>
             <p id="ops-ask-text" class="now-text"></p>
@@ -205,7 +205,7 @@
             <canvas id="wave" class="graph wave" aria-label="마이크 소리 크기"></canvas>
             <button id="mic-btn" class="btn" type="button" hidden>마이크 켜기 (화면)</button>
             <p id="voice-heard" class="voice-line"></p>
-            <p id="voice-said" class="voice-line"></p>
+            <div id="voice-said" class="voice-line said-box"></div>
             <p id="voice-note" class="hint"></p>
             <h3 class="fold-sub">손짓 안내</h3>
             <p id="hand-line" class="dev-line"></p>
@@ -352,6 +352,7 @@
   <script src="/static/settings.js" defer></script>
   <script src="/static/standby.js" defer></script>
   <script src="/static/doing.js" defer></script>
+  <script src="/static/said_split.js" defer></script>
   <script src="/static/ops.js" defer></script>
   <script src="/static/cube.js" defer></script>
   <script src="/static/confirm.js" defer></script>
