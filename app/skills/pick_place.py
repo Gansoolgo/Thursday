@@ -59,7 +59,9 @@ SLOT_YAW_TOL_DEG = 10.0
 SLOT_GRIP_NEAR_MM = 10.0
 # ArmSetup.grasp_lower_mm 상한. 12/04 · 12/09 실물로 잡아 본 가장 낮은 높이가 9mm (바닥 칸 가운데
 # 12.5mm - 3.5) 라 그보다 낮게는 두지 않는다.
-GRASP_LOWER_MAX_MM = 3.5
+# 12/14: 팔 1 이 T 를 옮기다 빠져 7.5 로 올려 시험 (손끝 5mm = motion.height_problem 하한, 사용자
+# 결정 "매트 긁어도 됨"). 실물 확인 전 — 매트를 누르면 부하 정지가 날 수 있다.
+GRASP_LOWER_MAX_MM = 7.5
 
 # 12/04 팔 2 실물 값 (docs/records/experiments/2026-12-03_4_ik-pick-place.md 12/04 "제안 값").
 # 기록의 칸 5 · 6 · 7 은 옛 번호다 — 지금 칸 ID 로 S4 · S5 · S6 (config/slots_soma.yaml).
@@ -129,10 +131,23 @@ FOLLOWER_1_PARK_MM = (95.0, 330.0, 120.0)
 #   (docs/records/experiments/2026-12-09_183_vision-pick-to-handover.md). 칸 가장자리 밖은 확인 전.
 DEFAULT_SETUPS: dict[str, ArmSetup] = {
     "follower_1": ArmSetup(
-        40.0, 5.0, motion.CHECKED_AREA["follower_1"], park_mm=FOLLOWER_1_PARK_MM
+        40.0,
+        5.0,
+        motion.CHECKED_AREA["follower_1"],
+        park_mm=FOLLOWER_1_PARK_MM,
+        # 12/14 실물: 고무 없는 회색 집게라 T 를 옮기다 3번 다 빠짐 (부하 24~35% → 3~5%).
+        # 쥔 뒤 명령 = max(닫기값 5, 쥔 위치 − 이 값) 이라 10 이면 닫기값 5 까지 민다
+        # (기본 5 의 약 1.5배).
+        # 고무를 붙이면 기본값으로 되돌릴지 다시 본다. 집게 온도 지켜볼 것 (12/03 끝까지 밀어 과열)
+        squeeze_pct=10.0,
+        # 12/14: 쥐는 힘 10 으로도 H1 로 내려가며 손목이 꺾일 때 빠짐 → 손끝 12.5 → 5mm 로 깊게 문다
+        grasp_lower_mm=7.5,
+        tip_fix=motion.TIP_FIX["follower_1"],  # 12/14 위치별 손끝 보정 (실측 8자리 3mm 안)
     ),
     "follower_2": ArmSetup(
-        90.0,
+        # 12/14: 90% 로 열고 내려가다 옆 조각에 닿아 L 을 못 집음 → 60% → 30% → 45% (사용자 결정).
+        # 30% 에선 A 를 두 번 빈 집게로 닫음. T 를 쥐면 12.5~14% 라 여유를 너무 줄이면 손가락이 얹힘
+        45.0,
         5.0,
         motion.CHECKED_AREA["follower_2"],
         squeeze_pct=5.0,

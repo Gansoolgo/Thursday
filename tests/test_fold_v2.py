@@ -191,7 +191,7 @@ def test_fold_arrival_allows_rest_pose_sag():
     r = sb.go_fold(arm, "follower_1", fold, danger=lambda _a: lambda: "")
     assert r.status == "SUCCESS", r.observations
     assert sb.at_fold(tip1, arm.joints, fold)
-    assert sb.ARRIVE_TOL_MM == 15.0  # 대기 자세 기준은 그대로
+    assert sb.ARRIVE_TOL_MM == 30.0  # 대기 자세 기준 (12/14 15 → 30, 팔 1 처짐)
 
 
 class StuckWristArm(MockJointArm):
