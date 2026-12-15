@@ -2,7 +2,7 @@
 
 상태 소식 snapshot["cube"] (app/ui/v2/cube.py 가 만든 것) 을 받아 운영 탭 카드에 보인다:
 상태 · 놓은 순서 · 이어지는 해답 수 · 다음 조각 후보 · 물을 것 · 최근 판단, 그리고 3D 큐브 그림.
-그림은 canvas 2D 로 그리고 투명은 쓰지 않는다 (다음 자리는 옅은 색 불투명).
+그림은 canvas 2D. 놓인 조각은 불투명, 다음 자리는 비치는 색 + 조각 색 점선 테두리 (12/15).
 
 node 와 DOM 대역(tests/js/dom_stub.cjs)으로 cube.js 를 그대로 돌린다. node 가 없으면 건너뛴다.
 """
@@ -123,8 +123,8 @@ def test_not_connected():
 
 
 @needs_node
-def test_drawing_is_opaque_and_marks_next_lighter():
-    """그림은 불투명 색만 쓰고, 다음 자리는 같은 조각 색보다 밝게(옅게) 칠한다."""
+def test_next_spot_is_see_through_with_piece_color_edge():
+    """놓인 조각은 불투명. 다음 자리는 조각 색을 비치게 칠하고 테두리를 조각 색으로 (12/15)."""
     c = sample(2)
     r = run_js(
         PAGE
@@ -134,18 +134,18 @@ def test_drawing_is_opaque_and_marks_next_lighter():
     )
     v, faces = r["view"], r["faces"]
     assert v["fills"] and all(HEX.match(x) for x in v["fills"])
-    assert v["alpha"] in (None, 1)
+    assert v["alpha"] in (None, 1)  # 다 그린 뒤에는 불투명으로 돌아옴
     nxt = [f for f in faces if f["next"]]
     placed = [f for f in faces if not f["next"]]
     n_cells = sum(len(cs) for cs in c["report"]["pieces"].values())
     assert len({tuple(f["cell"]) for f in placed}) == n_cells
     assert len({tuple(f["cell"]) for f in nxt}) == len(c["next"][0]["cells"])
 
-    def lum(h):
-        return sum(int(h[i : i + 2], 16) for i in (1, 3, 5))
-
-    top = [f["color"] for f in nxt if f["face"] == "top"]
-    assert top and all(lum(x) > lum(r["base"]) for x in top)
+    assert all(f["edge"] == r["base"] for f in nxt)  # 테두리 = 조각 색
+    assert all(f["edge"] != r["base"] for f in placed)  # 놓인 조각은 검은 테두리
+    assert [f["color"] for f in nxt if f["face"] == "top"] == [r["base"]] * len(
+        c["next"][0]["cells"]
+    )
 
 
 @needs_node
@@ -173,7 +173,7 @@ def test_page_has_card_and_script():
         assert f'id="{i}"' in html
     assert '<script src="/static/cube.js" defer></script>' in html
     src = (STATIC / "cube.js").read_text(encoding="utf-8")
-    assert "innerHTML" not in src and "rgba(" not in src and "globalAlpha" not in src
+    assert "innerHTML" not in src and "rgba(" not in src
     assert (ROOT / "app" / "ui" / "v2" / "static" / "style.css").read_text(encoding="utf-8").count(
         "#cube-"
     ) >= 1

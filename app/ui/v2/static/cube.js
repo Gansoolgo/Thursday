@@ -1,8 +1,8 @@
 /* 한방 v2 운영 탭 — 「소마 큐브」 카드 (#235 PR-B).
    상태 소식 snapshot.cube (app/ui/v2/cube.py) 를 받아 보인다:
      상태 · 놓은 순서 · 이어지는 해답 수 · 다음 조각 후보 · 물을 것 · 최근 판단 · 3D 큐브 그림.
-   - 그림은 canvas 2D. 투명은 쓰지 않는다 (뒤 칸부터 앞 칸 순서로 칠해 앞 칸이 덮는다).
-     다음 조각 자리는 그 조각 색을 흰색 쪽으로 섞은 옅은 색 (불투명).
+   - 그림은 canvas 2D. 놓인 조각은 불투명 (뒤 칸부터 앞 칸 순서로 칠해 앞 칸이 덮는다).
+     다음 조각 자리는 놓인 조각과 다르게: 비치는 조각 색 + 조각 색 점선 테두리 (12/15).
    - 조각 색 = 실물 색 (config/worlds/soma.yaml): V 빨강 · L 주황 · T 노랑 · Z 파랑 · A 갈색 · B 초록 · P 보라
    - 글자는 모두 textContent 로만 넣는다. 대답 버튼은 없다 (말 · 글자 칸으로 대답, 3단계에서). */
 (() => {
@@ -19,6 +19,7 @@
   };
   const OTHER = "#94a3b8";
   const EDGE = "#0b0f14";
+  const NEXT_ALPHA = 0.35; // 다음 조각 자리 비침 정도 (0 = 안 보임, 1 = 놓인 조각과 같음)
   const STATUS = {
     hand: "손이 보여요 — 손이 빠지면 읽어요 (기다리는 중)",
     reading: "읽는 중이에요",
@@ -60,9 +61,10 @@
     cubes.sort((a, b) => a.cell[0] + a.cell[1] - (b.cell[0] + b.cell[1]) || a.cell[2] - b.cell[2]);
     const out = [];
     for (const q of cubes) {
-      const base = q.next ? mix(color(q.piece), "#ffffff", 0.6) : color(q.piece);
+      const base = color(q.piece);
       const [x, y, z] = q.cell;
-      const f = (face, pts, c) => out.push({ piece: q.piece, cell: q.cell, face, next: q.next, color: c, pts });
+      const f = (face, pts, c) =>
+        out.push({ piece: q.piece, cell: q.cell, face, next: q.next, color: c, edge: q.next ? base : EDGE, pts });
       f("left", [[x, y + 1, z], [x + 1, y + 1, z], [x + 1, y + 1, z + 1], [x, y + 1, z + 1]], mix(base, "#000000", 0.4));
       f("right", [[x + 1, y, z], [x + 1, y + 1, z], [x + 1, y + 1, z + 1], [x + 1, y, z + 1]], mix(base, "#000000", 0.25));
       f("top", [[x, y, z + 1], [x + 1, y, z + 1], [x + 1, y + 1, z + 1], [x, y + 1, z + 1]], base);
@@ -118,8 +120,22 @@
       });
       ctx.closePath();
       ctx.fillStyle = f.color;
-      ctx.fill();
-      ctx.stroke();
+      if (f.next) {
+        // 다음 조각 자리: 비치게 칠하고 조각 색 점선 테두리 (놓인 조각과 헷갈리지 않게)
+        ctx.globalAlpha = NEXT_ALPHA;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = f.edge;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = EDGE;
+      } else {
+        ctx.fill();
+        ctx.stroke();
+      }
     }
   }
 
