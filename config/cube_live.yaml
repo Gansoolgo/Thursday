@@ -1,11 +1,12 @@
-# 소마 큐브 판독기 (한방 v2 화면, #235) — 이 PC 의 판독 데이터 위치.
-# 비어 있으면 판독은 꺼진 채로 화면에 이유만 보인다 (가짜 장비 --mock 은 이 파일을 안 씀).
+# 소마 큐브 판독기 (한방 v2 화면, #235) — 판독에 쓰는 보정 · 색표 위치.
+# 기본값은 저장소에 든 팀 공통 파일(config/cube_live/)이라 어느 PC 에서나 실제 카메라로 바로 켜진다.
+# 비어 있거나 파일이 없으면 판독은 꺼진 채로 화면에 이유만 보인다 (가짜 장비 --mock 은 이 파일을 안 씀).
 #
-# session  위 카메라 보정 세션 폴더 (빈 작업대로 보정한 calib.json 이 들어 있는 곳, soma_real)
+# session  위 카메라 보정 폴더 (빈 작업대로 보정한 calib.json 이 들어 있는 곳, soma_real)
 # colors   조각 색표 json (cube_live_cam.learn_colors / save_colors 로 만든 것)
-# 둘 다 크고 PC 마다 달라서 레포 밖에 둔다. 예: C:/Users/<이름>/Thursday-data/cube_recs/...
-session: ""
-colors: ""
+# 상대 경로는 저장소 맨 위 폴더 기준. 위 카메라를 옮겼거나 조명이 크게 바뀌면 config/cube_live/README.md.
+session: config/cube_live
+colors: config/cube_live/soma_colors.json
 
 period_s: 1.0   # 몇 초마다 읽나
 max_age_s: 3.0  # 위 카메라 화면이 이보다 오래되면 읽지 않음 (카메라 멈춤)
