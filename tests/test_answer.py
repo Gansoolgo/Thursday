@@ -279,7 +279,7 @@ def test_busy_words_allowed_when_robot_is_busy():
 def test_color_aliases_work_for_commands():
     p = planner.parse_utterance("빨간 조각 줘", WORLD)
     assert p["objects"] == ["soma_v"] and p["verbs"] == {"hand"}
-    assert planner.parse_utterance("초록색 조각 줘", WORLD)["objects"] == ["soma_b"]
+    assert planner.parse_utterance("초록색 조각 줘", WORLD)["objects"] == ["soma_a"]  # 초록 = A
 
 
 def test_every_soma_piece_has_a_color():

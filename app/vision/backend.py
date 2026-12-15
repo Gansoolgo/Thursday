@@ -144,6 +144,11 @@ def hand_landmarks(model_path: Path, rgb: np.ndarray) -> list[list[tuple[float, 
     return hands
 
 
+# 분할 모델 클래스 번호 → 조각 글자. 모델은 4번 = 갈색 · 5번 = 초록 으로 배웠고 (models/soma_seg),
+# 실물은 초록이 A · 갈색이 B 다 (12/15 확인). 그래서 4번을 b, 5번을 a 로 읽는다.
+SOMA_CLASS_LETTERS = "vltzbap"
+
+
 def soma_segmentation(
     model_path: Path,
     device: str,
@@ -204,7 +209,7 @@ def soma_segmentation(
         mask_image = mask_image.crop((x, y, x + w, y + h))
         mask_image = mask_image.resize((width, height), Image.Resampling.NEAREST)
         if mask_image.getbbox():
-            piece_id = f"soma_{'vltzabp'[classes[idx]]}_0"
+            piece_id = f"soma_{SOMA_CLASS_LETTERS[classes[idx]]}_0"
             detections.append((piece_id, float(scores[idx]), np.asarray(mask_image)))
     return detections
 

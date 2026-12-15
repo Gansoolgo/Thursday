@@ -297,7 +297,7 @@ def test_hand_holding_is_not_palm_delivery():
     [
         ("파랑 줘", ["soma_z"]),
         ("빨간 거 줘", ["soma_v"]),
-        ("초록색 거 줘", ["soma_b"]),
+        ("초록색 거 줘", ["soma_a"]),  # 실물 초록 = A (12/15)
         ("빨간 거랑 노란 거 줘", ["soma_v", "soma_t"]),
     ],
 )

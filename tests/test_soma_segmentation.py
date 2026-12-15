@@ -53,7 +53,8 @@ def run(monkeypatch, outs, rgb):
 def test_nms_class_order_and_mask_restore(monkeypatch):
     rgb = np.zeros((320, 640, 3), np.uint8)  # 가로가 길다 → 위아래로 160px 씩 회색 띠
     out = run(monkeypatch, fake_outputs(), rgb)
-    assert [d[0] for d in out] == ["soma_a_0", "soma_v_0", "soma_p_0"]  # 'vltzabp' 순서 · 점수 순
+    # 4번 클래스(갈색) = B (backend.SOMA_CLASS_LETTERS) · 점수 순
+    assert [d[0] for d in out] == ["soma_b_0", "soma_v_0", "soma_p_0"]
     assert [round(d[1], 2) for d in out] == [0.9, 0.7, 0.6]
     mask = out[0][2]
     assert mask.shape == (320, 640) and mask.dtype == bool

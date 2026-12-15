@@ -87,6 +87,28 @@ def test_colors_round_trip(tmp_path):
     assert np.allclose(back["top"].lab, t.lab)
 
 
+def test_old_colors_file_swaps_a_and_b(tmp_path):
+    """12/15 전 색표 (갈색을 soma_a 로 적음) 는 A · B 를 맞바꿔 읽는다 — 실물은 초록 A · 갈색 B."""
+    import json
+
+    f = tmp_path / "old.json"
+    lab = [[30.0, 140, 150], [50, 90, 140], [60, 160, 90]]
+    old = {"top": {"names": ["soma_a", "soma_b", "soma_v"], "lab": lab, "max_dist": 28.0}}
+    f.write_text(json.dumps(old), encoding="utf-8")
+    assert cam.load_colors(f)["top"].names == ["soma_b", "soma_a", "soma_v"]
+    t = cc.ColorTable(["soma_a", "soma_b"], np.array(lab[:2]), 28.0)
+    cam.save_colors({"top": t}, f)  # 새 파일은 표시를 남겨 다시 바꾸지 않는다
+    assert cam.load_colors(f)["top"].names == ["soma_a", "soma_b"]
+
+
+def test_model_class_letters_follow_real_colors():
+    from app.vision import backend
+
+    # 모델은 4번 = 갈색 · 5번 = 초록 으로 배웠다 (models/soma_seg/README.md). 실물은 초록 A · 갈색 B
+    assert backend.SOMA_CLASS_LETTERS[4] == "b" and backend.SOMA_CLASS_LETTERS[5] == "a"
+    assert sorted(backend.SOMA_CLASS_LETTERS) == sorted("vltzabp")
+
+
 class FakeCams:
     """사진 대신 가짜 장면을 관찰로 — CubeLive.step 이 사진을 cams.observe 로 넘기는지만 본다."""
 
