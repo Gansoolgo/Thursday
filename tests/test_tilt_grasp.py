@@ -107,7 +107,7 @@ def _choose(piece, yaw, src, dst, posture=pk.canonical_posture, zone="storage", 
 
 # 세워서는 안 되고 기울이면 되는 경우 · 세워도 되는 경우 (계산으로 찾음)
 # 12/14 확인 범위를 넓히고 위치별 보정을 켜 예전 예 (soma_b 135° S6 → S4) 는 세워서 됨 → 다시 찾음
-ONLY_TILTED = ("soma_b", 180.0, "S6", "S7")
+ONLY_TILTED = ("soma_a", 180.0, "S6", "S7")
 UPRIGHT = ("soma_v", 90.0, "S5", "S4")
 
 
@@ -132,12 +132,12 @@ def test_upright_plan_is_unchanged(monkeypatch):
 
 # ---------------- 부딪힘 ----------------
 def _spot(lean_deg, toward):
-    """(0, 1) 칸이 2층인 조각 (A, 12/14 이름 바꿈 전에는 B) 의 (1, 0) 칸을 잡을 때.
+    """(0, 1) 칸이 2층인 조각 (B) 의 (1, 0) 칸을 잡을 때.
 
     toward: 집게 윗부분이 기우는 방향.
     """
-    obj = ObjectInfo("P", "soma_a", 0.9, (200.0, 300.0, 25.0), 0.0, None)
-    cells = grasp.SHAPES["soma_a"]
+    obj = ObjectInfo("P", "soma_b", 0.9, (200.0, 300.0, 25.0), 0.0, None)
+    cells = grasp.SHAPES["soma_b"]
     g = next(
         g
         for g in grasp.plan_grasps(cells, obj.pose_mm[:2], 0.0, pk.CUBE_MM, 35.0)
@@ -263,8 +263,8 @@ def _hold(slot, piece, yaw, others=(), start="standby", **kw):
 
 
 @pytest.mark.slow
-# 12/14 넓힌 범위에서 S2 soma_v 0° 는 세워서 됨 → S2 soma_a 300° (계산으로 다시 찾음)
-@pytest.mark.parametrize(("slot", "piece", "yaw"), [("S2", "soma_a", 300.0), ("S6", "soma_l", 0.0)])
+# 12/14 넓힌 범위에서 S2 soma_v 0° 는 세워서 됨 → S2 soma_b 300° (계산으로 다시 찾음)
+@pytest.mark.parametrize(("slot", "piece", "yaw"), [("S2", "soma_b", 300.0), ("S6", "soma_l", 0.0)])
 def test_pick_hold_tilts_only_when_upright_fails(monkeypatch, slot, piece, yaw):
     r, _sk, a, got = _hold(slot, piece, yaw)
     assert got.status == "SUCCESS", got.observations
@@ -282,7 +282,7 @@ def test_pick_hold_does_not_tilt_when_neighbours_are_unknown(monkeypatch):
     tried = []
     real = pk.tilt_kin
     monkeypatch.setattr(pk, "tilt_kin", lambda k, t: tried.append(t) or real(k, t))
-    assert _hold("S2", "soma_a", 300.0, others=None)[3].failure_code == "OUT_OF_REACH"
+    assert _hold("S2", "soma_b", 300.0, others=None)[3].failure_code == "OUT_OF_REACH"
     assert tried and set(tried) == {0.0}  # 기울인 계산은 시작도 하지 않는다
 
 
@@ -296,7 +296,7 @@ def test_pick_hold_does_not_tilt_when_something_unsure_was_seen(monkeypatch):
         return sk
 
     monkeypatch.setattr(rg.Rig, "handover", unsure)
-    assert _hold("S2", "soma_a", 300.0)[3].failure_code == "OUT_OF_REACH"
+    assert _hold("S2", "soma_b", 300.0)[3].failure_code == "OUT_OF_REACH"
 
 
 @pytest.mark.slow
@@ -304,7 +304,7 @@ def test_pick_hold_refuses_a_tilt_that_touches(monkeypatch):
     seen = []
     monkeypatch.setattr(pk, "tilt_problem", lambda *a: seen.append(a) or "닿음")
     near = [rg.storage_piece("S1", "soma_t")]
-    assert _hold("S2", "soma_a", 300.0, others=near)[3].failure_code == "OUT_OF_REACH"
+    assert _hold("S2", "soma_b", 300.0, others=near)[3].failure_code == "OUT_OF_REACH"
     assert seen and all(ob.name == near[0].id for ob in seen[0][5])  # 칸 안의 옆 조각도 본다
     assert motion.lean_of(seen[0][6]) != (0.0, 0.0)
 
@@ -392,7 +392,7 @@ def _center(slot):
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    ("home", "piece", "yaw", "to"), [("S2", "soma_a", 300.0, "S1"), ("S6", "soma_l", 0.0, "S7")]
+    ("home", "piece", "yaw", "to"), [("S2", "soma_b", 300.0, "S1"), ("S6", "soma_l", 0.0, "S7")]
 )
 def test_tilted_piece_goes_flat_into_another_slot(home, piece, yaw, to):
     r, sk, a, got = _hold(home, piece, yaw)
