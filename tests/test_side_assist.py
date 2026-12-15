@@ -15,6 +15,11 @@ from app.vision import side_assist as sa
 from app.vision import soma_pose as sp
 from app.vision import table_calib as tc
 from app.vision import world_state as vw
+from app.vision import wrist_ref as wr
+
+# soma_a 의 기본 자세 번호와 다른 자세 하나 (12/11 A · B 모양을 실물에 맞게 바꾸며 2 → 1)
+A_HOME = wr.canonical_index("soma_a")
+A_OTHER = next(i for i in range(len(sp.resting_postures(SHAPES["soma_a"]))) if i != A_HOME)
 
 CUBE = 25.0
 SIZE = (640, 480)  # (너비, 높이)
@@ -260,11 +265,11 @@ def test_apply_confirms_and_keeps_input_untouched():
     assert res.world["objects"] == before  # 받은 결과는 바꾸지 않는다
 
 
-@pytest.mark.parametrize("posture, picks", [(1, False), (2, True)])
+@pytest.mark.parametrize("posture, picks", [(A_OTHER, False), (A_HOME, True)])
 def test_apply_blocks_pieces_not_in_the_default_posture(posture, picks):
     """앱은 기본 자세(grasp.SHAPES)로 집는다 → 다른 자세로 맞춘 조각은 집지 않음 (12/09 Codex F1).
 
-    soma_a 의 기본 자세는 바닥 자세 2번이다 (wrist_ref.canonical_index).
+    soma_a 의 기본 자세 번호는 wrist_ref.canonical_index 로 구한다 (A_HOME).
     """
     t, s = pair("soma_a", posture, 0.0, (135.0, 365.0), top_cam=OVERHEAD)
     _, out, _ = run([t], [s], top_cam=OVERHEAD)
@@ -275,7 +280,7 @@ def test_apply_blocks_pieces_not_in_the_default_posture(posture, picks):
         assert "기본 자세가 아님" in out.assists[0].decision.reason
 
 
-@pytest.mark.parametrize("posture, picks", [(1, False), (2, True)])
+@pytest.mark.parametrize("posture, picks", [(A_OTHER, False), (A_HOME, True)])
 def test_builder_without_side_frame_still_blocks_other_postures(posture, picks):
     """측면 도움을 켰는데 측면 화면이 끊겨도 기본 자세 약속은 그대로 (재검토 F1)."""
     t, _ = pair("soma_a", posture, 0.0, (135.0, 365.0), top_cam=OVERHEAD)

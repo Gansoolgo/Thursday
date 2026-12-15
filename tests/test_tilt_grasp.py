@@ -106,7 +106,7 @@ def _choose(piece, yaw, src, dst, posture=pk.canonical_posture, zone="storage", 
 
 
 # 세워서는 안 되고 기울이면 되는 경우 · 세워도 되는 경우 (계산으로 찾음)
-ONLY_TILTED = ("soma_a", 135.0, "S6", "S4")
+ONLY_TILTED = ("soma_b", 135.0, "S6", "S4")
 UPRIGHT = ("soma_v", 90.0, "S5", "S4")
 
 
@@ -132,8 +132,8 @@ def test_upright_plan_is_unchanged(monkeypatch):
 # ---------------- 부딪힘 ----------------
 def _spot(lean_deg, toward):
     """(0, 1) 칸이 2층인 조각 (B) 의 (1, 0) 칸을 잡을 때. toward: 집게 윗부분이 기우는 방향."""
-    obj = ObjectInfo("P", "soma_a", 0.9, (200.0, 300.0, 25.0), 0.0, None)
-    cells = grasp.SHAPES["soma_a"]
+    obj = ObjectInfo("P", "soma_b", 0.9, (200.0, 300.0, 25.0), 0.0, None)
+    cells = grasp.SHAPES["soma_b"]
     g = next(
         g
         for g in grasp.plan_grasps(cells, obj.pose_mm[:2], 0.0, pk.CUBE_MM, 35.0)
@@ -435,6 +435,6 @@ def test_release_fingers_are_checked_where_they_really_are(monkeypatch, tilt):
 @pytest.mark.slow
 def test_leaning_fingers_look_at_neighbours_when_putting_back(monkeypatch):
     """기울여 놓을 때는 칸 안에 든 옆 조각도 손가락이 닿는지 본다."""
-    near = [replace(rg.storage_piece("S5", "soma_a"), slot_id="S5")]
+    near = [replace(rg.storage_piece("S5", "soma_b"), slot_id="S5")]
     _seen, _want, res = _shift_fingers(monkeypatch, True, near, hit=True)
     assert res.status == "FAILED" and "손가락" in res.observations["reason"]

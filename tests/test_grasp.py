@@ -53,7 +53,7 @@ def test_blue_z_middle_two_at_center_of_mass():
 
 
 def test_3d_pieces_grab_the_raised_cell():
-    for shape, raised in [("soma_p", (0, 0, 1)), ("soma_a", (0, 1, 1)), ("soma_b", (1, 0, 1))]:
+    for shape, raised in [("soma_p", (0, 0, 1)), ("soma_a", (1, 0, 1)), ("soma_b", (0, 1, 1))]:
         g = best(shape, NARROW)
         assert g.cells == (raised,), shape
         assert g.center_mm[2] == pytest.approx(1.5 * CUBE)  # 2층 가운데 높이
@@ -112,3 +112,26 @@ def test_same_input_same_order():
     a = plan_grasps(SHAPES["soma_z"], (10, 20), 33, CUBE, WIDE)
     b = plan_grasps(SHAPES["soma_z"], (10, 20), 33, CUBE, WIDE)
     assert a == b
+
+
+def _screw(cells) -> str:
+    """나사 조각 모양 → "오른나사" · "왼나사". 솟은 칸 → 그 아래 → 모퉁이 → 다른 칸 으로 가는
+    세 방향 벡터의 곱 (d1 · (d2 × d3)) 이 + 면 오른손 나선."""
+    import numpy as np
+
+    top = next(c for c in cells if c[2] == 1)
+    below = (top[0], top[1], 0)
+    corner = (0, 0, 0)
+    other = next(c for c in cells if c[2] == 0 and c not in (below, corner))
+    d1, d2, d3 = (np.subtract(b, a) for a, b in ((top, below), (below, corner), (corner, other)))
+    return "오른나사" if float(np.dot(d1, np.cross(d2, d3))) > 0 else "왼나사"
+
+
+def test_screw_names_match_shapes():
+    """12/15 실물: 초록 A = 솟은 칸 (1, 0, 1) = 오른나사, 갈색 B = (0, 1, 1) = 왼나사."""
+    from app.core import planner
+
+    world = planner.load_world("soma")
+    for sid in ("soma_a", "soma_b"):
+        assert world[sid]["desc"] == _screw(SHAPES[sid]), sid
+    assert world["soma_a"]["color"] == "초록" and world["soma_b"]["color"] == "갈색"

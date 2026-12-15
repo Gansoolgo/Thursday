@@ -54,7 +54,8 @@ from tests.scenario import invariants as inv
 from tests.scenario import rig as rg
 
 ARMS = rg.ARMS
-PIECES = ("soma_v", "soma_l", "soma_t", "soma_z", "soma_p", "soma_a", "soma_b")
+# A · B 순서: 12/11 A · B 모양을 실물에 맞게 바꾸기 전과 같은 장면이 되게 B 를 S6 에 둔다
+PIECES = ("soma_v", "soma_l", "soma_t", "soma_z", "soma_p", "soma_b", "soma_a")
 TICK_S = 0.25  # 가짜 시계 한 바퀴 (손 감지 · 두뇌 tick 을 한 번씩)
 REAL_WAIT_S = 2.0  # 바퀴마다 팔 작업이 끝나기를 기다리는 실제 시간 (IK 계산 몫)
 BOOT_WS_S = 2.0  # 앱을 켠 뒤 첫 작업대 결과까지 (가짜 시계, 확인 필요: 실물 값)
