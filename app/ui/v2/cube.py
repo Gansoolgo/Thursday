@@ -10,8 +10,9 @@ next_shapes 다음 후보 1등의 칸 윗면을 위 카메라 화면 도형으�
 화면이 받는 것 (server.state_message → snapshot["cube"]):
     {"on", "reason", "age_s", "report": CubeReport.to_dict() | None, "next": [...], "log": [...]}
 
-판독기 보정 폴더 · 색표 경로는 config/cube_live.yaml 에서 읽는다 (D-17). 비어 있으면 꺼진 채로
-이유만 화면에 보인다. 판독기 숫자는 #228 에서 녹화로 맞춘 값 그대로 쓴다 (여기서 안 바꿈).
+판독기 보정 폴더 · 색표 경로는 config/cube_live.yaml 에서 읽는다 (D-17). 기본은 저장소의 팀 공통
+파일(config/cube_live/), 상대 경로는 저장소 기준. 비어 있으면 꺼진 채로 이유만 화면에 보인다.
+판독기 숫자는 #228 에서 녹화로 맞춘 값 그대로 쓴다 (여기서 안 바꿈).
 """
 
 from __future__ import annotations
@@ -42,7 +43,9 @@ def load_config(path: Path = CONFIG_PATH) -> dict:
     if p.exists():
         got = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
         conf.update({k: v for k, v in got.items() if k in DEFAULTS and v is not None})
-    conf["session"], conf["colors"] = str(conf["session"]), str(conf["colors"])
+    for key in ("session", "colors"):  # 상대 경로는 저장소 기준 (어느 폴더에서 켜도 같은 파일)
+        raw = str(conf[key]).strip()
+        conf[key] = str(ROOT / raw) if raw and not Path(raw).is_absolute() else raw
     conf["period_s"], conf["max_age_s"] = float(conf["period_s"]), float(conf["max_age_s"])
     return conf
 

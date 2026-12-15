@@ -154,6 +154,33 @@ def test_config_missing_keeps_loop_off(tmp_path):
         h.close()
 
 
+def test_team_config_works_on_any_pc():
+    """기본 설정은 저장소의 팀 공통 보정 · 색표를 가리키고, 그 파일로 판독기 '눈'이 만들어진다.
+
+    다른 PC 에서 따로 경로를 넣지 않아도 실제 카메라 판독이 켜지게 하려는 것 (#235).
+    """
+    from app.vision import cube_live_cam as cc
+
+    conf = cube.load_config()
+    session, colors = (
+        cube.ROOT / "config" / "cube_live",
+        cube.ROOT / "config" / "cube_live" / "soma_colors.json",
+    )
+    assert conf["session"] == str(session) and conf["colors"] == str(colors)
+    cams = cc.CubeCameras.from_session(session, colors)
+    assert set(cams.colors["top"].names) == {f"soma_{p}" for p in "ablptvz"}
+
+
+def test_config_relative_path_is_from_repo(tmp_path):
+    """상대 경로는 저장소 기준, 절대 경로는 그대로 (어느 폴더에서 앱을 켜도 같은 파일)."""
+    p = tmp_path / "cube_live.yaml"
+    far = (tmp_path / "내 보정").as_posix()
+    p.write_text(f"session: some/dir\ncolors: '{far}'\n", encoding="utf-8")
+    conf = cube.load_config(p)
+    assert conf["session"] == str(cube.ROOT / "some" / "dir")
+    assert conf["colors"] == far
+
+
 def test_snapshot_has_cube_in_mock(brain, hub):  # noqa: F811
     """가짜 장비로 켜면 상태 소식에 cube 가 있고, report 는 CubeReport 로 읽힌다."""
     brain.cube_loop = runtime.build_cube(CFG, hub, mock=True)(brain)
