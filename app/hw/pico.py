@@ -39,6 +39,8 @@ class PicoStatus:
     state: str = "?"  # "RUN" | "STOP" | "?"
     reasons: list[str] = field(default_factory=list)
     estop_open: bool | None = None  # 비상 정지 버튼이 눌려 회로가 열림
+    # STOP 중 원인이 모두 사라져 풀기(재시작) 버튼만 누르면 되나 (#273 새 펌웨어, 옛것은 None)
+    ready: bool | None = None
     error: str = ""
     # 풀기(재시작) 버튼을 눌렀지만 Pico 가 거절한 횟수와 마지막 까닭 (RELEASE_BLOCKED, 12/14)
     blocked: int = 0
@@ -146,6 +148,7 @@ class PicoMonitor:
                 state=state.state if connected and known else "?",
                 reasons=list(state.reasons) if connected and known else [],
                 estop_open=pins.get("estop_open") if pins else None,
+                ready=getattr(state, "ready", None) if connected and known else None,
                 error=state.error,
                 blocked=self._blocked,
                 blocked_reasons=list(self._blocked_reasons),
@@ -232,6 +235,7 @@ class MockPico:
         self._state = state
         self._reasons: list[str] = []
         self._open: bool | None = None
+        self._ready: bool | None = None
         self._blocked = 0
         self._blocked_reasons: list[str] = []
 
@@ -242,6 +246,10 @@ class MockPico:
     def set_button(self, estop_open: bool | None) -> None:
         """비상 정지 버튼 핀 (True = 눌림 · 열림, False = 돌려 올림)."""
         self._open = estop_open
+
+    def set_ready(self, ready: bool | None) -> None:
+        """새 펌웨어의 ready (True = 재시작 버튼만 누르면 됨)."""
+        self._ready = ready
 
     def block(self, reasons: list[str]) -> None:
         """풀기 버튼을 눌렀는데 Pico 가 거절함 (RELEASE_BLOCKED)."""
@@ -260,6 +268,7 @@ class MockPico:
             state=self._state,
             reasons=list(self._reasons),
             estop_open=self._open,
+            ready=self._ready,
             blocked=self._blocked,
             blocked_reasons=list(self._blocked_reasons),
         )

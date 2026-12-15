@@ -108,8 +108,10 @@ def test_button_talk_many_names(text, kind):
 def test_how_question_answers_without_stopping(hub, world, clock, said):  # noqa: F811
     b = make(hub, world, clock, said)
     b.pico_seen(_st())
+    n = len(b.log.steps())
     assert b.hear(br.Utterance("비상정지 어떻게 풀어?", "voice")) == "answer"
-    assert not hub.estop and said[-1] == pv.HOW_SAY
+    assert said[-1] == pv.HOW_SAY  # 묻는 말은 정지를 더 걸지 않는다 (정지는 Pico 가 건 것)
+    assert not any("■ 정지 (voice" in s["t"] for s in b.log.steps()[n:])
     b.pico_seen(_st(opened=False))
     b.hear(br.Utterance("빨간 버튼 돌렸는데 이제 어떻게 해?", "voice"))
     assert said[-1] == pv.TURNED_SAY
@@ -150,7 +152,8 @@ def test_red_button_release_is_not_motion_or_a_new_question(hub, world, clock, s
     assert "비상정지" in said[0] and "빨간" in said[0] and "초록" not in said[0]
     assert "버튼이 해제" in said[1]
     assert said[1].index("작업대") < said[1].index("정리") < said[1].index("초록 버튼")
-    assert "앱이 다시 켜지면" in said[2] and "처음 자세" in said[2]
+    # Pico 정지 때 앱도 세웠다 — 풀린 뒤 앱 정지는 사람이 따로 푼다 (12/15)
+    assert said[2] == pv.RELEASED_SAY + pv.APP_STOP_SAY
     assert b.question is None and not hub.busy()
     assert not world.plan_calls and not world.run_calls
 
@@ -233,3 +236,48 @@ def test_what_button_while_stopped_gives_release_steps(hub, world, clock, said):
     b.pico_seen(_st())
     b.hear(br.Utterance("미상정지 버튼은 뭐야?", "voice"))
     assert said[-1] == b.pico_voice.guide()  # 정지 중이면 푸는 법이 먼저
+
+
+# ---------------- Pico 정지 → 앱도 세우기 · 새 펌웨어 ready (12/15) ----------------
+def test_pico_stop_also_stops_app_once(hub, world, clock, said):  # noqa: F811
+    b = make(hub, world, clock, said)
+    b.pico_seen(_st("RUN", (), False))
+    assert not hub.estop
+    b.pico_seen(_st())
+    assert hub.estop  # 재시작하는 순간 하던 동작이 이어지지 않게 앱도 세운다
+    assert said[-1] == pv.BUTTON_SAY  # "멈췄어요." 와 겹쳐 두 번 말하지 않는다
+    assert not any(s == "멈췄어요." for s in said)
+    n = len(b.log.steps())
+    b.pico_seen(_st())  # 같은 정지 — 다시 세우지 않는다
+    assert len(b.log.steps()) == n
+
+
+def test_pico_release_does_not_release_app(hub, world, clock, said):  # noqa: F811
+    b = make(hub, world, clock, said)
+    b.pico_seen(_st())
+    b.pico_seen(_st("RUN", (), False))
+    assert hub.estop  # 앱 정지는 사람이 따로 푼다
+    assert said[-1].startswith(pv.RELEASED_SAY)
+
+
+def test_ready_from_new_firmware_means_button_turned():
+    v = pv.PicoVoice()
+    st = _st(opened=None)
+    st.ready = False
+    assert v.step(st) == pv.BUTTON_SAY
+    st2 = _st(opened=True)  # 핀은 아직 옛 값이어도
+    st2.ready = True  # ready 가 먼저 알려 준다
+    assert v.step(st2) == pv.TURNED_SAY
+
+
+def test_ready_ignored_when_other_reasons():
+    v = pv.PicoVoice()
+    st = _st(reasons=("DANGER",), opened=False)
+    st.ready = False  # 위험 신호 때문에 아직 못 풂 — 버튼이 눌린 것은 아니다
+    assert v.step(st) == pv.OTHER_SAY
+
+
+def test_mock_pico_ready():
+    p = MockPico()
+    p.set_ready(True)
+    assert p.status().ready is True

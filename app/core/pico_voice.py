@@ -24,7 +24,8 @@ NOT_STOPPED_SAY = "지금은 비상정지가 걸려 있지 않아요."
 STOP_WHAT_SAY = "빨간 버튼이 비상정지 버튼이에요. 누르면 팔이 바로 멈춰요."
 RESTART_WHAT_SAY = "초록 버튼은 비상정지를 푸는 버튼이에요. 빨간 버튼을 돌린 뒤 눌러요."
 _WHAT = re.compile(r"뭐야|뭔데|뭐예요|뭐에요|뭐지|무슨버튼|무엇|뭐하는|뭘하는|어떤버튼|용도")
-APP_STOP_SAY = " 앱은 아직 정지 중이에요. 화면을 확인해 주세요."
+# Pico 가 정지할 때 앱도 세운다 (brain.pico_seen) — 풀린 뒤 앱 정지는 사람이 따로 푼다
+APP_STOP_SAY = " 다시 움직이려면 '정지 풀어 줘' 해 주세요."
 
 
 # 버튼을 부르는 여러 이름 (띄어쓰기 · 문장부호 뺀 꼴, 음성 인식이 자주 틀리는 꼴 포함)
@@ -115,6 +116,11 @@ class PicoVoice:
             return None
         stop = st.state == "STOP"
         opened, blocked = st.estop_open, int(getattr(st, "blocked", 0) or 0)
+        ready = getattr(st, "ready", None)
+        if stop and ready is not None and set(st.reasons or []) == {"BUTTON"}:
+            # 새 펌웨어 (#273): 버튼만 원인이면 ready 가 핀보다 빠르다 (핀은 0.5초마다 묻는다).
+            # 위험 신호 등 다른 원인이 있으면 ready=0 이어도 버튼이 눌린 것은 아니다 → 핀 그대로
+            opened = not ready
         was_stopped, was_open, was_blocked = self.stopped, self.opened, self.blocked
         self.stopped, self.opened, self.blocked = stop, opened, blocked
         if not stop:

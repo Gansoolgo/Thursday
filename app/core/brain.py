@@ -1126,7 +1126,21 @@ class Brain:
         return self.log.event(label, res, lat, asked)
 
     def pico_seen(self, st) -> None:
-        """Pico 비상 정지 상태 (PicoStatus) 를 받아 바뀌었으면 말로 알린다 (읽기 · 말하기만)."""
+        """Pico 비상 정지 상태 (PicoStatus) 를 받아 바뀌었으면 말로 알린다.
+
+        Pico 가 막 정지하면 앱도 하던 일을 세운다 (■ 정지와 같음). 안 그러면 Pico 를 재시작하는
+        순간 앱이 하던 동작을 이어 보내 팔이 움직일 수 있다 (#273 알려진 문제). Pico 에는
+        명령을 보내지 않는다. 앱 정지는 사람이 따로 푼다.
+        """
+        was = self.pico_voice.stopped
+        stopping = (
+            st is not None
+            and getattr(st, "connected", False)
+            and st.state == "STOP"
+            and was is not True
+        )
+        if stopping and not self.hub.estop:
+            self.stop("pico", quiet=True)  # 말은 아래 Pico 안내 한 번만
         line = self.pico_voice.step(st, app_stopped=bool(self.hub.estop))
         if line:
             self._step("see", "OBSERVE", f"Pico: {st.state} {'|'.join(st.reasons or [])}")
@@ -4868,10 +4882,15 @@ class Brain:
         """화면이 살아 있다 (0.5초마다). 끊기면 hub 감시 스레드가 팔을 세운다 (안전 5)."""
         self.hub.beat()
 
-    def stop(self, source: str = "screen", heard: str | None = None) -> dict[str, str]:
-        """■ 정지 (화면 · "멈춰" · 손짓). 팔을 먼저 세우고 그다음 기록한다. 실패한 팔을 돌려준다.
+    def stop(
+        self, source: str = "screen", heard: str | None = None, quiet: bool = False
+    ) -> dict[str, str]:
+        """■ 정지 (화면 · "멈춰" · 손짓 · Pico). 팔을 먼저 세우고 그다음 기록한다.
 
-        heard: 정지를 부른 말 (기록에 남김).
+        세우지 못한 팔을 돌려준다.
+
+        heard: 정지를 부른 말 (기록에 남김). quiet: "멈췄어요." 를 말하지 않음 (Pico 가 따로 안내,
+        세우지 못한 팔이 있으면 그래도 말한다).
         """
         failed = self.hub.stop_all()  # 브레인 잠금을 기다리지 않는다
         with self._lock:
@@ -4900,7 +4919,8 @@ class Brain:
             self._step("act", "ESTOP", f"■ 정지 ({source}{said}) — 팔로워 정지 · 리더 토크 풀림")
             lat = {"asr": None, "plan": None, "gate": None}
             self._event(f"정지 ({source}{said})", "STOPPED", lat)
-            self._talk(self._stopped_words("멈췄어요.", failed))
+            if not quiet or failed:
+                self._talk(self._stopped_words("멈췄어요.", failed))
         return failed
 
     def finish(self, stop_seen: int | None = None) -> dict:
