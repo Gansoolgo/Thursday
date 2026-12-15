@@ -905,10 +905,14 @@ def plan_set_down(
     return motion.Plan(steps, notes)
 
 
-def _unknown_held(tip_mm: Sequence[float]) -> list[list[float]]:
-    """모양을 모르는 쥔 것: 손끝 둘레 큰 네모, 손끝 아래 두 칸 가운데까지 (2층 칸을 잡은 경우)."""
+def _unknown_held(tip_mm: Sequence[float], lower_mm: float = 0.0) -> list[list[float]]:
+    """모양을 모르는 쥔 것: 손끝 둘레 큰 네모, 손끝 아래 두 칸 가운데까지 (2층 칸을 잡은 경우).
+
+    lower_mm: 그 팔이 칸 가운데보다 이만큼 깊게 문다 (ArmSetup.grasp_lower_mm) → 조각이 손끝
+    아래로 그만큼 덜 나온다 (12/14 팔 1 7.5mm).
+    """
     x, y, z = (float(v) for v in tip_mm)
-    r, dn = UNKNOWN_HALF_MM, pk.CUBE_MM + motion.GRASP_Z_MM
+    r, dn = UNKNOWN_HALF_MM, pk.CUBE_MM + motion.GRASP_Z_MM - float(lower_mm)
     return [
         [x + a * r, y + b * r, h]
         for a, b in ((-1, -1), (-1, 1), (1, -1), (1, 1))
@@ -2209,7 +2213,8 @@ class BandHandover:
                 corners = [[float(v) for v in c] for c in held["corners"]]
             else:
                 q_ref = [float(v) for v in start[:5]]
-                corners = _unknown_held(kin.tip(q_ref))
+                lower = s.grasp_lower_mm if s.slot_grips is None else 0.0
+                corners = _unknown_held(kin.tip(q_ref), lower)
             r_ref = np.asarray(kin.frame(q_ref), float)
 
             def tilt(q) -> float:
