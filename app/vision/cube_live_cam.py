@@ -37,6 +37,9 @@ HIGH_MM, HIGH_PX = 95.0, 150  # 이보다 높은 점이 이만큼 넘으면 손
 ARM_MM, ARM_PX, EDGE_MM = 30.0, 200, 15.0  # 매트 가장자리 띠에 솟은 점 → 들어온 팔
 HAND_UNK = 1000  # 작업대 위 '솟았는데 조각 색이 아닌' 점 (12/09: 손 4500~5600, 없을 때 120 이하)
 MOVE_PX = 1500  # 앞 프레임과 밝기가 크게 다른 픽셀 수 → 움직임
+# 손이 큐브에서 떨어져 있으면 손 자리만 지우고 계속 읽는다 (12/15).
+# 큐브 둘레 HAND_NEAR_MM 안에 손 자리가 HAND_NEAR_PX 넘게 있으면 기다림.
+HAND_NEAR_MM, HAND_NEAR_PX = 35.0, 60
 RAISED_MM = 12.0  # 솟은 점
 SLOT_NEAR_MM = 55.0  # 칸 가운데에서 이 안의 높은 점은 그 칸 것
 SLOT_MIN_PTS = 60  # 높은 점이 이만큼 있어야 '조각 있음'
@@ -211,8 +214,10 @@ class CubeCameras:
         return cls(cal, side, load_colors(colors), Layout.from_config())
 
     # ---- 사진에서 보는 것들 ----
-    def _unknown(self, h, X, Y, top_rgb) -> int:
-        """작업대 위 솟았는데 어느 조각 색도 아닌 점 수 (어림) — 책상에 얹은 손 · 소매."""
+    def _unknown(self, h, X, Y, top_rgb, seeds: np.ndarray | None = None) -> int:
+        """작업대 위 솟았는데 어느 조각 색도 아닌 점 수 (어림) — 책상에 얹은 손 · 소매.
+
+        seeds 를 주면 그런 점 자리를 True 로 적는다 (손 자리 찾기용)."""
         with np.errstate(invalid="ignore"):
             m = _inmat(X, Y) & self.layout.in_assembly(X, Y) & (h > RAISED_MM)
         rr, cc_ = np.nonzero(m)
@@ -220,7 +225,34 @@ class CubeCameras:
             return 0
         st = max(1, len(rr) // 400)
         nm = self.colors["top"].classify(top_rgb, np.c_[cc_[::st], rr[::st]])
+        if seeds is not None:
+            no = nm == ""
+            seeds[rr[::st][no], cc_[::st][no]] = True
         return int((nm == "").sum()) * st
+
+    def _hand_region(self, h, X, Y, seeds) -> np.ndarray:
+        """손 자리: 손 씨앗(높은 점 · 가장자리 팔 · 조각 색 아닌 점 · 움직임)이 닿은 솟은 덩어리."""
+        with np.errstate(invalid="ignore"):
+            near = _inmat(X, Y) & (Y < self.layout.asm_y_max + 30)
+            raised = (near & (h > RAISED_MM)).astype(np.uint8)
+            edge = near & ((X < EDGE_MM) | (X > MAT_X - EDGE_MM) | (Y < EDGE_MM))
+            seeds = seeds | (near & (h > HIGH_MM)) | (edge & (h > ARM_MM))
+        k = np.ones((9, 9), np.uint8)
+        seeds = cv2.dilate(seeds.astype(np.uint8), k) > 0
+        n, lab = cv2.connectedComponents(raised)
+        hit = np.unique(lab[seeds & (raised > 0)])
+        region = np.isin(lab, hit[hit > 0]) | seeds
+        return cv2.dilate(region.astype(np.uint8), k) > 0
+
+    def _hand_near(self, region, X, Y, pose) -> bool:
+        """손 자리가 큐브(읽는 자리) 둘레 HAND_NEAR_MM 안에 걸치나."""
+        if pose is None:
+            return True
+        cx, cy = pose.to_table(np.array(37.5), np.array(37.5))
+        half = 37.5 * np.sqrt(2) + HAND_NEAR_MM
+        with np.errstate(invalid="ignore"):
+            box = (np.abs(X - float(cx)) < half) & (np.abs(Y - float(cy)) < half)
+        return int((region & box).sum()) > HAND_NEAR_PX
 
     def _hi_storage(self, h, X, Y) -> np.ndarray:
         with np.errstate(invalid="ignore"):
@@ -368,15 +400,26 @@ class CubeCameras:
         with np.errstate(invalid="ignore"):
             h = np.nan_to_num(Z - self.plane.z(X, Y), nan=0.0)
         moving = 0
+        seeds = np.zeros(h.shape, bool)
         if self.use_motion:
             gray = cv2.GaussianBlur(cv2.cvtColor(top_rgb, cv2.COLOR_RGB2GRAY), (5, 5), 0)
             if self._gray is not None:
                 near = _inmat(X, Y) & (Y < self.layout.asm_y_max + 30)
-                moving = int(((cv2.absdiff(gray, self._gray) > 25) & near).sum())
+                mv = (cv2.absdiff(gray, self._gray) > 25) & near
+                moving = int(mv.sum())
+                seeds |= mv
             self._gray = gray
-        hand = hand_seen(h, X, Y, self.layout, self._unknown(h, X, Y, top_rgb), moving)
-        if hand:
-            return cl.Obs(None, t, hand=True)
+        unknown = self._unknown(h, X, Y, top_rgb, seeds)
+        if hand_seen(h, X, Y, self.layout, unknown, moving):
+            # 손이 큐브에서 떨어져 있으면 손 자리를 '못 잰 곳' 으로 지우고 계속 읽는다 (12/15)
+            region = self._hand_region(h, X, Y, seeds)
+            zone = self._zone(np.where(region, 0.0, h), X, Y, pose)
+            if pose is None and self.zone is None:
+                return cl.Obs(None, t, hand=True)  # 큐브를 아직 못 찾음 → 손이 빠질 때까지
+            if self._hand_near(region, X, Y, zone):
+                return cl.Obs(None, t, hand=True)
+            top_d = np.where(region, 0, top_d)
+            h = np.where(region, 0.0, h)
         zone = self._zone(h, X, Y, pose)
         view = dt.make_topview(
             self.model,

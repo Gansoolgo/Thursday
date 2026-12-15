@@ -68,7 +68,7 @@ def letter(p: str) -> str:
 
 
 def test_reads_once_after_hand_leaves():
-    """손이 있을 동안은 읽지 않고, 손이 빠진 뒤 1초 조용하면 한 번 읽고, 그 뒤엔 다시 안 읽는다."""
+    """손이 있을 동안은 읽지 않고, 손이 빠진 뒤 1초 조용하면 읽고, 계속 다시 읽어도 그대로다."""
     b = Bench()
     asm = {ORDER[0]: SOL[ORDER[0]]}
     assert b.frame(asm, hand=True).status == "hand"
@@ -81,6 +81,24 @@ def test_reads_once_after_hand_leaves():
     for _ in range(4):
         r = b.frame(asm)
     assert r.order == [letter(ORDER[0])]
+
+
+def test_reread_takes_change_only_when_seen_twice(monkeypatch):
+    """12/15: 손 없이도 계속 다시 읽는다. 바뀐 결과는 두 번 연속 같을 때만 받는다."""
+    b = Bench()
+    one = {ORDER[0]: SOL[ORDER[0]]}
+    r = b.place(one)
+    assert r.order == [letter(ORDER[0])]
+    two = {**one, ORDER[1]: SOL[ORDER[1]]}
+    r = b.frame(two)  # 손이 안 보인 채 놓임 → 처음 본 결과는 아직 안 받음
+    assert r.order == [letter(ORDER[0])]
+    r = b.frame(two)  # 한 번 더 같은 결과 → 받음
+    assert r.order == [letter(ORDER[0]), letter(ORDER[1])]
+    monkeypatch.setattr(cl, "REREAD_S", None)  # 끄면 예전처럼 손이 빠질 때만 읽는다
+    three = {**two, ORDER[2]: SOL[ORDER[2]]}
+    for _ in range(3):
+        r = b.frame(three)
+    assert len(r.order) == 2
 
 
 def test_seven_pieces_to_done():

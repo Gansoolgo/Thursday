@@ -22,6 +22,7 @@ PR2a: 시간 흐름 — CubeLive.step_view(Obs) → CubeReport
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
@@ -305,6 +306,11 @@ def ways_left(state: dict[str, frozenset]) -> int:
 
 # ---------------- 시간 흐름 ----------------
 QUIET_S = 1.0  # 손이 빠지고 이만큼 조용하면 읽기
+# 조용할 때도 계속 다시 읽어 틀린 것을 고친다 (12/15). 바뀐 결과는 두 번 연속 같을 때만 받는다
+# (깊이 흔들림으로 한 번 잘못 본 헛조각을 막음). REREAD_S: 다시 읽는 간격, 0 = 매 장면, None = 안 함
+REREAD_S: float | None = 0.0
+_KEEP = ("state", "pose", "order", "new", "history", "last_px", "multi", "ambiguous", "slots")
+_KEEP += ("busy", "quiet_t", "tries", "log")
 RAISED_MM = 12.0  # 작업대 위 '솟은' 점 (솟은 양 = 이런 점 수)
 SLOT_PRIOR_MAX = 3  # 밖에 나간 조각이 이 수 이하일 때만 후보를 좁힌다
 SLOT_TRUST = 4.0  # 칸 후보 점수가 1등보다 이만큼 나빠도 칸 후보를 믿는다
@@ -434,6 +440,8 @@ class CubeLive:
         self.reset()
         self.busy = True  # 켤 때 이미 놓인 조각도 한 번 읽는다 (12/09)
         self.quiet_t: float | None = None
+        self.read_t = -1e9  # 마지막으로 읽은 때
+        self._pending: tuple | None = None  # 다시 읽기에서 처음 본 바뀐 결과 (한 번 더 보면 받음)
         self.tries = 0
 
     def reset(self) -> None:
@@ -623,7 +631,36 @@ class CubeLive:
         if self.busy and obs.t - self.quiet_t >= QUIET_S - 1e-6:
             self.busy = False
             self._read_once(obs)
+            self.read_t = obs.t
+        elif (
+            not self.busy
+            and REREAD_S is not None
+            and obs.view is not None
+            and obs.t - self.read_t >= REREAD_S - 1e-6
+        ):
+            self._reread(obs)
         return self.report()
+
+    def _reread(self, obs: Obs) -> None:
+        """다시 읽기: 바뀐 게 없으면 그대로. 바뀌었으면 두 번 연속 같은 결과일 때만 받는다."""
+        keep = {k: copy.copy(getattr(self, k)) for k in _KEEP}
+        self._read_once(obs)
+        self.read_t = obs.t
+        got = (
+            tuple(self.order),
+            tuple(sorted((k, tuple(sorted(v))) for k, v in self.state.items())),
+        )
+        if self.order == keep["order"] and self.state == keep["state"]:
+            self._pending = None
+            if not self.ambiguous:
+                self.ambiguous = keep["ambiguous"]  # 바뀐 게 없으면 묻던 것은 그대로 둔다
+            return
+        if self._pending == got:
+            self._pending = None  # 두 번 연속 같은 결과 → 받음
+            return
+        self._pending = got  # 처음 본 결과 → 되돌리고 다음 장면에서 한 번 더 확인
+        for k, v in keep.items():
+            setattr(self, k, v)
 
     def _read_once(self, obs: Obs) -> None:
         view = obs.view

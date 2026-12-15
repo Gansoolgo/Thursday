@@ -112,3 +112,19 @@ def test_step_goes_through_cameras():
         t += 0.5
     assert r.order == [ORDER[0][5:].upper()]
     assert fake.poses[0] is None and fake.poses[-1] == r.pose
+
+
+def test_hand_away_from_cube_does_not_block():
+    """12/15: 손이 큐브에서 떨어져 있으면 손 자리만 지우고 읽는다. 큐브 옆에 붙으면 기다린다."""
+    c = cam.CubeCameras.__new__(cam.CubeCameras)
+    c.layout = LAYOUT
+    pose = cr.CubePose(250.0, 80.0, 0.0)  # 큐브 (250~325, 80~155)
+    seeds = np.zeros(_heights()[0].shape, bool)
+    for box, near in [((450, 60, 510, 120, 130), False), ((330, 90, 380, 140, 130), True)]:
+        h, X, Y = _heights((250, 80, 325, 155, 75), box)
+        assert cam.hand_seen(h, X, Y, LAYOUT)
+        region = c._hand_region(h, X, Y, seeds)
+        assert c._hand_near(region, X, Y, pose) is near, box
+        assert (
+            not region[(X > 270) & (X < 305) & (Y > 100) & (Y < 135)].any() or near
+        )  # 큐브는 손 아님
