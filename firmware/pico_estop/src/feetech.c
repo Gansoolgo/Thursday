@@ -69,6 +69,17 @@ size_t ft_build_read(uint8_t *out, uint8_t id, uint8_t addr, uint8_t n) {
     return finish(out, 2);
 }
 
+size_t ft_build_sync_read(uint8_t *out, uint8_t addr, uint8_t n, const uint8_t *ids, size_t count) {
+    size_t n_params = 2 + count;
+    if (count == 0 || n_params + 2 > 255 || n_params + 6 > FT_MAX_PACKET) return 0;
+    out[2] = FT_BROADCAST;
+    out[4] = FT_SYNC_READ;
+    out[5] = addr;
+    out[6] = n;
+    for (size_t i = 0; i < count; i++) out[7 + i] = ids[i];
+    return finish(out, n_params);
+}
+
 size_t ft_build_sync_write(uint8_t *out, uint8_t addr, uint8_t n_per, const uint8_t *ids,
                            const uint8_t *data, size_t count) {
     size_t n_params = 2 + count * (1 + (size_t)n_per);

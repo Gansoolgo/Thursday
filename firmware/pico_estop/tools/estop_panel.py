@@ -216,8 +216,8 @@ class Panel:
         for col, (key, name, hint) in enumerate(
             (
                 ("estop", "비상 정지 버튼", "GP14 · NC"),
-                ("release", "풀기 버튼", "GP15"),
-                ("danger", "위험 신호", "GP16 · 라이다 자리"),
+                ("release", "풀기 버튼", "GP17 · NO"),
+                ("danger", "위험 신호", "GP16 · 비움"),
             )
         ):
             cell = tk.Frame(inp, bg=CARD)

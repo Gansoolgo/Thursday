@@ -3,6 +3,8 @@
 - Pico 포트 찾기: VID:PID 2E8A:4013, USB 인터페이스 x.0 = 팔로워 1 · x.2 = 팔로워 2 · x.4 = 제어
   (COM 번호는 PC 마다 다르므로 인터페이스 번호로 찾는다)
 - Pico 가 보내는 줄 해석: STATE · HOLD · RELEASE_BLOCKED · PINS · ARM · HB · LOOP · OK · ERR
+- 정지 3가지 상태 (LinkState.phase): "pressed" 비상 정지 눌림 → "waiting_restart" 버튼은 풀렸고
+  재시작(풀기) 버튼을 기다림 → "run" 재시작함. Pico 가 STATE STOP 줄의 ready=0|1 로 알려 준다
 - heartbeat: 정해 둔 간격으로 "HB" 를 보낸다. 노트북 프로그램이 멈추면 끊겨서 Pico 가 정지
 - 노트북은 정지만 걸 수 있다 (STOP). 풀기는 Pico 의 실물 풀기 버튼으로만 (펌웨어가 RELEASE 를 거부)
 
@@ -23,11 +25,11 @@ ROLE_BY_INTERFACE = {"0": "follower_1", "2": "follower_2", "4": "control"}
 
 # ---------------- 포트 찾기 ----------------
 def interface_of(location: str | None, hwid: str = "") -> str | None:
-    """'1-3:x.4' 또는 hwid 의 'LOCATION=1-3:x.4' → '4'."""
+    """'1-3:x.4'(윈도우) · '1-1.3:1.4'(리눅스) 또는 hwid 의 'LOCATION=…' → '4'."""
     text = location or ""
     if not text and "LOCATION=" in hwid:
         text = hwid.split("LOCATION=", 1)[1].split()[0]
-    m = re.search(r"x\.(\d+)$", text)
+    m = re.search(r":(?:x|\d+)\.(\d+)$", text)
     return m.group(1) if m else None
 
 
@@ -68,6 +70,8 @@ def parse_line(line: str) -> dict:
             "state": "STOP",
             "reasons": reasons,
             "since_ms": int(kv["since_ms"]) if "since_ms" in kv else None,
+            # 1 = 원인이 모두 사라져 풀기 버튼을 누르면 풀림. 옛 펌웨어는 없음 → None
+            "ready": kv["ready"] == "1" if "ready" in kv else None,
         }
     if t.startswith("HOLD "):
         kv = _kv(t)
@@ -87,7 +91,8 @@ def parse_line(line: str) -> dict:
         return {
             "kind": "pins",
             "estop_open": kv.get("estop_gp14") == "1",
-            "release_down": kv.get("release_gp15") == "0",
+            # 옛 펌웨어는 풀기 버튼이 gp15
+            "release_down": kv.get("release_gp17", kv.get("release_gp15")) == "0",
             "danger": kv.get("danger_gp16") == "0",
         }
     if t.startswith("ARM "):
@@ -129,8 +134,28 @@ class LinkState:
     holds: dict = field(default_factory=dict)  # 팔 → 마지막 HOLD
     hb_timeout_ms: int = 0
     stop_t: float | None = None  # STOP 로 바뀐 줄을 받은 시각 (time.perf_counter)
+    ready: bool | None = None  # STOP 중 풀기 버튼을 누르면 풀리는가 (옛 펌웨어는 None)
     loop_max_us: int = 0
     error: str = ""
+
+    @property
+    def phase(self) -> str:
+        """정지 3가지 상태: "pressed" · "waiting_restart" · "run". 모르면 "?".
+
+        옛 펌웨어(ready 없음)는 PINS 의 비상 정지 버튼 값으로 대신 판단한다 (최대 poll_s 늦음).
+        """
+        if not self.connected:
+            return "?"
+        if self.state == "RUN":
+            return "run"
+        if self.state != "STOP":
+            return "?"
+        ready = self.ready
+        if ready is None and "estop_open" in self.pins:
+            ready = not self.pins["estop_open"]
+        if ready is None:
+            return "?"
+        return "waiting_restart" if ready else "pressed"
 
 
 class PicoLink:
@@ -272,6 +297,7 @@ class PicoLink:
             if ev["state"] == "STOP" and s.state != "STOP":
                 s.stop_t = time.perf_counter()
             s.state, s.reasons = ev["state"], ev["reasons"]
+            s.ready = ev.get("ready") if ev["state"] == "STOP" else None
         elif k == "pins":
             s.pins = ev
         elif k == "arm":
