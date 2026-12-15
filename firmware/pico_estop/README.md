@@ -156,6 +156,7 @@ pyserial 이 있는 Python 으로 저장소 맨 위에서 실행한다. **팔을
 | `pico_link.py` | Pico 포트를 USB 인터페이스 번호로 찾기, 제어 줄 해석, heartbeat, 정지 시각 |
 | `read_positions.py` | Pico 를 거쳐 모터 1~6 위치만 읽기 (쓰기 없음): `python firmware/pico_estop/tools/read_positions.py COM11` |
 | `plot_brake.py` | 위치 기록 CSV 로 Pico 정지 vs 노트북 정지 비교 그래프 (명령은 시험 기록에) |
+| `stop_bench.py` | 정지 경로 비교 실험 (#194): 시계 맞추기 · 읽기 시간(READ×6 vs SYNC_READ, 쓰기 없음) · 항목 1~3 × 읽기 × 정지 방식 시행. 결과 `~/Thursday_logs/stop_bench/*.csv` |
 | `helmet.ico` | 패널 · exe 아이콘 |
 
 ```powershell
@@ -174,6 +175,25 @@ python firmware/pico_estop/tools/estop_panel.py   # Pico 제어 포트는 알아
 | 서보 경로: 직접 | 비교 시험: Pico 를 빼고 기판 점퍼 B · USB-C 로 바로 연결, [노트북에서 정지] 를 누르면 이 프로그램이 위치를 읽어 세움. 기판은 `config/devices.yaml` 팔로워 시리얼로 찾음. **막아 줄 Pico 가 없으니 12V 가까이에서**, 계속 보내기는 꺼짐 |
 
 쓰는 서보 값은 목표 위치 · 속도와 토크 0/1 뿐이다 (속도 0 · 토크 128 은 쓸 수 없게 막음).
+
+**정지 경로 비교 실험** (`stop_bench.py`, #194). 팔마다 자세 두 개가 필요하다 (팔 1 자리는 패널에서 가르친 것과 같음).
+
+```powershell
+python firmware/pico_estop/tools/stop_bench.py sync                # 시계 차이 · 가장 짧은 왕복
+python firmware/pico_estop/tools/stop_bench.py read-timing --arm 2 --n 100 # 읽기만 (토크 꺼진 팔로 해도 됨)
+python firmware/pico_estop/tools/stop_bench.py teach --arm 2 --slot 1     # 지금 위치를 자세 1 로 (읽기만)
+# 아래는 서보에 쓰거나 팔이 움직인다 — 사람이 실행. 항목 2 · 3 은 GP18 ↔ GP16 점퍼 필요
+python firmware/pico_estop/tools/stop_bench.py torque --arm 2 off         # 손으로 옮기려고 토크 끄기 (팔 받치기)
+python firmware/pico_estop/tools/stop_bench.py run --item 3 --read sync --hold a --order par --speed-pct 20 --trials 10
+python firmware/pico_estop/tools/stop_bench.py run --item 3 --read seq --hold a --order seq --arms 2  # 팔 1 기판 뺀 시험
+```
+
+- 항목 1 (버튼) · 3 (위험 신호 → Pico): Pico 가 세우므로 시행마다 풀기 버튼을 눌러야 다음으로 간다.
+- 항목 2 (위험 신호 → 노트북): 프로그램이 `DANGER` 줄을 받으면 이동을 멈추고 A = 읽어서 / C = 움직이며 읽어 두던 값으로 세운다.
+- 팔은 실제 프로그램(`app/hw/robot.py` `move_joints`)과 같게 움직인다: 50ms 마다 위치 SYNC_READ → "지금 위치 ±10°" 로 자른 목표 SYNC_WRITE (S 곡선 걸음, `--speed-pct` 1~30). 화면처럼 30Hz 위치 읽기 + 1초마다 토크 읽기도 같이 한다 (`--ui-hz`, 0 = 끔). 우리 프로그램에는 원격조작이 없다.
+- 서보 속도값(46번지)은 쓰지 않는다 (LeRobot 도 안 씀). 시작할 때 속도값 · 가속값을 읽어 CSV `goal_speed` · `acc` 에 남긴다. `motion_test` 로 쓴 속도값이 남아 있으면 12V 를 껐다 켠 뒤 시험한다.
+- `--order` 는 항목 1 · 3 이면 Pico 펌웨어(`BENCH ORDER`), 항목 2 면 노트북(팔마다 스레드)의 정지 순서. 기본 `par`, 기본 팔 `--arms 1,2`.
+- CSV 는 시행 × 팔마다 한 줄 (`arm`). 안 쓴 자리(기판을 뺀 쪽)의 Pico 기록은 `driven=0` 줄.
 
 **exe 로 만들기** (Python 없는 PC 용, git 에는 안 올림): PyInstaller 로 한 파일. Git Bash 에서는 경로 변환을 꺼야 한다.
 
@@ -205,6 +225,7 @@ cmake --build build_bench                                       # → build_benc
 ```
 
 어느 펌웨어인지는 `STATUS` 의 마지막 줄로 확인: `BUILD bench remote_release=1` / `BUILD normal remote_release=0`.
+`stop_bench.py run … --auto-release` 가 시행마다 `RELEASE` 를 보낸다 (항목 1 버튼 정지는 거부 → 사람이 풀기 버튼).
 
 ## 테스트 (PC, 하드웨어 없이)
 
