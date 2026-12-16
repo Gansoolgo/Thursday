@@ -35,6 +35,7 @@ D-14 1단계 · D-20 1-3 (12/07 회의 C · D):
 from __future__ import annotations
 
 import math
+import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -46,24 +47,46 @@ from app.core.arm_view import arm_view
 from app.core.assembly_end import EndFlow
 from app.core.types import SkillResult
 
-_ENDS = ("해", "해줘", "해주세요", "하자")
-# 말 전체가 이 중 하나일 때만 (띄어쓰기 · 문장부호 빼고). "조립 시작하지 마" 같은 말은 아니다
-START_WORDS = frozenset(
-    {"조립시작", "조립을시작"}
-    | {f"{s}{e}" for s in ("조립시작", "조립을시작") for e in _ENDS}
-    | {f"조립{e}" for e in _ENDS}
+# 말 전체가 아래 꼴일 때만 받는다 (띄어쓰기 · 문장부호 빼고). "조립 시작하지 마" 같은 말은 아니다
+_LEAD = r"(?:응|네|예|그래|좋아|자|이제|그럼|그러면)*"
+_DO = r"(?:해요?|해줘요?|해주세요|해줄래요?|해주실래요|하자|합시다)"
+_GIVE = r"(?:줘요?|주세요|줄래요?|주실래요)"
+_ASM = r"(?:(?:(?:아까)?(?:하던|멈춘))?조립을?)"
+_START = re.compile(
+    rf"{_LEAD}(?:{_ASM}(?:다시)?시작{_DO}?|다시{_ASM}시작{_DO}?|{_ASM}(?:다시)?{_DO}|다시{_ASM}{_DO})"
 )
 # 이어 달라는 말은 새 조립의 동의로 쓰지 않는다. 두뇌가 이전 조립 상태를 확인한다.
-RESUME_WORDS = frozenset(
-    {
-        f"{prefix}{verb}{end}"
-        for prefix in ("", "조립", "조립을")
-        for verb in ("이어서", "이어", "계속")
-        for end in (*_ENDS, "줘", "주세요")
-    }
-    | {f"{prefix}재개{end}" for prefix in ("조립", "조립을") for end in ("", *_ENDS)}
-    | {"이어서조립" + end for end in _ENDS}
+_KEEP_ON = r"(?:이[어여]서?|계속|마저)"
+_RESUME = re.compile(
+    rf"{_LEAD}(?:"
+    rf"(?:{_ASM}|(?:아까)?하던(?:거|것|일)을?)?(?:다시)?"
+    rf"(?:{_KEEP_ON}(?:진행|조립)?{_DO}|{_KEEP_ON}{_GIVE}|이어(?:서)?가(?:자|요|줘요?|주세요)|"
+    rf"재개{_DO})"
+    rf"|{_ASM}(?:{_KEEP_ON}|재개)"
+    rf"|나머지(?:조각)?(?:들)?(?:도|을|를)?(?:다|마저)?{_GIVE})"
 )
+# 혼자 쓰면 사람끼리 하는 말과 헷갈린다 — "조립을 이어서 할까요?" 의 대답으로만 받는다
+_RESUME_REPLY = re.compile(rf"{_LEAD}(?:계속|이[어여]서|재개|다시(?:시작)?{_DO})")
+_UNSTOP = re.compile(
+    r"\s*(?:비상\s*)?정지(?:를|도)?\s*(?:풀고|풀어\s*주고|해제하고)(?:\s*나서)?[\s,]*(.+)"
+)
+_FOLD_FIRST = re.compile(
+    r"(?:(?:두|양|로봇)?팔을?)?(?:먼저|다시)*"
+    r"접(?:고(?:나서)?|었다가?|은(?:다음|뒤|후)에?)(?:그리고)?(.+)"
+)
+_FOLD_LAST = re.compile(
+    r"(.+?)(?:하고(?:나서)?|끝나면|끝나고|끝내고|다하면|한(?:다음|뒤|후)에?)"
+    r"(?:(?:두|양|로봇)?팔을?)?접(?:어|자|어줘요?|어주세요|어요)"
+)
+
+
+# 경우의 수 0 (#234 A4): 조립을 멈추지 않고 사람이 조각을 원래 자리에 돌려놓기(E3)를 기다린다
+NO_WAY = "이 조각으로는 완성할 수 있는 경우가 없어요. 원래 자리로 돌려 주세요."
+# 손바닥 전달 중 손을 뺌 (#234 E6)
+KEEP_ASK = "계속 받으시겠습니까?"
+
+# 조립 흐름이 집어 들고 기다린다는 안내 (시작 · 사람 첫 조각 뒤)
+HOLD_WORDS = "띠 위에 손을 펴면 드릴게요."  # 핵심만 (12/14)
 TRIES = 2  # 한 조각을 집어 보는 횟수 (실패 1번은 다시 해 본다)
 WS_UNKNOWN = "작업대 칸 상태를 몰라 다음 조각을 집지 못해요."
 # 작업대를 모른다는 말을 다시 하기까지 (팔이 움직이면 화면이 잠깐 없다 — 그때마다 말하지 않게, I7)
@@ -97,15 +120,47 @@ KEEP_ASK = "계속 받으시겠습니까?"
 HOLD_WORDS = "띠 위에 손을 펴면 드릴게요."  # 핵심만 (12/14)
 
 
+def _flat(text: str) -> str:
+    return "".join(ch for ch in text if ch.isalnum())
+
+
 def is_start(text: str) -> bool:
-    """ "조립 시작" 류의 말인가 (말 전체가 정한 문구 — 띄어쓰기 · 문장부호 무시)."""
-    t = "".join(ch for ch in text if ch.isalnum())
-    return t in START_WORDS or t in RESUME_WORDS
+    """ "조립 시작" · "이어서 줘" 류의 말인가 (말 전체 — 띄어쓰기 · 문장부호 무시)."""
+    return bool(_START.fullmatch(_flat(text))) or is_resume(text)
 
 
 def is_resume(text: str) -> bool:
-    """이전 조립에만 적용할 명령인가."""
-    return "".join(ch for ch in text if ch.isalnum()) in RESUME_WORDS
+    """이전 조립에만 적용할 명령인가. "계속해?" 처럼 묻는 말은 아니다 ("…줄래?" 는 부탁)."""
+    t = _flat(text)
+    if text.rstrip().endswith("?") and not re.search(r"(?:줘|주세요|래)요?$", t):
+        return False
+    return bool(_RESUME.fullmatch(t))
+
+
+def is_resume_reply(text: str) -> bool:
+    """ "이어서 할까요?" 에만 대답이 되는 짧은 말인가 ("계속" · "다시 시작해")."""
+    return not text.rstrip().endswith("?") and bool(_RESUME_REPLY.fullmatch(_flat(text)))
+
+
+def after_release(text: str) -> str | None:
+    """ "정지 풀고 이어서 해 줘" 면 뒤의 조립 말, 아니면 None."""
+    m = _UNSTOP.fullmatch(text)
+    return m[1] if m and is_start(m[1]) else None
+
+
+def fold_mix(text: str) -> str | None:
+    """접기와 조립을 한 문장에 시켰나: "fold" = 접기가 먼저, "assemble" = 조립이 먼저."""
+    t = _flat(text)
+    asked = text.rstrip().endswith("?")
+    if asked and not re.search(r"(?:줘|주세요|래)요?$", t):
+        return None
+    m = _FOLD_FIRST.fullmatch(t)
+    if m and (is_start(m[1]) or re.fullmatch(rf"{_ASM}", m[1])):
+        return "fold"
+    m = _FOLD_LAST.fullmatch(t)
+    if m and (re.fullmatch(rf"{_LEAD}(?:다시)?{_ASM}(?:이|다|다시)?(?:시작)?", m[1])):
+        return "assemble"
+    return None
 
 
 def piece_name(piece: str) -> str:
