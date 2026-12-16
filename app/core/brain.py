@@ -1238,6 +1238,13 @@ class Brain:
             text = fix_heard(text)
         if not text:
             return "ignored"
+        after = asm.after_release(text) if self.assembly is not None else None
+        if after is not None:
+            # "정지 풀고 이어서 해 줘" 는 세우라는 말이 아니다. 정지 중이면 푸는 말로만 받는다 —
+            # 풀지 · 이어 할지는 평소처럼 하나씩 묻는다. 정지가 아니면 조립 말만 본다
+            stopped = self.hub.estop or self.hub.arm_stops or self.pico_voice.stopped
+            self._step("hear", "OBSERVE", f'들은 말 그대로: "{text}"')
+            text = "정지 풀어 줘" if stopped else after
         stop_status = STOP_STATUS.fullmatch(text)
         button = None if stop_status else pv.button_talk(text)
         pico_held = self.pico_voice.stopped and is_release_request(text)
@@ -1354,6 +1361,8 @@ class Brain:
                 kind = start_reply(text)  # "응" · "내가 할게" · "취소" (F3)
             else:
                 kind = reply_kind(text) if q else None
+            if q is not None and kind is None and self._resume_reply(q, text):
+                kind = "yes"  # "이어서 할까요?" · "계속 받으시겠습니까?" → "이어서 해 줘"
             fresh_q = q is not None and 0 <= self.clock() - q["asked_t"] <= _JOIN_MAX_S
             joined = (
                 _join_target(q, text) if fresh_q and q["kind"] == "target" and not kind else None
@@ -1396,6 +1405,8 @@ class Brain:
             if q is not None:
                 # 새 말이 앞 제안을 대신한다 — 옛 계획이 '응' 으로 실행되지 않게 (안전 7)
                 self._drop_question()
+            if self._keep_waiting(text):
+                return "answer"
             self.gen += 1
             self.resume = None  # 새 말이 오면 손 정지 뒤 이어 가기는 버린다
             self.regrasp = None  # 다시 집기도 같다 — 새 말이 먼저다
@@ -1417,6 +1428,30 @@ class Brain:
                 self.thinking = None
                 self._arm_errand(text)
                 return "errand"
+            # 접기가 끝나기 전에 조립을 예약하거나 한쪽 명령만 실행하지 않는다.
+            mix = asm.fold_mix(text)
+            if mix is not None:
+                self.thinking = None
+                if self.assembly is None:
+                    words = "조립 기능이 꺼져 있어요. 팔도 접지 않았어요."
+                elif mix == "fold":
+                    words = (
+                        "먼저 ‘팔 접어 줘’라고 말해 주세요. "
+                        "팔이 접히면 ‘조립 시작’이라고 말해 주세요."
+                    )
+                elif self.assembly.active:
+                    words = "조립이 끝나면 ‘팔 접어 줘’라고 말해 주세요."
+                else:
+                    words = (
+                        "먼저 ‘조립 시작’이라고 말해 주세요. "
+                        "조립이 끝나면 ‘팔 접어 줘’라고 말해 주세요."
+                    )
+                self._app_say(words, aloud=True)
+                return "app"
+            if self.assembly is None and asm.is_resume(text):
+                self.thinking = None
+                self._app_say("이어서 할 일이 없어요. 할 일을 다시 말해 주세요.", aloud=True)
+                return "app"
             if self.assembly is not None and asm.is_start(text):
                 self.thinking = None
                 self._start_assembly(text)
@@ -1458,6 +1493,31 @@ class Brain:
             return "app"
         self.spawn(lambda: self._think(text, utt, my, seq0, own))
         return "robot"
+
+    def _resume_reply(self, q: dict, text: str) -> bool:
+        """이어 할지 묻는 질문에 "응" 대신 "이어서 해 줘" 라고 했나. 다른 질문에는 안 쓴다."""
+        if q["kind"] == "asm_resume":  # 긴 말("이어서 해 줘")은 아래 조립 명령이 받는다
+            return asm.is_resume_reply(text)
+        if q["kind"] != "assembly":
+            return False
+        asking = getattr(self.assembly, "asking", None) or {}
+        # "안 쓰시나요? 정리할까요?" · "이것을 집을까요?" 에는 어느 쪽 대답인지 알 수 없다
+        return asking.get("kind") in ("keep", "unfold", "cube") and (
+            asm.is_resume(text) or asm.is_resume_reply(text)
+        )
+
+    def _keep_waiting(self, text: str) -> bool:
+        """손이 비키기를 기다리는 일이 있을 때의 "이어서 해 줘" — 그 일을 버리지 않는다.
+
+        기다리는 일은 그대로 두고 말만 한다. 움직일 때는 _try_resume 이 평소 조건을 다 본다.
+        """
+        r = self.resume
+        if r is None or not asm.is_resume(text):
+            return False
+        if r["gen"] != self.gen or r["stop_seq"] != self._stop_seq() or self.hub.estop:
+            return False
+        self._app_say("손이 비키면 하던 일을 이어서 할게요.", aloud=True)
+        return True
 
     def _is_stop(self, text: str) -> bool:
         """정지 말인가: "멈춰" 류(estop) 또는 공통 규칙이 정지로 읽는 말("그만").
@@ -4884,6 +4944,20 @@ class Brain:
             self._event(text, "FAILED", dict(lat, motion=None))
             self._say(self._waited_words({"waited": waited}) + why, "HOLD")
             return
+        resume = asm.is_resume(text)
+        if resume:
+            if self.assembly.ending:
+                self._say("조립을 마무리하고 있어요.", "HOLD")
+                return
+            if self.assembly.active:
+                # 판독을 기다리느라 멈춰 있으면 판독 없이 이어 가고, 아니면 기다리는 이유를 말한다
+                go = self.assembly.go_without_cube()
+                why = "" if go else self.assembly.why_waiting()
+                self._say(go or f"이미 조립을 진행하고 있어요. {why}".strip(), "HOLD")
+                return
+            if self.assembly.is_new():
+                self._say("이어서 할 조립이 없어요. ‘조립 시작’으로 새로 시작해 주세요.", "HOLD")
+                return
         if first is None and self.assembly.is_new():
             self._step("ask", "ASK", f'조립 시작 전 첫 조각을 물음: "{text}"')
             self.question = self._new_q("asm_start", START_ASK, text=text, plan=None, lat=lat)
@@ -4895,7 +4969,7 @@ class Brain:
         self.rest_pending = None
         self.fold_todo = None
         self._asm_seq = self._stop_seq()
-        self._talk(self.assembly.start(person_first=first == "person"))
+        self._talk(self.assembly.start(person_first=first == "person", resume=resume))
 
     def _assembly_gate(self, object_id: str, ws: dict) -> str | None:
         """조각 하나를 사람에게 건네는 계획을 공통 Gate 로 검사한다. 괜찮으면 None.

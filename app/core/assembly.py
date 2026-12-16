@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import math
 import random
+import re
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -59,13 +60,49 @@ def _opening_piece(counts: dict[str, int], previous: str | None) -> str | None:
     return random.choices(pool, weights=weights, k=1)[0]
 
 
-_ENDS = ("해", "해줘", "해주세요", "하자")
-# 말 전체가 이 중 하나일 때만 (띄어쓰기 · 문장부호 빼고). "조립 시작하지 마" 같은 말은 아니다
-START_WORDS = frozenset(
-    {"조립시작", "조립을시작"}
-    | {f"{s}{e}" for s in ("조립시작", "조립을시작") for e in _ENDS}
-    | {f"조립{e}" for e in _ENDS}
+# 말 전체가 아래 꼴일 때만 받는다 (띄어쓰기 · 문장부호 빼고). "조립 시작하지 마" 같은 말은 아니다
+_LEAD = r"(?:응|네|예|그래|좋아|자|이제|그럼|그러면)*"
+_DO = r"(?:해요?|해줘요?|해주세요|해줄래요?|해주실래요|하자|합시다)"
+_GIVE = r"(?:줘요?|주세요|줄래요?|주실래요)"
+_ASM = r"(?:(?:(?:아까)?(?:하던|멈춘))?조립을?)"
+_START = re.compile(
+    rf"{_LEAD}(?:{_ASM}(?:다시)?시작{_DO}?|다시{_ASM}시작{_DO}?|{_ASM}(?:다시)?{_DO}|다시{_ASM}{_DO})"
 )
+# 이어 달라는 말은 새 조립의 동의로 쓰지 않는다. 두뇌가 이전 조립 상태를 확인한다.
+_KEEP_ON = r"(?:이[어여]서?|계속|마저)"
+_RESUME = re.compile(
+    rf"{_LEAD}(?:"
+    rf"(?:{_ASM}|(?:아까)?하던(?:거|것|일)을?)?(?:다시)?"
+    rf"(?:{_KEEP_ON}(?:진행|조립)?{_DO}|{_KEEP_ON}{_GIVE}|이어(?:서)?가(?:자|요|줘요?|주세요)|"
+    rf"재개{_DO})"
+    rf"|{_ASM}(?:{_KEEP_ON}|재개)"
+    rf"|나머지(?:조각)?(?:들)?(?:도|을|를)?(?:다|마저)?{_GIVE})"
+)
+# 혼자 쓰면 사람끼리 하는 말과 헷갈린다 — "조립을 이어서 할까요?" 의 대답으로만 받는다
+_RESUME_REPLY = re.compile(rf"{_LEAD}(?:계속|이[어여]서|재개|다시(?:시작)?{_DO})")
+_UNSTOP = re.compile(
+    r"\s*(?:비상\s*)?정지(?:를|도)?\s*(?:풀고|풀어\s*주고|해제하고)(?:\s*나서)?[\s,]*(.+)"
+)
+_FOLD_FIRST = re.compile(
+    r"(?:(?:두|양|로봇)?팔을?)?(?:먼저|다시)*"
+    r"접(?:고(?:나서)?|었다가?|은(?:다음|뒤|후)에?)(?:그리고)?(.+)"
+)
+_FOLD_LAST = re.compile(
+    r"(.+?)(?:하고(?:나서)?|끝나면|끝나고|끝내고|다하면|한(?:다음|뒤|후)에?)"
+    r"(?:(?:두|양|로봇)?팔을?)?접(?:어|자|어줘요?|어주세요|어요)"
+)
+
+
+# 경우의 수 0 (#234 A4): 조립을 멈추지 않고 사람이 조각을 원래 자리에 돌려놓기(E3)를 기다린다
+NO_WAY = "이 조각으로는 완성할 수 있는 경우가 없어요. 원래 자리로 돌려 주세요."
+# 손바닥 전달 중 손을 뺌 (#234 E6)
+KEEP_ASK = "계속 받으시겠습니까?"
+# 판독이 확실하지 않아 새 조각을 못 고른 채 이만큼 가만히 있으면 판독 없이 이어 갈지 묻는다
+CUBE_ASK_S = 10.0
+CUBE_ASK_AGAIN_S = 60.0  # 대답이 없거나 "아니" 면 이만큼 뒤에 다시 묻는다
+
+# 조립 흐름이 집어 들고 기다린다는 안내 (시작 · 사람 첫 조각 뒤)
+HOLD_WORDS = "띠 위에 손을 펴면 드릴게요."  # 핵심만 (12/14)
 TRIES = 2  # 한 조각을 집어 보는 횟수 (실패 1번은 다시 해 본다)
 WS_UNKNOWN = "작업대 칸 상태를 몰라 다음 조각을 집지 못해요."
 # 작업대를 모른다는 말을 다시 하기까지 (팔이 움직이면 화면이 잠깐 없다 — 그때마다 말하지 않게, I7)
@@ -90,19 +127,47 @@ CLEAR_GAP_S = 0.5  # 손 감지 결과 사이가 이보다 길면 이만큼만 "
 NEW_HAND_MM = 100.0  # 여는 중 놓을 곳 밖의 손이 앞 자리에서 이보다 멀면 새로 나타난 손 (R9-F7)
 
 
-# 경우의 수 0 (#234 A4): 조립을 멈추지 않고 사람이 조각을 원래 자리에 돌려놓기(E3)를 기다린다
-NO_WAY = "이 조각으로는 완성할 수 있는 경우가 없어요. 원래 자리로 돌려 주세요."
-# 손바닥 전달 중 손을 뺌 (#234 E6)
-KEEP_ASK = "계속 받으시겠습니까?"
-
-# 조립 흐름이 집어 들고 기다린다는 안내 (시작 · 사람 첫 조각 뒤)
-HOLD_WORDS = "띠 위에 손을 펴면 드릴게요."  # 핵심만 (12/14)
+def _flat(text: str) -> str:
+    return "".join(ch for ch in text if ch.isalnum())
 
 
 def is_start(text: str) -> bool:
-    """ "조립 시작" 류의 말인가 (말 전체가 정한 문구 — 띄어쓰기 · 문장부호 무시)."""
-    t = "".join(ch for ch in text if ch.isalnum())
-    return t in START_WORDS
+    """ "조립 시작" · "이어서 줘" 류의 말인가 (말 전체 — 띄어쓰기 · 문장부호 무시)."""
+    return bool(_START.fullmatch(_flat(text))) or is_resume(text)
+
+
+def is_resume(text: str) -> bool:
+    """이전 조립에만 적용할 명령인가. "계속해?" 처럼 묻는 말은 아니다 ("…줄래?" 는 부탁)."""
+    t = _flat(text)
+    if text.rstrip().endswith("?") and not re.search(r"(?:줘|주세요|래)요?$", t):
+        return False
+    return bool(_RESUME.fullmatch(t))
+
+
+def is_resume_reply(text: str) -> bool:
+    """ "이어서 할까요?" 에만 대답이 되는 짧은 말인가 ("계속" · "다시 시작해")."""
+    return not text.rstrip().endswith("?") and bool(_RESUME_REPLY.fullmatch(_flat(text)))
+
+
+def after_release(text: str) -> str | None:
+    """ "정지 풀고 이어서 해 줘" 면 뒤의 조립 말, 아니면 None."""
+    m = _UNSTOP.fullmatch(text)
+    return m[1] if m and is_start(m[1]) else None
+
+
+def fold_mix(text: str) -> str | None:
+    """접기와 조립을 한 문장에 시켰나: "fold" = 접기가 먼저, "assemble" = 조립이 먼저."""
+    t = _flat(text)
+    asked = text.rstrip().endswith("?")
+    if asked and not re.search(r"(?:줘|주세요|래)요?$", t):
+        return None
+    m = _FOLD_FIRST.fullmatch(t)
+    if m and (is_start(m[1]) or re.fullmatch(rf"{_ASM}", m[1])):
+        return "fold"
+    m = _FOLD_LAST.fullmatch(t)
+    if m and (re.fullmatch(rf"{_LEAD}(?:다시)?{_ASM}(?:이|다|다시)?(?:시작)?", m[1])):
+        return "assemble"
+    return None
 
 
 def piece_name(piece: str) -> str:
@@ -211,6 +276,12 @@ class Assembly(EndFlow):
         # 두뇌가 만든 뒤 runtime 이 판독 스레드(CubeLoop.latest)를 끼운다. None 이면 판독 없이
         self.cube = cube
         self.advisor = None
+        # 판독 스레드가 멈춘 이유를 묻는 함수 (잘 읽고 있으면 None 을 돌려준다)
+        self.cube_why: Callable[[], str | None] | None = None
+        self.cube_rep: dict | None = None  # 마지막으로 본 판독 보고 (이유를 말할 때)
+        self.cube_held: str | None = None  # 판독 때문에 새 집기를 미루나: "unsure" | "no_way"
+        self.cube_ask_t: float | None = None  # 이 시각까지 그대로면 묻는다
+        self.cube_skip = False  # 사람이 판독 없이 이어 가라고 했다 (확실한 판독이 오면 풀린다)
         self.screen_rank = None  # 실시간 판독 화면과 같은 자리별 해답 수 순서
         self.screen_skip = set()
         self.last_opening: str | None = None
@@ -380,7 +451,7 @@ class Assembly(EndFlow):
         """
         return self._all_given() or not (self.placed or self.holding or self._used())
 
-    def start(self, person_first: bool = False) -> str:
+    def start(self, person_first: bool = False, *, resume: bool = False) -> str:
         """조립을 시작(또는 이어서)한다. 할 말을 돌려준다. 팔은 tick() 에서 움직인다.
 
         person_first: 사람이 첫 조각을 직접 가져가 놓는다 ("내가 할게", F3). 이미 쓴 조각이
@@ -388,6 +459,7 @@ class Assembly(EndFlow):
         """
         if self.advisor is not None:
             self.advisor.reset()
+        self.cube_held, self.cube_ask_t, self.cube_skip = None, None, False
         new = self.is_new()
         if self._all_given():
             self.placed, self.order, self.given, self.told = [], [], [], set()
@@ -417,7 +489,9 @@ class Assembly(EndFlow):
         # 시키지 않고 먼저 대기 자리로 돌린다 (Codex P1-2)
         # 놓았는데 카메라가 한 번도 못 본 칸: 사람이 "조립 시작" 으로 확인했으니, 이제 믿을 수
         # 있는 빈 칸을 한 번 보면 잊는다 (P2-3)
-        self.slot_wait = {sid: "seen" for sid in self.slot_wait}
+        # "이어서 줘"는 전달 칸을 비웠다는 확인이 아니다.
+        if not resume:
+            self.slot_wait = {sid: "seen" for sid in self.slot_wait}
         self.ask = self.asking = None
         self.keep = {}
         self._end_reset()
@@ -434,7 +508,7 @@ class Assembly(EndFlow):
             p for p in self.pieces if p not in self.placed and p not in held and p not in seen
         ]
         self.person_first = person_first and not self._used()
-        first = "조립 이어서 할게요." if self.placed else "조립 시작할게요."
+        first = "조립 시작할게요." if new else "조립 이어서 할게요."
         if self.person_first:
             words = "첫 조각은 직접 가져가 주세요."
         else:
@@ -735,6 +809,9 @@ class Assembly(EndFlow):
         if q is not None and q.get("kind") == "unfold":
             if (self.cut.get(q["arm"]) or {}).get("state") != "asked":
                 return None  # 그새 팔이 다시 섰거나 조립이 다시 시작됐다 — 묻지 않는다
+        elif q is not None and q.get("kind") == "cube":
+            if self.cube_held is None or self.cube_skip:
+                return None  # 그새 판독이 확실해졌다
         elif q is not None and q.get("kind") == "keep":
             if self.holding.get(q["arm"], ("",))[0] != q["piece"]:
                 self.keep.pop(q["arm"], None)
@@ -779,6 +856,10 @@ class Assembly(EndFlow):
             return self._cut_answer(q["arm"], yes)
         if q is not None and q.get("kind") == "same":
             return self._same_answer(q, yes)
+        if q is not None and q.get("kind") == "cube":
+            if yes:
+                return self.go_without_cube() or "이제 큐브를 읽었어요. 이어서 할게요."
+            return "알겠어요. 큐브를 다시 읽을 때까지 기다릴게요."
         slot = q["slot"] if q and q.get("piece") == piece else ""
         name = piece_name(piece)
         if not self._still_out(piece):
@@ -873,6 +954,66 @@ class Assembly(EndFlow):
                     f"{'같이 ' if len(same) > 1 else ''}보여요. {where[0]} 것을 집을까요?",
                 }
         return True
+
+    # ---------- 판독 때문에 가만히 있을 때 ----------
+    def go_without_cube(self) -> str | None:
+        """판독을 기다리느라 멈춰 있으면 조각 종류만으로 이어 간다. 할 말 (안 멈췄으면 None).
+
+        사람이 "이어서 줘" · "응" 이라고 했을 때만. 손 · 가드레일 · 팔 검사는 그대로다.
+        확실하고 맞는 판독이 오면 저절로 판독을 다시 쓴다 (_pick_next).
+        """
+        if self.cube_held is None or self.cube_skip:
+            return None
+        self.cube_skip = True
+        self.cube_held = self.cube_ask_t = self.waiting = None
+        return "알겠어요. 놓은 자리는 보지 않고 남은 조각을 이어서 드릴게요."
+
+    def why_waiting(self) -> str:
+        """조립 중인데 지금 무엇을 기다리나 ("이어서 줘" 의 대답). 움직이는 중 · 모르면 빈 글."""
+        if any(not j.m["done"] for j in self.jobs.values()):
+            return ""
+        if self.holding:
+            return HOLD_WORDS
+        return self.waiting or ""
+
+    def _cube_words(self) -> str:
+        """판독이 왜 안 되는지 사람이 알아들을 말."""
+        try:
+            why = self.cube_why() if self.cube_why is not None else None
+        except Exception:  # 이유를 못 읽어도 조립은 그대로
+            why = None
+        if why:
+            return f"{why}."
+        if self.cube_held == "no_way":
+            return "큐브를 읽은 모습에 맞는 조각이 없어요."
+        rep = self.cube_rep if isinstance(self.cube_rep, dict) else {}
+        if self._cube_waiting(rep):
+            return "큐브 앞에 손이 보여서 아직 못 읽었어요."
+        names = [
+            f"{str(n).lstrip('-').rstrip('?~')} 조각"
+            for n in rep.get("order") or []
+            if str(n)[-1:] in ("?", "~")
+        ]
+        what = " · ".join(dict.fromkeys(names)) or "큐브에 놓은 조각"
+        return f"{what} 자리를 확실히 못 읽었어요."
+
+    def _cube_wait(self, held: str, say: list[str]) -> list[str]:
+        """판독 때문에 새 집기를 미룬다. 팔이 쉬는 채로 오래가면 판독 없이 이어 갈지 묻는다."""
+        self.cube_held = held
+        if self.jobs or self.holding:
+            self.cube_ask_t = None  # 건네는 중이다 — 가만히 있는 게 아니다
+            return say
+        now = self.clock()
+        if self.cube_ask_t is None:
+            self.cube_ask_t = now + CUBE_ASK_S
+        elif now >= self.cube_ask_t and self.ask is None and self.asking is None:
+            self.cube_ask_t = now + CUBE_ASK_AGAIN_S
+            self.ask = {
+                "kind": "cube",
+                "piece": "",
+                "prompt": f"{self._cube_words()} 놓은 자리는 보지 않고 이어서 드릴까요?",
+            }
+        return say
 
     def _same_answer(self, q: dict, yes: bool) -> str:
         piece, at = q["piece"], tuple(q["at"])
@@ -987,6 +1128,7 @@ class Assembly(EndFlow):
         got = self._cube_report()
         if got is not None and got[1] != self.cube_at:
             rep, self.cube_at = got
+            self.cube_rep = rep
             waiting = self._cube_waiting(rep)
             if self.cube_stale is None and not waiting:
                 # 시작 뒤 첫 실제 판독 — 지금 큐브에 있는 것은 지난 것으로. 판독기는 켤 때 손이
@@ -1814,6 +1956,7 @@ class Assembly(EndFlow):
 
     def _pick_next(self, blocked: set) -> list[str]:
         """쉬는 팔마다 다음 조각을 골라 집기 시작한다. 할 일이 없으면 기다리는 이유를 말한다."""
+        self.cube_held = None
         self.table_unknown = False  # 이번에 작업대를 몰라 기다렸나 (tick 이 막힘 말을 고를 때 봄)
         resume = [
             a
@@ -1843,12 +1986,14 @@ class Assembly(EndFlow):
                 self._start_unfold(arm, side[arm])
         if self._all_given():
             return []
-        if self.screen_rank and self.cube_unsure:
+        if self.screen_rank and self.cube_unsure and not self.cube_skip:
             # 중단 복구와 이미 쥔 조각 전달은 유지하고, 새 집기만 확정 판독까지 보류한다.
             self.table_unknown = True
             if self.advisor is not None:
                 self.advisor.reset()
-            return self._wait("조각 위치가 불확실해요. 다시 읽고 다음 조각을 고를게요.")
+            return self._cube_wait(
+                "unsure", self._wait("조각 위치가 불확실해요. 다시 읽고 다음 조각을 고를게요.")
+            )
         if self.world_by_arm is None:
             here = self._in_reach(ws)
         else:  # 팔마다 그 팔 화면에서 그 팔이 집을 것만
@@ -1863,19 +2008,22 @@ class Assembly(EndFlow):
         self.screen_skip = set(skipped)
         seq = tuple(line)
         # 실시간 조립에서는 판독한 칸과 맞는 해답이 없을 때 종류만 보고 새로 집지 않는다.
-        candidates = (
-            self.bench.strict if self.advisor and getattr(self.bench, "seen", None) else self._cand
-        )
+        strict = self.advisor is not None and bool(getattr(self.bench, "seen", None))
+        if self.cube_skip and not self.cube_unsure and (not strict or self.bench.strict(seq)):
+            self.cube_skip = False  # 확실하고 맞는 판독이 왔다 — 다시 판독에 맞춰 고른다
+        candidates = self.bench.strict if strict and not self.cube_skip else self._cand
         cand = candidates(seq)
         if not cand and not busy and set(self.pieces) <= set(seq):
             return []  # 판독으로는 큐브가 다 찼다 — 끝은 건넨 · 쓴 조각으로만 정한다 (R1-F1)
         if not cand and not busy:
             # 경우의 수 0 (#234 A4): 멈추지 않고 한 번 말한 뒤 기다린다. 사람이 조각을 수납칸에
             # 돌려놓으면(E3, 두뇌가 returned() 로 알림) 다시 계산해 이어 간다
-            if self.waiting == NO_WAY:
-                return []
+            say = [] if self.waiting == NO_WAY else [NO_WAY]
             self.waiting = NO_WAY
-            return [NO_WAY]
+            if strict and not self.cube_skip and self._cand(seq):
+                return self._cube_wait("no_way", say)  # 판독이 틀렸을 수 있다
+            return say
+        self.cube_ask_t = None
         preferred = None
         announcements = []
         arms = (self.settings.left_arm, self.settings.right_arm)

@@ -271,6 +271,7 @@ def attach_cube(brain) -> None:
         from app.core.cube_advisor import CubeAdvisor
 
         asm_.cube = latest
+        asm_.cube_why = getattr(brain.cube_loop, "stalled", None)
         asm_.advisor = CubeAdvisor()
         from app.ui.v2.cube import CubeLoop, next_moves
 

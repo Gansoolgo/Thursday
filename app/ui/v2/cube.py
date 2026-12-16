@@ -164,6 +164,9 @@ def next_shapes(
 
 
 # ---------- 실장비: 판독 스레드 ----------
+STALL_S = 5.0  # 새로 읽은 화면이 이만큼 없으면 판독이 멈춘 것으로 본다
+
+
 class CubeLoop:
     """판독 스레드. `start()` · `stop()` · `step_once()` · `status()`.
 
@@ -294,6 +297,16 @@ class CubeLoop:
         with self._lock:
             rep, read_at = self.report, self.read_at
         return (None, None) if rep is None else (rep.to_dict(), read_at)
+
+    def stalled(self) -> str | None:
+        """새 판독이 안 나오는 이유 (말로 할 짧은 글, 마침표 없이). 잘 읽고 있으면 None."""
+        if self.off is not None:
+            return "큐브 판독이 꺼져 있어요"
+        if self.read_at is not None and self.wall() - self.read_at <= STALL_S:
+            return None
+        if (self.reason or "").startswith("위 카메라"):
+            return "위 카메라 화면이 안 들어와서 큐브를 못 읽고 있어요"
+        return "큐브 판독이 멈춰 있어요"  # 자세한 이유는 화면 카드(status)에
 
     def overlay(self) -> list[dict]:
         """위 카메라 화면에 다음 조각 자리 (도형 목록). 읽은 보고 · 큐브 자리 · 보정이 없으면 []."""
