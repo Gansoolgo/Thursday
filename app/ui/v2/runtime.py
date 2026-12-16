@@ -742,7 +742,12 @@ def wrist_aligner(cfg: V2Config, hub: hb.Hub) -> Callable | None:
     from app.skills import wrist_pick
 
     cams = wc.HubWristCameras(hub, rotate=wc.rotations(hub._devices()))
-    return wrist_pick.factory(cfg.wrist_align_arms, cams)
+    return wrist_pick.factory(
+        cfg.wrist_align_arms,
+        cams,
+        photo_dir=wrist_pick.PHOTO_DIR,
+        load_pieces=wrist_pick._model_pieces,
+    )
 
 
 def attach_assembly(brain: br.Brain, aligner: Callable | None = None) -> None:

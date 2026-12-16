@@ -59,7 +59,9 @@ SLOT_YAW_TOL_DEG = 10.0
 SLOT_GRIP_NEAR_MM = 10.0
 # ArmSetup.grasp_lower_mm 상한. 12/04 · 12/09 실물로 잡아 본 가장 낮은 높이가 9mm (바닥 칸 가운데
 # 12.5mm - 3.5) 라 그보다 낮게는 두지 않는다.
-GRASP_LOWER_MAX_MM = 3.5
+# 12/14: 팔 1 이 T 를 옮기다 빠져 7.5 로 올려 시험 (손끝 5mm = motion.height_problem 하한, 사용자
+# 결정 "매트 긁어도 됨"). 실물 확인 전 — 매트를 누르면 부하 정지가 날 수 있다.
+GRASP_LOWER_MAX_MM = 7.5
 
 # 12/04 팔 2 실물 값 (docs/records/experiments/2026-12-03_4_ik-pick-place.md 12/04 "제안 값").
 # 기록의 칸 5 · 6 · 7 은 옛 번호다 — 지금 칸 ID 로 S4 · S5 · S6 (config/slots_soma.yaml).
@@ -89,6 +91,8 @@ class ArmSetup:
     above_mm: float = motion.ABOVE_MM
     grasp_shift: tuple[float, float] = motion.GRASP_SHIFT_MM
     mat_bias: tuple[float, float] = motion.MAT_BIAS_MM
+    # 자리마다 다른 손끝 어긋남 보정 (motion.TipFix). None = 고정 보정(mat_bias)만 — 예전과 같음
+    tip_fix: motion.TipFix | None = None
     min_grasp_z: float | None = None  # 매트 가까이를 아직 확인 안 한 팔은 이 높이 아래로 안 감
     # 잡는 높이를 조각 칸 가운데보다 이만큼 낮춘다 (mm, 0 ~ GRASP_LOWER_MAX_MM).
     # 칸별 값(slot_grips)을 쓰면 안 씀.
@@ -127,16 +131,30 @@ FOLLOWER_1_PARK_MM = (95.0, 330.0, 120.0)
 #   (docs/records/experiments/2026-12-09_183_vision-pick-to-handover.md). 칸 가장자리 밖은 확인 전.
 DEFAULT_SETUPS: dict[str, ArmSetup] = {
     "follower_1": ArmSetup(
-        40.0, 5.0, motion.CHECKED_AREA["follower_1"], park_mm=FOLLOWER_1_PARK_MM
+        40.0,
+        5.0,
+        motion.CHECKED_AREA["follower_1"],
+        park_mm=FOLLOWER_1_PARK_MM,
+        # 12/14 실물: 고무 없는 회색 집게라 T 를 옮기다 3번 다 빠짐 (부하 24~35% → 3~5%).
+        # 쥔 뒤 명령 = max(닫기값 5, 쥔 위치 − 이 값) 이라 10 이면 닫기값 5 까지 민다
+        # (기본 5 의 약 1.5배).
+        # 고무를 붙이면 기본값으로 되돌릴지 다시 본다. 집게 온도 지켜볼 것 (12/03 끝까지 밀어 과열)
+        squeeze_pct=10.0,
+        # 12/14: 쥐는 힘 10 으로도 H1 로 내려가며 손목이 꺾일 때 빠짐 → 손끝 12.5 → 5mm 로 깊게 문다
+        grasp_lower_mm=7.5,
+        tip_fix=motion.TIP_FIX["follower_1"],  # 12/14 위치별 손끝 보정 (실측 8자리 3mm 안)
     ),
     "follower_2": ArmSetup(
-        90.0,
+        # 12/14: 90% 로 열고 내려가다 옆 조각에 닿아 L 을 못 집음 → 60% → 30% → 45% (사용자 결정).
+        # 30% 에선 A 를 두 번 빈 집게로 닫음. T 를 쥐면 12.5~14% 라 여유를 너무 줄이면 손가락이 얹힘
+        45.0,
         5.0,
         motion.CHECKED_AREA["follower_2"],
         squeeze_pct=5.0,
         grasp_shift=(0.0, -2.0),
         mat_bias=(-21.0, 14.0),
         grasp_lower_mm=3.0,
+        tip_fix=motion.TIP_FIX["follower_2"],  # 12/14 위치별 손끝 보정 (실측 8자리 3mm 안)
     ),
 }
 
@@ -231,6 +249,18 @@ def tilts(kin) -> tuple[float, ...]:
     if getattr(kin, "tilted", None) is None or kin.frame is None or cfg.ik != "analytic":
         return (0.0,)
     return (0.0, *(t for t in TILTS_DEG if t <= cfg.tilt_max_deg))
+
+
+def lift_less_ok(sees_all: bool, slot_id: str | None) -> bool:
+    """집은 뒤 50mm 를 다 못 들 때 40 · 30mm 만 들어 봐도 되나 (결정 13).
+
+    옆을 다 봤으면 (sees_all) 된다. 받침 앞 칸 (grasp.yaml lower_lift_slots) 조각은 다 못 봤어도
+    된다 — 50mm 를 다 들면 관절 범위 밖이라 거의 못 집었다 (12/15). 옆 물체 목록이 없으면
+    (모름) 덜 들기 계획이 따로 막는다 (band_handover known · plan_pick obstacles).
+    """
+    return bool(sees_all) or (
+        slot_id is not None and slot_id in grasp_config.load().lower_lift_slots
+    )
 
 
 def tilt_kin(kin, tilt_deg: float):
@@ -1085,12 +1115,13 @@ class _MoveSkill:
                 raise ValueError(bad)
             held_at = shape_at = None
             if frame is not None:
+                held_tip = motion.real_tip(tip, s.tip_fix)  # 자세마다 위치별 어긋남 (F2)
 
                 def held_at(q_grasp):  # 집는 자세 → 쥔 조각의 가장 낮은 점 함수
-                    return motion.held_low(tip, frame, q_grasp, corners)
+                    return motion.held_low(held_tip, frame, q_grasp, corners)
 
                 def shape_at(q_grasp):  # 집는 자세 → 쥔 조각 칸들 (실제 모양으로 검사)
-                    return motion.held_shapes(tip, frame, q_grasp, corners)
+                    return motion.held_shapes(held_tip, frame, q_grasp, corners)
 
             clear = {
                 "obstacles": others,
@@ -1110,15 +1141,15 @@ class _MoveSkill:
         # B 는 A 의 해에서 푼다: 옮기는 동안 조각이 180° 돌지 않게 (12/04 팔 2).
         place_z = gz + motion.PLACE_LIFT_MM
         above = max(s.above_mm, place_z + 20.0)  # 2층 칸을 잡으면 기본 위 높이가 모자람 (결정 12)
-        ga = motion.aim_grasp(solve, axes, a, s.above_mm, None, shift_a, s.mat_bias)
+        ga = motion.aim_grasp(solve, axes, a, s.above_mm, None, shift_a, s.mat_bias, s.tip_fix)
 
         def make(aim):
             seed = motion.turned_seed(axes, aim.seed, turn) if turn else aim.seed
-            gb = motion.aim_grasp(solve, axes, b, s.above_mm, seed, shift_b, s.mat_bias)
+            gb = motion.aim_grasp(solve, axes, b, s.above_mm, seed, shift_b, s.mat_bias, s.tip_fix)
             if turn and others and frame is not None:
                 # 돌리면 보정까지 조각과 함께 돌아 옆 물체 검사 자리가 틀어진다 (팔 2 약 25mm)
                 clear["held_at"], clear["held_shape_at"] = motion.held_turning(
-                    tip, frame, aim.tip, s.mat_bias, corners
+                    tip, frame, aim.tip, s.mat_bias, corners, s.tip_fix
                 )
             plan = motion.plan_pick_place(
                 solve,
@@ -1148,7 +1179,7 @@ class _MoveSkill:
                 self._tilt_check(kin, plan, obj, g, gz, move, others, turn, clear.get("held_at"))
             return plan
 
-        plan = motion.plan_grasp(axes, make, ga, a, shift_a, s.mat_bias)
+        plan = motion.plan_grasp(axes, make, ga, a, shift_a, s.mat_bias, s.tip_fix)
         return plan if ap is None else motion.join_approach(tip, plan, ap)
 
     def _tilt_check(self, kin, plan, obj, g, gz, move, others, turn, held_at) -> None:
@@ -1195,7 +1226,7 @@ class _MoveSkill:
         if start is None:
             raise ValueError("관절 읽기 실패")
         ap = fold_approach(self.kinematics(arm_id), arm_id, start, top, s.area)  # 결정 4
-        ga = motion.aim_grasp(solve, axes, a, s.above_mm, None, shift, s.mat_bias)
+        ga = motion.aim_grasp(solve, axes, a, s.above_mm, None, shift, s.mat_bias, s.tip_fix)
         cells = self._cells(obj)
         assert cells is not None and obj.yaw_deg is not None  # choose 가 먼저 확인
         corners = grasp.piece_corners(cells, obj.pose_mm[:2], obj.yaw_deg, CUBE_MM)
@@ -1203,14 +1234,16 @@ class _MoveSkill:
         if bad:
             raise ValueError(bad)
 
+        held_tip = motion.real_tip(tip, s.tip_fix)  # 자세마다 위치별 어긋남 (Codex 12/14 F2)
+
         def held_at(q_grasp):  # 집는 자세가 정해지면 → 쥔 조각의 가장 낮은 점 함수
-            return motion.held_low(tip, frame, q_grasp, corners)
+            return motion.held_low(held_tip, frame, q_grasp, corners)
 
         mid = np.mean(np.asarray(corners, float), axis=0)  # 조각 가운데 (칸 꼭짓점 평균)
-        less_ok = self.sees_all is not None and bool(self.sees_all())
+        less_ok = lift_less_ok(self.sees_all is not None and bool(self.sees_all()), obj.slot_id)
 
         def center_at(q_grasp):  # → 쥔 조각 가운데 함수
-            pts = motion.held_points(tip, frame, q_grasp, [mid])
+            pts = motion.held_points(held_tip, frame, q_grasp, [mid])
             return lambda q: pts(q)[0]
 
         def make(aim):
@@ -1236,10 +1269,12 @@ class _MoveSkill:
                 park_roll=s.park_roll,
                 lower_lifts=motion.LOWER_LIFTS_MM if less_ok else (),  # 결정 13
                 obstacles=others,
-                shape_at=lambda q: motion.held_shapes(tip, frame, q, corners, motion.HELD_GAP_MM),
+                shape_at=lambda q: motion.held_shapes(
+                    held_tip, frame, q, corners, motion.HELD_GAP_MM
+                ),
             )
 
-        plan = motion.plan_grasp(axes, make, ga, a, shift, s.mat_bias)
+        plan = motion.plan_grasp(axes, make, ga, a, shift, s.mat_bias, s.tip_fix)
         if tilt:
             dn = next(st.joints[:5] for st in plan.steps if st.name == "A 로 내려감")
             bad = tilt_problem(obj, cells, corners, g, gz, others or (), frame(dn))

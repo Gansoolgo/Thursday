@@ -33,12 +33,12 @@ REPO = cv.load()
 SLOT = {"follower_1": "follower_a", "follower_2": "follower_b"}
 BOTH = tuple(SLOT)
 # 관절 5개 + 집게. 손끝은 test_poses_are_where_they_say 가 확인한다
-USER_1 = [-20.0, 50.5, -26.3, 12.7, 0.0, 10.0]  # (150, 100, 40) 사람 구역
-BAND_1 = [-23.9, 26.6, -10.2, 49.6, 0.0, 10.0]  # (150, 190, 40) 건넴 띠
-OVER_1 = [-69.4, 32.5, -14.8, 30.4, 0.0, 10.0]  # (380, 330, 60) 팔 2 쪽
-USER_2 = [13.8, 45.7, -24.9, 21.7, 0.0, 10.0]  # (450, 100, 40)
-BAND_2 = [17.2, 23.5, -8.7, 56.0, 0.0, 10.0]  # (450, 190, 40)
-OVER_2 = [65.6, 26.9, -12.8, 41.3, 0.0, 10.0]  # (220, 330, 60) 팔 1 쪽
+USER_1 = [-20.0, 50.5, -26.3, 12.7, 0.0, 5.0]  # (150, 100, 40) 사람 구역
+BAND_1 = [-23.9, 26.6, -10.2, 49.6, 0.0, 5.0]  # (150, 190, 40) 건넴 띠
+OVER_1 = [-69.4, 32.5, -14.8, 30.4, 0.0, 5.0]  # (380, 330, 60) 팔 2 쪽
+USER_2 = [13.8, 45.7, -24.9, 21.7, 0.0, 5.0]  # (450, 100, 40)
+BAND_2 = [17.2, 23.5, -8.7, 56.0, 0.0, 5.0]  # (450, 190, 40)
+OVER_2 = [65.6, 26.9, -12.8, 41.3, 0.0, 5.0]  # (220, 330, 60) 팔 1 쪽
 FAR = {"follower_1": (USER_1, BAND_1, OVER_1), "follower_2": (USER_2, BAND_2, OVER_2)}
 HAND = {"u": 1, "v": 1, "depth_mm": None}
 
@@ -48,12 +48,12 @@ def tip(arm_id, q):
 
 
 def fold_q(arm_id):
-    return [*REPO.fold_joints(arm_id), 10.0]
+    return [*REPO.fold_joints(arm_id), 5.0]
 
 
 def standby_q(arm_id):
     k = pk.real_kinematics(arm_id)
-    return [*motion.reach_pose(k.tip, [0, 0, 0, 90, 0, 10], REPO.standby_mm(arm_id))[:5], 10.0]
+    return [*motion.reach_pose(k.tip, [0, 0, 0, 90, 0, 5], REPO.standby_mm(arm_id))[:5], 5.0]
 
 
 @pytest.fixture
@@ -719,7 +719,7 @@ def test_hand_near_two_returning_arms_marks_both(make, clock):
 def test_hand_just_outside_the_border_still_stops_the_returning_arm(make, clock):
     """팔이 로봇 쪽으로 막 들어온 뒤에도 150mm 안의 사람 쪽 손이면 세운다 (F4)."""
     k = pk.real_kinematics("follower_1")
-    q = [*motion.reach_pose(k.tip, BAND_1, (150, 240, 80))[:5], 10.0]
+    q = [*motion.reach_pose(k.tip, BAND_1, (150, 240, 80))[:5], 5.0]
     b, _, _ = make(both(q))
     connect(b)
     assert not sb.on_user_side("follower_1", tip("follower_1", q))
@@ -800,7 +800,7 @@ def test_connecting_another_arm_does_not_revive_a_stopped_fold(make, clock):
 
 def test_only_the_elbow_over_the_border_counts_as_crossed(make):
     """손끝은 제 쪽인데 팔꿈치가 경계를 넘은 자세도 넘어간 팔이다 (F6)."""
-    q = [75.6, 54.1, -66.4, -91.5, 0.0, 10.0]
+    q = [75.6, 54.1, -66.4, -91.5, 0.0, 5.0]
     assert not sb.crosses_split("follower_2", [tip("follower_2", q)])
     assert sb.line_crosses("follower_2", q)
     b, _, _ = make(both(None, q))
@@ -842,7 +842,7 @@ def test_low_finger_stays_above_things_on_the_way_home():
     """집게를 돌려 한쪽 손가락이 낮아도 그 손가락이 물체 위로 지나간다 (F9)."""
     k, arm_id = pk.real_kinematics("follower_1"), "follower_1"
     low = motion.finger_low_tip(k.tip, k.frame)
-    q = [-20.0, 60.0, -26.0, -20.0, 60.0, 10.0]  # 집게를 앞으로 눕히고 손목을 돌림
+    q = [-20.0, 60.0, -26.0, -20.0, 60.0, 5.0]  # 집게를 앞으로 눕히고 손목을 돌림
     assert low(q)[2] < tip(arm_id, q)[2] - 20
     top = 80  # 쌓은 조각 위 — 손끝 가운데로 재면 낮은 손가락이 72mm 로 지나간다
     kw = dict(env=sb.envelope(arm_id), arm_id=arm_id, obstacle_top_mm=top, anywhere=True)
@@ -856,6 +856,26 @@ def test_low_finger_stays_above_things_on_the_way_home():
         away += [p[2] for p in pts if np.abs(p[:2] - low(q)[:2]).max() > motion.CORRIDOR_MM / 2]
         cur = s.joints
     assert away and min(away) >= sb.path_floor(top) - 1
+
+
+@pytest.mark.parametrize(("top", "floor"), [(25, sb.PASS_OVER_MM - sb.FAR_SAG_MM), (80, 82.5)])
+def test_pull_home_step_check_allows_sag_but_not_below_seen_things(top, floor):
+    """받침 쪽으로 당기는 걸음의 '움직이기 직전 검사' 는 처진 만큼 낮게 받는다 (12/15, 26번).
+
+    12/14 실물: 계획 78mm → 처진 팔 1 을 읽으면 69.6~76.5mm 라 늘 거절. 계획 검사는 그대로
+    PASS_OVER_MM 이고, 본 물체 위 (path_floor) 보다는 낮추지 않는다.
+    """
+    k = pk.real_kinematics("follower_1")
+    kw = dict(env=sb.envelope("follower_1"), arm_id="follower_1", obstacle_top_mm=top)
+    plan = sb.plan_fold(
+        k.tip, USER_1, REPO.fold_joints("follower_1"), k.limits, anywhere=True, frame=k.frame, **kw
+    )
+    xy0 = k.tip(USER_1[:5])[:2]
+    far = [s for s in plan.steps if s.name == sb.FAR_STEP_NAME]
+    # 당기는 걸음 = 그 자리 (수직으로 드는 통로) 를 떠나는 걸음
+    pulls = [s for s in far if np.abs(k.tip(s.joints[:5])[:2] - xy0).max() > motion.CORRIDOR_MM]
+    assert pulls and all(s.guard_floor_mm == pytest.approx(floor) for s in pulls)
+    assert floor >= sb.path_floor(top)
 
 
 def test_no_detour_when_the_arm_cannot_be_pulled_home(monkeypatch):

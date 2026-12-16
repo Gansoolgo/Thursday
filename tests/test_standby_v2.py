@@ -30,8 +30,10 @@ from app.skills import standby as sb
 GOAL_1 = (175.0, 317.5, 120.0)  # 팔 1 확인 범위 가운데 위 120mm
 INSIDE_1 = [-42.6, 17.3, -13.6, 95.0, 56.1, 0.0]  # runtime.MOCK_START_JOINTS (범위 안)
 ZERO = [0.0, 0.0, 0.0, 0.0, 0.0, 40.0]  # 손끝 (16, 153, 256) — 범위 밖
-# 손끝 (60, 300, 150): 확인 범위 밖이지만 로봇 구역 · 팔 1 쪽 (대기 이동 복귀 범위 안)
-START_OUT = [-10.3, -15.5, -9.3, 95.0, 56.1, 40.0]
+# 손끝 (-8, 309, 150): 확인 범위 밖이지만 로봇 구역 · 팔 1 쪽 (대기 이동 복귀 범위 안).
+# 12/14 확인 범위를 x 30 까지 넓혀 예전 자세 (밑동 -10.3°, 손끝 (60, 300)) 는 범위 안이 됨
+# → 밑동만 10°
+START_OUT = [10.0, -15.5, -9.3, 95.0, 56.1, 40.0]
 AREA_1 = motion.CHECKED_AREA["follower_1"]
 ENV_1 = sb.envelope("follower_1")
 
@@ -598,8 +600,9 @@ def test_f1_envelope_stays_in_robot_zone_and_own_side():
 
 
 def test_f1_path_leaving_envelope_is_refused():
-    # 출발은 복귀 범위 안이어도 길이 그 밖으로 나가면 거절 (범위를 일부러 좁혀 봄: x 35~140)
-    narrow = ((55.0, 120.0), (280.0, 330.0))
+    # 출발은 복귀 범위 안이어도 길이 그 밖으로 나가면 거절
+    # (범위를 일부러 좁혀 봄: 출발 (-8, 309) 둘레)
+    narrow = ((-15.0, 40.0), (280.0, 330.0))
     with pytest.raises(ValueError, match="확인한 범위 밖"):
         sb.plan_standby(
             tip1, START_OUT, GOAL_1, motion.CHECKED_AREA["follower_1"], env=narrow,
@@ -1495,7 +1498,7 @@ def test_fold_arrival_allows_rest_pose_sag():
     r = sb.go_fold(arm, "follower_1", fold, danger=lambda _a: lambda: "")
     assert r.status == "SUCCESS", r.observations
     assert sb.at_fold(tip1, arm.joints, fold)
-    assert sb.ARRIVE_TOL_MM == 15.0  # 대기 자세 기준은 그대로
+    assert sb.ARRIVE_TOL_MM == 30.0  # 대기 자세 기준 (12/14 15 → 30, 팔 1 처짐)
 
 
 # ---------------- 손목 돌림 (config wrist_roll, 12/08) ----------------

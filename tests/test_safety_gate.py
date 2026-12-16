@@ -522,7 +522,7 @@ def test_checked_area_in_rules_matches_motion():
     assert area == motion.CHECKED_AREA
 
 
-@pytest.mark.parametrize("xy", [(175.0, 300.0), (95.0, 260.0), (255.0, 375.0), (430.0, 330.0)])
+@pytest.mark.parametrize("xy", [(175.0, 300.0), (30.0, 260.0), (255.0, 405.0), (430.0, 330.0)])
 def test_7_loose_object_inside_checked_area_passes(xy):
     # 팔 1 범위 안 (경계 포함) · 팔 2 범위 안 → 두 팔 모두 H 에 닿으므로 OK
     d = check(GIVE_BLUE, _loose_blue(*xy))
@@ -534,7 +534,8 @@ def test_7_loose_object_can_be_put_in_slot():
     assert check(p, _loose_blue(175.0, 300.0)).verdict == "OK"
 
 
-@pytest.mark.parametrize("xy", [(300.0, 200.0), (94.9, 300.0), (175.0, 375.1), (330.0, 330.0)])
+# 12/14 넓힌 범위 밖: 띠 쪽 · 팔 1 왼쪽 끝 밖 · 받침 쪽 끝 밖 · 두 팔 범위 사이
+@pytest.mark.parametrize("xy", [(300.0, 200.0), (29.9, 300.0), (175.0, 405.1), (290.0, 330.0)])
 def test_7_loose_object_outside_checked_area_rejects(xy):
     d = check(GIVE_BLUE, _loose_blue(*xy))
     assert (d.verdict, d.reason_code) == ("REJECT", "OUT_OF_REACH")
@@ -653,7 +654,7 @@ def test_broken_rules_file_raises(tmp_path):
 def test_infinite_checked_area_in_file_holds(monkeypatch, tmp_path, box):
     """safety.yaml 에 .inf 경계를 적으면 형식 오류 → 칸 밖 물건을 범위 밖까지 허용하지 않음 (F5)."""
     text = sg.RULES_PATH.read_text(encoding="utf-8").replace(
-        "follower_1: [[95, 255], [260, 375]]", f"follower_1: {box}"
+        "follower_1: [[30, 255], [260, 405]]", f"follower_1: {box}"
     )
     assert f"follower_1: {box}" in text  # 바꿔 넣었는지 (설정 줄이 바뀌면 여기서 알려 줌)
     path = tmp_path / "safety.yaml"

@@ -1394,8 +1394,22 @@ class Assembly(EndFlow):
                 moved = any(self._side(p[0]) in (arm, None) for p in hands_away(views))
                 if not moved and self._still_from_side(arm, target):
                     return ""  # 위에서 가려졌지만 측면에서 그대로 있다 (결정 22)
-                return f"받을 손바닥이 놓을 곳에서 {a.hold_s:.0f}초 넘게 안 보임"
+                gone_words = f"받을 손바닥이 놓을 곳에서 {a.hold_s:.0f}초 넘게 안 보임"
+                return f"{gone_words} · {seen_words(look)}"
             return ""
+
+        def seen_words(look: PalmLook) -> str:
+            """멈출 때 기록용: 놓을 곳과, 지금 보이는 손바닥 · 도착 중 가장 가까운 것의 거리."""
+
+            def nearest(points) -> str:
+                d = [math.dist(p, target) for p in points]
+                return f"{min(d):.0f}mm" if d else "없음"
+
+            age = f"{max(0.0, time.time() - look.t):.1f}초" if look.t > 0 else "결과 없음"
+            return (
+                f"놓을 곳 ({target[0]:.0f}, {target[1]:.0f}), 손바닥 {nearest(look.palms)}"
+                f" · 도착 {nearest(look.grips)} · 손바닥 화면 나이 {age}"
+            )
 
         def arrived() -> str:
             t0 = there.setdefault("t", time.time())
@@ -2284,7 +2298,10 @@ class Assembly(EndFlow):
             if ok or stopped:
                 return said
             if obs.get("hand_gone"):  # 집게를 여는 중에 손이 빠졌다 — 떨어졌을 수 있다
-                said = [f"{name}을 놓았어요. 여는 중에 손이 빠졌으니 조각을 확인해 주세요."]
+                said = [
+                    f"{name}을 놓았어요. 여는 중에 손이 빠졌으니 조각을 확인해 주세요."
+                    f" ({obs['hand_gone']})"  # 정확한 이유도 기록에 (Codex 12/14 F8)
+                ]
                 if self.hub.stop_arm(arm, str(obs["hand_gone"])):
                     return said
                 return said + self._halt(f"{arm_name(arm)} 하나만 세우지 못했어요.")
@@ -2295,7 +2312,10 @@ class Assembly(EndFlow):
             # Skill 이 그 자리에 세운 팔을 hub 에 알린다 → 가까이 로봇 구역 손이 없으면 두뇌가 푼다
             if not self.hub.stop_arm(arm, str(obs["hand_gone"])):
                 return self._halt(f"손이 벗어났는데 {arm_name(arm)} 하나만 세우지 못했어요.")
-            stopped_words = f"손이 놓을 곳에서 벗어나서 {arm_name(arm)}을 세웠어요."
+            # 정확한 이유를 괄호로 붙인다 — 기록에 남겨 원인을 가르려고 (12/14 7판: 손을 그대로
+            # 뒀는데 4번 섬, 이유 글자가 기록에 없었음)
+            why_gone = f" ({obs['hand_gone']})"
+            stopped_words = f"손이 놓을 곳에서 벗어나서 {arm_name(arm)}을 세웠어요.{why_gone}"
             if obs.get("no_arrival"):
                 # 손은 그대로일 수 있다 — 같은 손에 바로 다시 가서 또 서지 않게 빠지길 기다린다
                 self.wait_clear.add(arm)
@@ -2303,7 +2323,7 @@ class Assembly(EndFlow):
                 self.no_arrival[arm] = ((float(x), float(y)), None)
                 stopped_words = (
                     f"손바닥 위에 온 것이 안 보여서 놓지 않고 {arm_name(arm)}을 세웠어요. "
-                    "손을 뺐다가 다시 내밀어 주세요."
+                    f"손을 뺐다가 다시 내밀어 주세요.{why_gone}"
                 )
             if self.ask is None and self.asking is None:  # 질문은 하나씩
                 # #234 E6: "계속 받으시겠습니까?" — 대답 전에는 전달 칸에 놓지 않는다

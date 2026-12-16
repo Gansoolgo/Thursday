@@ -35,7 +35,7 @@ def gate(x, y, slot_id):
 # ---------------- F1: 여유가 확인한 범위를 넓히지 않는다 ----------------
 def test_the_margin_does_not_widen_the_checked_area():
     assert gate(385.0, 365.0, "S4") == "OK"
-    assert gate(351.0, 331.0, "S4") != "OK"  # 칸 네모 밖이고 팔 2 확인 범위 (x 380~) 밖
+    assert gate(305.0, 331.0, "S4") != "OK"  # 칸 네모 밖이고 팔 2 확인 범위 (12/14 x 320~) 밖
     assert gate(415.0, 365.0, "S4") == "OK"  # 칸 네모 밖이지만 확인 범위 안
 
 

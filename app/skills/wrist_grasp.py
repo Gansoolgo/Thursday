@@ -25,6 +25,7 @@ import math
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 
 import numpy as np
 
@@ -56,13 +57,27 @@ class AlignConfig:
     timeout_s: float = 30.0  # 맞추기 전체 (집기 실행 시간은 빼고 셈)
     settle_wait_s: float = 0.5  # 이동이 끝나고 첫 관절 읽기까지
     settle_poll_s: float = 0.1  # 관절 읽기 간격
-    settle_tol_deg: float = 0.3  # 앞뒤 두 값 차이가 모든 관절 이 안이면 멈춤
+    settle_tol_deg: float = 0.3  # settle_window_s 앞 값과 차이가 모든 관절 이 안이면 멈춤
     settle_max_s: float = 1.5  # 이 안에 안 멈추면 마지막 값을 쓰고 기록
+    # 이만큼 떨어진 두 값을 비교한다. 서보에 I 항을 넣으면 (devices.yaml pid) 작은 이동 뒤 1초쯤
+    # 천천히 더 간다 (12/15 측정: 최대 1°/s) — 0.1초 간격 비교로는 멈춘 것처럼 보인다
+    settle_window_s: float = 0.1
     frame_wait_s: float = 1.0  # [확인 필요] 멈춘 뒤 사진을 기다리는 최대 시간
     frame_poll_s: float = 0.03  # [확인 필요] 사진 다시 보기 간격
     max_retries: int = MAX_RETRIES
     gripper_settle_s: float = 0.6  # 집게 열기를 기다리는 시간 (motion.execute settle_s)
     floor_below_mm: float = 5.0  # 보는 자세끼리 옮길 때 보는 높이 − 이만큼 아래로 안 감
+    # 손목을 돌릴 때 실제 회전 중심이 계산 손끝에서 벗어난 만큼 (매트 mm, 정답 사진 방향 기준).
+    # 조각이 θ 돌아 있으면 보는 자리가 (R(θ) − I) d 만큼 어긋난다 → 미리 더해 간다.
+    # 팔마다 spikes/wrist_view_error.py 로 잰다 (wrist_pick.VIEW_ROT_OFFSET_MM). (0, 0) = 예전
+    rot_offset_mm: tuple[float, float] = (0.0, 0.0)
+    # 잡힘 판정. "photo" = 집게 (다 안 닫힘) + 손목 사진 잡힘 네모 둘 다 (12/07 Q2 가).
+    # "grip" = 집게가 다 안 닫힘 + 든 뒤 집게 부하가 한 번이라도 held_load_pct 이상 (12/15 사용자
+    # 결정: 네모가 T 막대 끝 등 약한 자리라 쥐었는데 안 잡힘으로 보고 놓음. 하루 기록에서 쥠은 위치
+    # 8~20% · 부하 중간 8~20%, 빈 집게는 부하 3% 이하). 사진 네모 결과는 기록만 남긴다.
+    held_by: str = "photo"
+    held_load_pct: float = 5.0
+    held_load_reads: int = 5  # 부하를 읽어 보는 횟수 (settle_poll_s 간격)
 
 
 @dataclass(frozen=True)
@@ -79,6 +94,14 @@ class RefPick:
     theta_deg: float
     t_xy: tuple[float, float]
     yaw_checked: bool = False  # 이 (팔, 층 높이) 의 k_yaw 확인 시험을 통과했나 (Q5 나)
+    # 정답 사진 때 손목 돌림 관절 (명령값, °). 있으면 보는 자세는 이 값 + θ 쪽 해를 고른다 — IK 는
+    # 집게 방향을 180° 같은 것으로 봐서 θ 가 90° 가까우면 카메라가 반대로 도는 해를 골랐다 (12/15
+    # 팔 2 V 를 90° 돌려 놓자 사진이 180° 뒤집혀 50mm 어긋남).
+    # None = 예전처럼 지금 자세에 가까운 해.
+    view_roll: float | None = None
+
+
+ROLL_TOL_DEG = 45.0  # 보는 자세 손목 돌림이 (정답 + θ) 에서 이보다 벌어지면 그 해는 쓰지 않음
 
 
 @dataclass(frozen=True)
@@ -119,6 +142,7 @@ def ref_pick(
         float(theta),
         (float(t[0]), float(t[1])),
         yaw_checked,
+        None if rs.view_seed is None else float(rs.view_seed[4]),
     )
 
 
@@ -242,7 +266,12 @@ class WristAligner:
         config: AlignConfig | None = None,
         clock: Callable[[], float] = time.time,
         sleep: Callable[[float], None] = time.sleep,
+        photo_dir: Path | None = None,
     ):
+        # photo_dir: 주면 맞추기가 멈출 때 마지막 손목 사진 · 마스크 · 이유를 남긴다 (12/15 IoU 0.72
+        # 로 멈췄는데 사진이 없어 원인을 못 봄). 남기다 실패해도 맞추기 결과는 그대로.
+        self.photo_dir = photo_dir
+        self._last_photo: tuple | None = None
         self.arm = arm
         self.arm_id = arm_id
         self.setup = setup
@@ -287,14 +316,67 @@ class WristAligner:
         try:
             return self._run(obj, grasp, retry_budget, approach)
         except _Halt as h:
+            self._keep_photo(obj, h)
             if h.code == "TIMEOUT":
                 self._stop_arm()  # 맞추기가 너무 오래 걸림 → 팔 세움
             # 정지 · 작업 취소 · 손으로 끝난 시도는 재시도로 세지 않는다 (설계 Q3 1))
             cut = h.code in ("ESTOP", "ARM_CONFLICT")
             return self._result(status_of(h.code), h.code, None, h.reason, cut=cut)
+        except Exception as e:
+            # 예상 못 한 예외도 사진 · 기록 · Traceback 을 남기고 그대로 던진다 (12/15 팔 2 L
+            # 맞추기 중 이유 모를 STATE_INVALID — 부르는 쪽이 팔을 세우는 동작은 그대로)
+            import traceback
+
+            self._steps.append({"attempt": self._attempt, "traceback": traceback.format_exc()})
+            self._keep_photo(obj, _Halt("ERROR", f"{type(e).__name__}: {e}"))
+            raise
+
+    def _keep_photo(self, obj: ObjectInfo, h: _Halt) -> Path | None:
+        """멈춘 시도의 마지막 손목 사진 (원본 · 마스크 테두리) 과 이유 · 기록을 남긴다."""
+        if self.photo_dir is None or self._last_photo is None:
+            return None
+        try:
+            import json
+
+            import cv2
+
+            img, mask = self._last_photo
+            folder = Path(self.photo_dir)
+            folder.mkdir(parents=True, exist_ok=True)
+            stem = f"{time.strftime('%Y%m%d_%H%M%S')}_{self.arm_id}_{obj.cls}_{h.code}"
+            arr = np.asarray(img)
+            if arr.ndim == 2:  # 흑백 · 마스크 모양 사진 (시험의 가짜 카메라)
+                arr = np.repeat(
+                    (arr.astype(np.uint8) * (255 if arr.dtype == bool else 1))[..., None], 3, -1
+                )
+            bgr = np.ascontiguousarray(arr[:, :, ::-1])
+            cv2.imencode(".png", bgr)[1].tofile(str(folder / f"{stem}.png"))
+            if mask is not None:
+                cs, _ = cv2.findContours(
+                    np.asarray(mask, np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
+                )
+                over = bgr.copy()
+                cv2.drawContours(over, cs, -1, (0, 0, 255), 2)
+                cv2.imencode(".png", over)[1].tofile(str(folder / f"{stem}_mask.png"))
+            info = {
+                "arm": self.arm_id,
+                "piece": obj.cls,
+                "pose_mm": [float(v) for v in obj.pose_mm],
+                "yaw_deg": obj.yaw_deg,
+                "code": h.code,
+                "reason": h.reason,
+                "steps": self._steps,
+            }
+            (folder / f"{stem}.json").write_text(
+                json.dumps(info, ensure_ascii=False, indent=1, default=str), encoding="utf-8"
+            )
+            return folder / f"{stem}.png"
+        except Exception:  # 기록은 덤 — 맞추기 결과를 바꾸지 않는다
+            return None
 
     # ---------------- 흐름 ----------------
     def _reset(self) -> None:
+        self._last_photo = None
         self._steps: list[dict] = []
         self._failures: list[str] = []
         self._attempt = 0
@@ -329,7 +411,8 @@ class WristAligner:
                 obj_c = self._corrected(track)
                 if grasp is None:
                     return self._result("SUCCESS", None, obj_c)
-                if self.held_calib is None or self.held_calib.held_box_px is None:
+                no_box = self.held_calib is None or self.held_calib.held_box_px is None
+                if self.config.held_by == "photo" and no_box:
                     # 잡힘 확인을 못 하니 집지 않음 (리뷰 ①, 네모 없는 보정값도 · 12/07 Codex)
                     raise _Halt("STATE_INVALID", f"{self.arm_id} 잡힘 네모 없음 (wrist_held.yaml)")
                 self._problem(obj_c, "고친 자리")
@@ -377,6 +460,15 @@ class WristAligner:
             mask, q = self._photo(track)
             try:
                 off = wa.compare_ref(track.rp.ref, mask, cfg.max_step_mm)
+                cleaned = False
+                if off.status == "OK" and not off.iou >= cfg.min_iou and self._last_photo:
+                    # 덜 겹치면 흰 종이 · 반사가 섞였는지 색으로 빼고 한 번 더 (12/15 팔 1)
+                    m2 = wr.clean_mask(self._last_photo[0], mask)
+                    if m2 is not None:
+                        off2 = wa.compare_ref(track.rp.ref, m2, cfg.max_step_mm)
+                        if off2.status == "OK" and off2.iou > off.iou:
+                            off, mask, cleaned = off2, m2, True
+                            self._last_photo = (self._last_photo[0], m2)
             except np.linalg.LinAlgError as e:  # J 가 풀리지 않음 → 움직이지 않음
                 raise _Halt("STATE_INVALID", f"손목 비교 계산 실패 ({e})") from e
             self._check()
@@ -385,6 +477,7 @@ class WristAligner:
                 "fix": fixes,
                 "status": off.status,
                 "iou": float(off.iou),
+                "cleaned": cleaned,
                 "joints_actual": [float(v) for v in q],
             }
             self._steps.append(rec)
@@ -493,12 +586,52 @@ class WristAligner:
         img = self._fresh(t_set)
         if img is None:  # 카메라 문제를 재시도로 덮지 않음 (Q2 가)
             raise _Halt("STATE_INVALID", "들어 올린 뒤 손목 사진 없음")
+        self._last_photo = (img, None)
         self._hand(img)
         mask = self.segment(img)
+        self._last_photo = (img, mask)
         self._check()
-        seen = self.held_calib is not None and wa.is_held(mask, self.held_calib)  # 위에서 막음
-        self._steps.append({"attempt": self._attempt, "held_photo": bool(seen)})
-        return ("" if seen else "손목 사진: 안 잡힘"), g.up_joints
+        has_box = self.held_calib is not None and self.held_calib.held_box_px is not None
+        photo = bool(has_box and wa.is_held(mask, self.held_calib))
+        frac = None
+        if mask is not None and has_box:
+            x0, y0, x1, y1 = self.held_calib.held_box_px
+            box = np.asarray(mask, bool)[y0:y1, x0:x1]
+            frac = float(box.mean()) if box.size else None
+        rec = {"attempt": self._attempt, "held_photo": photo, "held_frac": frac}
+        if self.config.held_by == "grip":
+            load = self._grip_load()
+            seen = load is not None and load >= self.config.held_load_pct
+            rec.update(held_by="grip", grip_load_max=load)
+            why = f"집게 부하 {load}% < {self.config.held_load_pct:.0f}% (안 잡힘)"
+        else:
+            seen = photo
+            why = "손목 사진: 안 잡힘"
+        self._steps.append(rec)
+        if not seen or not photo:  # 안 잡힘 · 사진만 다른 경우 사진을 남긴다 (네모 다시 만들 때)
+            self._keep_photo(obj_c, _Halt("NOT_HELD" if not seen else "PHOTO_DIFF", str(rec)))
+        return ("" if seen else why), g.up_joints
+
+    def _grip_load(self) -> float | None:
+        """든 뒤 집게 부하 (%) 의 가장 큰 값 (held_load_reads 번 읽음). 못 읽으면 None."""
+        read = getattr(self.arm, "read_motors", None)
+        if read is None:
+            return None
+        best = None
+        for i in range(max(1, int(self.config.held_load_reads))):
+            if i:
+                self.sleep(self.config.settle_poll_s)
+            try:
+                ms = read()
+            except Exception:
+                ms = None
+            for m in ms or ():
+                if getattr(m, "name", "") == "gripper" and m.load_pct is not None:
+                    v = float(m.load_pct)
+                    best = v if best is None else max(best, v)
+            if best is not None and best >= self.config.held_load_pct:
+                break
+        return None if best is None else round(best, 1)
 
     def _retreat(self, track: _Track, up: Sequence[float] | None) -> None:
         """7단계: 집게를 열고 그 자리에서 수직으로 올라간 다음 옆으로 보는 자세로."""
@@ -534,6 +667,8 @@ class WristAligner:
         """보는 자리 (명령 x, y) · 방향 · 관절 5개. 범위 밖 · IK 못 풂이면 OUT_OF_REACH."""
         rp = track.rp
         want = rot(track.theta) @ np.asarray(rp.g_ref_xy, float) + track.t
+        d = np.asarray(self.config.rot_offset_mm, float)
+        want = want + (rot(track.theta) - np.eye(2)) @ d  # 회전 중심 어긋남 (12/15 팔 2 약 18mm)
         # [확인 필요] 처짐 보정: 지난 이동의 (가려던 곳 − 실제) 손끝 차이를 더해 명령한다.
         # 목표는 실제 관절로 만들지만 (5절), 그 목표를 그대로 명령하면
         # 처짐이 일정할 때 다시 같은 만큼 처져 남은 양이 줄지 않는다.
@@ -544,9 +679,18 @@ class WristAligner:
             if area is None or not motion.inside(area, float(p[0]), float(p[1])):
                 raise _Halt("OUT_OF_REACH", f"보는 자리 ({p[0]:.0f}, {p[1]:.0f}) 가 확인한 범위 밖")
         q_now = self._read()
-        q = self.solve(float(cmd[0]), float(cmd[1]), rp.view_z, yaw, list(q_now[:5]), False)
+        seed = [float(v) for v in q_now[:5]]
+        roll = None if rp.view_roll is None else rp.view_roll + track.theta
+        if roll is not None:
+            seed[4] = roll  # 카메라가 조각과 같이 도는 쪽 해 (180° 뒤집힌 해 말고)
+        q = self.solve(float(cmd[0]), float(cmd[1]), rp.view_z, yaw, seed, False)
         if q is None:
             raise _Halt("OUT_OF_REACH", f"보는 자리 ({cmd[0]:.0f}, {cmd[1]:.0f}) IK 못 풂")
+        if roll is not None and abs(float(q[4]) - roll) > ROLL_TOL_DEG:
+            raise _Halt(
+                "OUT_OF_REACH",
+                f"보는 자세 손목이 {roll:.0f}° 쪽으로 못 돎 (해 {float(q[4]):.0f}°, 손목 범위 밖)",
+            )
         return cmd, yaw, [float(v) for v in q[:5]]
 
     def _goto_view(self, track: _Track, first: bool) -> None:
@@ -603,8 +747,10 @@ class WristAligner:
         img = self._fresh(t_set)
         if img is None:
             raise _Halt("STATE_INVALID", "멈춘 뒤 찍힌 손목 사진이 없음")
+        self._last_photo = (img, None)  # 손 · 분할에서 멈춰도 사진은 남게
         self._hand(img)
         mask = self.segment(img)
+        self._last_photo = (img, mask)
         self._check()
         return mask, q
 
@@ -613,19 +759,21 @@ class WristAligner:
         cfg = self.config
         t0 = self.clock()
         self.sleep(cfg.settle_wait_s)
-        prev = self._read()
+        hist = [(self.clock(), self._read())]
         while True:
             if self.clock() - t0 >= cfg.settle_max_s:
                 self._steps.append({"attempt": self._attempt, "settle": "멈춤 확인 못 함"})
-                return prev, self.clock()
+                return hist[-1][1], self.clock()
             self.sleep(cfg.settle_poll_s)
-            cur = self._read()
-            if all(
+            now, cur = self.clock(), self._read()
+            # settle_window_s 보다 앞선 값 중 가장 가까운 것과 비교 (천천히 가는 움직임도 잡게)
+            old = [q for t, q in hist if now - t >= cfg.settle_window_s - 1e-9]
+            hist.append((now, cur))
+            if old and all(
                 abs(float(a) - float(b)) <= cfg.settle_tol_deg
-                for a, b in zip(cur, prev, strict=True)
+                for a, b in zip(cur, old[-1], strict=True)
             ):
-                return cur, self.clock()
-            prev = cur
+                return cur, now
 
     def _fresh(self, after: float) -> np.ndarray | None:
         """after 보다 뒤에 찍힌 손목 사진 (이동 중 사진은 버림).

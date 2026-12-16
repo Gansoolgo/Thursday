@@ -37,8 +37,10 @@ def test_set_down_goes_straight_down_opens_and_comes_up(slot, piece, yaw, known)
     i = next(i for i, q in enumerate(moves) if math.isclose(q[motion.GRIPPER], s.open_pct))
     low = motion.held_low(kin.tip, kin.frame, held["q_grasp"], held["corners"])
     gap = float(low(moves[i][:5])[2])
-    # 매트 바로 위에서 연다 (누르지 않음). 모양을 모르면 크고 깊은 조각으로 보고 더 높은 데서 연다
-    assert 0.0 < gap <= motion.PLACE_LIFT_MM + (2.0 if known else 40.0), gap
+    # 매트 바로 위에서 연다 (누르지 않음). 모양을 모르면 크고 깊은 조각으로 보고 더 높은 데서 연다.
+    # 모를 때 40 → 42 (12/15): 팔 1 깊게 잡기 7.5mm 뒤 S1 T 가 45.8mm — 내려가며 집게가 약 20°
+    # 기울어 ±75mm 상자의 먼 모서리가 먼저 매트에 닿아, 줄인 깊이 7.5 중 5.4mm 만 더 내려간다
+    assert 0.0 < gap <= motion.PLACE_LIFT_MM + (2.0 if known else 42.0), gap
     assert abs(tips[-1][2] - at[2]) < 3.0  # 처음 높이로 올라왔다
     assert r.check_basic() == []
 

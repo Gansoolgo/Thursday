@@ -86,6 +86,7 @@ from app.skills.motion import (  # noqa: E402, F401 — 시험 도구 · 테스�
     SQUEEZE_PCT,
     TEMP_STOP,
     TEMP_VALID,
+    TIP_FIX,
     Axes,
     GraspAim,
     Plan,
@@ -93,6 +94,7 @@ from app.skills.motion import (  # noqa: E402, F401 — 시험 도구 · 테스�
     Solver,
     Spot,
     Step,
+    TipFix,
     _load_danger,
     _temp_danger,
     aim_grasp,
@@ -121,8 +123,11 @@ from app.skills.motion import (  # noqa: E402, F401 — 시험 도구 · 테스�
 
 
 # ---------------- 장치 (사람이 실행) ----------------
-def connect(arm_id: str, role: str = "follower"):
-    """config/devices.yaml 의 id 로 팔을 찾아 연결한다. role="leader" 는 리더암 (가르치기 도구)."""
+def connect(arm_id: str, role: str = "follower", pid: tuple[int, int, int] | None = None):
+    """config/devices.yaml 의 id 로 팔을 찾아 연결한다. role="leader" 는 리더암 (가르치기 도구).
+
+    pid: 팔로워 서보 위치 제어 (P, I, D). None = LeRobot 기본 (joint_step_test 게인 비교용).
+    """
     import yaml
 
     from app.hw import robot as rb
@@ -133,14 +138,21 @@ def connect(arm_id: str, role: str = "follower"):
         sys.exit(f"config/devices.yaml robots 에 id {arm_id} 가 없습니다")
     ports = rb.find_ports()
     serial = cfg.get("serial")
-    # 시리얼이 있으면 시리얼로만 고른다 — COM 번호가 바뀌어 다른 팔에 팔 1 보정값을 보내지 않게
+    # 시리얼이 있으면 시리얼로 먼저 고른다 — COM 번호가 바뀌어 다른 팔에 팔 1 보정값을 보내지 않게
     port = rb.match_port(ports, serial) if serial else rb.pick_port(ports, cfg.get("port"))
+    if not port and serial and cfg.get("port"):
+        # 12/14: Pico 비상 정지 브리지를 거치면 기판 시리얼 대신 Pico 시리얼로 보인다 → 앱과 같이
+        # devices.yaml 에 적은 포트를 쓴다 (그 포트 ↔ 팔은 사람이 위치 읽기로 확인해 적은 값)
+        port = rb.pick_port(ports, cfg.get("port"))
+        if port:
+            print(f"시리얼 {serial} 이 안 보여 devices.yaml 포트 {port} 를 씁니다 (Pico 경유)")
     if not port:
         sys.exit(
             f"{arm_id} 포트를 못 찾았습니다 (시리얼 {cfg.get('serial')}). 한방을 끄고 USB · 전원 확인"
         )
-    arm = rb.SO101Arm(port, role, arm_id)
-    print(f"연결: {port} ({arm_id}) → {arm.connect()} {arm.error}")
+    arm = rb.SO101Arm(port, role, arm_id, pid=pid)
+    gains = "" if pid is None else f" · 게인 P{pid[0]} I{pid[1]} D{pid[2]}"
+    print(f"연결: {port} ({arm_id}{gains}) → {arm.connect()} {arm.error}")
     if not arm.ok:
         sys.exit("연결 실패")
     return arm
@@ -235,6 +247,7 @@ def run_probe(arm, args, a: Spot, area, danger, tip, log_path: Path) -> None:
     """
     grasp = args.probe_grasp
     sag_on = getattr(args, "sag_comp", False)
+    fix = getattr(args, "fix", None)
     if grasp:
         runs = [(not args.no_down_bias, sag_on)]
     elif sag_on:
@@ -257,7 +270,9 @@ def run_probe(arm, args, a: Spot, area, danger, tip, log_path: Path) -> None:
         aim = None
         try:
             if grasp:
-                aim = aim_grasp(solve, axes, a, args.above, None, args.grasp_shift, args.mat_bias)
+                aim = aim_grasp(
+                    solve, axes, a, args.above, None, args.grasp_shift, args.mat_bias, fix
+                )
                 print(describe_aim("A", a, aim))
                 steps, ups = grasp_probe_steps(
                     solve, aim.tip, aim.seed, args.open, args.close, args.grasp_z, args.above
@@ -267,7 +282,11 @@ def run_probe(arm, args, a: Spot, area, danger, tip, log_path: Path) -> None:
                     raise ValueError(bad)
                 spot = aim.tip
             else:
-                t = Spot(a.x, a.y, a.yaw - IK_YAW_OFFSET_DEG)
+                # --tip-fix: 실제 손끝이 목표에 닿도록 어긋남을 미리 빼서 보낸다 (motion.TipFix)
+                tx, ty = (a.x, a.y) if fix is None else fix.command(a.x, a.y)
+                if fix is not None:
+                    print(f"  위치별 보정: 손끝을 ({tx:.1f}, {ty:.1f}) 로 보냅니다")
+                t = Spot(tx, ty, a.yaw - IK_YAW_OFFSET_DEG)
                 steps, up = probe_steps(solve, t, cur, args.close, args.grasp_z, args.above)
                 ups = [up]
                 spot = t
@@ -366,6 +385,8 @@ def run_probe(arm, args, a: Spot, area, danger, tip, log_path: Path) -> None:
                 "grasp_z": args.grasp_z,
                 "down_bias": bias,
                 "tip_target": None if aim is None else asdict(aim.tip),
+                "tip_fix": fix is not None,
+                "sent_xy": [round(spot.x, 2), round(spot.y, 2)],  # 손끝을 보낸 자리 (tip_fit.py)
                 "grasp_shift": list(args.grasp_shift),
                 "mat_bias": list(args.mat_bias),
                 "cmd": list(planned_down),
@@ -524,6 +545,7 @@ def run_to_slot(args) -> None:
         above_mm=args.above,
         grasp_shift=tuple(args.grasp_shift),
         mat_bias=tuple(args.mat_bias),
+        tip_fix=getattr(args, "fix", None),
         # 잡는 높이 제한은 Skill 기본값 그대로 (앱과 같음). 팔 2 도 12/09 부터 확인 범위 안이면 낮게.
         min_grasp_z=None if args.allow_outside else (base.min_grasp_z if base else 30.0),
         grasp_lower_mm=args.grasp_lower,
@@ -936,7 +958,20 @@ def main(argv=None) -> None:
         action="store_true",
         help="팔 2 처짐 보정: 읽은 어깨 각도로 다시 명령 (--probe · --probe-grasp 에서만)",
     )
+    ap.add_argument(
+        "--tip-fix",
+        action="store_true",
+        help="위치별 손끝 보정 (motion.TIP_FIX, 12/14 점 찍기) 을 켬. 재기: 손끝이 목표에 실제로"
+        " 닿게 보냄. 옮기기 · 전달 칸: Skill 과 같은 계산 (확인 범위 가운데의 어긋남은 mat_bias 몫)",
+    )
     args = ap.parse_args(argv)
+    args.fix = None
+    if args.tip_fix:
+        if args.arm not in TIP_FIX:
+            sys.exit(f"{args.arm} 위치별 보정 값이 motion.TIP_FIX 에 없습니다")
+        if args.sag_comp:  # 보정은 처짐 보정 없이 잰 값으로 맞췄다
+            sys.exit("--tip-fix 는 --sag-comp 와 같이 쓰지 않습니다")
+        args.fix = TIP_FIX[args.arm]
     # 보정을 안 주면: 전달 칸 모드는 그 팔의 Skill 기본값 (앱과 같은 값, 팔마다 다름),
     # 재기 · 칸 사이 옮기기는 예전 도구 기본값 그대로 (그 모드의 명령 · 기록이 같은 뜻이게, Codex 12/09)
     base = DEFAULT_SETUPS.get(args.arm) if args.to_slot else None
@@ -944,6 +979,10 @@ def main(argv=None) -> None:
         args.grasp_shift = list(base.grasp_shift if base else GRASP_SHIFT_MM)
     if args.mat_bias is None:
         args.mat_bias = list(base.mat_bias if base else MAT_BIAS_MM)
+    # 전달 칸 모드는 앱 (Skill 기본값) 과 같게: --tip-fix 를 안 줘도 앱의 위치별 보정을 쓴다
+    # (Codex 12/14 F4). 재기 · 칸 사이 옮기기만 --tip-fix 로 켠다
+    if args.fix is None and base is not None:
+        args.fix = base.tip_fix
     if args.grasp_lower is not None and not args.to_slot:
         sys.exit("--grasp-lower 는 --to-slot 에서만 씁니다 (칸 사이 옮기기는 --grasp-z)")
     if args.grasp_lower is None:
@@ -1049,8 +1088,12 @@ def main(argv=None) -> None:
         # B 는 A 의 해에서 푼다: 옮기는 동안 조각이 180° 돌지 않게.
         print("  쥐는 점 계산 중…")
         try:
-            ga = aim_grasp(solve, axes, a, args.above, None, args.grasp_shift, args.mat_bias)
-            gb = aim_grasp(solve, axes, b, args.above, ga.seed, args.grasp_shift, args.mat_bias)
+            ga = aim_grasp(
+                solve, axes, a, args.above, None, args.grasp_shift, args.mat_bias, args.fix
+            )
+            gb = aim_grasp(
+                solve, axes, b, args.above, ga.seed, args.grasp_shift, args.mat_bias, args.fix
+            )
         except ValueError as e:
             sys.exit(f"출발 안 함: {e}")
         print(describe_aim("A", a, ga))
@@ -1184,6 +1227,7 @@ def main(argv=None) -> None:
                 "tip_to": asdict(aims[keys[1]].tip),
                 "grasp_shift": list(args.grasp_shift),
                 "mat_bias": list(args.mat_bias),
+                "tip_fix": args.fix is not None,
                 "place_z": args.place_z,
                 "corner": None if args.corner is None else list(args.corner),
             }

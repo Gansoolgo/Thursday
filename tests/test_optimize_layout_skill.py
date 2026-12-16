@@ -244,16 +244,19 @@ def test_proposal_matches_real_pick_place_planner_for_both_arms():
     """[Codex F1] 제안과 실제 집기 계획이 맞는다 (실제 계획기 · IK · 가짜 팔, 로봇 안 움직임).
 
     - 팔 1 범위의 칸 밖 L → 제안에 들어가고, 실제 계획기도 그 단계를 계획한다.
-    - 팔 2 범위의 칸 밖 V → 12/09 부터 제안에 들어간다. 다만 제안한 칸 S5 는 팔 2 확인 범위
-      (x 380~480 · y 280~375) 가 칸을 가로질러, V 를 놓으면 조각 가운데가 범위 밖이라 실제
-      계획기는 OUT_OF_REACH 로 거절한다 (알려진 차이 — 실행 전 계획 단계에서 막혀 팔은 안 움직임).
+    - 팔 2 범위의 칸 밖 V → 12/09 부터 제안에 들어간다. 다만 실제 계획기는 집을 때 연 손가락이
+      옆 조각 (P · B) 에 닿아 OUT_OF_REACH 로 거절한다 (12/14 범위를 넓히기 전에는 '확인한 범위
+      밖' 이 이유였음). 제안 기능은 부딪힘을 보지 않는 알려진 차이 — 계획 단계에서 막혀 팔은 안
+      움직임.
     """
     from app.core.types import PlanStep, WorldState
     from app.skills import ik
 
     # A · B 자리를 맞바꾼다: 12/11 A · B 모양을 실물에 맞게 바꾸기 전과 같은 장면이 되게.
     # 바꾸지 않으면 S3 의 B (솟은 칸이 S2 쪽) 위로 쥔 L 이 지나가 실제 계획기가 길을 거절한다.
-    ws = _world(dict(NOW, soma_a="S3", soma_b="S7", soma_l=(175.0, 325.0), soma_v=(430.0, 330.0)))
+    # 12/14 위치별 손끝 보정으로 쥔 L 이 옮기는 길에서 옆 조각에 약 5mm 더 가깝게 계산돼
+    # (175, 325) 는 실제 계획기가 거절 → 길이 트인 (185, 320) 으로 옮김 (제안 기능은 부딪힘을 안 봄)
+    ws = _world(dict(NOW, soma_a="S3", soma_b="S7", soma_l=(185.0, 320.0), soma_v=(430.0, 330.0)))
     _on_mat(ws, "soma_l")
     _on_mat(ws, "soma_v")
     _real_heights(ws)  # 옆 조각 칸 모양을 알게 (#16 부딪힘 검사)
@@ -276,7 +279,9 @@ def test_proposal_matches_real_pick_place_planner_for_both_arms():
     choice, why = arm2.choose(step, w, objs["soma_v"])
     assert dest["soma_v"] == "S5"
     assert choice is None and why["code"] == "OUT_OF_REACH", (choice, why)
-    assert all("확인한 범위 밖" in r for r in why["reasons"]), why
+    # 12/14 확인 범위를 넓혀 S5 는 범위 안 — 이제는 집을 때 연 손가락이 옆 조각에 닿아 거절된다
+    # (제안 기능은 부딪힘을 보지 않는 알려진 차이, 계획 단계에서 막혀 팔은 안 움직임)
+    assert all("연 손가락이" in r for r in why["reasons"]), why
 
 
 def test_pieces_outside_or_held_are_skipped_and_named():

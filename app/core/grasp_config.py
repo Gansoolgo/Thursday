@@ -32,10 +32,20 @@ class GraspConfig:
     tilt_max_deg: float = 10.0  # 수직으로 못 잡으면 이만큼까지 기울여 잡기 (결정 14). 0 = 끔
     trust_flat: bool = True  # 조각이 기본 자세라고 믿기 · 방향을 모르면 사진 더 보기 (결정 10)
     place_turn: bool = True  # 수납칸에 놓을 때 다음에 집기 쉬운 방향으로 돌림 (결정 29)
+    # 이 칸 조각은 옆을 다 봤다고 (sees_all) 못 해도 50 → 40 → 30mm 덜 들기를 해 본다 (결정 13 넓힘,
+    # 12/15). 받침 앞 칸은 50mm 를 다 들면 관절 범위 밖이라 거의 못 집었다. () = 예전 (다 봤을 때만)
+    lower_lift_slots: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.ik not in IK_KINDS:
             raise ValueError(f"grasp.yaml ik: {self.ik!r} — {' | '.join(IK_KINDS)} 중 하나")
+        slots = self.lower_lift_slots
+        if isinstance(slots, list):
+            object.__setattr__(self, "lower_lift_slots", slots := tuple(slots))
+        if not isinstance(slots, tuple) or not all(isinstance(s, str) and s for s in slots):
+            raise ValueError(
+                f"grasp.yaml lower_lift_slots: {slots!r} — 칸 이름 목록 (예: [S5, S6])"
+            )
         m = self.slot_margin_mm
         if isinstance(m, bool) or not isinstance(m, int | float) or not 0 <= m <= 15:
             raise ValueError(f"grasp.yaml slot_margin_mm: {m!r} — 0 ~ 15")

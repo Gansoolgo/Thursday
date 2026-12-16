@@ -752,3 +752,17 @@ def test_hull_and_reach_area_stay_inside_the_side_box():
     area = bh.reach_area("follower_1", s, (0.0, 600.0))
     assert len(area) >= 3
     assert all(0 <= x <= 300 and 130 <= y <= 270 for x, y in area)
+
+
+def test_pick_hold_uses_the_tip_fix():
+    """위치별 손끝 보정 (12/14) 을 준 팔은 집는 손끝 목표가 keep_ref 만큼 옮겨진다."""
+    fix = motion.TipFix(m=((0.05, 0.0), (0.0, 0.05)), c=(0.0, 0.0), ref=(100.0, 300.0))
+    base = skill()
+    assert base.pick_hold("follower_1", piece()).status == "SUCCESS"
+    s = pk.ArmSetup(OPEN, CLOSE, WHOLE, grasp_shift=(0.0, 0.0), mat_bias=(0.0, 0.0), tip_fix=fix)
+    fixed = skill(setups={"follower_1": s, "follower_2": setup(None)})
+    assert fixed.pick_hold("follower_1", piece()).status == "SUCCESS"
+    old, new = base.arms["follower_1"].sent, fixed.arms["follower_1"].sent
+    i = next(n for n, q in enumerate(old) if q[2] < 30)  # 처음 내려간 자세 (가짜 계산: 관절 = 손끝)
+    assert new[i][:2] == pytest.approx(fix.keep_ref(old[i][0], old[i][1]))
+    assert new[i][2] == pytest.approx(old[i][2])

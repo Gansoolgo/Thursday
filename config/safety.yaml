@@ -27,6 +27,6 @@ reach: {}
 # 칸 밖 물건은 pose_mm (x, y)가 쓸 수 있는 팔의 범위 안이고 그 팔이 목표 칸에도 닿을 때만 허용.
 # 여기 없는 팔은 칸 밖 물건을 집지 않는다. 값은 app/skills/motion.py CHECKED_AREA 와 같아야 한다
 # (tests/test_safety_gate.py 가 확인). 범위를 넓히려면 실제로 집어 본 뒤 둘을 같이 고친다.
-checked_area_mm:
-  follower_1: [[95, 255], [260, 375]]
-  follower_2: [[380, 480], [280, 375]]
+checked_area_mm:  # 12/14 넓힘 (위치별 손끝 보정 실측, motion.CHECKED_AREA 주석)
+  follower_1: [[30, 255], [260, 405]]
+  follower_2: [[320, 530], [280, 415]]

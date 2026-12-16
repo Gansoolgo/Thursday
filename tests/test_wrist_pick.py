@@ -307,13 +307,22 @@ def test_end_to_end_finds_the_shifted_piece_and_picks_it(tmp_path):
     assert carried == held and arm.stops == 0
 
 
-def test_without_held_box_it_aligns_then_holds_before_grasping(tmp_path):
+def test_without_held_box_the_app_still_picks_judging_by_the_gripper(tmp_path):
+    """12/15 사용자 결정: 앱은 잡힘을 집게 위치 + 부하로 본다 → 잡힘 네모가 없어도 집는다."""
     save_ref_set(tmp_path)
     arm = MockJointArm(START)
     r = skill(arm, make_factory(tmp_path, arm, held=False)).pick_hold("follower_1", piece())
-    assert (r.status, r.failure_code) == ("HOLD", "STATE_INVALID")
-    assert "잡힘 네모" in r.observations["reason"]
-    assert arm.stopped and all(t[5] == OPEN for t in arm.sent)  # 닫은 적 없음
+    assert r.status == "SUCCESS", r.observations
+    assert wrist_pick.HELD_BY == "grip"
+
+
+def test_gripper_without_load_is_not_held(tmp_path):
+    """집게가 덜 닫혔어도 부하가 없으면 (조각이 아닌 것에 걸림 등) 잡힘으로 보지 않는다."""
+    save_ref_set(tmp_path)
+    arm = MockJointArm(START)
+    arm.read_motors = lambda: []  # 부하를 못 봄
+    r = skill(arm, make_factory(tmp_path, arm)).pick_hold("follower_1", piece())
+    assert r.status != "SUCCESS"
 
 
 def test_piece_gone_after_a_miss_stops_without_looking_again_from_above(tmp_path):
@@ -405,3 +414,36 @@ def test_app_gives_no_aligner_unless_an_arm_is_turned_on():
     cfg = config_v2.load()
     assert cfg.wrist_align_arms == ()  # 저장소 기본값은 꺼짐
     assert runtime.wrist_aligner(cfg, None) is None
+
+
+def test_hand_check_skips_every_visible_piece_when_asked(tmp_path):
+    """12/15: 옆 칸 빨간 V 가 살색으로 잡혀 손 없이 '손이 보임' → 보이는 모든 조각 자리를 뺀다."""
+    save_ref_set(tmp_path)
+    arm = MockJointArm(START)
+    held_path = tmp_path / "wrist_held.yaml"
+    held_path.write_text(
+        "follower_1: {held_box_px: [0, 0, 20, 20], held_min_frac: 0.5}\n", encoding="utf-8"
+    )
+    clock = Clock()
+    seen = []
+    other = np.zeros((400, 400), bool)
+    other[380:, 380:] = True  # 사진 구석의 다른 조각
+
+    def hand(rgb, mask):
+        seen.append(bool(mask[390, 390]))
+        return 0.0
+
+    make = wrist_pick.factory(
+        ("follower_1",),
+        MockWristCameras(render_for(arm, (4, -3)), clock),
+        ref_dir=tmp_path,
+        held_path=held_path,
+        load_segment=lambda: lambda rgb, _piece: rgb,
+        load_pieces=lambda: lambda rgb: other,
+        hand_fraction=hand,
+        config=wg.AlignConfig(gripper_settle_s=0.0),
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    skill(arm, make).pick_hold("follower_1", piece())
+    assert seen and all(seen)
