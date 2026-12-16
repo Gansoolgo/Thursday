@@ -1241,8 +1241,12 @@ class BandHandover:
         sent: list | None = None,
         gate: Callable[[], str] | None = None,
         last: Callable[[], str] | None = None,
+        back_from: str | None = None,
     ) -> SkillResult:
-        """gate(): 명령을 보내기 바로 직전에 통과해야 하는 검사 ("" 이면 통과하고 곧바로 보낸다 —
+        """back_from: 집게 닫기 걸음 이름. 주면 빈 집게로 놓쳤을 때 남은 걸음으로 올라온다
+        (_back_from_miss).
+
+        gate(): 명령을 보내기 바로 직전에 통과해야 하는 검사 ("" 이면 통과하고 곧바로 보낸다 —
         관절 읽기 · 길 검사는 그 전에 끝나 있다, Codex R9-F1). arrival.wait_s 동안 기다리며 정지 ·
         모터를 계속 본다 (팔은 서 있다). 끝내 안 되면 observations["no_arrival"] · "hand_gone" 에
         이유를 남기고 그 자리에 선다. 관절을 못 읽은 것 (JOINTS_LOST) 은 손이 아니라 장치 이상이라
@@ -1326,7 +1330,11 @@ class BandHandover:
                 danger,
                 guard=guard,
                 squeeze_pct=s.squeeze_pct,
+                stop_on_missed=back_from is None,
             )
+            if back_from is not None and r.status == "MISSED":
+                tail = _split(plan, back_from)[1]
+                r = self._back_from_miss(arm, tail, s, danger, guard, r, obs)
         except Exception as e:  # 통신 오류 등 — 팔을 세우고 실패로
             pk._MoveSkill._stop(arm)
             return self._result("HOLD", "STATE_INVALID", {**obs, "error": str(e)}, t0)
@@ -1609,7 +1617,55 @@ class BandHandover:
 
     def _run_hold(self, arm_id: str, found: _Planned, obs: dict, t0: float) -> SkillResult:
         self._note_hold(found, obs)
-        return self._run(arm_id, found.plan, obs, t0, self._hold_box(arm_id))
+        box = self._hold_box(arm_id)
+        return self._run(arm_id, found.plan, obs, t0, box, back_from=CLOSING_STEP)
+
+    def _back_from_miss(
+        self,
+        arm,
+        tail: list[motion.Step],
+        s,
+        danger: Callable[[], str],
+        guard,
+        missed: motion.RunResult,
+        obs: dict,
+    ) -> motion.RunResult:
+        """빈 집게가 다 닫힌 놓침 → 팔을 세우지 않고 집으러 온 길로 올라가 대기 자리로.
+
+        12/16 사용자 결정: 낮게 선 채 남으면 조각이 가려 다시 볼 수 없고 사람이 팔을 빼야 했다.
+        tail 은 집기 계획에서 닫기 뒤에 남은 걸음 (계획 때 검사한 길), 걸음마다 검사도 그대로다.
+        덜 닫힘 · 못 읽음 (쥐었을 수 있음) · 정지 · 취소면 움직이지 않는다.
+        """
+        if (
+            missed.stop_failed
+            or getattr(arm, "stopped", False)
+            or motion.grip_state(arm) != motion.GRIP_EMPTY
+        ):
+            return missed
+        obs["grip_empty"] = True
+        if self.cancelled is not None and self.cancelled():
+            pk._MoveSkill._stop(arm)
+            return missed
+        back = motion.execute(
+            arm,
+            motion.Plan(tail),
+            s.speed_pct,
+            s.close_pct,
+            s.open_pct,
+            danger,
+            guard=guard,
+            squeeze_pct=s.squeeze_pct,
+        )
+        if back.status == "DONE":
+            obs["back_from_miss"] = True
+            return missed
+        obs["back_failed"] = f"{back.at}: {back.message}"
+        if back.status == "ESTOP" or back.stop_failed:
+            # 올라가다 정지 — 정지로 올린다. run_at 은 닫기 걸음 그대로 (쥔 채 선 것이 아니다)
+            return replace(
+                missed, status="ESTOP", message=back.message, stop_failed=back.stop_failed
+            )
+        return missed
 
     def _pick_aligned(
         self,
@@ -1709,6 +1765,16 @@ class BandHandover:
                 pk._MoveSkill._stop(arm)
             if bool(getattr(arm, "stopped", False)):
                 obs["run_status"] = "ESTOP" if res.code == "ESTOP" else "FAILED"
+            elif res.status == "FAILED" and res.code == "GRASP_FAILED":
+                # 못 집고 낮게 (또는 보는 자리에) 남는다 → 빈 집게로 들어 대기 자리로 (12/16)
+                back = self.carry_back(arm_id, None, others=[*(others or ()), obj])
+                if back.status == "SUCCESS":
+                    obs["back_from_miss"] = True
+                else:
+                    obs["back_failed"] = back.observations.get("reason") or back.failure_code
+                    if back.failure_code == "ESTOP":
+                        obs["run_status"] = "ESTOP"
+                        return self._result("HOLD", "ESTOP", obs, t0)
             return self._result(res.status, res.code, obs, t0)
         got = done["planned"]
         tail = [

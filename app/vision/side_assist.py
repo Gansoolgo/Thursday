@@ -798,7 +798,8 @@ class SideBuilder:
         rec = RecordingSegmenter(segment)
         pairs = slot_filter.pairs if slot_filter is not None else None
         # 3프레임 규칙은 apply 에서
-        res = vw.build_world_state(rgb, segment=rec, pairs=pairs, **top)
+        sights = slot_filter.sights if slot_filter is not None else None
+        res = vw.build_world_state(rgb, segment=rec, pairs=pairs, sights=sights, **top)
         try:
             side = self.load_camera(side_rgb=side_rgb)
         except Exception as e:  # 측면 보정 파일이 망가져도 위 카메라로는 계속 본다

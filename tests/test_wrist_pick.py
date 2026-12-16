@@ -156,12 +156,16 @@ def test_corrected_spot_is_grasped_and_carried_with_the_squeeze_value():
     assert r.observations["held"]["corners"] and arm.stops == 0
 
 
-def test_missed_grasp_does_not_stop_the_arm_or_lift():
+def test_missed_grasp_lifts_back_to_wait_without_stopping():
+    """12/16: 못 쥐면 낮은 자리에 남지 않고 곧장 올라가 대기 자리로 (다시 보고 다시 잡게)."""
     fake = Fake()
     arm = MockJointArm(START, piece_grip=None)
-    run_with(fake, arm)
+    r, _ = run_with(fake, arm)
     assert fake.grasp_run.status == "MISSED" and arm.stops == 0
-    assert arm.sent[-1][5] == CLOSE and arm.sent[-1][2] == pytest.approx(12.5)
+    closed = next(i for i, t in enumerate(arm.sent) if t[5] == CLOSE)
+    assert arm.sent[closed][2] == pytest.approx(12.5)  # 닫은 곳은 그대로
+    assert arm.sent[-1][:3] == pytest.approx([150.0, 235.0, 150.0], abs=1.0)
+    assert r.observations.get("back_from_miss") or r.observations.get("grip_empty")
 
 
 @pytest.mark.parametrize(

@@ -231,9 +231,13 @@ def test_hand_over_slot_pick_can_tilt_too(monkeypatch, piece, yaw):
     def choose():
         x, y = ARMS["follower_2"]
         q = ik.mat_to_joints("follower_2", x, y, motion.ABOVE_MM, 0.0)
+        # 기울임 시험은 이 자리에서 수직이 안 되는 손끝 값이 필요하다 — 12/16 보정 전 값으로 고정
+        setup = replace(
+            pk.DEFAULT_SETUPS["follower_2"], grasp_shift=(0.0, -2.0), mat_bias=(-21.0, 14.0)
+        )
         sk = pk.HandOverSkill(
             {"follower_2": MockJointArm([*q.q_deg, OPEN])},
-            {"follower_2": pk.DEFAULT_SETUPS["follower_2"]},
+            {"follower_2": setup},
             posture=pk.canonical_posture,
             sees_all=lambda: True,
         )

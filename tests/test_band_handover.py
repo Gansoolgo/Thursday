@@ -140,7 +140,84 @@ def test_pick_hold_reports_a_missed_grasp():
     empty = MockJointArm(START, piece_grip=None)  # 닫으면 끝까지 닫힘 = 못 쥠
     sk = skill(arms={"follower_1": empty, "follower_2": MockJointArm(START)})
     r = sk.pick_hold("follower_1", piece())
-    assert r.failure_code == "GRASP_FAILED" and empty.stopped
+    assert r.failure_code == "GRASP_FAILED"
+    # 빈 집게로 확인된 놓침: 세우지 않고 올라가 대기 자리로 (12/16)
+    assert not empty.stopped and r.observations["back_from_miss"] is True
+    assert r.observations["run_status"] == "MISSED" and r.observations["grip_empty"] is True
+    assert r.observations["run_at"] == "집게 닫기"
+    last = empty.sent[-1]
+    assert last[:3] == pytest.approx([150.0, 235.0, 150.0], abs=1.0)  # 대기 자리 손끝
+    assert last[motion.GRIPPER] < OPEN  # 올라오는 동안 열지 않음
+
+
+def test_missed_grasp_goes_straight_up_before_moving_sideways():
+    empty = MockJointArm(START, piece_grip=None)
+    sk = skill(arms={"follower_1": empty, "follower_2": MockJointArm(START)})
+    sk.pick_hold("follower_1", piece())
+    closed = next(i for i, q in enumerate(empty.sent) if q[motion.GRIPPER] == CLOSE)
+    down, up = empty.sent[closed], empty.sent[closed + 1]
+    assert up[:2] == pytest.approx(down[:2], abs=1.0) and up[2] > down[2] + 20.0
+
+
+def test_a_jammed_close_is_not_moved():
+    """덜 닫혔지만 쥐었다고 볼 만큼도 아니면 (걸림) 예전처럼 그 자리에 선다."""
+    jam = MockJointArm(START, piece_grip=None)
+    close = jam.move_joints
+
+    def stuck(joints, *a, **kw):
+        res = close(joints, *a, **kw)
+        if joints[motion.GRIPPER] == CLOSE:
+            jam.joints[motion.GRIPPER] = OPEN  # 집게가 안 움직였다
+        return res
+
+    jam.move_joints = stuck
+    sk = skill(arms={"follower_1": jam, "follower_2": MockJointArm(START)})
+    r = sk.pick_hold("follower_1", piece())
+    assert r.failure_code == "GRASP_FAILED" and jam.stopped
+    assert "back_from_miss" not in r.observations
+    assert jam.sent[-1][motion.GRIPPER] == CLOSE  # 닫기 뒤로는 아무것도 안 보냄
+
+
+def test_a_failed_wrist_grasp_lifts_back_to_wait():
+    """손목으로 맞춰도 못 집고 끝나면 보는 자리에 남지 않고 빈 집게로 대기 자리에 온다."""
+
+    class Gave:
+        status, code, steps, reason = "FAILED", "GRASP_FAILED", [], "3번 시도에 못 잡음"
+
+        def observations(self):
+            return {"wrist_aligned": True, "attempts": 3}
+
+    class Aligner:
+        def run(self, obj, grasp, approach):
+            assert approach() is None  # 조각 위까지 갔다
+            return Gave()
+
+    a = MockJointArm(START)
+    sk = skill(arms={"follower_1": a, "follower_2": MockJointArm(START)})
+    sk.aligner = lambda *args, **kw: Aligner()
+    r = sk.pick_hold("follower_1", piece())
+    assert r.failure_code == "GRASP_FAILED" and not a.stopped
+    assert r.observations["back_from_miss"] is True
+    assert a.sent[-1][:3] == pytest.approx([150.0, 235.0, 150.0], abs=1.0)
+
+
+def test_a_stop_while_coming_back_from_a_miss_is_reported():
+    empty = MockJointArm(START, piece_grip=None)
+    move = empty.move_joints
+    seen = {"closed": False}
+
+    def stop_after_close(joints, *a, **kw):
+        if seen["closed"]:
+            empty.stop()
+        res = move(joints, *a, **kw)
+        seen["closed"] = seen["closed"] or joints[motion.GRIPPER] == CLOSE
+        return res
+
+    empty.move_joints = stop_after_close
+    sk = skill(arms={"follower_1": empty, "follower_2": MockJointArm(START)})
+    r = sk.pick_hold("follower_1", piece())
+    assert r.failure_code == "ESTOP" and empty.stopped
+    assert "back_from_miss" not in r.observations and r.observations["back_failed"]
 
 
 # ---------------- 손 위에 놓기 ----------------

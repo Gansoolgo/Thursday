@@ -145,6 +145,25 @@ class MockSO101Arm:
             self.torque_on = on
         return True
 
+    def free_gripper(self) -> bool:
+        """집게 모터 토크만 끄기 (robot.SO101Arm 과 같은 모양)."""
+        self.calls.append(("free_gripper",))
+        if self._should_fail("free_gripper") or not self.ok or self.role != "follower":
+            return False
+        self.grip_state = None
+        self.torque_motors = [*[int(bool(self.torque_on))] * (len(JOINTS) - 1), 0]
+        return True
+
+    def hold_gripper(self) -> float | None:
+        """지금 집게 자리를 유지하며 토크 다시 켜기. 그 자리(%) 또는 None."""
+        self.calls.append(("hold_gripper",))
+        if self._should_fail("hold_gripper") or not self.ok or self.role != "follower":
+            return None
+        with self.lock:
+            self.torque_motors = [1] * len(JOINTS)
+            self.torque_on = True
+            return round(float(self._joints[-1]), 1)
+
     # ---------- 움직이기 (팔로워만) ----------
     def move_joints(
         self,

@@ -592,3 +592,61 @@ def test_vague_detection_in_the_slot_margin_closes_it_and_is_an_obstacle(off):
     w = build([det("soma_t", 0.9, S2), det("soma_z", 0.9, S4), det("soma_z", 0.55, at)]).world
     assert w["valid"] is True and w["slots"]["S1"]["occupied_by"] == vw.UNKNOWN_OBJECT
     assert pk.unknown_slots(w["slots"], {o["id"] for o in w["objects"]}) == ["S1"]
+
+
+# ---- 가림 (12/16: 팔이 T 의 한 칸을 가려 -4° 를 -141° 로 읽음) ----
+def cut_left(mask, part=0.3):
+    """왼쪽 part 만큼을 가린 마스크 (팔이 조각 끝을 덮은 것처럼)."""
+    out = mask.copy()
+    cols = np.sort(np.nonzero(out)[1])
+    out[:, : cols[int(len(cols) * part)] + 1] = False
+    return out
+
+
+def see(mask, f, **kw):
+    return build([("soma_t_0", 0.9, mask)], slot_filter=f, **kw)
+
+
+def test_covered_piece_keeps_the_pose_seen_before():
+    whole = piece_mask("soma_t", 0.0, (215.0, 285.0))
+    f = vw.SlotFilter()
+    first = see(whole, f).world["objects"][0]
+    r = see(cut_left(whole), f)
+    obj = r.world["objects"][0]
+    assert obj["yaw_deg"] == first["yaw_deg"]
+    assert obj["pose_mm"] == first["pose_mm"]
+    assert r.posture(obj) is not None
+    assert any("앞서 잘 보인 값" in n for n in r.notes)
+
+
+def test_covered_from_the_start_is_yaw_unknown():
+    cut = cut_left(piece_mask("soma_t", 0.0, (215.0, 285.0)))
+    f = vw.SlotFilter()
+    r = see(cut, f)
+    assert r.world["objects"][0]["yaw_deg"] is None
+    assert f.sights == {}
+
+
+def test_clear_view_of_a_moved_piece_replaces_the_memory():
+    f = vw.SlotFilter()
+    see(piece_mask("soma_t", 0.0, (215.0, 285.0)), f)
+    moved = piece_mask("soma_t", 90.0, (215.0, 365.0))
+    obj = see(moved, f).world["objects"][0]
+    assert math.dist(obj["pose_mm"][:2], (215.0, 365.0)) < 4.0
+    covered = see(cut_left(moved), f).world["objects"][0]
+    assert covered["yaw_deg"] == obj["yaw_deg"]
+
+
+def test_moved_while_covered_is_yaw_unknown_and_keeps_memory():
+    f = vw.SlotFilter()
+    see(piece_mask("soma_t", 0.0, (215.0, 285.0)), f)
+    before = f.sights["soma_t"]
+    r = see(cut_left(piece_mask("soma_t", 0.0, (215.0, 365.0))), f)
+    assert r.world["objects"][0]["yaw_deg"] is None
+    assert f.sights["soma_t"] is before
+
+
+def test_moving_frame_is_not_remembered():
+    f = vw.SlotFilter()
+    see(piece_mask("soma_t", 0.0, (215.0, 285.0)), f, moving=True)
+    assert f.sights == {}

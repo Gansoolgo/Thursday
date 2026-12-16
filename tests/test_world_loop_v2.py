@@ -767,3 +767,12 @@ def test_observe_ends_at_once_when_cancelled():
     t = time.monotonic()
     assert loop.observe(cancelled=lambda: asked.append(1) or len(asked) > 2) is None
     assert time.monotonic() - t < 5.0 and len(asked) == 3
+
+
+def test_restart_chain_keeps_clear_sightings():
+    """팔이 움직여 연속 횟수를 버려도 잘 보인 자세의 기억은 남는다 (가림, 12/16)."""
+    from app.core.world_loop import _restart_chain
+
+    f = vw.SlotFilter()
+    f.sights["soma_t"] = "본 것"
+    assert _restart_chain(f).sights == {"soma_t": "본 것"}

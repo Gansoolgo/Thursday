@@ -1671,8 +1671,13 @@ class Assembly(EndFlow):
                 return False
             if math.dist(o.pose_mm[:3], b.pose_mm[:3]) > SAME_MM:
                 return False
-            if o.yaw_deg is None or b.yaw_deg is None:
-                return o.yaw_deg is None and b.yaw_deg is None
+            if b.yaw_deg is None:
+                # 집을 때 방향을 몰랐으면 Skill 은 그 물건을 넉넉한 네모 (자세 모름) 로 보고 길을
+                # 세웠다 → 지금 방향이 보여도 같은 자리면 그때 이미 더 넓게 본 것이다 (12/16 S4:
+                # 서 있는 soma_b 가 2mm 그대로인데 방향만 새로 읽혀 되돌려 놓기가 거절됨)
+                return True
+            if o.yaw_deg is None:
+                return False
             d = abs(float(o.yaw_deg) - float(b.yaw_deg)) % 360.0
             return min(d, 360.0 - d) <= SAME_DEG
 

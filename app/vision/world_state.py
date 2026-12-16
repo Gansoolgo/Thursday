@@ -232,6 +232,7 @@ class SlotFilter:
         # 바뀌는 것을 세다가 끊긴 칸. 측면을 못 쓰는 화면에서 비어 보여도 빈칸이라고 하지 않는다
         self.waiting: set[str] = set()
         self.pairs: dict[str, str] = {}  # 둘로 보이는 종류 → 지난 판단 "one" · "ask" (narrow_same)
+        self.sights: dict[str, Sighting] = {}  # 종류 → 잘 보인 때의 자세 (look)
 
     def forget(self, sids: Iterable[str]) -> None:
         """못 본 칸의 연속 횟수를 버린다 (확정한 상태는 남긴다)."""
@@ -504,6 +505,70 @@ def _unsure_in_slots(
     return out
 
 
+# ---------------- 가림 ----------------
+# 팔 · 손이 조각 일부를 가리면, 남은 모양에 맞춘 각도 · 위치는 엉뚱할 수 있다 (12/16 실물: 팔 2 가
+# T 의 한 칸을 가려 -4° 를 -141° 로 읽고 비스듬히 집으려 함). 값은 그날 위 카메라 화면 14장에서
+# 정함: 잘 보인 조각은 보인 비율 0.89 · 안 비율 0.82 이상, 틀리게 읽은 것은 보인 0.84 이하이거나
+# 안 0.70 이하.
+CLEAR_COVER = 0.87  # 맞춘 자세의 모양 중 마스크에 보인 비율
+CLEAR_CONTAIN = 0.76  # 마스크 중 맞춘 모양 안에 든 비율
+SPOT_CONTAIN = 0.90  # 가린 화면: 마스크가 기억한 모양 안에 이만큼 들면 안 움직인 것
+SPOT_SEEN = 0.30  # 그때 기억한 모양 중 적어도 이만큼은 보여야 한다 (부스러기 · 헛것)
+SPOT_GROW_PX = 2  # 마스크 테두리 흔들림
+
+
+@dataclass(frozen=True)
+class Sighting:
+    """잘 보인 때의 자세와 그때 사진에 보여야 할 모양."""
+
+    fit: sp.PieceFit
+    shape: np.ndarray  # bool 마스크 (사진 크기)
+
+
+def _share(mask: np.ndarray, other: np.ndarray) -> float:
+    """other 중 mask 와 겹친 비율."""
+    n = int(other.sum())
+    return float((mask & other).sum()) / n if n else 0.0
+
+
+def _grow(mask: np.ndarray, px: int) -> np.ndarray:
+    out = mask.copy()
+    for _ in range(px):
+        wider = out.copy()
+        wider[1:] |= out[:-1]
+        wider[:-1] |= out[1:]
+        wider[:, 1:] |= out[:, :-1]
+        wider[:, :-1] |= out[:, 1:]
+        out = wider
+    return out
+
+
+def flat_layers(cls: str) -> int:
+    """기본 자세의 층수."""
+    return sp.resting_postures(sp.SHAPES[cls])[canonical_index(cls)].layers
+
+
+def look(
+    mask, fit: sp.PieceFit, cam: sp.CameraModel, cube: float, seen: Sighting | None
+) -> tuple[sp.PieceFit | None, Sighting | None, str]:
+    """이 화면의 맞춤을 믿을지. → (쓸 자세 | None 각도 모름, 새로 기억할 것, 메모).
+
+    - 잘 보임: 이 화면의 자세를 쓰고 기억한다.
+    - 가렸지만 보이는 부분이 기억한 모양 안: 안 움직인 것 → 기억한 자세를 쓴다.
+    - 둘 다 아니면 모른다 (가린 채 옮겼거나, 처음부터 가려 있었다).
+    """
+    mask = np.asarray(mask, bool)
+    now = sp.render_mask(cam, fit.cells, fit.yaw_deg, fit.pose_mm[:2], cube, mask.shape)
+    cover, contain = _share(mask, now), _share(now, mask)
+    if cover >= CLEAR_COVER and contain >= CLEAR_CONTAIN:
+        return fit, Sighting(fit, now), ""
+    if seen is not None and seen.shape.shape == mask.shape:
+        inside = _share(_grow(seen.shape, SPOT_GROW_PX), mask)
+        if inside >= SPOT_CONTAIN and _share(mask, seen.shape) >= SPOT_SEEN:
+            return seen.fit, None, f"가려짐 (보인 {cover:.2f}) → 앞서 잘 보인 값"
+    return None, None, f"가려짐 (보인 {cover:.2f} · 안 {contain:.2f}), 기억한 값 없음 → 각도 모름"
+
+
 def _camera(H, size: tuple[int, int]) -> tuple[sp.CameraModel | None, str | None]:
     """H → 카메라 모델. 못 쓰는 H(모양 · 값 이상, 특이 행렬, 초점 못 구함)면 (None, 이유)."""
     try:
@@ -537,6 +602,7 @@ def build_world_state(
     step_deg: float = 6.0,
     shapes: Mapping | None = None,
     pairs: dict[str, str] | None = None,
+    sights: dict[str, Sighting] | None = None,
     sides: ArmSides | None = None,
     moving_arms: Iterable[str] = (),
     side_off: bool = False,
@@ -560,6 +626,7 @@ def build_world_state(
         안 넘기면 사진 한 장만 본 결과다 (새 필터의 첫 프레임과 같음).
     pairs: 같은 조각이 둘로 보일 때의 지난 판단. 안 주면 slot_filter 의 것 (slot_filter 를 따로 쓰는
         측면 도움만 넘긴다).
+    sights: 조각 종류마다 잘 보인 때의 자세 (look). 안 주면 slot_filter 의 것. 여기에 갱신한다.
     sides: 넘기면 trusted_arms · unsettled_slots 도 낸다 (결정 1-3 · 1-4 · 2-1). valid 의 뜻은 같다.
     moving_arms: 찍을 때 움직이던 팔 (sides 와 함께). 그 팔 쪽만 못 믿는다: 3프레임 규칙을 세지
         않고, 반대쪽에 같은 종류가 있으면 이쪽 것은 objects 에서 뺀다 (unsure 로 센다).
@@ -568,6 +635,8 @@ def build_world_state(
     """
     if pairs is None and slot_filter is not None:
         pairs = slot_filter.pairs
+    if sights is None and slot_filter is not None:
+        sights = slot_filter.sights
     if trust_flat is None:
         trust_flat = grasp_config.load().trust_flat
     trust_flat = trust_flat and shapes is None  # 기본 자세는 팀 조각 모양에만 있다
@@ -714,9 +783,29 @@ def build_world_state(
             masks[oid] = p["det"][2]
             yaw = fit.yaw_deg
             high = lifted.get((id(p["det"][2]), p["cls"]))
+            occluded = False
+            # 깊이로 재서 서 있는 자세를 고른 것은 그대로 둔다 (집기는 높이로 거절). 깊이 없이
+            # 윤곽만으로 고른 서 있는 자세는 가려서 잘못 맞춘 것일 수 있어 본다
+            stood = depth_mm is not None and fit.layers != flat_layers(p["cls"])
+            stood = stood and trust_flat
+            if high is None and not stood:  # 가린 화면이면 기억한 자세로 · 없으면 모름
+                before = None if sights is None else sights.get(p["cls"])
+                used, keep, why = look(p["det"][2], fit, cam, cube_mm, before)
+                if why:
+                    notes.append(f"{oid}: {why}")
+                if used is None:
+                    occluded = True
+                else:
+                    fit, yaw = used, used.yaw_deg
+                    # 믿는 화면에서 본 것만 기억 (움직이는 팔 쪽의 공중 조각을 남기지 않게)
+                    trust = valid or (bool(trusted) and sides.of(fit.pose_mm[0]) in trusted)
+                    if keep is not None and sights is not None and trust:
+                        sights[p["cls"]] = keep
             if high is not None:  # 매트 위에 놓인 자세가 아니다 — 높이도 자리도 못 믿는다
                 yaw = None
                 notes.append(f"{oid}: 잰 높이 {high:.0f}mm 가 어느 자세보다도 높음 → 각도 모름")
+            elif occluded:
+                yaw = None
             elif fit.iou < FIT_IOU_MIN:
                 yaw = None
                 notes.append(f"{oid}: 실루엣 겹침 {fit.iou:.2f} < {FIT_IOU_MIN} → 각도 모름")

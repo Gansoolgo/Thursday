@@ -1841,13 +1841,13 @@ def test_shut_steps_only_when_the_gripper_is_open():
 
 def test_half_closed_gripper_is_left_as_is():
     """열기값보다 눈에 띄게 닫힌 집게는 무언가 쥐었을 수 있어 닫지 않는다 (Codex 12/09 F3)."""
-    arm = MockJointArm([*START_OUT[:5], 20.0], piece_grip=None)
+    arm = MockJointArm([*START_OUT[:5], 14.0], piece_grip=None)  # 25mm 조각을 쥐면 12.5~14%
     r = sb.go_standby(
         arm, "follower_1", GOAL_1, danger=lambda _a: lambda: "", obstacle_top_mm=0,
         close_pct=CLOSE_1,
     )  # fmt: skip
     assert r.status == "SUCCESS", r.observations
-    assert [s[motion.GRIPPER] for s in arm.sent] == [20.0]  # 닫기 걸음 없음
+    assert [s[motion.GRIPPER] for s in arm.sent] == [14.0]  # 닫기 걸음 없음
     assert "반쯤 닫힘" in r.observations["notes"][0]
 
 

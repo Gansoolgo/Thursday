@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -131,7 +132,8 @@ FOLLOWER_1_PARK_MM = (95.0, 330.0, 120.0)
 #   (docs/records/experiments/2026-12-09_183_vision-pick-to-handover.md). 칸 가장자리 밖은 확인 전.
 DEFAULT_SETUPS: dict[str, ArmSetup] = {
     "follower_1": ArmSetup(
-        40.0,
+        # 12/16: 사용자가 손으로 맞춘 값 (spikes/pick_compare.py --grip). 예전 40
+        21.3,
         5.0,
         motion.CHECKED_AREA["follower_1"],
         park_mm=FOLLOWER_1_PARK_MM,
@@ -147,16 +149,74 @@ DEFAULT_SETUPS: dict[str, ArmSetup] = {
     "follower_2": ArmSetup(
         # 12/14: 90% 로 열고 내려가다 옆 조각에 닿아 L 을 못 집음 → 60% → 30% → 45% (사용자 결정).
         # 30% 에선 A 를 두 번 빈 집게로 닫음. T 를 쥐면 12.5~14% 라 여유를 너무 줄이면 손가락이 얹힘
-        45.0,
+        # 12/16: 사용자가 손으로 맞춘 값 22.7 (spikes/pick_compare.py --grip). 예전 45
+        22.7,
         5.0,
         motion.CHECKED_AREA["follower_2"],
         squeeze_pct=5.0,
-        grasp_shift=(0.0, -2.0),
-        mat_bias=(-21.0, 14.0),
+        # 12/16: mat_bias 는 팔 자체의 어긋남 (TIP_FIX 의 ref 값 (-9.1, 3.1), 팔 1 과 같은 뜻),
+        # 고정 손가락 쪽으로 비키는 양은 집게 축 (grasp_shift). 예전 (-21, 14) · (0, -2) 는 한 방향
+        # (-88°) 에서 맞춰, 닫는 방향에 따라 옆으로 최대 15mm · 고정 손가락 쪽 -3~18mm 로 벗어났다
+        # (Z 옆 칸 위를 누름). 지금 값은 어느 방향이든 고정 손가락 쪽 13mm · 옆 0
+        grasp_shift=(0.0, -13.0),
+        mat_bias=(-9.0, 3.0),
         grasp_lower_mm=3.0,
         tip_fix=motion.TIP_FIX["follower_2"],  # 12/14 위치별 손끝 보정 (실측 8자리 3mm 안)
     ),
 }
+
+
+# 손으로 맞춘 집게 연 값 (이 PC 값 · git 밖). spikes/pick_compare.py --grip 이 쓴다
+OPENING_PATH = Path(__file__).resolve().parents[2] / "logs" / "hanbang" / "gripper_open.json"
+MIN_OPEN_PCT = 20.0  # 25mm 조각을 쥐면 12.5~14% — 더 좁으면 손가락이 조각을 누르며 내려간다
+
+
+def opening_problem(pct) -> str:
+    """손으로 맞춘 집게 연 값을 못 쓰는 이유, 쓸 수 있으면 ""."""
+    if isinstance(pct, bool) or not isinstance(pct, int | float) or not math.isfinite(pct):
+        return f"집게 연 값이 숫자가 아닙니다: {pct!r}"
+    if not MIN_OPEN_PCT <= pct <= 100:
+        return f"집게 연 값 {pct:.1f}% 는 {MIN_OPEN_PCT:.0f} ~ 100% 밖입니다"
+    return ""
+
+
+def load_openings(path: Path | None = None) -> dict[str, float]:
+    """저장한 팔별 연 값. 파일이 없으면 {}, 못 쓰는 값이면 ValueError."""
+    path = OPENING_PATH if path is None else path
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: 팔 이름: 값 모양이 아닙니다")
+    for arm_id, pct in data.items():
+        why = opening_problem(pct) if arm_id in DEFAULT_SETUPS else "모르는 팔"
+        if why:
+            raise ValueError(f"{path} {arm_id}: {why}")
+    return {k: float(v) for k, v in data.items()}
+
+
+def save_opening(arm_id: str, pct: float, path: Path | None = None) -> Path:
+    """한 팔의 연 값을 저장한다 (다른 팔 값은 그대로)."""
+    path = OPENING_PATH if path is None else path
+    why = opening_problem(pct) if arm_id in DEFAULT_SETUPS else f"모르는 팔: {arm_id}"
+    if why:
+        raise ValueError(why)
+    data = {**load_openings(path), arm_id: round(float(pct), 1)}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    return path
+
+
+def apply_openings(path: Path | None = None) -> dict[str, float]:
+    """저장한 연 값을 DEFAULT_SETUPS 에 덮어쓴다. 앱 · 도구를 켤 때 한 번 부른다.
+
+    DEFAULT_SETUPS 를 고치는 것은 Skill 값과 대기 자세의 빈 집게 판정 (standby.empty_open_pct) 이
+    같은 값을 봐야 해서다. → 덮어쓴 값.
+    """
+    found = load_openings(path)
+    for arm_id, pct in found.items():
+        DEFAULT_SETUPS[arm_id] = replace(DEFAULT_SETUPS[arm_id], open_pct=pct)
+    return found
 
 
 def setups_with_standby(
@@ -1170,7 +1230,9 @@ class _MoveSkill:
             bad = motion.jaw_problem(axes, plan.steps[5].joints, gb)
             if bad and not motion.jaw_problem(axes, plan.steps[1].joints, aim):
                 raise ValueError(bad)
-            if turn:  # 손목이 반대쪽으로 풀리면 조각이 180° 어긋나 놓인다
+            if frame is not None:
+                # 손목이 반대쪽으로 풀리면 조각이 180° 어긋나 놓인다. 돌리지 않는 옮기기도 본다 —
+                # 팔 2 손목 한계 (-80°, 12/16) 로 같은 쪽 해가 없으면 반대쪽만 남는다 (Codex F1)
                 real = motion.turned_by(frame, plan.steps[1].joints, plan.steps[5].joints)
                 if abs((real - turn + 180.0) % 360.0 - 180.0) > TURN_TOL_DEG:
                     raise ValueError(f"놓을 때 {turn:.0f}° 가 아니라 {real:.0f}° 돕니다")

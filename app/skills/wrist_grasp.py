@@ -376,6 +376,7 @@ class WristAligner:
 
     # ---------------- 흐름 ----------------
     def _reset(self) -> None:
+        self._cls = ""
         self._last_photo = None
         self._steps: list[dict] = []
         self._failures: list[str] = []
@@ -388,6 +389,7 @@ class WristAligner:
         self._relocated = False
 
     def _run(self, obj, grasp, retry_budget, approach) -> AlignResult:
+        self._cls = obj.cls  # 손 비율 기록용
         self._check()
         if obj.yaw_deg is None:
             raise _Halt("GRASP_FAILED", "조각 방향을 모름")
@@ -512,8 +514,13 @@ class WristAligner:
                 )
             dist = math.hypot(off.dx_mm, off.dy_mm)
             done = dist <= cfg.stop_mm and abs(dyaw) <= cfg.stop_yaw_deg
-            t_new = target - rot(theta) @ g_ref
-            total = float(np.hypot(*(target - track.first_xy)))
+            # 보는 자리에는 회전 중심 보정 (R(θ) − I) d 가 이미 들어 있다 (_view_pose). 지금 집게 끝
+            # (g_now) 에도 그 보정이 들어 있으므로, 조각 쪽 값 t 와 합에서는 빼야 한다.
+            # 안 빼면 고칠 때마다 한 번 더 더해져 남은 거리가 |(R − I) d| 에서 멈추고
+            # 합도 그만큼 부푼다 (12/16 팔 2 T · V · Z)
+            shift = (rot(theta) - np.eye(2)) @ np.asarray(cfg.rot_offset_mm, float)
+            t_new = target - rot(theta) @ g_ref - shift
+            total = float(np.hypot(*(target - shift - track.first_xy)))
             rec.update(
                 corr_mm=[float(v) for v in corr],
                 dist_mm=dist,
@@ -587,7 +594,7 @@ class WristAligner:
         if img is None:  # 카메라 문제를 재시도로 덮지 않음 (Q2 가)
             raise _Halt("STATE_INVALID", "들어 올린 뒤 손목 사진 없음")
         self._last_photo = (img, None)
-        self._hand(img)
+        self._hand(img, "held")
         mask = self.segment(img)
         self._last_photo = (img, mask)
         self._check()
@@ -791,10 +798,43 @@ class WristAligner:
             self._check()
             self.sleep(cfg.frame_poll_s)
 
-    def _hand(self, img: np.ndarray) -> None:
+    def _hand(self, img: np.ndarray, where: str = "view") -> None:
         frac = float(self.hand_frac(img))
+        # 판정과 무관하게 매번 남긴다: 손 없는 때의 실제 값으로 문턱 여유를 본다 (12/16)
+        self._steps.append(
+            {"attempt": self._attempt, "hand_frac": round(frac, 5), "hand_where": where}
+        )
+        self._log_hand(frac, where)
         if frac > self.config.hand_max:
             raise _Halt("ARM_CONFLICT", f"손목 사진에 손이 보임 (살색 {frac:.1%})")
+
+    def _log_hand(self, frac: float, where: str) -> None:
+        """살색 비율을 photo_dir/hand_frac-날짜.jsonl 에 한 줄 (성공한 조립에서도 남는다).
+
+        기록은 덤 — 실패해도 맞추기를 바꾸지 않는다.
+        """
+        if self.photo_dir is None:
+            return
+        try:
+            import json
+
+            folder = Path(self.photo_dir)
+            folder.mkdir(parents=True, exist_ok=True)
+            row = {
+                "t": time.strftime("%H:%M:%S"),
+                "arm": self.arm_id,
+                "piece": self._cls,
+                "attempt": self._attempt,
+                "where": where,
+                "frac": round(frac, 5),
+                "limit": self.config.hand_max,
+            }
+            with (folder / f"hand_frac-{time.strftime('%Y%m%d')}.jsonl").open(
+                "a", encoding="utf-8"
+            ) as fh:
+                fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+        except Exception:
+            return
 
     # ---------------- 도우미 ----------------
     def _corrected(self, track: _Track) -> ObjectInfo:

@@ -470,9 +470,14 @@ def test_default_setups_use_only_checked_values():
     s = pk.DEFAULT_SETUPS["follower_2"]  # 12/09 전달 칸 시험 값 (S7 · S4 → H2)
     assert s.area == motion.CHECKED_AREA["follower_2"]  # 12/14 넓힘
     assert all(pk.DEFAULT_SETUPS[a].tip_fix is motion.TIP_FIX[a] for a in motion.TIP_FIX)
-    # 12/14 실물: 90% 로 열면 옆 조각에 닿아 45% (사용자 결정)
-    assert (s.open_pct, s.close_pct, s.squeeze_pct) == (45.0, 5.0, 5.0)
-    assert s.mat_bias == (-21.0, 14.0) and s.grasp_shift == (0.0, -2.0) and s.min_grasp_z is None
+    # 12/16: 사용자가 손으로 맞춘 연 값 (팔 1 21.3 · 팔 2 22.7)
+    assert pk.DEFAULT_SETUPS["follower_1"].open_pct == 21.3
+    assert (s.open_pct, s.close_pct, s.squeeze_pct) == (22.7, 5.0, 5.0)
+    assert s.mat_bias == (-9.0, 3.0) and s.grasp_shift == (0.0, -13.0) and s.min_grasp_z is None
+    # 12/16: mat_bias 는 위치별 보정 기준 자리의 팔 어긋남과 같다 (방향 따라 달라지는 값 X)
+    for arm_id, fix in motion.TIP_FIX.items():
+        err = fix.err(*fix.ref)
+        assert np.hypot(*(err - np.asarray(pk.DEFAULT_SETUPS[arm_id].mat_bias))) < 0.5, arm_id
     assert s.grasp_lower_mm == 3.0
     assert s.slot_grips is None  # 12/09 부터 팔 1 처럼 확인 범위 안 아무 방향
     # 시험 도구의 재기 · 칸 사이 옮기기 (아무 자리 · 높이) 는 그대로 막는다
@@ -1356,7 +1361,7 @@ def test_limit_goal_is_per_arm():
 
     q = [0.0, 0.0, 0.0, 0.0, -100.0, 5.0]
     assert th.limit_goal("follower_1", q)[4] == -70.0
-    assert th.limit_goal("follower_2", q)[4] == -100.0
+    assert th.limit_goal("follower_2", q)[4] == -80.0  # 12/16 -84.5° 에서 걸림
     assert th.limit_goal("follower_1", q)[5] == 5.0  # 집게는 그대로
 
 
@@ -1947,7 +1952,7 @@ def test_ik_pick_place_to_slot_uses_arm_defaults(monkeypatch):
     ipp.main(["--arm", "follower_2", *base])
     # 위치별 손끝 보정도 앱 값을 따른다 (Codex 12/14 F4)
     assert seen.pop("fix") is pk.DEFAULT_SETUPS["follower_2"].tip_fix is not None
-    assert seen == {"shift": [0.0, -2.0], "bias": [-21.0, 14.0], "lower": 3.0}
+    assert seen == {"shift": [0.0, -13.0], "bias": [-9.0, 3.0], "lower": 3.0}
     ipp.main(["--arm", "follower_1", *base])
     assert seen.pop("fix") is pk.DEFAULT_SETUPS["follower_1"].tip_fix
     assert seen == {

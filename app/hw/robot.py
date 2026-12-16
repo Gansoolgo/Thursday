@@ -922,6 +922,48 @@ class SO101Arm:
             self.error = ""
         return True
 
+    def free_gripper(self) -> bool:
+        """집게 모터 토크만 끈다 (사람이 손으로 벌림을 맞출 때). 다른 관절은 계속 버틴다.
+
+        끝나면 hold_gripper() 로 다시 켠다. 모터에서 다시 읽어 꺼졌는지 확인한다.
+        """
+        if self.dev is None or self.role != "follower":
+            return False
+        self.grip_state = None  # 손으로 움직인다 — 빈 집게 기록을 지운다
+        try:
+            with self.lock:
+                self.bus.disable_torque("gripper")
+                tq = self.bus.sync_read("Torque_Enable", normalize=False)
+        except Exception as e:
+            self.error = f"집게 토크 끄기 실패: {e}"
+            return False
+        return int(tq["gripper"]) == 0
+
+    def hold_gripper(self) -> float | None:
+        """지금 집게 자리를 목표로 쓰고 집게 토크를 다시 켠다. 그 자리(%)를, 못 하면 None.
+
+        목표를 먼저 쓴다 — 안 쓰면 손으로 옮기기 전 목표로 튄다.
+        두 번 읽어 안 맞으면 아무것도 쓰지 않는다.
+        """
+        if self.dev is None or self.role != "follower":
+            return None
+        try:
+            with self.lock:
+                a = self.bus.sync_read("Present_Position")
+                b = self.bus.sync_read("Present_Position")
+                if not agreed_position("gripper", a.get("gripper"), b.get("gripper")):
+                    self.error = (
+                        f"집게 위치를 못 믿음: {a.get('gripper')} · {b.get('gripper')} "
+                        "(토크를 켜지 않음)"
+                    )
+                    return None
+                self.bus.sync_write("Goal_Position", {"gripper": b["gripper"]})
+                self.bus.enable_torque("gripper")
+        except Exception as e:
+            self.error = f"집게 토크 켜기 실패: {e}"
+            return None
+        return round(float(b["gripper"]), 1)
+
     def close(self) -> None:
         """연결 끊기 (토크는 유지 — 끄려면 먼저 대기 자세 후 torque(False))."""
         if self.dev is not None:

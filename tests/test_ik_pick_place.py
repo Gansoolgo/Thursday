@@ -1,6 +1,7 @@
 """#4 IK 집어 옮기기 시험 도구 — 계산 · 순서 · 멈춤을 가짜 팔로 확인한다 (실제 팔 없음)."""
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -504,8 +505,15 @@ def test_arm2_grasp_keeps_jaw_side_from_any_start():
     assert pp.jaw_problem(axes, plan.steps[5].joints, gb) == ""
 
 
-def test_arm2_place_keeps_jaw_side_of_pick():
-    # B 를 A 와 따로 풀면 같은 닫힘 각도라도 손목 180° 반대 해 → 옮기는 동안 조각이 뒤집힘
+def test_arm2_place_keeps_jaw_side_of_pick(monkeypatch):
+    # B 를 A 와 따로 풀면 같은 닫힘 각도라도 손목 180° 반대 해 → 옮기는 동안 조각이 뒤집힘.
+    # 이 경우 같은 쪽 해는 손목 -98° 라 12/16 팔 2 손목 한계 (-80°) 밖 — 한계를 풀고 계산만 본다
+    from app.skills import ik
+
+    full = (float(ik.QMIN[4]), float(ik.QMAX[4]))
+    monkeypatch.setitem(
+        ik.CALIB_MAT, "follower_2", replace(ik.CALIB_MAT["follower_2"], roll_range_deg=full)
+    )
     solve = pp.mat_solver("follower_2", down_bias=False)
     axes = lambda q: pp.grip_axes("follower_2", q)  # noqa: E731
     ga = pp.aim_grasp(solve, axes, pp.Spot(390, 370, 55), 50, None, (0.0, -8.0))
@@ -513,6 +521,31 @@ def test_arm2_place_keeps_jaw_side_of_pick():
     assert alone.fixed_side[1] * ga.fixed_side[1] < 0  # 따로 풀면 반대쪽
     gb = pp.aim_grasp(solve, axes, pp.Spot(470, 370, 55), 50, ga.seed, (0.0, -8.0))
     assert gb.fixed_side[0] * ga.fixed_side[0] > 0 and gb.fixed_side[1] * ga.fixed_side[1] > 0
+
+
+def test_arm2_jaw_side_needing_a_blocked_wrist_is_refused():
+    """12/16 손목 한계: 같은 쪽 해가 -80° 밖이면 반대쪽 해만 나온다 → jaw_problem 이 거절."""
+    solve = pp.mat_solver("follower_2", down_bias=False)
+    axes = lambda q: pp.grip_axes("follower_2", q)  # noqa: E731
+    ga = pp.aim_grasp(solve, axes, pp.Spot(390, 370, 55), 50, None, (0.0, -8.0))
+    gb = pp.aim_grasp(solve, axes, pp.Spot(470, 370, 55), 50, ga.seed, (0.0, -8.0))
+    assert min(ga.seed[4], gb.seed[4]) >= -80.0
+    assert pp.jaw_problem(axes, gb.seed, ga)
+
+
+def test_probe_roll_check():
+    assert pp.roll_problem(45.0, [[0, 0, 0, 0, 50.0], [0, 0, 0, 0, 44.0]]) == ""
+    assert "손목이 -135°" in pp.roll_problem(45.0, [[0, 0, 0, 0, -135.0]])
+    assert pp.roll_problem(45.0, [[0, 0, 0, 0, float("nan")]])  # 모르는 값은 거절
+
+
+def test_arm2_move_that_would_flip_the_piece_is_refused():
+    """Codex F1: 손목 한계로 B 가 반대쪽 해만 되면 옮기기 계산에서 거절한다 (조각 180° 돎)."""
+    with pytest.raises(SystemExit, match="돕니다|고정 손가락"):
+        pp.main(
+            "--arm follower_2 --from 390 370 55 --to 470 370 55 --open 90 --close 5"
+            " --grasp-z 30 --place-z 30 --plan-only".split()
+        )
 
 
 def test_aim_grasp_zero_shift_keeps_point():
@@ -868,9 +901,87 @@ def test_arm2_probe_needs_height(monkeypatch):
         raise AssertionError("높이 검사에서 멈춰야 함")
 
     monkeypatch.setattr(pp, "connect", reached)
-    for extra in ("--probe", "--probe-grasp", "--probe --grasp-z 25 --above 50"):
+    for extra in ("--probe", "--probe --grasp-z 25 --above 50"):
         with pytest.raises(SystemExit, match="--grasp-z 30"):
             pp.main(f"--arm follower_2 --from 450 310 90 --open 90 --close 5 {extra}".split())
+    # 쥐어 보기는 조각 한 칸 가운데 (12.5mm) 까지만 (12/16) — 그 아래는 그대로 막는다
+    with pytest.raises(SystemExit, match=r"--grasp-z 12\.5 이상"):
+        pp.main(
+            "--arm follower_2 --from 450 310 90 --open 90 --close 5 --probe-grasp"
+            " --grasp-z 12.4".split()
+        )
+    # 확인 범위 밖 (재기 범위 안) 에서는 낮게 쥐어 보지 않는다 (Codex F2)
+    with pytest.raises(SystemExit, match="확인한 범위 안에서만"):
+        pp.main(
+            "--arm follower_2 --from 450 250 90 --open 90 --close 5 --probe-grasp"
+            " --grasp-z 12.5".split()
+        )
+    # 처짐 보정은 명령을 더 낮출 수 있다 (Codex F3)
+    with pytest.raises(SystemExit, match="--sag-comp"):
+        pp.main(
+            "--arm follower_2 --from 450 310 90 --open 90 --close 5 --probe-grasp"
+            " --grasp-z 12.5 --sag-comp".split()
+        )
+    for bad in ("nan", "200"):  # 손목 각도는 유한한 관절 범위 안 (Codex F4)
+        with pytest.raises(SystemExit, match="--roll"):
+            pp.main(
+                "--arm follower_2 --from 450 310 90 --open 90 --close 5 --probe"
+                f" --grasp-z 30 --roll {bad}".split()
+            )
+
+
+def test_arm2_grasp_probe_may_go_to_one_cube_height(monkeypatch):
+    class _Reached(Exception):
+        pass
+
+    def reached(_arm_id):
+        raise _Reached
+
+    monkeypatch.setattr(pp, "connect", reached)
+    with pytest.raises(_Reached):  # 높이 검사를 지나 연결까지 감
+        pp.main(
+            "--arm follower_2 --from 450 310 90 --open 22.7 --close 5 --probe-grasp"
+            " --grasp-z 12.5 --roll 45".split()
+        )
+    with pytest.raises(SystemExit, match="--roll"):  # 옮기기에는 손목 각도를 정하지 않는다
+        pp.main(
+            "--arm follower_2 --from 450 310 90 --to 480 340 0 --open 22.7 --close 5"
+            " --grasp-z 30 --roll 45 --plan-only".split()
+        )
+
+
+def test_sweep_plan_and_v_cells():
+    """--sweep: 한 자리에서 손목 각도 여러 개 (서로 15° 넘게 다름), V 조각은 닫는 방향을 비운다."""
+    from types import SimpleNamespace
+
+    args = SimpleNamespace(
+        arm="follower_2", no_down_bias=True, above=50.0, grasp_shift=[0.0, -13.0],
+        mat_bias=[-9.0, 3.0], fix=pp.TIP_FIX["follower_2"], open=22.7, close=5.0, grasp_z=12.5,
+    )  # fmt: skip
+    todo = pp.sweep_plan(args, pp.Spot(367, 370, 0))
+    rolls = [r for _, r in todo]
+    assert len(todo) >= 4
+    assert all(abs(a - b) > pp.ROLL_TOL_DEG for i, a in enumerate(rolls) for b in rolls[i + 1 :])
+    assert all(pp.QMIN[4] <= r <= pp.QMAX[4] for r in rolls)
+    for yaw in pp.SWEEP_YAWS:
+        g, nb, third = pp.v_cells(pp.Spot(367, 370, yaw))
+        c = (math.cos(math.radians(yaw)), math.sin(math.radians(yaw)))
+        d = (nb[0] - g[0], nb[1] - g[1])
+        assert g == (367, 370)
+        assert math.hypot(*d) == pytest.approx(25.0)
+        assert d[0] * c[0] + d[1] * c[1] == pytest.approx(0.0, abs=1e-9)  # 닫는 방향엔 칸 없음
+        assert math.hypot(third[0] - nb[0], third[1] - nb[1]) == pytest.approx(25.0)
+
+
+def test_sweep_needs_grasp_probe_without_roll(monkeypatch):
+    def reached(_arm_id):
+        raise AssertionError("인자 검사에서 멈춰야 함")
+
+    monkeypatch.setattr(pp, "connect", reached)
+    base = "--arm follower_2 --from 367 370 0 --open 22.7 --close 5"
+    for extra in ("--probe --grasp-z 30 --sweep", "--probe-grasp --grasp-z 12.5 --sweep --roll 45"):
+        with pytest.raises(SystemExit, match="--sweep"):
+            pp.main(f"{base} {extra}".split())
 
 
 def test_cli_probe_ignores_place_height(monkeypatch):
