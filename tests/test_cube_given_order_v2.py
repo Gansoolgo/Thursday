@@ -51,3 +51,13 @@ def test_no_given_order_keeps_old_shape():
     loop = cube.CubeLoop(frames=frames_at(clock), make_live=lambda: live, wall=clock)
     loop.step_once()
     assert loop.status()["given"] is None
+
+
+def test_obs_near_is_bool_with_motion():
+    """움직임 감지가 켜진 실물 판독에서도 Obs.near 는 True/False (배열이면 판독이 에러로 멈춤)."""
+    import inspect
+
+    from app.vision import cube_live_cam as cam
+
+    src = inspect.getsource(cam.CubeCameras.observe)
+    assert "near = _inmat" not in src

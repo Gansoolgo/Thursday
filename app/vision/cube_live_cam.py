@@ -466,8 +466,8 @@ class CubeCameras:
         if self.use_motion:
             gray = cv2.GaussianBlur(cv2.cvtColor(top_rgb, cv2.COLOR_RGB2GRAY), (5, 5), 0)
             if self._gray is not None:
-                near = _inmat(X, Y) & (Y < self.layout.asm_y_max + 30)
-                mv = (cv2.absdiff(gray, self._gray) > 25) & near
+                on_mat = _inmat(X, Y) & (Y < self.layout.asm_y_max + 30)
+                mv = (cv2.absdiff(gray, self._gray) > 25) & on_mat
                 moving = int(mv.sum())
                 seeds |= mv
             self._gray = gray
