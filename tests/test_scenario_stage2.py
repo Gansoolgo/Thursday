@@ -341,3 +341,49 @@ def test_b18_all_seven_pieces_end_the_assembly():
     assert sorted(fr.table.used()) == sorted(flow.PIECES), (fr.table.where, says[-5:])
     assert any("조립 끝" in s for s in says), says[-5:]
     assert not a.active
+
+
+def _released_with_question(fr):
+    """정지 → 정지 풀기 → "이어서 할까요?" 가 떠 있다."""
+    fr.event_arm = "follower_1"
+    _start(fr)
+    fr.run_for(30.0, until=lambda: fr.hub.estop)
+    assert fr.hub.estop, sc.says(fr)
+    fr.run_for(3.0)
+    fr.brain.release()
+    assert fr.brain.question and fr.brain.question["kind"] == "asm_resume"
+
+
+def test_b17_cancel_on_screen_does_not_ask_again():
+    """Codex F3: 화면 [취소] 로 이어하기 질문을 닫으면 다시 묻지 않는다."""
+    with sc.rig(flow.Case("fold", "asm", event="stop", at=1)) as fr:
+        _released_with_question(fr)
+        assert fr.brain.cancel_question()
+        fr.run_for(10.0)
+        a = fr.brain.assembly
+        assert fr.brain.question is None and not a.paused and not a.active, sc.says(fr)
+
+
+def test_b17_yes_while_waiting_does_not_ask_again(monkeypatch):
+    """Codex F2: "응" 뒤 손 감지 · 작업대 결과를 기다리는 동안 같은 질문을 또 만들지 않는다."""
+    with sc.rig(flow.Case("fold", "asm", event="stop", at=1)) as fr:
+        _released_with_question(fr)
+        monkeypatch.setattr(fr.brain, "_transient_unknown", lambda: "손 감지")
+        fr.say("응")
+        fr.run_for(3.0)
+        assert fr.brain.question is None, sc.says(fr)
+
+
+def test_b17_resume_after_the_last_piece_does_not_start_a_new_cube():
+    """Codex F1: 마지막 조각까지 건넨 뒤 정지였다면 "응" 은 새 큐브를 시작하지 않는다."""
+    with sc.rig(flow.Case("fold", "asm", event="stop", at=1)) as fr:
+        _released_with_question(fr)
+        a = fr.brain.assembly
+        a.placed = list(a.pieces)  # 다 건넸다 (마지막 조각을 놓고 돌아오다 정지)
+        a.given = [(p, "H1", i) for i, p in enumerate(a.pieces)]
+        fr.say("응")
+        fr.run_for(5.0)
+        says = sc.says(fr)
+        assert not a.active and not a.paused, says
+        assert any("이미 다 건넸어요" in t for t in says), says
+        assert sum("조립 시작할게요" in t for t in says) == 1, says  # 처음 시작 한 번뿐

@@ -13,13 +13,17 @@
 
 from __future__ import annotations
 
+import json
+import threading
 from types import SimpleNamespace
 
+import pytest
 from test_assembly import Skills, flow, settle, two, ws
 from test_brain_v2 import hub
 
 from app.core import assembly as asm
 from app.core import soma
+from app.core.cube_advisor import CubeAdvisor
 from app.ui.v2 import cube as cb
 from app.ui.v2 import runtime
 from app.vision import cube_live as cl
@@ -530,3 +534,378 @@ def test_r1b_f5_the_reader_s_first_waiting_report_does_not_fix_the_old_cube(two)
     a.cube.rep = _lt()  # 첫 실제 판독: 지난 큐브
     a._cube_sync(world["ws"])
     assert a._used() == [] and a.bench.seen == {}
+
+
+def _plan(oid):
+    return json.dumps(
+        dict(
+            decision="execute",
+            goal="hand_over",
+            task_id=None,
+            question=None,
+            reason=None,
+            steps=[dict(skill="hand_over", object_id=oid, slot_id=None)],
+        )
+    )
+
+
+def test_ai_reads_cells_and_announces_only_selected_piece(two):
+    a, sk = _flow(two, {"ws": ws(("soma_v", "S1"), ("soma_z", "S2"))}, rep=_lt())
+    requests = []
+
+    def model(messages, schema):
+        requests.append(json.loads(messages[-1]["content"]))
+        return _plan("soma_v_0")
+
+    a.advisor = CubeAdvisor(model)
+    a.start()
+    words = a.tick(True, set())
+    a.advisor.future.result(timeout=2)
+    if not a.jobs:
+        words += a.tick(True, set())
+    assert requests[0]["cells"] == _lt()["pieces"]
+    assert "soma_v" in requests[0]["candidates"]
+    assert asm.piece_name("soma_v") in " ".join(words)
+    settle(a, two)
+    assert sk.calls[0][2] == "soma_v"
+
+
+def test_ai_prefetch_in_order(two, monkeypatch):
+    monkeypatch.setattr(asm, "_opening_piece", lambda counts, previous: "soma_l")
+    sk = Skills()
+    a = flow(
+        two, sk, lambda: ws(("soma_p", "S1"), ("soma_l", "S4"), ("soma_t", "S2"), ("soma_v", "S5"))
+    )
+    a.next_pieces = lambda seq: {
+        (): {"soma_l": 9, "soma_p": 8, "soma_t": 7, "soma_v": 6},
+        ("soma_l",): {"soma_t": 5, "soma_p": 2},
+        ("soma_l", "soma_t"): {"soma_v": 2},
+    }.get(tuple(seq), {})
+    a.cube = Reader(report({}))
+    requests = []
+
+    def model(messages, schema):
+        data = json.loads(messages[-1]["content"])
+        requests.append(data)
+        return _plan(next(iter(data["candidates"].values()))["object_id"])
+
+    a.advisor = CubeAdvisor(model)
+    a.start()
+    sk.go.clear()
+    try:
+        words = a.tick(True, set())
+        assert two.busy_arms() == {"follower_1", "follower_2"}
+        assert a.order == ["soma_l", "soma_t"]
+        assert not requests
+        assert all(asm.piece_name(p) in " ".join(words) for p in a.order)
+        a.tick(True, set())
+        a.advisor.future.result(timeout=2)
+        assert len(requests) == 1
+        assert requests[0]["sequence"] == a.order
+        assert list(requests[0]["candidates"]) == ["soma_v"]
+    finally:
+        sk.go.set()
+    settle(a, two)
+    assert len(a.holding) == 2
+    assert a._due() == a.order[0]
+
+
+def test_ai_timeout_and_stale_answer():
+    release = threading.Event()
+
+    def slow(messages, schema):
+        release.wait(2)
+        return _plan("v")
+
+    options = {"V": {"object_id": "v", "ways": 1}}
+    advisor = CubeAdvisor(slow, timeout=0)
+    assert advisor.choose({}, [], options) == (False, None)
+    assert advisor.choose({}, ["T"], options) == (False, None)
+    release.set()
+    advisor.future.result(timeout=2)
+    assert advisor.choose({}, ["T"], options) == (False, None)
+
+
+def test_ai_unknown_target_falls_back(two):
+    a, sk = _flow(two, {"ws": ws(("soma_v", "S1"), ("soma_z", "S2"))}, rep=_lt())
+    a.advisor = CubeAdvisor(lambda *_: _plan("unknown"))
+    a.start()
+    words = a.tick(True, set())
+    a.advisor.future.result(timeout=2)
+    if not a.jobs:
+        words += a.tick(True, set())
+    settle(a, two)
+    assert sk.calls[0][2] == "soma_z"
+    assert asm.piece_name("soma_z") in " ".join(words)
+
+
+def test_ai_cannot_override_gate(two):
+    a, sk = _flow(two, {"ws": ws(("soma_v", "S1"), ("soma_z", "S2"))}, rep=_lt())
+    a.advisor = CubeAdvisor(lambda *_: _plan("soma_v_0"))
+    a.gate = lambda oid, ws: "거절" if oid == "soma_v_0" else None
+    a.start()
+    words = a.tick(True, set())
+    a.advisor.future.result(timeout=2)
+    if not a.jobs:
+        words += a.tick(True, set())
+    settle(a, two)
+    assert [call[2] for call in sk.calls] == ["soma_z"]
+    assert asm.piece_name("soma_z") in " ".join(words)
+    assert asm.piece_name("soma_v") not in " ".join(words)
+
+
+def test_ai_timeout_uses_existing_choice(two):
+    a, sk = _flow(two, {"ws": ws(("soma_v", "S1"), ("soma_z", "S2"))}, rep=_lt())
+    a.advisor = CubeAdvisor(lambda *_: _plan("soma_v_0"), timeout=0)
+    a.start()
+    words = a.tick(True, set())
+    settle(a, two)
+    assert sk.calls[0][2] == "soma_z"
+    assert asm.piece_name("soma_z") in " ".join(words)
+
+
+def test_opening_weights_and_ties(monkeypatch):
+    draws = []
+
+    def draw(pool, weights, k):
+        draws.append((pool, weights, k))
+        return [pool[-1]]
+
+    monkeypatch.setattr(asm.random, "choices", draw)
+    counts = {"L": 12, "P": 9, "T": 7, "V": 7, "A": 6, "Z": 0}
+    assert asm._opening_piece(counts, "L") == "V"
+    assert draws == [(["L", "P", "T", "V"], [3, 9, 7, 7], 1)]
+    assert asm._opening_piece({"Z": 0}, None) is None
+    assert asm._opening_piece({"P": 1}, "P") == "P"
+
+
+def test_opening_once_per_round_and_actual_fallback(two, monkeypatch):
+    calls = []
+
+    def choose(counts, previous):
+        calls.append(previous)
+        return "soma_t"
+
+    monkeypatch.setattr(asm, "_opening_piece", choose)
+    sk = Skills()
+    a = flow(two, sk, lambda: ws(("soma_p", "S1"), ("soma_t", "S2")))
+    a.cube = Reader(report({}))
+    a.advisor = CubeAdvisor(lambda *_: _plan("unknown"))
+    a.gate = lambda oid, ws: "거절" if oid == "soma_t_0" else None
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    assert a.last_opening == "soma_p"
+    a.stop()
+    a.start()
+    a.tick(True, set())
+    assert calls == [None]
+    a._gave("follower_1", "soma_p", "hand")
+    a.placed = list(a.pieces)
+    a.start()
+    a.gate = lambda *_: None
+    a.tick(True, set())
+    settle(a, two)
+    assert calls == [None, "soma_p"]
+    assert a.last_opening == "soma_t"
+
+
+def _linked_loop(a, rep):
+    loop = cb.CubeLoop(frames=lambda: (None, None, None, None), make_live=lambda: None)
+    runtime.attach_cube(SimpleNamespace(assembly=a, cube_loop=loop))
+    loop.report = cl.CubeReport.from_dict(rep)
+    loop.read_at = loop.wall()
+    return loop
+
+
+def test_confirmed_opening_first_on_screen():
+    original = cb.next_moves({})
+    target = cb.next_moves({}, keep=7)[-1]["piece"]
+    a = SimpleNamespace(active=True, order=[], placed=[])
+    loop = _linked_loop(a, report({}))
+    assert loop.status()["next"] == original
+    a.order.append("soma_" + target.lower())
+    assert loop.status()["next"][0]["piece"] == target
+    assert cb.next_moves({}) == original
+
+
+def test_screen_delivery_and_overlay_follow_unplaced_piece():
+    a = SimpleNamespace(active=True, placed=["soma_l"], order=["soma_v", "soma_z"])
+    loop = _linked_loop(a, report({}))
+    assert loop.status()["target"] == "soma_l"
+    loop.report = cl.CubeReport.from_dict(report({"soma_l": L2}))
+    assert loop.status()["target"] == "soma_v"
+    assert [m["piece"] for m in loop.status()["next"]] == ["V"]
+    loop.live = SimpleNamespace(
+        cams=SimpleNamespace(top_cam=SimpleNamespace(project=lambda xyz: xyz[:, :2]))
+    )
+    loop.size = (100, 100)
+    assert {m["piece"] for m in loop.overlay()} == {"V"}
+    a.placed.append(a.order.pop(0))
+    assert loop.status()["target"] == "soma_v"
+    a.aside = {"soma_v"}
+    assert loop.status()["target"] == "soma_z"
+    for rep in [
+        report({"soma_l": L2}, status="hand"),
+        report({"soma_l": L2}, order=["L?"]),
+        report({"soma_l": L2}, ambiguous=[{"kind": "seat"}]),
+    ]:
+        loop.report = cl.CubeReport.from_dict(rep)
+        assert loop.status()["uncertain"]
+        assert loop.status()["next"] == loop.overlay() == []
+    a.order = ["soma_p"]
+    loop.report = cl.CubeReport.from_dict(_lt())
+    assert loop.status()["target"] == "soma_p"
+    assert loop.status()["next"] == loop.overlay() == []
+
+
+def test_screen_best_position_beats_total_across_positions(two):
+    a, sk = _flow(two, {"ws": ws(("soma_t", "S1"), ("soma_z", "S2"))}, used=("soma_l",))
+    loop = _linked_loop(a, report({"soma_l": L2}))
+    assert loop.status()["next"][0]["piece"] == "Z"
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    assert a.bench.seen == {"soma_l": L2}
+    assert sk.calls[0][2] == loop.status()["target"] == "soma_z"
+
+
+def test_live_no_solution_does_not_pick_by_kind(two):
+    a, sk = _flow(two, {"ws": ws(("soma_v", "S1"))})
+    loop = _linked_loop(a, report({"soma_l": L2, "soma_t": L2}))
+    a.start()
+    a.tick(True, set())
+    assert not sk.calls
+    assert not loop.status()["next"]
+
+
+def test_live_ambiguous_pauses_only_until_confirmed(two):
+    a, sk = _flow(two, {"ws": ws(("soma_t", "S1"), ("soma_z", "S2"))}, used=("soma_l",))
+    loop = _linked_loop(a, report({"soma_l": L2}, ambiguous=[{"kind": "seat"}]))
+    a.start()
+    assert any("불확실" in line for line in a.tick(True, set()))
+    assert a.active and a.cube_unsure and not sk.calls
+    loop.report = cl.CubeReport.from_dict(report({"soma_l": L2}, order=["L?"]))
+    loop.read_at += 0.1
+    assert not a.tick(True, set())
+    assert a.active and a.cube_unsure and not sk.calls
+    loop.report = cl.CubeReport.from_dict(report({"soma_l": L2}))
+    loop.read_at += 0.1
+    a.tick(True, set())
+    settle(a, two)
+    assert not a.cube_unsure
+    assert sk.calls[0][2] == loop.status()["target"] == "soma_z"
+
+
+# ---------------- 판독이 안 되어 가만히 있을 때 (#287) ----------------
+def _stuck(two, rep, *, wait=True, table=(("soma_t", "S1"), ("soma_z", "S2"))):
+    """판독 때문에 새 집기를 미룬 조립. 시계를 CUBE_ASK_S 만큼 넘긴다."""
+    a, sk = _flow(two, {"ws": ws(*table)}, used=("soma_l",))
+    loop = _linked_loop(a, rep)
+    now = [100.0]
+    a.clock = lambda: now[0]
+    a.start()
+    a.tick(True, set())
+    if wait:
+        now[0] += asm.CUBE_ASK_S + 1
+        a.tick(True, set())
+    return a, sk, loop, now
+
+
+UNSURE = [
+    report({"soma_l": L2}, ambiguous=[{"kind": "seat"}]),
+    report({"soma_l": L2}, order=["L?"]),
+    report({"soma_l": L2}, status="hand", ambiguous=[{"kind": "multi"}]),
+]
+
+
+@pytest.mark.parametrize(
+    "rep,why", list(zip(UNSURE, ["큐브에 놓은", "L 조각", "손이 보여"], strict=True))
+)
+def test_stuck_reading_asks_after_a_while(two, rep, why):
+    a, sk, _, now = _stuck(two, rep, wait=False)
+    now[0] += asm.CUBE_ASK_S - 1
+    a.tick(True, set())
+    assert a.take_ask() is None  # 잠깐은 조용히 기다린다
+    now[0] += 2
+    a.tick(True, set())
+    q = a.take_ask()
+    assert q["kind"] == "cube" and why in q["prompt"] and "이어서 드릴까요?" in q["prompt"]
+    assert not sk.calls  # 대답 전에는 움직이지 않는다
+
+
+def test_yes_goes_on_by_kind_until_a_sure_reading(two):
+    a, sk, loop, _ = _stuck(two, UNSURE[0])
+    q = a.take_ask()
+    assert "이어서" in a.answer(q["piece"], True)
+    a.tick(True, set())
+    settle(a, two)
+    assert len(sk.calls) == 1 and a.cube_skip
+    loop.report = cl.CubeReport.from_dict(report({"soma_l": L2}))
+    loop.read_at += 0.1
+    a.tick(True, set())
+    assert not a.cube_unsure and a.bench.seen == {"soma_l": L2}
+
+
+def test_no_or_no_answer_waits_and_asks_again_later(two):
+    a, sk, _, now = _stuck(two, UNSURE[0])
+    assert "기다릴게요" in a.answer(a.take_ask()["piece"], False)
+    now[0] += asm.CUBE_ASK_AGAIN_S - 1
+    a.tick(True, set())
+    assert a.take_ask() is None and not sk.calls
+    now[0] += 2
+    a.tick(True, set())
+    assert a.take_ask()["kind"] == "cube"
+    a.drop_ask()
+    assert not a.cube_skip and not sk.calls
+
+
+def test_the_question_is_dropped_when_the_reading_comes_back(two):
+    a, sk, loop, _ = _stuck(two, UNSURE[0])
+    loop.report = cl.CubeReport.from_dict(report({"soma_l": L2}))
+    loop.read_at += 0.1
+    a.tick(True, set())
+    assert a.take_ask() is None and not a.cube_skip
+    settle(a, two)
+    assert sk.calls[0][2] == "soma_z"  # 판독에 맞춰 고른다
+
+
+def test_a_frozen_camera_is_told(two):
+    a, _, loop, now = _stuck(two, UNSURE[0], wait=False)
+    loop.read_at = loop.wall() - cb.STALL_S - 1
+    loop.reason = "위 카메라 화면이 30초째 그대로예요"
+    a.cube_at = loop.read_at  # 새 판독은 오지 않는다
+    now[0] += asm.CUBE_ASK_S + 1
+    a.tick(True, set())
+    assert "위 카메라 화면이 안 들어와서" in a.take_ask()["prompt"]
+
+
+def test_stalled_words():
+    loop = cb.CubeLoop(frames=lambda: (None,) * 4, make_live=lambda: None, wall=lambda: 100.0)
+    loop.read_at = 99.0
+    assert loop.stalled() is None
+    loop.read_at, loop.reason = 50.0, "읽다 멈춤: ValueError: x"
+    assert loop.stalled() == "큐브 판독이 멈춰 있어요"
+    loop.off = "색표 없음"
+    assert loop.stalled() == "큐브 판독이 꺼져 있어요"
+
+
+def test_wrong_reading_without_a_solution_can_be_passed_over(two):
+    """판독한 모습에 맞는 조각이 없을 때도 (판독이 틀렸을 수 있다) 사람 말로만 이어 간다."""
+    a, sk, _, _ = _stuck(two, report({"soma_l": L2, "soma_t": L2}), table=(("soma_v", "S1"),))
+    assert not sk.calls
+    q = a.take_ask()
+    assert q["kind"] == "cube" and "맞는 조각이 없어요" in q["prompt"]
+    a.answer(q["piece"], True)
+    a.tick(True, set())
+    settle(a, two)
+    assert [c[2] for c in sk.calls] == ["soma_v"]
+
+
+def test_no_question_while_handing_over(two):
+    a, _, _, now = _stuck(two, UNSURE[0], wait=False)
+    a.holding["follower_1"] = ("soma_z", "S2")
+    a._cube_wait("unsure", [])
+    now[0] += asm.CUBE_ASK_S * 3
+    a._cube_wait("unsure", [])
+    assert a.ask is None

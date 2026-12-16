@@ -307,11 +307,14 @@ class VoiceLoop:
             self._speak_one(*item)
 
     def _speak_one(self, text: str, qid: int | None = None) -> None:
-        self.guard.speaking_started(self.clock(), example=self.turn.mentions_wake(text))
+        # 소리로만 짧게 다듬는다 (#280). 질문 비교 · 듣는 창은 아래에서 원래 문장(text)으로 본다
+        style = getattr(self.brain, "speech_style", None)
+        sound = text if style is None else style.sound(text)
+        self.guard.speaking_started(self.clock(), example=self.turn.mentions_wake(sound))
         self._speaking = True
         self._publish_ear()
         try:
-            ok = self.speaker.say(text)
+            ok = self.speaker.say(sound)
             if ok is False:
                 self.say_failures += 1
                 err = getattr(self.speaker, "last_error", "") or "말하기 실패"

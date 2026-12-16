@@ -559,7 +559,7 @@ def test_p2_assembly_start_waits_for_the_rest_fold(tmp_path, clock):
             def is_new(self):
                 return False  # 시작 질문(F3) 없이 바로 시작한다
 
-            def start(self, person_first=False):
+            def start(self, person_first=False, *, resume=False):
                 started.append(hub.busy())
                 self.active = True
                 return "조립을 시작할게요."
@@ -608,7 +608,7 @@ def test_r2_f4_a_stop_during_assembly_cancels_the_rest_after_it(tmp_path, clock)
             def is_new(self):
                 return False  # 시작 질문(F3) 없이 바로 시작한다
 
-            def start(self, person_first=False):
+            def start(self, person_first=False, *, resume=False):
                 return "조립을 시작할게요."
 
             def tick(self, fresh, danger):

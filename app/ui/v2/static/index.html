@@ -141,20 +141,23 @@
         <div class="ops-right">
           <!-- 소마 큐브 판독 결과 (#235). 글 · 그림은 cube.js 가 채운다 -->
           <div id="cube-card" class="card cube-card">
-            <h2>소마 큐브</h2>
-            <p id="cube-status" class="cube-status">판독기를 기다리는 중이에요.</p>
+            <div class="cube-head">
+              <h2>소마 큐브</h2>
+              <p id="cube-status" class="cube-status">대기 중</p>
+            </div>
             <canvas id="cube-view" class="cube-view" aria-label="쌓인 소마 큐브 그림 (다음 조각 자리는 옅은 색)"></canvas>
             <p id="cube-ways" class="cube-line cube-ways"></p>
-            <p id="cube-order" class="cube-line"></p>
-            <h3 class="cube-sub">다음에 놓으면 좋은 조각</h3>
-            <ol id="cube-next" class="plain-list cube-next"></ol>
+            <div id="cube-picks" hidden>
+              <h3 id="cube-picks-title">배치 후보</h3>
+              <ol id="cube-next" class="cube-next"></ol>
+            </div>
             <div id="cube-ask" class="cube-ask" hidden>
-              <p class="cube-sub">판독기가 묻고 싶은 것</p>
               <p id="cube-ask-text"></p>
             </div>
             <p id="cube-reason" class="hint" hidden></p>
             <details class="cube-more">
-              <summary>최근 판단</summary>
+              <summary>상세 보기</summary>
+              <p id="cube-order" class="cube-line"></p>
               <ol id="cube-log" class="cube-log"></ol>
             </details>
           </div>
