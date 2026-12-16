@@ -989,8 +989,13 @@ class Brain:
         speak: Callable[[str], None] | None = None,
         clock: Callable[[], float] = time.time,
         spawn: Callable[[Callable[[], None]], None] = _thread,
+        speech_style=None,
     ):
         self.hub = hub
+        # 소리로 낼 말만 짧게 다듬는 것 (app.core.speech_style.SpeechStyle, #280). None 이면 그대로.
+        # 두뇌는 들고만 있고 입 스레드(voice_loop._speak_one)가 스피커 바로 전에 쓴다 — 질문 · 대답
+        # 비교는 원래 문장으로 해야 해서 (PR #281 리뷰 1번)
+        self.speech_style = speech_style
         self.parts = parts
         self.cfg = config or from_dict(None)
         self.log = eventlog or EventLog(clock=clock)

@@ -18,6 +18,7 @@ from app.core import brain as br
 from app.core.config_v2 import V2Config
 from app.core.eventlog import EventLog
 from app.core.recorder import Recorder
+from app.core.speech_style import SpeechStyle
 from app.hw import hub as hb
 from app.hw import robot as rb
 from app.hw.mock_arm import MockSO101Arm
@@ -237,6 +238,7 @@ def build_brain(
         eventlog=log,
         recorder=recorder,
         speak=lambda text: holder["voice"].say(text) if holder.get("voice") else None,
+        speech_style=SpeechStyle(),  # 소리로 낼 말만 짧게 (#280, 화면 글자는 그대로)
     )
     holder["brain"] = brain
     attach_assembly(brain, wrist_aligner(cfg, hub))
