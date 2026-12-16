@@ -1501,6 +1501,18 @@ class Brain:
                 )
                 self._event(q["text"], "CANCEL", q["lat"], 1)
                 return
+            # 이 대답으로 이어하기 요청은 쓴 것이다 — 손 감지 · 작업대를 기다리는 동안 같은
+            # 질문을 또 만들지 않는다 (Codex F2)
+            self.assembly.paused = False
+            if self.assembly._all_given():
+                # 마지막 조각까지 건넨 뒤 정지였다 — 이어 갈 조립이 없다. 새 큐브를 시작하면
+                # 건넨 기록이 지워지므로 시작하지 않는다 (Codex F1)
+                self._note(
+                    "조각은 이미 다 건넸어요. 조립은 끝난 걸로 둘게요. "
+                    "새로 하려면 '조립 시작'이라고 말해 주세요."
+                )
+                self._event(q["text"], "CANCEL", q["lat"], 1)
+                return
             # 첫 조각을 누가 하는지는 멈추기 전 그대로 ("조각 전달을 시작할까요?" 를 다시
             # 묻지 않음). 정지 · 손 감지 · 보정 · 작업대 검사는 "조립 시작" 과 같이 다시 한다
             first = "person" if self.assembly.person_first else "robot"
@@ -5054,6 +5066,12 @@ class Brain:
                 self._note("알겠어요, 그대로 둘게요.")
             elif q["kind"] == "release":
                 self._app_say("정지 상태를 유지할게요.")
+            elif q["kind"] == "asm_resume":
+                self.assembly.paused = False  # 다시 묻지 않는다 (Codex F3)
+                self._note(
+                    "알겠어요, 조립은 멈춘 채로 둘게요. 다시 하려면 '조립 시작'이라고 말해 주세요."
+                )
+                self._event(q["text"], "CANCEL", q["lat"], 1)
             else:
                 self._note("알겠어요, 안 할게요.")
                 self._event(q["text"], "CANCEL", q["lat"], 1)
