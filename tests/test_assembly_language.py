@@ -65,6 +65,8 @@ def test_resume_without_paused_work(mock_hub, active, ending, expected):  # noqa
     brain = make(mock_hub, World(), clock, said)
     brain.assembly = Mock(active=active, ending=ending)
     brain.assembly.is_new.return_value = True
+    brain.assembly.go_without_cube.return_value = None
+    brain.assembly.why_waiting.return_value = ""
     assert voice(brain, "이어서 줘", clock) == "assembly"
     assert expected in said[-1]
     brain.assembly.start.assert_not_called()

@@ -144,6 +144,7 @@ def test_other_stop_words_still_stop(b2, two, clock, text):
         ("keep", "계속 줘", True),
         ("keep", "계속", True),
         ("unfold", "이어서 해 줘", True),
+        ("cube", "이어서 줘", True),
         ("same", "이어서 해 줘", False),  # 어느 것을 집을지의 대답이 아니다
         (None, "계속해", False),  # "안 쓰시나요? 정리할까요?" 의 "응" 이 아니다
     ],
@@ -182,3 +183,22 @@ def test_resume_without_assembly(hub, world, clock, said):
     b = make_brain(hub, world, clock, said)
     assert voice(b, "이어서 해 줘", clock) == "app"
     assert "이어서 할 일이 없어요" in said[-1] and not world.run_calls
+
+
+def test_resume_words_go_on_when_the_reading_is_stuck(b2, clock, said):
+    """조립 중인데 판독을 기다리느라 멈췄으면 "이어서 줘" 로 판독 없이 이어 간다."""
+    a = b2.assembly
+    a.placed, a.active, a.cube_held = ["soma_l"], True, "unsure"
+    assert voice(b2, "이어서 줘", clock) == "assembly"
+    assert a.cube_skip and a.active and "이어서 드릴게요" in said[-1]
+
+
+@pytest.mark.parametrize("holding", [False, True])
+def test_resume_words_tell_why_it_waits(b2, clock, said, holding):
+    a = b2.assembly
+    a.placed, a.active, a.waiting = ["soma_l"], True, "T 조각이 수납칸에 안 보여요."
+    if holding:
+        a.holding["follower_1"] = ("soma_t", "S1")
+    voice(b2, "이어서 줘", clock)
+    assert ("손을 펴면" if holding else "T 조각이 수납칸에 안 보여요") in said[-1]
+    assert "이미 조립을 진행" in said[-1] and not a.cube_skip

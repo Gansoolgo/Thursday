@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
+_LLM_LOCK = threading.Lock()
 _CACHE: dict[str, object] = {}
 # 모델마다 잠금 하나: 미리 읽기 스레드와 첫 요청이 같은 모델을 두 번 읽지 않게.
 # 다른 모델(Whisper 등)은 Phi 를 읽는 동안 기다리지 않는다
@@ -63,6 +64,18 @@ def llm_warm(model_dir: Path, device: str) -> None:
 
 
 def llm_generate_json(
+    model_dir: Path,
+    device: str,
+    prompt: str | list[dict[str, str]],
+    schema: dict | None,
+    max_new_tokens: int = 160,
+) -> str:
+    # 조립 추천과 음성 명령이 같은 모델을 동시에 실행하지 않게 한다.
+    with _LLM_LOCK:
+        return _generate_json(model_dir, device, prompt, schema, max_new_tokens)
+
+
+def _generate_json(
     model_dir: Path,
     device: str,
     prompt: str | list[dict[str, str]],

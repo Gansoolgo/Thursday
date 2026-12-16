@@ -989,8 +989,13 @@ class Brain:
         speak: Callable[[str], None] | None = None,
         clock: Callable[[], float] = time.time,
         spawn: Callable[[Callable[[], None]], None] = _thread,
+        speech_style=None,
     ):
         self.hub = hub
+        # 소리로 낼 말만 짧게 다듬는 것 (app.core.speech_style.SpeechStyle, #280). None 이면 그대로.
+        # 두뇌는 들고만 있고 입 스레드(voice_loop._speak_one)가 스피커 바로 전에 쓴다 — 질문 · 대답
+        # 비교는 원래 문장으로 해야 해서 (PR #281 리뷰 1번)
+        self.speech_style = speech_style
         self.parts = parts
         self.cfg = config or from_dict(None)
         self.log = eventlog or EventLog(clock=clock)
@@ -1497,7 +1502,7 @@ class Brain:
             return False
         asking = getattr(self.assembly, "asking", None) or {}
         # "안 쓰시나요? 정리할까요?" · "이것을 집을까요?" 에는 어느 쪽 대답인지 알 수 없다
-        return asking.get("kind") in ("keep", "unfold") and (
+        return asking.get("kind") in ("keep", "unfold", "cube") and (
             asm.is_resume(text) or asm.is_resume_reply(text)
         )
 
@@ -4945,7 +4950,10 @@ class Brain:
                 self._say("조립을 마무리하고 있어요.", "HOLD")
                 return
             if self.assembly.active:
-                self._say("이미 조립을 진행하고 있어요.", "HOLD")
+                # 판독을 기다리느라 멈춰 있으면 판독 없이 이어 가고, 아니면 기다리는 이유를 말한다
+                go = self.assembly.go_without_cube()
+                why = "" if go else self.assembly.why_waiting()
+                self._say(go or f"이미 조립을 진행하고 있어요. {why}".strip(), "HOLD")
                 return
             if self.assembly.is_new():
                 self._say("이어서 할 조립이 없어요. ‘조립 시작’으로 새로 시작해 주세요.", "HOLD")

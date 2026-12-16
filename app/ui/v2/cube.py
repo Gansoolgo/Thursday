@@ -53,7 +53,7 @@ def load_config(path: Path = CONFIG_PATH) -> dict:
 # ---------- 다음 조각 ----------
 _SOLS = soma.solutions()
 _INDEX: dict[tuple[str, frozenset], set[int]] = {}
-_NEXT: dict[frozenset, list[dict]] = {}
+_NEXT: dict[tuple[frozenset, tuple[str, ...]], list[dict]] = {}
 
 
 def _ids(placed: dict) -> set[int]:
@@ -69,7 +69,9 @@ def _ids(placed: dict) -> set[int]:
     return ids
 
 
-def next_moves(state: dict[str, frozenset], keep: int = NEXT_KEEP) -> list[dict]:
+def next_moves(
+    state: dict[str, frozenset], keep: int = NEXT_KEEP, *, queue: tuple[str, ...] = ()
+) -> list[dict]:
     """다음에 놓을 수 있는 조각 · 자리 [{"piece", "cells", "ways"}] (해답 수 많은 순, keep 개).
 
     조각마다 해답이 가장 많은 자리 하나만 낸다 (같은 조각이 자리만 바꿔 줄줄이 나오지 않게).
@@ -77,7 +79,8 @@ def next_moves(state: dict[str, frozenset], keep: int = NEXT_KEEP) -> list[dict]
     판독기처럼 3×3 안에서 칸 단위로 옮겨 보며 지금 상태와 맞는 해답을 찾고, 그 해답에서 아직
     안 놓은 조각 중 받침이 있는(떠 있지 않은) 자리를 센다. 칸 번호는 보고(pieces)와 같은 기준.
     """
-    key = frozenset(state.items())
+    # 양팔이 이미 준비한 조각은 첫 조각 자리에 이어서 놓을 수 있어야 한다.
+    key = (frozenset(state.items()), queue)
     if key not in _NEXT:
         filled = frozenset().union(*state.values()) if state else frozenset()
         count: dict[tuple[str, frozenset], int] = {}
@@ -87,7 +90,19 @@ def next_moves(state: dict[str, frozenset], keep: int = NEXT_KEEP) -> list[dict]
             if not all(0 <= x <= 2 and 0 <= y <= 2 for c in mv.values() for x, y, _ in c):
                 continue
             for i in _ids(mv):
-                for p, c in _SOLS[i].items():
+                sol = _SOLS[i]
+                if queue:
+                    occupied = frozenset().union(*mv.values())
+                    for piece in queue:
+                        if piece not in sol or not soma.supported(sol[piece], occupied):
+                            break
+                        occupied |= sol[piece]
+                    else:
+                        cells = frozenset((x - dx, y - dy, z) for x, y, z in sol[queue[0]])
+                        k = (queue[0], cells)
+                        count[k] = count.get(k, 0) + 1
+                    continue
+                for p, c in sol.items():
                     if p in state:
                         continue
                     back = frozenset((x - dx, y - dy, z) for x, y, z in c)
@@ -149,6 +164,9 @@ def next_shapes(
 
 
 # ---------- 실장비: 판독 스레드 ----------
+STALL_S = 10.0  # 새로 읽은 화면이 이만큼 없으면 판독이 멈춘 것으로 본다
+
+
 class CubeLoop:
     """판독 스레드. `start()` · `stop()` · `step_once()` · `status()`.
 
@@ -231,6 +249,32 @@ class CubeLoop:
         except Exception as e:  # 한 번 실패해도 다음 화면에서 다시
             self.reason = f"읽다 멈춤: {type(e).__name__}: {e}"
 
+    delivery_queue: Callable[[], tuple[str, ...]] | None = None
+
+    def _advice(self, rep, read_at) -> dict:
+        pieces = rep.pieces if rep else {}
+        queue = self.delivery_queue() if self.delivery_queue else ()
+        pending = tuple(dict.fromkeys(p for p in queue if p not in pieces))
+        target = pending[0] if pending else None
+        uncertain = (
+            rep is None
+            or read_at is None
+            or self.wall() - read_at > self.max_age_s
+            or rep.status == "hand"
+            or bool(rep.ambiguous)
+        )
+        if rep and not uncertain:
+            marks = {n.lstrip("-").rstrip("?~"): n for n in rep.order}
+            uncertain = any(marks.get(p[5:].upper()) != p[5:].upper() for p in pieces)
+        moves = []
+        if not uncertain and rep.status == "reading":
+            if target:
+                # 3순위 밖이어도 실제 전달할 조각만 표시한다. 놓을 곳이 없으면 빈칸이다.
+                moves = next_moves(pieces, queue=pending)
+            else:
+                moves = next_moves(pieces)
+        return {"target": target, "uncertain": uncertain, "next": moves}
+
     def status(self) -> dict:
         with self._lock:
             rep, read_at = self.report, self.read_at
@@ -240,7 +284,7 @@ class CubeLoop:
             "reason": self.off or self.reason,
             "age_s": None if read_at is None else round(max(0.0, self.wall() - read_at), 1),
             "report": None if rep is None else rep.to_dict(),
-            "next": [] if rep is None else next_moves(rep.pieces),
+            **self._advice(rep, read_at),
             "log": [text for _, text in log],
         }
 
@@ -254,14 +298,24 @@ class CubeLoop:
             rep, read_at = self.report, self.read_at
         return (None, None) if rep is None else (rep.to_dict(), read_at)
 
+    def stalled(self) -> str | None:
+        """새 판독이 안 나오는 이유 (말로 할 짧은 글, 마침표 없이). 잘 읽고 있으면 None."""
+        if self.off is not None:
+            return "큐브 판독이 꺼져 있어요"
+        if self.read_at is not None and self.wall() - self.read_at <= STALL_S:
+            return None
+        if (self.reason or "").startswith("위 카메라"):
+            return "위 카메라 화면이 안 들어와서 큐브를 못 읽고 있어요"
+        return "큐브 판독이 멈춰 있어요"  # 자세한 이유는 화면 카드(status)에
+
     def overlay(self) -> list[dict]:
         """위 카메라 화면에 다음 조각 자리 (도형 목록). 읽은 보고 · 큐브 자리 · 보정이 없으면 []."""
         with self._lock:
-            rep, size = self.report, self.size
+            rep, size, read_at = self.report, self.size, self.read_at
         cam = getattr(getattr(self.live, "cams", None), "top_cam", None)
         if rep is None or rep.pose is None or size is None or cam is None:
             return []
-        return next_shapes(next_moves(rep.pieces, keep=1), rep.pose, cam.project, size)
+        return next_shapes(self._advice(rep, read_at)["next"][:1], rep.pose, cam.project, size)
 
 
 # ---------- 가짜 장비 ----------
