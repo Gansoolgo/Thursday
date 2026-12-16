@@ -158,6 +158,8 @@ START_ASK = "조각 전달을 시작할까요?"  # "내가 할게" 도 그대로
 START_YES = YES | {"시작", "시작해", "시작해줘", "전달해", "전달해줘", "줘"}
 START_CANCEL = {"취소", "취소해줘", "하지마", "됐어"}  # 조립을 시작하지 않는다
 START_PERSON = ("아니", "아뇨", "싫어", "내가", "제가", "직접")  # 이 말로 시작하면 사람이 첫 조각
+# 정지로 멈춘 조립: 정지를 풀면 묻는다. "응" 이면 이어 간다 (12/15 사용자 결정)
+RESUME_ASK = "조립을 이어서 할까요?"
 
 
 def start_reply(text: str) -> str | None:
@@ -1208,7 +1210,7 @@ class Brain:
         q = self.question
         if (
             q is None
-            or q["kind"] not in {"plan", "asm_start", "target"}
+            or q["kind"] not in {"plan", "asm_start", "asm_resume", "target"}
             or q.get("stop_seq") in (None, self._stop_seq())
         ):
             return
@@ -1490,6 +1492,20 @@ class Brain:
                 return
             self._start_assembly(q["text"], first=kind)  # 그새 바뀐 것은 다시 본다
             return
+        if q["kind"] == "asm_resume":  # 정지를 푼 뒤 "조립을 이어서 할까요?" (12/15)
+            self.t_active = self.clock()
+            if kind != "yes":
+                self.assembly.paused = False
+                self._note(
+                    "알겠어요, 조립은 멈춘 채로 둘게요. 다시 하려면 '조립 시작'이라고 말해 주세요."
+                )
+                self._event(q["text"], "CANCEL", q["lat"], 1)
+                return
+            # 첫 조각을 누가 하는지는 멈추기 전 그대로 ("조각 전달을 시작할까요?" 를 다시
+            # 묻지 않음). 정지 · 손 감지 · 보정 · 작업대 검사는 "조립 시작" 과 같이 다시 한다
+            first = "person" if self.assembly.person_first else "robot"
+            self._start_assembly(q["text"], first=first)
+            return
         if q["kind"] == "release":
             if kind == "yes":
                 if self.hub.arm_stops:
@@ -1523,6 +1539,9 @@ class Brain:
             return
         if q["kind"] == "release":
             return
+        if q["kind"] == "asm_resume":
+            # 다른 말로 대신함 — 다시 묻지 않는다 (이어 하려면 "조립 시작")
+            self.assembly.paused = False
         if q["kind"] == "assembly":
             self.assembly.drop_ask()  # 그 조각은 다시 묻지 않는다
             return
@@ -3608,7 +3627,7 @@ class Brain:
                 try:
                     said = self.assembly.tick(fresh, _robot_arms(self.hand_seen[1]))
                 except Exception as e:  # 조립 오류로 두뇌 시계가 멈추지 않게 — 조립만 멈춘다
-                    self.assembly.stop()
+                    self.assembly.stop(pause=False)  # 정지가 아니다 — 이어 할지 묻지 않는다
                     self._step("act", "HOLD", f"조립 오류: {type(e).__name__}: {e}")
                     said = ["조립에 오류가 나서 멈췄어요."]  # 오류 내용은 기록에만
                 if self.hub.estop and not was:  # 조립이 모두 세웠다 (모터 · 집게 이상 등)
@@ -3619,6 +3638,9 @@ class Brain:
                         job["stopped"] = "assembly"
                 for text in said:
                     self._say(text, self.log.fsm)
+                # 조립이 정지를 늦게 알아챘다 (그새 화면에서 이미 풀림) — 풀 때 못 물었으니
+                # 지금 묻는다
+                self._ask_resume()
                 done = getattr(self.assembly, "done_count", 0)
                 if done > self._asm_done_seen:  # 조립이 잘 끝남 (조각을 다 건넴) — R5
                     self._asm_done_seen = done
@@ -4925,8 +4947,8 @@ class Brain:
             if job is not None and not job["m"]["done"]:
                 job["stopped"] = source
             if self.assembly is not None and self.assembly.active:
-                self.assembly.stop()  # 정지가 풀려도 조립을 저절로 이어 가지 않는다
-                self._step("act", "ESTOP", "조립 멈춤 (다시 하려면 '조립 시작')")
+                self.assembly.stop()  # 풀려도 저절로 이어 가지 않는다 — 풀면 이어 할지 묻는다
+                self._step("act", "ESTOP", "조립 멈춤 (정지를 풀면 이어 할지 물음)")
             said = f' "{heard}"' if heard else ""
             self._step("act", "ESTOP", f"■ 정지 ({source}{said}) — 팔로워 정지 · 리더 토크 풀림")
             lat = {"asr": None, "plan": None, "gate": None}
@@ -4956,6 +4978,8 @@ class Brain:
                 if self.question is not None:
                     self._drop_question()
                 self.t_active = self.clock()
+            if getattr(self.assembly, "paused", False):
+                self.assembly.paused = False  # 종료 — 정지를 풀어도 이어 할지 묻지 않는다
             return self.fin.begin(seq)
 
     def release(self, stop_seen: int | None = None, aloud: bool = False, holds_seen=None):
@@ -4968,7 +4992,32 @@ class Brain:
         with self._lock:
             self._step("act", "IDLE" if r.ok else "ESTOP", f"정지 풀기: {r.msg}")
             self._talk(r.msg, aloud=aloud)
+            if r.ok:
+                self._ask_resume()
         return r
+
+    def _ask_resume(self) -> None:
+        """정지로 멈춘 조립이 있으면 정지를 푼 뒤 "조립을 이어서 할까요?" 를 묻는다 (12/15).
+
+        풀자마자 움직이지 않는다 — "응" 이면 _start_assembly 로 이어 간다. 아직 모두 정지 ·
+        팔 하나 정지가 남았거나 · 종료 중이거나 · 다른 질문을 기다리면 묻지 않는다.
+        """
+        a = self.assembly
+        if (
+            a is None
+            or not getattr(a, "paused", False)
+            or getattr(a, "active", False)
+            or self.hub.estop
+            or self.hub.arm_stops
+            or self.fin.on
+            or self.question is not None
+        ):
+            return
+        lat = {"asr": None, "plan": None, "gate": None}
+        self.question = self._new_q(
+            "asm_resume", RESUME_ASK, text="조립 이어 하기", plan=None, lat=lat
+        )
+        self._ask(RESUME_ASK)
 
     def confirm_app(self, qid: int) -> bool:
         """화면 확인 창 · 손짓 집기로 앱 조작(토크 끄기)을 확인한다.
@@ -5473,7 +5522,7 @@ class Brain:
                 "qid": q["qid"],
                 "prompt": q["prompt"],
                 # 로봇 계획 · 조립 시작 질문은 말로만 대답 ("응" 이면 팔이 움직인다)
-                "voice_only": q["kind"] in {"plan", "asm_start", "release", "target"},
+                "voice_only": q["kind"] in {"plan", "asm_start", "asm_resume", "release", "target"},
                 "deadline": q.get("deadline"),
                 # 남은 시간(초): 화면 시계와 맞출 필요 없다 (확인 창 카운트다운)
                 "remaining_s": None

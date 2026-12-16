@@ -493,6 +493,11 @@ def test_a_pick_the_skill_stopped_for_another_reason_stops_everything(two, obs):
     a.tick(True, set())
     said = settle(a, two)
     assert two.estop and not a.active and "모든 팔을 세우고 조립을 멈출게요" in said[0]
+    # 12/15: 정지를 풀면 두뇌가 "이어서 할까요?" 를 묻게 적어 둔다. 다시 시작하면 지운다
+    assert a.paused and "풀면 이어서 할지 여쭐게요" in said[0]
+    two.release_all()
+    a.start()
+    assert not a.paused
     assert a.fails == {} and len(sk.calls) == 1
 
 
