@@ -263,6 +263,9 @@ class Assembly(EndFlow):
         # 빠짐). 목록에서 한 번 빠질 때까지 이번 조립에서는 쓴 것으로 세지 않는다
         self.stale: set[str] = set()
         self.active = False
+        # 정지(■ · 손 · 모두 세움)로 멈춘 조립: 정지를 풀면 두뇌가 "이어서 할까요?" 를 묻는다
+        # (12/15 사용자 결정 — 풀자마자 움직이지는 않는다). start() 에서 지운다
+        self.paused = False
         # 사람이 첫 조각을 놓고 시작함 (F3 · 12/10 사용자 결정): 사람이 수납칸에서 첫 조각을
         # 가져간 것(두뇌의 쓴 조각)을 볼 때까지 팔은 펴지도 집지도 않는다
         self.person_first = False
@@ -397,6 +400,7 @@ class Assembly(EndFlow):
         self.keep = {}
         self._end_reset()
         self.active = True
+        self.paused = False
         self.waiting = None
         self.wait_clear.clear()
         self.no_arrival.clear()
@@ -417,9 +421,18 @@ class Assembly(EndFlow):
             words += f" {' · '.join(piece_name(p) for p in missing)}이 안 보여요."
         return words
 
-    def stop(self) -> None:
+    def stop(self, pause: bool = True) -> None:
+        """조립을 멈춘다. pause: 정지로 멈춤 — 정지를 풀면 두뇌가 이어 할지 묻는다."""
+        if pause:
+            self._pause()
+        else:
+            self.paused = False
         self.active = False
         self.ending = False
+
+    def _pause(self) -> None:
+        """하던 조립이 정지로 멈춘다 — 정지를 풀면 이어 할지 묻게 적는다. 종료 중이면 아니다."""
+        self.paused = self.paused or (self.active and not self.ending)
 
     def _seq(self) -> int:
         return int(getattr(self.hub, "stop_seq", 0) or 0)
@@ -447,9 +460,11 @@ class Assembly(EndFlow):
         if not self.active:
             return say
         if self.hub.estop or self._seq() != self.stop_seq:
-            # 모두 정지가 있었다 — 그새 화면에서 풀었어도 "조립 시작" 전에는 다시 움직이지 않는다
+            # 모두 정지가 있었다 — 그새 화면에서 풀었어도 대답 ("이어서 할까요?" · "조립 시작")
+            # 전에는 다시 움직이지 않는다
+            self._pause()
             self.active = False
-            say.append("정지가 있어서 조립을 멈췄어요. 다시 하려면 조립 시작이라고 말해 주세요.")
+            say.append("정지가 있어서 조립을 멈췄어요. 정지를 풀면 이어서 할지 여쭐게요.")
             return say
         if self._all_given() and not self.astray and not self.jobs and not self.cut:
             # 전달 칸 쪽에 선 팔이 돌아온 뒤에 끝낸다 (P2-1). 펴다가 선 팔(B5)도 마저 편 뒤에
@@ -2527,11 +2542,15 @@ class Assembly(EndFlow):
         """Skill 이 손 · 정지 때문이 아닌 까닭(모터 · 범위 · 통신 · 집게)으로 팔을 세웠다.
 
         팔 · 조각 상태를 모르므로 모두 세우고 조립을 멈춘다. 사람이 확인한 뒤 화면에서 정지를
-        풀고 다시 "조립 시작" 이라고 말한다.
+        풀면 두뇌가 "이어서 할까요?" 를 묻는다 ("응" 이면 이어 감, 12/15 사용자 결정).
         """
         failed = self.hub.stop_all()
+        self._pause()
         self.active = False
-        words = f"{what} 모든 팔을 세우고 조립을 멈출게요. 확인한 뒤 화면에서 정지를 풀어 주세요."
+        words = (
+            f"{what} 모든 팔을 세우고 조립을 멈출게요. 확인한 뒤 화면에서 정지를 풀어 주세요. "
+            "풀면 이어서 할지 여쭐게요."
+        )
         if failed:
             words += f" {', '.join(failed)} 정지 명령이 실패했어요. 멀티탭을 꺼 주세요."
         return [words]
