@@ -143,7 +143,7 @@ def test_config_missing_keeps_loop_off(tmp_path):
     p = tmp_path / "cube_live.yaml"
     p.write_text("session: ''\ncolors: ''\n", encoding="utf-8")
     assert cube.load_config(p)["session"] == ""
-    assert cube.load_config(tmp_path / "없음.yaml")["period_s"] == 1.0
+    assert cube.load_config(tmp_path / "없음.yaml")["period_s"] == 0.5
     h = runtime.build_mock_hub(CFG)
     try:
         loop = runtime.build_cube(CFG, h, mock=False, config_path=p)(None)

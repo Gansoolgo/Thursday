@@ -31,7 +31,8 @@ from app.vision import cube_reader as cr
 
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG_PATH = ROOT / "config" / "cube_live.yaml"
-DEFAULTS = {"session": "", "colors": "", "period_s": 1.0, "max_age_s": 3.0}
+# period_s: 12/16 판독을 빠르게 해서 (한 번 읽기가 0.5 초보다 훨씬 짧음) 1.0 → 0.5 초
+DEFAULTS = {"session": "", "colors": "", "period_s": 0.5, "max_age_s": 3.0}
 LOG_KEEP = 8  # 화면에 보낼 최근 판단 수
 NEXT_KEEP = 3  # 화면에 보낼 다음 후보 수
 
@@ -182,7 +183,7 @@ class CubeLoop:
         frames: Callable[[], tuple],
         make_live: Callable[[], object],
         moving: Callable[[], bool] = lambda: False,
-        period_s: float = 1.0,
+        period_s: float = 0.5,
         max_age_s: float = 3.0,
         wall: Callable[[], float] = time.time,
     ):
