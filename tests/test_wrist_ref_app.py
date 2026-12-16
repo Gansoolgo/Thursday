@@ -318,6 +318,7 @@ def test_masks_same(monkeypatch):
         return fake_hits()
 
     monkeypatch.setattr(backend, "soma_segmentation", fake)
+    monkeypatch.setattr(wr, "SEG_SCALE", 1.0)  # 모양 비교라 안 줄임 (줄이기는 test_wrist_ref)
     monkeypatch.setattr(wc, "model_path", lambda: Path("m.xml"))
     monkeypatch.setattr(wc, "model_device", lambda: "CPU")
     rgb = np.zeros((40, 40, 3), np.uint8)

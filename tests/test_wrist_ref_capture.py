@@ -111,7 +111,7 @@ def make(job, arm=None, area=WHOLE, **kw):
 def test_view_geometry_matches_1207_ref():
     job = cap.job_for("follower_1", "soma_l", (100, 265))
     assert job.view_xy == pytest.approx((137.5, 292.5))
-    assert (job.view_yaw, job.view_z, job.layers) == (90.0, 45.0, 1)
+    assert (job.view_yaw, job.view_z, job.layers) == (90.0, 25.0 + wr.VIEW_ABOVE_MM, 1)
     g, g_yaw = wr.ref_grasp("soma_l", (100, 265), cells=job.cells)
     assert g == pytest.approx((137.5, 277.5)) and g_yaw == pytest.approx(90.0)
 
@@ -126,7 +126,7 @@ def test_job_uses_canonical_posture(piece):
     cells = sp.resting_postures(grasp.SHAPES[piece])[i].cells
     now = wr.cell_centers(cells, 0.0, job.center)
     assert wr.match_footprint(job.foot, now)[2] < 1e-6
-    assert job.view_z == job.layers * 25 + 20
+    assert job.view_z == job.layers * 25 + wr.VIEW_ABOVE_MM
     assert all(v % 5 == 0 for v in job.corner)
 
 
