@@ -18,6 +18,8 @@ shoulder_lift · elbow 가 0~0.4° 만 (반대로도) 움직였다. 서보 (P=16
     .venv\\Scripts\\python.exe -X utf8 spikes\\joint_step_test.py --arm follower_2 --plan-only
     .venv\\Scripts\\python.exe -X utf8 spikes\\joint_step_test.py --arm follower_2
     .venv\\Scripts\\python.exe -X utf8 spikes\\joint_step_test.py --arm follower_1
+    # 한 자세로 오래 버틸 때 처짐 · 흔들림 · 온도 (12/16, I 항이 쌓이는지) — 걸음 없이 버티기만:
+    .venv\\Scripts\\python.exe -X utf8 spikes\\joint_step_test.py --arm follower_1 --piece soma_p --pid 32 2 32 --hold 180 --hold-only
 결과: logs/joint_step/<시각>_<팔>_<조각>/report.json (+ 화면에 표)
 """
 
@@ -96,6 +98,53 @@ def motors(arm) -> dict:
     return {"load": loads, "temp": temps}
 
 
+HOLD_EVERY_S = 15.0  # 버티는 동안 이 간격으로 재 본다
+HOLD_MAX_S = 900.0
+HOLD_STOP_TEMP_C = 55  # 이 온도를 넘는 모터가 있으면 버티기를 그만둔다 (서보 과열 방지)
+
+
+def hold_samples(arm, kin, base, seconds: float, every: float = HOLD_EVERY_S) -> list[dict]:
+    """재는 자세 그대로 seconds 초 버티며 every 초마다 재 본다 (12/16, I 항이 쌓이는지).
+
+    팔은 움직이지 않는다 (명령을 더 보내지 않음). 재는 것: 명령 대비 관절 오차 · 손끝 높이 ·
+    흔들림 (약 1초) · 모터 온도 · 부하. 온도가 HOLD_STOP_TEMP_C 를 넘으면 그만둔다.
+    Ctrl+C 는 바깥에서 받는다.
+    """
+    out: list[dict] = []
+    t0 = time.time()
+    while True:
+        wait = (len(out) + 1) * every - (time.time() - t0)
+        if wait > 0:
+            time.sleep(min(wait, every))
+        q = arm.read_joints()
+        if q is None:
+            raise rc.Stop(f"버티는 중 관절 읽기 실패: {arm.error}")
+        mot = motors(arm)
+        temps = list((mot.get("temp") or {}).values())
+        tip = np.asarray(kin.tip([float(v) for v in q[:5]]), float)
+        t = time.time() - t0
+        row = {
+            "t_s": round(t, 1),
+            "err": [round(float(q[k]) - base[k], 2) for k in range(5)],
+            "tip_z": round(float(tip[2]), 1),
+            "jitter": jitter(arm),
+            "motors": mot,
+        }
+        out.append(row)
+        hot = max(temps) if temps else None
+        print(
+            f"  버티기 {t:5.0f}초: 오차 {row['err']}° · 손끝 높이 {row['tip_z']:.1f}mm · "
+            f"흔들림 최대 {max(row['jitter']):.2f}° · 온도 최대 "
+            + ("모름" if hot is None else f"{hot:.0f}°C")
+        )
+        if hot is not None and hot >= HOLD_STOP_TEMP_C:
+            row["stopped"] = f"온도 {hot:.0f}°C ≥ {HOLD_STOP_TEMP_C}°C — 버티기를 그만둠"
+            print("  ", row["stopped"])
+            return out
+        if t >= seconds:
+            return out
+
+
 def check_path(kin, area, floor: float, q_from, q_to) -> str:
     for p in motion.path_tips(kin.tip, q_from, q_to):
         if not motion.inside(area, p[0], p[1], motion.AREA_MARGIN_MM):
@@ -152,6 +201,15 @@ def main(argv=None) -> int:
         help="팔로워 서보 위치 제어 게인 (기본 = LeRobot 16 0 32). 연결할 때 쓰고, 앱을 다시 켜면 "
         "LeRobot 기본으로 돌아간다",
     )
+    ap.add_argument(
+        "--hold",
+        type=float,
+        default=0.0,
+        metavar="초",
+        help=f"걸음을 다 잰 뒤 재는 자세로 이만큼 (초, 최대 {HOLD_MAX_S:.0f}) 버티며 "
+        f"{HOLD_EVERY_S:.0f}초마다 오차 · 흔들림 · 온도를 잰다 (I 항이 쌓이는지)",
+    )
+    ap.add_argument("--hold-only", action="store_true", help="걸음은 건너뛰고 --hold 만 잰다")
     ap.add_argument("--plan-only", action="store_true", help="계산만 (팔 안 엶)")
     a = ap.parse_args(argv)
     try:
@@ -165,6 +223,10 @@ def main(argv=None) -> int:
                 and 0 <= d <= 255
             ):
                 raise rc.Stop(f"--pid 범위: P {rb.PID_P_RANGE} · I 0~{rb.PID_I_MAX} · D 0~255")
+        if not 0.0 <= a.hold <= HOLD_MAX_S:
+            raise rc.Stop(f"--hold 는 0~{HOLD_MAX_S:.0f}초")
+        if a.hold_only and a.hold <= 0:
+            raise rc.Stop("--hold-only 는 --hold 초를 같이 줘야 합니다")
         if any(not 0 < s <= MAX_STEP for s in a.steps):
             raise rc.Stop(f"걸음은 0 ~ {MAX_STEP}° 사이만")
         if not 1 <= a.speed <= motion.SPEED_MAX:
@@ -191,7 +253,7 @@ def main(argv=None) -> int:
             base = [float(v) for v in up[:5]]
         way = [q["high"], base] if q["high"] is not None else [base]
         floor = float(job.floor)
-        idx = [JOINTS.index(n) for n in a.joints]
+        idx = [] if a.hold_only else [JOINTS.index(n) for n in a.joints]
         tip0 = np.asarray(kin.tip(base), float)
         print(
             f"{a.arm} · {a.piece} {a.spot}: 보는 자세 명령 {[round(v, 1) for v in base]} · "
@@ -205,6 +267,10 @@ def main(argv=None) -> int:
             raise rc.Stop("--steps 를 줄이거나 --joints 를 빼고 다시")
         n = len(idx) * len(a.steps) * 2 * a.repeat
         print(f"걸음 {n}개 (관절 {a.joints} · 걸음 {a.steps}° · ± · {a.repeat}번) 길 검사 통과")
+        if a.hold:
+            print(
+                f"버티기 {a.hold:.0f}초 ({HOLD_EVERY_S:.0f}초마다 재기 · 모터 {HOLD_STOP_TEMP_C}°C 이상이면 그만둠)"
+            )
         if a.plan_only:
             return 0
 
@@ -314,6 +380,9 @@ def main(argv=None) -> int:
                             f"남은 오차 {row['err_after_step']:+5.2f}°"
                             + ("" if row["settled"] else "  (멈춤 확인 못 함)")
                         )
+            if a.hold:
+                print(f"\n재는 자세로 {a.hold:.0f}초 버팁니다 (Ctrl+C = 그 자리에 세움)")
+                meta["hold"] = hold_samples(arm, kin, base, a.hold)
             move("위로", way[0])
         except KeyboardInterrupt:
             arm.stop()
@@ -323,7 +392,7 @@ def main(argv=None) -> int:
             meta["stopped"] = str(e)  # 멈춘 이유도 기록에 남긴다
             raise
         finally:
-            if rows:
+            if rows or meta.get("hold"):
                 folder.mkdir(parents=True, exist_ok=True)
                 (folder / "report.json").write_text(
                     json.dumps({"meta": meta, "rows": rows}, ensure_ascii=False, indent=1),
@@ -331,6 +400,7 @@ def main(argv=None) -> int:
                 )
                 print("기록:", folder / "report.json")
                 summary(rows)
+                hold_summary(meta.get("hold") or [])
             arm.close()
         return 0
     except (rc.Stop, ValueError) as e:
@@ -359,6 +429,25 @@ def summary(rows: list[dict]) -> None:
     loads = [v for r in rows for v in ((r.get("motors") or {}).get("load") or {}).values()]
     if temps:
         print(f"모터 온도 최대 {max(temps):.0f}°C · 부하 최대 {max(loads):.0f}%")
+
+
+def hold_summary(hold: list[dict]) -> None:
+    """버티기 요약: 처음과 끝의 오차 · 손끝 높이 · 온도 (쌓이면 끝이 더 크다)."""
+    if len(hold) < 1:
+        return
+    f, last = hold[0], hold[-1]
+
+    def hottest(r):
+        t = list(((r.get("motors") or {}).get("temp") or {}).values())
+        return max(t) if t else float("nan")
+
+    print(f"\n버티기 요약 ({last['t_s']:.0f}초, 재기 {len(hold)}번):")
+    print(f"  관절 오차 처음 {f['err']} → 끝 {last['err']}°")
+    print(f"  손끝 높이 처음 {f['tip_z']:.1f} → 끝 {last['tip_z']:.1f}mm")
+    print(f"  모터 온도 최대 처음 {hottest(f):.0f} → 끝 {hottest(last):.0f}°C")
+    print(f"  흔들림 최대 {max(max(r['jitter']) for r in hold):.2f}°")
+    if "stopped" in last:
+        print("  ", last["stopped"])
 
 
 if __name__ == "__main__":
