@@ -987,8 +987,11 @@ class Brain:
         speak: Callable[[str], None] | None = None,
         clock: Callable[[], float] = time.time,
         spawn: Callable[[Callable[[], None]], None] = _thread,
+        speech_style=None,
     ):
         self.hub = hub
+        # 소리로 낼 말만 짧게 다듬는 것 (app.core.speech_style.SpeechStyle, #280). None 이면 그대로
+        self.speech_style = speech_style
         self.parts = parts
         self.cfg = config or from_dict(None)
         self.log = eventlog or EventLog(clock=clock)
@@ -1164,6 +1167,8 @@ class Brain:
         del self.said[:-20]
         if not aloud:
             return
+        if self.speech_style is not None:  # 화면 글자(said)는 그대로, 소리만 짧게 (#280)
+            text = self.speech_style.shape(text)
         try:
             self.speak(text)
             self.speak_error = None
