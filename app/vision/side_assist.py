@@ -49,7 +49,6 @@ from app.vision import world_state as vw
 
 SIDE_CAM_KEY = tc.CAM_KEY["side"]
 FACE_PIECES = ("soma_p", "soma_a", "soma_b")  # 위에서 본 모양이 비슷해 눕는 면이 헷갈리는 조각
-MARKER_HALF_MM = 25.0  # 마커 중심 → 매트 격자 끝
 SAME_MASK_IOU = 0.92  # 마스크가 이만큼 겹치면 '안 바뀐 장면' (cache 를 다시 씀)
 
 
@@ -462,12 +461,9 @@ def _pair(objects, dets, H, cam) -> dict[str, int]:
 
 
 def _on_mat(xy) -> bool:
-    xs = [c[0] for c in vw.D16_MARKERS.values()]
-    ys = [c[1] for c in vw.D16_MARKERS.values()]
-    return (
-        min(xs) - MARKER_HALF_MM <= xy[0] <= max(xs) + MARKER_HALF_MM
-        and min(ys) - MARKER_HALF_MM <= xy[1] <= max(ys) + MARKER_HALF_MM
-    )
+    xs = [c[0] for c in vw.D16_GRID.values()]
+    ys = [c[1] for c in vw.D16_GRID.values()]
+    return min(xs) <= xy[0] <= max(xs) and min(ys) <= xy[1] <= max(ys)
 
 
 def _same(a, b) -> bool:

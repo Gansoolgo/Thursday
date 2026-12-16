@@ -64,8 +64,22 @@ SAME_HOLD = 0.05
 # 떼어 조각 종류로 읽는데 (used_watch), 이 값은 떼면 빈 글이라 어떤 조각으로도 세지 않는다.
 UNKNOWN_OBJECT = "_0"
 FIT_IOU_MIN = 0.5  # 실루엣이 이보다 안 맞으면 각도를 모른다고 둔다 (yaw_deg=None → 집지 않음)
-# 12/03 작업대 좌표의 마커 중심 (PR #141 config/camera_calibration.yaml, D-16)
-D16_MARKERS = {0: (555.0, 395.0), 1: (25.0, 395.0), 2: (25.0, 25.0), 3: (555.0, 25.0)}
+# 12/03 작업대 좌표 (D-16): 마커 0~3 바깥 모서리가 닿는 격자 모서리. 격자 580 x 420
+D16_GRID = {0: (580.0, 420.0), 1: (0.0, 420.0), 2: (0.0, 0.0), 3: (580.0, 0.0)}
+MARKER_MM = 80.0  # 마커 한 변 (12/16 50 → 80, 측면 카메라에서 1 · 2번이 작게 보여서)
+OLD_MARKER_MM = 50.0  # 12/16 전에 저장한 이 PC 보정은 크기를 안 적었다 — 그때 한 변
+
+
+def d16_centers(size_mm: float = MARKER_MM) -> dict[int, tuple[float, float]]:
+    """바깥 모서리를 격자 모서리에 맞춰 붙인 마커 중심 = 모서리에서 안쪽으로 한 변의 절반."""
+    h = float(size_mm) / 2
+    return {
+        i: (x + (h if x == 0 else -h), y + (h if y == 0 else -h)) for i, (x, y) in D16_GRID.items()
+    }
+
+
+# 지금 마커 중심: 0 (540, 380) · 1 (40, 380) · 2 (40, 40) · 3 (540, 40)
+D16_MARKERS = d16_centers()
 TOP_CAM_KEY = "front"  # 보정 파일에서 위 카메라 이름 (table_calib.CAM_KEY["top"])
 
 Detection = tuple[str, float, np.ndarray]  # (조각 ID 'soma_z_0', 점수, 마스크 bool (높이, 너비))
@@ -84,7 +98,8 @@ def calibration_problem(cfg: Mapping | None, cam_key: str = TOP_CAM_KEY) -> str 
     if not cam or "H" not in cam:
         return f"보정 파일에 정면 카메라({cam_key}) H 없음"
     if cam.get("source") == "이 PC" and not (
-        _d16_markers(cam.get("markers_mm")) and cam.get("image_size")
+        _d16_markers(cam.get("markers_mm"), cam.get("marker_size_mm", OLD_MARKER_MM))
+        and cam.get("image_size")
     ):
         # 팀 파일이 12/03 좌표여도 그 전에 저장한 옛 좌표 H 일 수 있다. 어느 마커 좌표 ·
         # 화면 크기로 맞췄는지 적혀 있고 12/03 좌표인 값만 받는다.
@@ -92,8 +107,9 @@ def calibration_problem(cfg: Mapping | None, cam_key: str = TOP_CAM_KEY) -> str 
             "정면 카메라 보정이 '이 PC' 값이라 어느 좌표로 맞췄는지 확인할 수 없음 "
             "→ 설정 탭 [다시 맞추기] 또는 table_calib.reset_local('top') 으로 지우고 팀 값 사용"
         )
-    centers = (cfg.get("markers") or {}).get("centers_mm") or {}
-    for i, want in D16_MARKERS.items():
+    markers = cfg.get("markers") or {}
+    centers = markers.get("centers_mm") or {}
+    for i, want in d16_centers(markers.get("size_mm", OLD_MARKER_MM)).items():
         got = centers.get(i, centers.get(str(i)))
         if got is None or np.hypot(got[0] - want[0], got[1] - want[1]) > 1.0:
             return (
@@ -103,9 +119,9 @@ def calibration_problem(cfg: Mapping | None, cam_key: str = TOP_CAM_KEY) -> str 
     return None
 
 
-def _d16_markers(centers: Mapping | None) -> bool:
-    """보정에 쓴 마커 좌표 4개가 12/03 작업대 좌표와 같은가 (1mm 안)."""
-    for i, want in D16_MARKERS.items():
+def _d16_markers(centers: Mapping | None, size_mm: float = MARKER_MM) -> bool:
+    """보정에 쓴 마커 좌표 4개가 12/03 작업대 좌표와 같은가 (1mm 안). size_mm = 그때 마커 한 변."""
+    for i, want in d16_centers(size_mm).items():
         got = (centers or {}).get(i, (centers or {}).get(str(i)))
         if got is None or not np.hypot(got[0] - want[0], got[1] - want[1]) <= 1.0:
             return False

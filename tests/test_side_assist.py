@@ -57,7 +57,10 @@ RGB = np.zeros((*SHAPE, 3), np.uint8)
 
 def cfg_of(side=SIDE, top=TOP, source="팀", **side_extra):
     return {
-        "markers": {"size_mm": 50.0, "centers_mm": {k: list(v) for k, v in vw.D16_MARKERS.items()}},
+        "markers": {
+            "size_mm": vw.MARKER_MM,
+            "centers_mm": {k: list(v) for k, v in vw.D16_MARKERS.items()},
+        },
         "cameras": {
             "front": {"H": homography(top).tolist(), "image_size": list(SIZE), "source": "팀"},
             "side": {

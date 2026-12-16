@@ -155,8 +155,24 @@ def test_local_value_without_marker_record_is_still_refused():
     cam["image_size"] = [640, 480]
     cam["markers_mm"] = {0: [0, 0], 1: [530, 0], 2: [530, 380], 3: [0, 380]}  # 11/30 옛 좌표
     assert "이 PC" in vw.calibration_problem(cfg)
-    cam["markers_mm"] = MARKERS["centers_mm"]
+    # 12/16 전 이 PC 값: 마커 크기를 안 적었고 50mm 마커 중심으로 맞췄다 → H 는 그대로 맞다
+    cam["markers_mm"] = {0: [555, 395], 1: [25, 395], 2: [25, 25], 3: [555, 25]}
     assert vw.calibration_problem(cfg) is None
+    # 80mm 마커 중심인데 크기를 안 적었으면 어느 마커로 맞췄는지 몰라 받지 않는다
+    cam["markers_mm"] = MARKERS["centers_mm"]
+    assert "이 PC" in vw.calibration_problem(cfg)
+    cam["marker_size_mm"] = 80.0
+    assert vw.calibration_problem(cfg) is None
+
+
+def test_marker_centers_follow_marker_size():
+    """마커 바깥 모서리를 격자 모서리에 붙이므로 중심은 모서리에서 한 변의 절반 안쪽 (12/16 80)."""
+    assert vw.d16_centers(80.0) == {0: (540, 380), 1: (40, 380), 2: (40, 40), 3: (540, 40)}
+    assert vw.d16_centers(50.0) == {0: (555, 395), 1: (25, 395), 2: (25, 25), 3: (555, 25)}
+    assert (
+        MARKERS["size_mm"] == 80.0
+        and {int(k): tuple(v) for k, v in MARKERS["centers_mm"].items()} == vw.D16_MARKERS
+    )
 
 
 def test_fit_with_missing_marker_saves_nothing(view, hub, monitor, paths, changed):
@@ -431,14 +447,15 @@ def test_f5_frame_from_before_calibration_change_is_not_published():
     assert loop.latest() is not None
 
 
-def test_f6_fit_refuses_value_the_app_cannot_load(view, hub, paths, changed):
-    """팀 파일이 없어 옛 마커 좌표로 맞춰지는 값은 저장하지 않는다."""
+def test_f6_fit_without_team_file_uses_d16_markers(view, hub, paths, changed):
+    """팀 파일이 없으면 기본 마커 좌표로 맞춘다. 기본값도 12/03 좌표 · 80mm 라 앱이 받는 값이다
+    (12/16 전 기본값은 11/30 옛 좌표라 저장을 거절했다)."""
     paths["team"].unlink()
     monitor = cal.CalibMonitor(hub, on_change=changed.append, grab_s=1.0, **paths)
     connect_top(hub)
-    ack = monitor.fit("top")
-    assert ack["ok"] is False and "12/03" in ack["msg"]
-    assert not paths["local"].exists() and changed == []
+    assert monitor.fit("top")["ok"]
+    saved = tc.load(paths["team"], paths["local"])
+    assert vw.calibration_problem(saved) is None
 
 
 def test_f7_swap_override_is_only_for_the_connection_that_warned(view, hub, monitor, paths):

@@ -33,10 +33,11 @@ ICON = {"ok": "✅", "warn": "⚠", "unknown": "❔", "none": "—"}
 WARN_MM = (
     5.0  # spikes DRIFT_WARN_MM 과 같음: 다시 보정 직후 1~3 mm, 카메라가 밀리면 15~40 mm (11/30)
 )
+# 팀 파일에 markers 가 없을 때. config/camera_calibration.yaml 과 같게 (12/16 80mm)
 DEFAULT_MARKERS = {
     "dictionary": "DICT_4X4_50",
-    "size_mm": 50.0,
-    "centers_mm": {0: [0.0, 0.0], 1: [530.0, 0.0], 2: [530.0, 380.0], 3: [0.0, 380.0]},
+    "size_mm": 80.0,
+    "centers_mm": {0: [540.0, 380.0], 1: [40.0, 380.0], 2: [40.0, 40.0], 3: [540.0, 40.0]},
 }
 
 
@@ -146,6 +147,7 @@ def recalibrate(detected: dict, markers: dict) -> dict:
         "H": np.round(h, 10).tolist(),
         # 어느 마커 좌표로 맞췄는지 (World State 가 이 PC 값을 받을지 판단, world_state)
         "markers_mm": {int(i): [float(v) for v in centers[i]] for i in seen},
+        "marker_size_mm": float(markers["size_mm"]),  # 그때 마커 한 변 (12/16 50 → 80)
         "markers_used": seen,
         "points": len(px),
         "fit_err_mean_mm": round(float(err.mean()), 2),
@@ -253,6 +255,7 @@ def save_local(
         "holdout_err_mean_mm",
         "holdout_err_max_mm",
         "markers_mm",
+        "marker_size_mm",
         "image_size",  # 부른 쪽이 넣었을 때만 (보정한 화면 크기)
     )
     index = HP60C_INDEX[slot]
