@@ -74,9 +74,9 @@ def test_card_shows_order_ways_and_next():
     v = show(c)
     letters = c["report"]["order"]
     assert all(p in v["order"] for p in letters)
-    assert str(c["report"]["ways_left"]) in v["ways"]
+    assert v["ways"] == f"남은 해답 {c['report']['ways_left']}가지"
     assert len(v["next"]) == len(c["next"]) and c["next"][0]["piece"] in v["next"][0]
-    assert str(c["next"][0]["ways"]) in v["next"][0]
+    assert v["next"] == [f"{m['piece']} · {m['ways']}가지" for m in c["next"]]
     assert v["log"] and v["ask"] is None
 
 

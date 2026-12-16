@@ -1,6 +1,6 @@
 # 실험 기록: 한방 v2 앱에서 소마 큐브 판독을 실물로 돌려 보기
 
-결론: 12월 16일 녹화 재생은 8/11, 연속 제거·재조립 모의 시험은 216/216이었다. 12월 11일 실물 시험에서는 빼지 않으면 2번 모두 완성했고, 빼면 2번 모두 복구하지 못했다. 양팔 준비와 AI 추천은 모의 조립에서 확인했다. 첫 조각 모의 추첨에서 연속 반복은 3,436회에서 1,163회로 줄었다. 수정 뒤 실물 확인은 남았다.
+결론: 12월 16일 녹화 재생은 8/11, 연속 제거·재조립 모의 시험은 216/216이었다. 12월 11일 실물 시험에서는 빼지 않으면 2번 모두 완성했고, 빼면 2번 모두 복구하지 못했다. 양팔 준비와 AI 추천은 모의 조립에서 확인했다. 첫 조각 모의 추첨에서 연속 반복은 3,436회에서 1,163회로 줄었다. 간결한 카드 화면 관련 시험 80개를 통과했다. 수정 뒤 실물 확인은 남았다.
 
 - 결과: 부분 성공
 - 날짜: 2026-12-11
@@ -242,3 +242,10 @@ for penalty in [False,True]:
 & "$bin/python.exe" -B -m pytest -q -p no:cacheprovider tests/test_cube_assembly.py tests/test_assembly.py tests/test_assembly_flow.py tests/test_server_v2.py --tb=short
 & "$bin/python.exe" -B -m pytest -q -p no:cacheprovider tests/test_cube_assembly.py --tb=short tests/test_cube_card_v2.py tests/test_cube_loop_v2.py tests/test_cube_overlay_v2.py
 ```
+
+## 2026-12-16 · 소마 카드 문구와 배치 (초안)
+
+- #235 · Codex · 모의 화면 확인 성공. 실제 장비는 실행하지 않았다.
+- SampleCube의 두 조각 상태를 Chrome에서 확인했다. 남은 해답 61가지, 추천 T 13가지, L 10가지, P 8가지였다.
+- `python -B -m pytest -q -p no:cacheprovider tests/test_cube_assembly.py --tb=short tests/test_cube_card_v2.py tests/test_cube_loop_v2.py tests/test_cube_overlay_v2.py` → 80 passed in 9.55s
+- `ruff check --no-cache tests/test_cube_card_v2.py` → All checks passed!
