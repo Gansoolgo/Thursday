@@ -94,6 +94,10 @@ HANDOVER_TARGET = re.compile(
 STOP_STATUS = re.compile(
     r"(?:지금\s*)?(?:(?:정지|멈춘)\s*상태(?:야|예요|인가요)|멈춰\s*있(?:어|어요|나요))[.?]*"
 )
+_FOLD_THEN_ASSEMBLE = re.compile(
+    r"(?:(?:두팔|양팔|로봇팔|팔)을?)?(?:먼저)?접(?:고|은다음에?|은뒤에?|은후에?)"
+    r"(?:다시)?조립을?(?:다시)?(?:재?시작|재개)(?:해줘|해주세요|해|하자)?[.!]*"
+)
 ASSEMBLY_PROGRESS = re.compile(r"(?:지금\s*)?(?:조립\s*)?몇\s*단계(?:야|예요|인가요)[.?]*")
 
 # 먼저 말 걸기 (v1 pages_auto 와 같은 값)
@@ -1412,6 +1416,16 @@ class Brain:
                 self.thinking = None
                 self._arm_errand(text)
                 return "errand"
+            # 접기가 끝나기 전에 조립을 예약하거나 한쪽 명령만 실행하지 않는다.
+            if _FOLD_THEN_ASSEMBLE.fullmatch(re.sub(r"[\s,]+", "", text)):
+                self.thinking = None
+                self._app_say(
+                    "먼저 ‘팔 접어 줘’라고 말해 주세요. 팔이 접히면 ‘조립 시작’이라고 말해 주세요."
+                    if self.assembly is not None
+                    else "조립 기능이 꺼져 있어요. 팔도 접지 않았어요.",
+                    aloud=True,
+                )
+                return "app"
             if self.assembly is not None and asm.is_start(text):
                 self.thinking = None
                 self._start_assembly(text)
@@ -4879,6 +4893,17 @@ class Brain:
             self._event(text, "FAILED", dict(lat, motion=None))
             self._say(self._waited_words({"waited": waited}) + why, "HOLD")
             return
+        resume = asm.is_resume(text)
+        if resume:
+            if self.assembly.ending:
+                self._say("조립을 마무리하고 있어요.", "HOLD")
+                return
+            if self.assembly.active:
+                self._say("이미 조립을 진행하고 있어요.", "HOLD")
+                return
+            if self.assembly.is_new():
+                self._say("이어서 할 조립이 없어요. ‘조립 시작’으로 새로 시작해 주세요.", "HOLD")
+                return
         if first is None and self.assembly.is_new():
             self._step("ask", "ASK", f'조립 시작 전 첫 조각을 물음: "{text}"')
             self.question = self._new_q("asm_start", START_ASK, text=text, plan=None, lat=lat)
@@ -4890,7 +4915,7 @@ class Brain:
         self.rest_pending = None
         self.fold_todo = None
         self._asm_seq = self._stop_seq()
-        self._talk(self.assembly.start(person_first=first == "person"))
+        self._talk(self.assembly.start(person_first=first == "person", resume=resume))
 
     def _assembly_gate(self, object_id: str, ws: dict) -> str | None:
         """조각 하나를 사람에게 건네는 계획을 공통 Gate 로 검사한다. 괜찮으면 None.

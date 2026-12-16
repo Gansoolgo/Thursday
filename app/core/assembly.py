@@ -53,6 +53,17 @@ START_WORDS = frozenset(
     | {f"{s}{e}" for s in ("조립시작", "조립을시작") for e in _ENDS}
     | {f"조립{e}" for e in _ENDS}
 )
+# 이어 달라는 말은 새 조립의 동의로 쓰지 않는다. 두뇌가 이전 조립 상태를 확인한다.
+RESUME_WORDS = frozenset(
+    {
+        f"{prefix}{verb}{end}"
+        for prefix in ("", "조립", "조립을")
+        for verb in ("이어서", "이어", "계속")
+        for end in (*_ENDS, "줘", "주세요")
+    }
+    | {f"{prefix}재개{end}" for prefix in ("조립", "조립을") for end in ("", *_ENDS)}
+    | {"이어서조립" + end for end in _ENDS}
+)
 TRIES = 2  # 한 조각을 집어 보는 횟수 (실패 1번은 다시 해 본다)
 WS_UNKNOWN = "작업대 칸 상태를 몰라 다음 조각을 집지 못해요."
 # 작업대를 모른다는 말을 다시 하기까지 (팔이 움직이면 화면이 잠깐 없다 — 그때마다 말하지 않게, I7)
@@ -89,7 +100,12 @@ HOLD_WORDS = "띠 위에 손을 펴면 드릴게요."  # 핵심만 (12/14)
 def is_start(text: str) -> bool:
     """ "조립 시작" 류의 말인가 (말 전체가 정한 문구 — 띄어쓰기 · 문장부호 무시)."""
     t = "".join(ch for ch in text if ch.isalnum())
-    return t in START_WORDS
+    return t in START_WORDS or t in RESUME_WORDS
+
+
+def is_resume(text: str) -> bool:
+    """이전 조립에만 적용할 명령인가."""
+    return "".join(ch for ch in text if ch.isalnum()) in RESUME_WORDS
 
 
 def piece_name(piece: str) -> str:
@@ -362,7 +378,7 @@ class Assembly(EndFlow):
         """
         return self._all_given() or not (self.placed or self.holding or self._used())
 
-    def start(self, person_first: bool = False) -> str:
+    def start(self, person_first: bool = False, *, resume: bool = False) -> str:
         """조립을 시작(또는 이어서)한다. 할 말을 돌려준다. 팔은 tick() 에서 움직인다.
 
         person_first: 사람이 첫 조각을 직접 가져가 놓는다 ("내가 할게", F3). 이미 쓴 조각이
@@ -395,7 +411,9 @@ class Assembly(EndFlow):
         # 시키지 않고 먼저 대기 자리로 돌린다 (Codex P1-2)
         # 놓았는데 카메라가 한 번도 못 본 칸: 사람이 "조립 시작" 으로 확인했으니, 이제 믿을 수
         # 있는 빈 칸을 한 번 보면 잊는다 (P2-3)
-        self.slot_wait = {sid: "seen" for sid in self.slot_wait}
+        # "이어서 줘"는 전달 칸을 비웠다는 확인이 아니다.
+        if not resume:
+            self.slot_wait = {sid: "seen" for sid in self.slot_wait}
         self.ask = self.asking = None
         self.keep = {}
         self._end_reset()
@@ -412,7 +430,7 @@ class Assembly(EndFlow):
             p for p in self.pieces if p not in self.placed and p not in held and p not in seen
         ]
         self.person_first = person_first and not self._used()
-        first = "조립 이어서 할게요." if self.placed else "조립 시작할게요."
+        first = "조립 시작할게요." if new else "조립 이어서 할게요."
         if self.person_first:
             words = "첫 조각은 직접 가져가 주세요."
         else:
