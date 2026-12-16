@@ -60,7 +60,9 @@ _MANY = re.compile(rf"{_PIECE}(?: · {_PIECE}){{2,}}")  # 조각 3개 이상
 _SLOTS = re.compile(r"칸 \d+(?: · 칸 \d+)+에")  # 칸 여러 개
 _PAREN = re.compile(r"\s*\((?:[^()]|\([^()]*\))*\)")  # 괄호 (안에 괄호 하나까지)
 _FIRST = r"첫 조각은 직접 가져가 주세요\."
-_SENT = re.compile(r"[^.?!]+[.?!]?")
+_SENT = re.compile(r"(?:[^.?!]|\.(?=\d))+[.?!]?")  # "1.5" 의 점은 문장 끝이 아니다 (효신 리뷰)
+# 소수점 · 각도 · mm 가 든 실패 이유는 소리로 읽지 않는다 — 화면 글자에서 본다 (12/16 결정)
+_MEASURE = re.compile(r"\d\.\d|°|\d\s*mm\b")
 
 # 읽는 소리로 받침이 있는지 (1 일 · 2 이 · 3 삼 …) — "팔 2이" → "팔 2가"
 _NUM_BATCHIM = {"0": True, "1": True, "2": False, "3": True, "4": False, "5": False,
@@ -91,6 +93,10 @@ def _failed(m: re.Match) -> str:
     안전 말은 SpeechStyle.short 가 다시 붙인다 (리뷰 4번).
     """
     rest = _PAREN.sub("", m.group(1)).strip()
+    if "돌려야" in rest:  # wrist_grasp: "한 번에 1.5° 돌려야 함 — 돌리지 않음"
+        return "끝내지 못했어요. 큐브를 돌려야 해요."
+    if _MEASURE.search(rest):  # 값은 화면에만
+        return "끝내지 못했어요."
     first = next((s.strip() for s in _SENT.findall(rest) if s.strip()), "")
     if not first:
         return "끝내지 못했어요."

@@ -315,6 +315,35 @@ def test_review_fixes(text, want):
     assert short(text) == want
 
 
+# ── 소수점 · 각도 · mm 가 든 실패 이유는 소리로 읽지 않는다 (12/16 휘성님 결정) ─────────
+# 소리: "끝내지 못했어요. 큐브를 돌려야 해요." / 자세한 값은 화면 글자(said)에서 본다.
+
+
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        (
+            "끝내지 못했어요. 한 번에 1.5° 돌려야 함 — 돌리지 않음",
+            "끝내지 못했어요. 큐브를 돌려야 해요.",
+        ),
+        (
+            "끝내지 못했어요. STATE_INVALID · 한 번에 12.3° 돌려야 함 — 돌리지 않음",
+            "끝내지 못했어요. 큐브를 돌려야 해요.",
+        ),
+        ("끝내지 못했어요. 손끝이 12.5 mm 벗어남", "끝내지 못했어요."),
+        (
+            "끝내지 못했어요. 칸 3 위가 막혔음",
+            "끝내지 못했어요. 칸 3 위가 막혔음.",
+        ),  # 소수점 없는 이유는 읽음
+        ("팔을 1.5 cm 올렸어요.", "팔을 1.5 cm 올렸어요."),  # 소수점에서 문장이 끊기지 않는다
+    ],
+)
+def test_decimal_reasons_stay_on_screen(text, want):
+    got = short(text)
+    assert got == want
+    assert not got.endswith(" 1.")
+
+
 @pytest.mark.parametrize("text", [t for t, _ in TEAM_TABLE] + [
     "팔 1이 무리해서 그 팔만 멈췄어요 (x). 다른 팔은 계속할게요. 팔을 확인한 뒤 화면에서 정지를 풀어 주세요.",
     "끝내지 못했어요. 조각을 잡은 채 멈췄어요. 멀티탭을 꺼 주세요.",
