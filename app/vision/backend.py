@@ -144,6 +144,17 @@ def hand_landmarks(model_path: Path, rgb: np.ndarray) -> list[list[tuple[float, 
     return hands
 
 
+def _infer(model, batch: np.ndarray):
+    """컴파일한 모델로 한 번 추론 → 출력들 (모델 출력 순서).
+
+    부를 때마다 추론 요청을 새로 만든다. `model(batch)` 는 모델 안의 요청 하나를 함께 써서, 두
+    스레드가 같은 모델을 동시에 부르면 `RuntimeError: Infer Request is busy` 가 난다 (12/15 조립:
+    팔 1 · 팔 2 손목 맞추기가 동시에 조각 분할을 불러 팔 2 가 STATE_INVALID 로 섬, 두 번).
+    요청을 따로 만들면 OpenVINO 가 동시 추론을 받는다.
+    """
+    return model.create_infer_request().infer(batch).values()
+
+
 def soma_segmentation(
     model_path: Path,
     device: str,
@@ -175,7 +186,7 @@ def soma_segmentation(
         f"soma-seg:{model_path.resolve()}:{device}",
         lambda: ov.Core().compile_model(model_path, device),
     )
-    rows, proto = model(batch).values()
+    rows, proto = _infer(model, batch)
     if rows.shape != (1, 43, 8400) or proto.shape != (1, 32, 160, 160):
         raise ValueError("지원하는 팀 YOLO 분할 출력 형식이 아닙니다.")
     rows = rows[0].T
@@ -265,7 +276,7 @@ def palm_segmentation(
         f"palm-seg:{Path(model_path).resolve()}:{device}:{cache_tag}",
         lambda: ov.Core().compile_model(model_path, device),
     )
-    rows, proto = model(batch).values()
+    rows, proto = _infer(model, batch)
     if rows.ndim != 3 or rows.shape[::2] != (1, 8400) or proto.shape != (1, 32, 160, 160):
         raise ValueError("지원하는 손바닥 분할 출력 형식이 아닙니다.")
     names = palm_classes(rows.shape[1])

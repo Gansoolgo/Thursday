@@ -37,12 +37,26 @@ def fake_outputs():
 
 
 class FakeModel:
+    """컴파일한 모델 흉내. 추론은 create_infer_request().infer() 로만 받는다 (backend._infer).
+
+    `model(batch)` 는 모델 안의 요청 하나를 함께 써 두 스레드가 동시에 부르면 깨진다 (12/15).
+    """
+
     def __init__(self, outs):
         self.outs = outs
 
+    def create_infer_request(self):
+        outs = self.outs
+
+        class Request:
+            def infer(self, batch):
+                assert batch.shape == (1, 3, 640, 640)
+                return dict(enumerate(outs))
+
+        return Request()
+
     def __call__(self, batch):
-        assert batch.shape == (1, 3, 640, 640)
-        return dict(enumerate(self.outs))
+        raise AssertionError("model(batch) 는 쓰지 않는다 — 공유 요청이라 동시에 부르면 깨짐")
 
 
 def run(monkeypatch, outs, rgb):
