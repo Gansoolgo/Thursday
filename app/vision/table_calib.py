@@ -286,6 +286,16 @@ def reset_local(slot: str, local: Path = LOCAL_PATH) -> bool:
 
 
 # ---------------- 카메라에서 읽기 (한방 화면이 부름) ----------------
+# 마커 검출 설정 (12/16, 80mm 마커 40장씩 잼). 기본값이면 반사로 흐린 정면 0번 29/40, 멀어서 작고
+# 납작한 측면 2번 19/40 → 둘 다 바꾸면 정면 · 측면 4개 모두 40/40, 다른 번호를 잘못 잡은 것 0.
+# 창 크게: 흑백을 나누는 창 최대 23 → 53 (대비 낮은 마커).
+# 셀 8: 칸 하나를 읽는 픽셀 4 → 8 (작은 마커).
+# 모서리 위치는 SUBPIX 그대로라 보정 정확도는 같다. spikes/calibration.py 와 같은 값.
+ARUCO_WIN_MAX = 53
+ARUCO_WIN_STEP = 4
+ARUCO_PX_PER_CELL = 8
+
+
 def detect(rgb: np.ndarray, dictionary: str = "DICT_4X4_50") -> dict[int, np.ndarray]:
     """화면 한 장에서 ArUco 마커 {번호: 모서리 픽셀 (4,2)}."""
     import cv2
@@ -293,6 +303,9 @@ def detect(rgb: np.ndarray, dictionary: str = "DICT_4X4_50") -> dict[int, np.nda
     gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
     params = cv2.aruco.DetectorParameters()
     params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX  # spikes 와 같게 (#133)
+    params.adaptiveThreshWinSizeMax = ARUCO_WIN_MAX
+    params.adaptiveThreshWinSizeStep = ARUCO_WIN_STEP
+    params.perspectiveRemovePixelPerCell = ARUCO_PX_PER_CELL
     det = cv2.aruco.ArucoDetector(
         cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dictionary)), params
     )
