@@ -44,7 +44,11 @@ def test_stop_word_holds_the_arms_until_the_screen_releases_them():
     assert out.error == "", out.error
     assert any("멈췄어요" in s for _, s in out.says)
     assert [v.key for v in out.violations if v.key.endswith(":moved")] == []
-    assert [c.text for c in out.commands].count("조립 시작") >= 2  # 풀린 뒤 다시 시킴
+    # 풀린 뒤 "조립을 이어서 할까요?" 에 "응" (12/15) — 첫 "응" 은 "조각 전달을 시작할까요?" 대답
+    texts = [c.text for c in out.commands]
+    assert texts.count("응") >= 2 and texts.index("조립 시작") == 0, texts
+    resumed = [c for c in out.commands[2:] if c.text == "응"]
+    assert resumed and resumed[0].outcome == "started", out.commands
 
 
 def test_voice_give_from_full_storage_starts():
