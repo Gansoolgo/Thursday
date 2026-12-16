@@ -64,6 +64,97 @@ def hub(tmp_path, made):
     h.close()
 
 
+def test_follower_gains_come_from_devices_yaml_only_when_set(tmp_path):
+    """12/15: devices.yaml robots.<자리>.pid 가 있으면 그 게인으로 팔로워를 연다. 없으면 예전과
+    같이 (pid 를 넘기지 않음 — LeRobot 기본). 리더는 게인을 쓰지 않는다."""
+    import copy
+
+    devices = copy.deepcopy(DEVICES)
+    devices["robots"]["follower_b"]["pid"] = [32, 2, 32]
+    devices["robots"]["leader_b"]["pid"] = [32, 2, 32]  # 리더에 적혀도 쓰지 않음
+    seen = {}
+
+    def arm_factory(port, role, arm_id, **kw):
+        seen[arm_id] = kw.get("pid")
+        return MockSO101Arm(port, role, arm_id)
+
+    h = hb.Hub(
+        arm_factory=arm_factory,
+        cam_factory=lambda src: MockCamera(index=1),
+        find_ports=lambda: [],
+        devices=devices,
+        names_path=tmp_path / "names.yaml",
+        pairs_path=tmp_path / "pairs.yaml",
+        arm_hz=100.0,
+        temp_s=0.05,
+    )
+    try:
+        for slot in ("follower_a", "follower_b", "leader_b"):
+            assert h.connect_arm(slot, f"P-{slot}").ok
+    finally:
+        h.close()
+    assert seen == {"follower_1": None, "follower_2": (32, 2, 32), "leader_2": None}
+
+
+def test_a_bad_gain_in_devices_yaml_fails_only_that_arm(tmp_path):
+    """Codex 리뷰 (12/16): 범위 밖 게인은 SO101Arm 만들 때 ValueError 인데 만드는 줄이 예외 처리
+    밖이라 connect_arm 이 던지고 모두 연결이 멈췄다. 그 팔만 연결 실패로 돌려주고 나머지는 계속."""
+    import copy
+
+    from app.hw import robot as rb
+
+    devices = copy.deepcopy(DEVICES)
+    devices["robots"]["follower_a"]["pid"] = [60, 0, 32]  # P 범위 밖
+    devices["robots"]["follower_b"]["pid"] = [32, 2, 32]
+
+    def arm_factory(port, role, arm_id, **kw):
+        if arm_id == "follower_1":
+            return rb.SO101Arm(port, role, arm_id, **kw)  # 진짜 생성자 (검사는 여기서)
+        return MockSO101Arm(port, role, arm_id, **kw)
+
+    h = hb.Hub(
+        arm_factory=arm_factory,
+        cam_factory=lambda src: MockCamera(index=1),
+        find_ports=lambda: [],
+        devices=devices,
+        names_path=tmp_path / "names.yaml",
+        pairs_path=tmp_path / "pairs.yaml",
+        arm_hz=100.0,
+        temp_s=0.05,
+    )
+    try:
+        bad = h.connect_arm("follower_a", "P-a")
+        assert not bad.ok and "게인" in bad.msg and "60" in bad.msg
+        assert h.arm("follower_a") is None
+        assert h.connect_arm("follower_b", "P-b").ok  # 다른 팔은 그대로 연결
+    finally:
+        h.close()
+
+
+def test_mock_arm_takes_the_same_gain_keyword_as_the_real_arm(tmp_path):
+    """Codex 리뷰 (12/16): 진짜 팔은 pid 를 받는데 가짜 팔이 못 받아, 기본 devices.yaml (게인 있음)
+    로 Hub(arm_factory=MockSO101Arm) 을 열면 연결할 때 TypeError (AGENTS.md 3번: 같은 모양)."""
+    import copy
+
+    devices = copy.deepcopy(DEVICES)
+    devices["robots"]["follower_b"]["pid"] = [32, 2, 32]
+    h = hb.Hub(
+        arm_factory=MockSO101Arm,
+        cam_factory=lambda src: MockCamera(index=1),
+        find_ports=lambda: [],
+        devices=devices,
+        names_path=tmp_path / "names.yaml",
+        pairs_path=tmp_path / "pairs.yaml",
+        arm_hz=100.0,
+        temp_s=0.05,
+    )
+    try:
+        assert h.connect_arm("follower_b", "P-b").ok
+        assert h.arm("follower_b").pid == (32, 2, 32)
+    finally:
+        h.close()
+
+
 def connect_pair(h, pair="a"):
     lead, fol = hb.PAIRS[pair]
     assert h.connect_arm(lead, f"P-{lead}").ok

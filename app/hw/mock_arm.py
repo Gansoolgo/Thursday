@@ -15,7 +15,14 @@ import threading
 import time
 from collections.abc import Callable
 
-from app.hw.robot import JOINTS, TELEOP_STEP_DEG, MotorStatus, clamp, steps_toward
+from app.hw.robot import (
+    JOINTS,
+    TELEOP_STEP_DEG,
+    MotorStatus,
+    check_follower_gains,
+    clamp,
+    steps_toward,
+)
 
 # 가짜 팔의 시작 자세 (관절 범위 안, 그리퍼 0 %)
 _HOME = [0.0] * len(JOINTS)
@@ -31,6 +38,7 @@ class MockSO101Arm:
         port: str,
         role: str = "follower",
         arm_id: str | None = None,
+        pid: tuple[int, int, int] | None = None,
         *,
         fail_connect: str | None = None,
         temps_c: list[float | None] | None = None,
@@ -46,6 +54,7 @@ class MockSO101Arm:
         if temps_c is not None and len(temps_c) != len(JOINTS):
             raise ValueError(f"temps_c 는 모터 {len(JOINTS)}개 값이어야 합니다")
         self.port, self.role, self.arm_id = port, role, arm_id or role
+        self.pid = check_follower_gains(pid)  # 진짜 팔과 같은 검사 · 같은 자리 (12/16)
         self.fail_connect = fail_connect
         self.temps_c = list(temps_c) if temps_c is not None else [_DEFAULT_TEMP_C] * len(JOINTS)
         self.step_s = step_s  # move_joints 걸음 사이 쉬는 시간 (테스트는 작게)
