@@ -113,3 +113,40 @@ def test_shaded_side_face_keeps_color():
     side = img.copy()
     side[5:35, 5:45] = (165, 80, 20)  # 그늘진 주황 (밝기 약 70%)
     assert list(table.classify(side, np.array([[25.0, 20.0]]))) == ["soma_l"]
+
+
+def test_visible_face_depth_and_occlusion():
+    """수직으로 본 한 기둥은 위 칸이 아래 칸을 가리고, 빼면 아래 면이 보인다."""
+    cam = look_at(centre() + [0, 0, 600], centre())
+    rays = cc.CubeRays.at_points(cam, POSE, np.array([[320, 240], [0, 0]]))
+    bottom = {"soma_l": frozenset({(1, 1, 0)})}
+    both = {**bottom, "soma_t": frozenset({(1, 1, 2)})}
+    names, heights = rays.visible(both)
+    assert names.tolist() == ["soma_t", ""]
+    np.testing.assert_allclose(heights, [75, 0])
+    np.testing.assert_allclose(rays.visible(bottom)[1], [25, 0])
+
+
+def test_ray_clips_corner_without_skipping_thin_face():
+    """모서리 근처를 1 mm 미만 지나도 그 면이 먼저 보인다."""
+    pose = cr.CubePose(0, 0, 0)
+    eye = np.array([-100.0, 125.25, 12.5])
+    cam = look_at(eye, eye + [1, -1, 0])
+    rays = cc.CubeRays.at_points(cam, pose, np.array([[320, 240]]))
+    names, heights = rays.visible({"front": {(0, 1, 0)}, "back": {(0, 0, 0)}})
+    assert names.tolist() == ["front"]
+    np.testing.assert_allclose(heights, [12.5])
+
+
+def test_color_samples_match_lab_medians():
+    """가장자리와 모르는 색을 제외하고 각 표본의 중앙값을 읽는다."""
+    import cv2
+
+    rgb = np.random.default_rng(3).integers(0, 256, (32, 32, 3), dtype=np.uint8)
+    px = np.array([[5, 6], [18, 20], [0, 0], [25, 25]])
+    lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
+    colors = np.array(
+        [np.median(lab[y - 2 : y + 3, x - 2 : x + 3], axis=(0, 1)) for x, y in px[:2]]
+    )
+    table = cc.ColorTable(["a", "b"], colors, max_dist=0.1)
+    assert table.classify(rgb, px).tolist() == ["a", "b", "", ""]

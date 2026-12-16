@@ -35,6 +35,7 @@ D-14 1단계 · D-20 1-3 (12/07 회의 C · D):
 from __future__ import annotations
 
 import math
+import random
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -45,6 +46,18 @@ from app.core import workbench as wb
 from app.core.arm_view import arm_view
 from app.core.assembly_end import EndFlow
 from app.core.types import SkillResult
+
+
+def _opening_piece(counts: dict[str, int], previous: str | None) -> str | None:
+    """상위 세 후보(경계 동점 포함)에서 해답 수에 비례해 뽑는다."""
+    ranked = sorted((p for p, n in counts.items() if n > 0), key=lambda p: (-counts[p], p))
+    if not ranked:
+        return None
+    cutoff = counts[ranked[min(2, len(ranked) - 1)]]
+    pool = [p for p in ranked if counts[p] >= cutoff]
+    weights = [counts[p] * (0.25 if p == previous else 1) for p in pool]
+    return random.choices(pool, weights=weights, k=1)[0]
+
 
 _ENDS = ("해", "해줘", "해주세요", "하자")
 # 말 전체가 이 중 하나일 때만 (띄어쓰기 · 문장부호 빼고). "조립 시작하지 마" 같은 말은 아니다
@@ -197,6 +210,11 @@ class Assembly(EndFlow):
         # 큐브 판독 마지막 보고: () → (CubeReport.to_dict(), 읽은 화면 시각) 또는 None.
         # 두뇌가 만든 뒤 runtime 이 판독 스레드(CubeLoop.latest)를 끼운다. None 이면 판독 없이
         self.cube = cube
+        self.advisor = None
+        self.screen_rank = None  # 실시간 판독 화면과 같은 자리별 해답 수 순서
+        self.screen_skip = set()
+        self.last_opening: str | None = None
+        self.opening: str | None = None
         self.cube_at: float | None = None  # 마지막으로 본 판독 화면 시각 (같은 보고를 다시 안 봄)
         self.cube_ok: dict[str, frozenset] = {}  # 받은 판독: 확실히 읽은 조각 → 칸 (읽은 순서)
         self.cube_used: list[str] = []  # 판독으로 센 쓴 조각 (칸에서 안 보일 때만)
@@ -368,12 +386,16 @@ class Assembly(EndFlow):
         person_first: 사람이 첫 조각을 직접 가져가 놓는다 ("내가 할게", F3). 이미 쓴 조각이
         있으면 첫 조각은 끝났으니 무시한다.
         """
+        if self.advisor is not None:
+            self.advisor.reset()
         new = self.is_new()
         if self._all_given():
             self.placed, self.order, self.given, self.told = [], [], [], set()
             self.aside = set()
             getattr(self.bench, "seen", {}).clear()  # 새 큐브 (F6)
             self.stale = set(self._used_list() or ())
+        if new and not self.jobs:
+            self.opening = None
         if new:
             # 지난 큐브가 아직 판독에 남아 있을 수 있다 (앱을 새로 켠 때 포함) — 그 조각은 판독에서
             # 한 번 빠질 때까지 안 받는다. 판독은 조립 중에만 받으므로 지금 보고에서 바로 정한다
@@ -973,7 +995,7 @@ class Assembly(EndFlow):
                 self.cube_stale = set(rep.get("pieces") or {}) if isinstance(rep, dict) else set()
             self._cube_unblock(rep)
             now = self._cube_sure(rep)
-            if now is None:
+            if now is None or (self.screen_rank and len(now) != len(rep.get("pieces") or {})):
                 # 애매한 판독 — 손이 보여 기다리는 중이어도 (한꺼번에 놓아 다시 읽을 때 'multi')
                 self.cube_unsure = True
             elif waiting:
@@ -1821,6 +1843,12 @@ class Assembly(EndFlow):
                 self._start_unfold(arm, side[arm])
         if self._all_given():
             return []
+        if self.screen_rank and self.cube_unsure:
+            # 중단 복구와 이미 쥔 조각 전달은 유지하고, 새 집기만 확정 판독까지 보류한다.
+            self.table_unknown = True
+            if self.advisor is not None:
+                self.advisor.reset()
+            return self._wait("조각 위치가 불확실해요. 다시 읽고 다음 조각을 고를게요.")
         if self.world_by_arm is None:
             here = self._in_reach(ws)
         else:  # 팔마다 그 팔 화면에서 그 팔이 집을 것만
@@ -1831,9 +1859,14 @@ class Assembly(EndFlow):
         busy = {p for p, _ in self.holding.values()} | {
             j.piece for j in self.jobs.values() if j.piece
         }
-        _, line, _ = self._line()
+        _, line, skipped = self._line()
+        self.screen_skip = set(skipped)
         seq = tuple(line)
-        cand = self._cand(seq)
+        # 실시간 조립에서는 판독한 칸과 맞는 해답이 없을 때 종류만 보고 새로 집지 않는다.
+        candidates = (
+            self.bench.strict if self.advisor and getattr(self.bench, "seen", None) else self._cand
+        )
+        cand = candidates(seq)
         if not cand and not busy and set(self.pieces) <= set(seq):
             return []  # 판독으로는 큐브가 다 찼다 — 끝은 건넨 · 쓴 조각으로만 정한다 (R1-F1)
         if not cand and not busy:
@@ -1843,8 +1876,64 @@ class Assembly(EndFlow):
                 return []
             self.waiting = NO_WAY
             return [NO_WAY]
+        preferred = None
+        announcements = []
+        arms = (self.settings.left_arm, self.settings.right_arm)
+        if self.advisor is not None:
+            free = set(arms) - blocked - set(self.jobs) - set(self.holding) - set(self.cut)
+            free -= set(getattr(self.hub, "arm_holds", {})) | set(self.unfold_failed)
+            # 두 팔이 준비 중이면 먼저 건넬 팔이 비었을 때 쓸 후보를 미리 검토한다.
+            planning = free.copy()
+            if not free and len(busy) == 2:
+                due = self._due()
+                if due:
+                    planning.update(a for a, (p, _) in self.holding.items() if p == due)
+                    planning.update(a for a, j in self.jobs.items() if j.piece == due)
+            options = {
+                p: {"object_id": here[p]["id"], "ways": ways}
+                for p, ways in cand.items()
+                if cand[p] > 0
+                and p in here
+                and p not in busy
+                and p not in self.excluded
+                and self._pick_arm(here[p]) in planning
+                and not self._still_unpickable(p, here[p])
+            }
+            if not seq and not busy and not self.placed and options:
+                # 같은 조립에서 화면이 갱신될 때마다 다시 추첨하지 않는다.
+                if self.opening not in options:
+                    self.opening = _opening_piece({p: cand[p] for p in options}, self.last_opening)
+                preferred = self.opening
+            elif (
+                self.screen_rank
+                and len(free) == 2
+                and getattr(self.bench, "seen", None)
+                and set(seq) == set(self.bench.seen)
+                and options
+            ):
+                # 화면은 조각별 합계가 아닌 가장 좋은 한 자리의 해답 수로 정렬한다.
+                preferred = next(
+                    (p for p in self.screen_rank(dict(self.bench.seen)) if p in options), None
+                )
+                self.advisor.reset()
+            elif len({self._pick_arm(here[p]) for p in options}) == 2:
+                # 두 팔이 모두 비면 해답이 가장 많이 남는 조각부터 정한다.
+                preferred = min(options, key=lambda p: (-cand[p], p))
+            elif (
+                options
+                and not self.cube_unsure
+                and self.cube_at is not None
+                and not (self.holding and self._due() is None)
+            ):
+                pending, preferred = self.advisor.choose(self.bench.seen, seq, options)
+                if pending:
+                    return []
+            else:
+                self.advisor.reset()
+            if preferred:
+                arms = sorted(arms, key=lambda a: a != self._pick_arm(here[preferred]))
         started, asked, notes = False, False, []
-        for arm in (self.settings.left_arm, self.settings.right_arm):
+        for arm in arms:
             mine = [
                 p for p in cand if p in here and p not in busy and self._pick_arm(here[p]) == arm
             ]
@@ -1868,8 +1957,9 @@ class Assembly(EndFlow):
                 continue
             pick = [
                 p
-                for p in sorted(cand, key=lambda p: (-cand[p], p))
-                if p in here
+                for p in sorted(cand, key=lambda p: (p != preferred, -cand[p], p))
+                if cand[p] > 0
+                and p in here
                 and p not in busy
                 and p not in self.excluded
                 and self._pick_arm(here[p]) == arm
@@ -1895,11 +1985,25 @@ class Assembly(EndFlow):
                     started = True
                     busy.add(p)
                     self.order = [x for x in self.order if x != p] + [p]
+                    if self.advisor is not None:
+                        if not seq and len(busy) == 1 and not self.placed:
+                            # 안전 검사에서 바뀌었으면 실제 집기를 시작한 조각을 기억한다.
+                            self.last_opening = self.opening = p
+                        self.advisor.reset()
+                        preferred = None
+                        announcements.append(piece_name(p))
                     seq = (*seq, p)
-                    cand = self._cand(seq)
+                    cand = candidates(seq)
                 break
         if started:
             self.waiting = None
+            if len(announcements) == 2:
+                first, second = announcements
+                return [f"{first}부터 드릴게요. 그다음 {second}도 미리 준비할게요."]
+            if announcements:
+                if len(busy) > 1:
+                    return [f"그다음 {announcements[0]}도 미리 준비할게요."]
+                return [f"다음은 {announcements[0]}입니다. 준비할게요."]
             return []
         if asked:
             return []  # 질문이 곧 나간다 (두뇌 take_ask) · 사진을 더 본다 — 기다리는 말은 안 한다

@@ -24,6 +24,12 @@ def devices_config() -> dict:
 
 
 def model_id(key: str) -> str:
+    # 개인 PC에 따로 설치한 계획 모델 경로는 공유하지 않는다.
+    local = DEVICES_YAML.with_name("llm.local.txt")
+    if key == "llm" and local.is_file():
+        path = local.read_text(encoding="utf-8-sig").strip()
+        if path and Path(path).is_dir():
+            return path
     return str(devices_config()["models"][key])
 
 

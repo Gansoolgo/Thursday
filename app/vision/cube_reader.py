@@ -541,8 +541,10 @@ def _same_grid_near(pose: CubePose, prev: CubePose, full: np.ndarray, yaw: float
 
 
 def reindex(asm: dict[str, frozenset], old: CubePose, new: CubePose) -> dict | None:
-    """old 자리 칸 번호 → new 자리 칸 번호 (칸 가운데를 옮겨 반올림). 3×3 밖이면 None."""
+    """이전 격자를 새 격자로 옮긴다. 조각이 휘어지거나 겹치는 반올림은 거부한다."""
     out = {}
+    turns = round((old.yaw_deg - new.yaw_deg) / 90) % 4
+    offset = None
     for p, cs in asm.items():
         moved = []
         for x, y, z in cs:
@@ -551,6 +553,12 @@ def reindex(asm: dict[str, frozenset], old: CubePose, new: CubePose) -> dict | N
             i, j = int(np.floor(float(u) / CUBE_MM)), int(np.floor(float(v) / CUBE_MM))
             if not (0 <= i < 3 and 0 <= j < 3):
                 return None
+            for _ in range(turns):
+                x, y = -y, x
+            shift = (i - x, j - y)
+            if offset is not None and shift != offset:
+                return None
+            offset = shift
             moved.append((i, j, z))
         out[p] = frozenset(moved)
     return out

@@ -261,15 +261,25 @@ h2 { font-size: 0.95rem; color: var(--muted); letter-spacing: 0.02em; }
 
 /* ---------- 소마 큐브 카드 (#235) — 그림은 불투명 색만 ---------- */
 #cube-card .cube-view { display: block; width: 100%; height: clamp(200px, 30vh, 300px); margin: 8px 0; background: var(--bg); border-radius: 8px; }
-#cube-card .cube-status { margin: 0; }
+#cube-card .cube-head, #cube-picks:not([hidden]), #cube-card .cube-next {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+}
+#cube-card .cube-head { justify-content: space-between; }
+#cube-card .cube-head h2, #cube-card .cube-status, #cube-picks h3 { margin: 0; }
+#cube-card .cube-status, #cube-picks h3 { color: var(--muted); font-size: 0.85rem; }
+#cube-picks { margin-top: 8px; }
+#cube-card .cube-next { list-style: none; margin: 0; padding: 0; font-size: 0.9rem; }
+#cube-card .cube-next li { white-space: nowrap; }
+#cube-card .cube-next li:first-child { color: var(--accent); font-weight: 650; }
 #cube-card .cube-line { margin: 2px 0 0; color: var(--muted); }
 #cube-card .cube-ways { color: var(--text); font-size: 1.05rem; font-weight: 650; }
-#cube-card .cube-sub { margin: 12px 0 4px; font-size: 0.85rem; font-weight: 650; color: var(--muted); }
 #cube-card .cube-next { color: var(--text); }
 #cube-card .cube-ask { margin-top: 12px; padding: 8px 12px; border: 1px solid var(--busy); border-radius: 8px; background: var(--panel-2); }
 #cube-card .cube-ask[hidden] { display: none; }
 #cube-card .cube-ask p { margin: 0; }
 #cube-card .cube-more { margin-top: 8px; color: var(--muted); font-size: 0.9rem; }
+#cube-card .cube-more summary::after { content: "⌄"; margin-left: 6px; }
+#cube-card .cube-more[open] summary::after { transform: rotate(180deg); }
 #cube-card .cube-log { margin: 4px 0 0; padding-left: 20px; }
 .preview { position: relative; aspect-ratio: 4 / 3; background: #05080c; border-radius: 8px; overflow: hidden; display: grid; place-items: center; }
 .preview img { width: 100%; height: 100%; object-fit: contain; }
@@ -400,7 +410,6 @@ body:has(:is(#banner-estop, #banner-stopsend, #banner-stopfail):not([hidden])) .
 #tab-main .ops-right .card { min-width: 0; }
 #text-box .text-form input { min-width: 140px; padding: 0 10px; font-size: 0.95rem; }
 #text-box .text-form .btn { padding: 0 14px; }
-#cube-card .cube-next { font-size: 0.9rem; }
 .now[data-now="ask"] ~ .ops-grid #text-box { order: -1; border-color: var(--ask); box-shadow: 0 0 0 3px rgba(251, 191, 36, 0.18); }
 
 .cam-front { position: relative; }

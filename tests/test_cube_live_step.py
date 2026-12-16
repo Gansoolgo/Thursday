@@ -68,7 +68,7 @@ def letter(p: str) -> str:
 
 
 def test_reads_once_after_hand_leaves():
-    """손이 있을 동안은 읽지 않고, 손이 빠진 뒤 1초 조용하면 한 번 읽고, 그 뒤엔 다시 안 읽는다."""
+    """손이 있을 동안은 읽지 않고, 손이 빠진 뒤 1초 조용하면 읽고, 계속 다시 읽어도 그대로다."""
     b = Bench()
     asm = {ORDER[0]: SOL[ORDER[0]]}
     assert b.frame(asm, hand=True).status == "hand"
@@ -81,6 +81,42 @@ def test_reads_once_after_hand_leaves():
     for _ in range(4):
         r = b.frame(asm)
     assert r.order == [letter(ORDER[0])]
+
+
+def test_reread_takes_change_only_when_seen_twice(monkeypatch):
+    """12/15: 손 없이도 계속 다시 읽는다. 바뀐 결과는 두 번 연속 같을 때만 받는다."""
+    b = Bench()
+    one = {ORDER[0]: SOL[ORDER[0]]}
+    r = b.place(one)
+    assert r.order == [letter(ORDER[0])]
+    two = {**one, ORDER[1]: SOL[ORDER[1]]}
+    r = b.frame(two)  # 손이 안 보인 채 놓임 → 처음 본 결과는 아직 안 받음
+    assert r.order == [letter(ORDER[0])]
+    r = b.frame(two)  # 한 번 더 같은 결과 → 받음
+    assert r.order == [letter(ORDER[0]), letter(ORDER[1])]
+    monkeypatch.setattr(cl, "REREAD_S", None)  # 끄면 예전처럼 손이 빠질 때만 읽는다
+    three = {**two, ORDER[2]: SOL[ORDER[2]]}
+    for _ in range(3):
+        r = b.frame(three)
+    assert len(r.order) == 2
+
+
+def test_seat_needs_two_clean_depth_reads(monkeypatch):
+    b = Bench()
+    one = {ORDER[0]: SOL[ORDER[0]]}
+    b.place(one)
+    live = b.live
+    live.ambiguous = []
+    live._ask("seat", "높이 확인", [letter(ORDER[0])])
+    monkeypatch.setattr(live, "_read_once", lambda obs: setattr(live, "ambiguous", []))
+    expected = live._expect(live.state)
+    errors = iter((0, np.nan, 0, 17, 0, 0))
+    monkeypatch.setattr(live, "_hts", lambda view, pose: expected + next(errors))
+    for _ in range(5):
+        assert b.frame(one).ambiguous
+    assert not b.frame(one).ambiguous
+    live._ask("check", "모양 확인", [letter(ORDER[0])])
+    assert b.frame(one).ambiguous and b.frame(one).ambiguous
 
 
 def test_seven_pieces_to_done():
@@ -156,26 +192,35 @@ def test_back_to_slot_removes_from_cube():
     assert last not in r.pieces and set(r.pieces) == set(ORDER[:2])
 
 
-TOP_LAYER = (
-    "맨 위층 조각을 빼도 솟은 넓이가 그대로라 '뺌' 으로 못 봄 (원래 판독기도 같음). "
-    "'기둥이 낮아짐' 규칙을 넣어 봤지만 12/10 녹화에서 옮긴 조각을 3번 '뺌' 으로 읽어 뺐다 — "
-    "실물은 칸으로 돌아온 것(칸 출석)으로 안다"
-)
+def test_single_piece_replaced_outside_slots():
+    """넓게 놓인 T를 치우고 세운 L을 놓는다. T도 칸 밖에 남아 있다."""
+    b = Bench()
+    flat = next(c for c in soma.placements("soma_t") if all(z == 0 for _, _, z in c))
+    slots = {str(i): q for i, q in enumerate(ORDER) if q not in {"soma_t", "soma_l"}}
+    first = b.place({"soma_t": flat}, slots=slots)
+    assert set(first.pieces) == {"soma_t"}
+    r = b.place({"soma_l": SOL["soma_l"]}, slots=slots)
+    assert set(r.pieces) == {"soma_l"}
+    assert "-T" in r.order
 
 
-@pytest.mark.xfail(reason=TOP_LAYER, strict=True)
-def test_removed_without_slots():
-    """칸 정보 없이 큐브에서 맨 위 조각을 빼면 알아챈다 — 지금은 못 함 (TOP_LAYER)."""
+@pytest.mark.parametrize("count", [4, 7])
+def test_removed_without_slots(count):
+    """칸 정보 없이 큐브에서 맨 위 조각을 빼면 다시 놓을 때까지 추적한다."""
     b = Bench()
     asm: dict = {}
-    for p in ORDER[:4]:
+    for p in ORDER[:count]:
         asm = {**asm, p: SOL[p]}
         b.place(asm)
-    last = ORDER[3]
+    last = ORDER[count - 1]
     asm = {k: v for k, v in asm.items() if k != last}
     r = b.place(asm)
     assert r.order[-1] == "-" + letter(last)
-    assert set(r.pieces) == set(ORDER[:3])
+    assert set(r.pieces) == set(ORDER[: count - 1])
+    r = b.place({**asm, last: SOL[last]})
+    assert set(r.pieces) == set(ORDER[:count])
+    assert r.order[-1] == letter(last)
+    assert world_state(r.pieces, r.pose) == world_state({**asm, last: SOL[last]}, sd.POSE)
 
 
 def test_cleared_starts_over():
@@ -230,3 +275,109 @@ def test_cube_gone_needs_measured_columns():
     assert b.live.cube_gone(empty)
     hollow = wide(sd.render({}, sd.Look(holes=1.0), b.rng))
     assert not b.live.cube_gone(hollow)
+
+
+def test_refit_preserves_pieces_after_quarter_turn():
+    """조립 전체를 직각으로 돌리고 새 조각을 얹어도 이전 조각의 모양은 보존한다."""
+    before = {k: SOL[k] for k in ORDER[:2]}
+    rotated = {k: frozenset((2 - y, x, z) for x, y, z in SOL[k]) for k in ORDER[:3]}
+    view = wide(sd.render(rotated, LOOK, random.Random(3)))
+
+    def color(pose):
+        h, observed = cl.cr.columns(view, pose)
+
+        def check(asm):
+            _, top = cl.cr._levels(asm)
+            return float(np.mean((np.array(top) != observed) & (h > 12)))
+
+        return check
+
+    result = cl._refit_added(before, [ORDER[2]], view, color, None, 0)
+    assert result is not None
+    assert world_state(result.state, result.pose) == world_state(rotated, sd.POSE)
+
+
+def test_reindex_rejects_bent_piece():
+    """각 칸을 따로 반올림하면 T 가운데가 끊기는 경우 새 격자를 거절한다."""
+    old = cl.cr.CubePose(308, 55, 9)
+    new = cl.cr.CubePose(302, 71, -18)
+    shape = frozenset({(2, 0, 1), (2, 0, 2), (1, 0, 1), (2, 0, 0)})
+    assert cl.cr.reindex({"soma_t": shape}, old, new) is None
+
+
+@pytest.mark.parametrize("mode", ["standard", "blur", "shift", "turn", "tilt"])
+@pytest.mark.parametrize("index", range(4))
+def test_remove_and_restore_after_motion(mode, index):
+    """이미 읽은 4~7개에서 마지막 조각을 빼고 다시 놓는다. 위치와 모양도 확인한다."""
+    sol = soma.solutions()[index * 811]
+    order = build_order(sol)
+    before = {p: sol[p] for p in order[: 4 + index]}
+    rest = {p: sol[p] for p in order[: 3 + index]}
+    look = sd.Look(noise_mm=3, holes=0.08, blur_mm=6) if mode == "blur" else LOOK
+    b = Bench(look, seed=index)
+    live = b.live
+    live.blur_mm = look.blur_mm
+    live.state = dict(before)
+    live.pose = sd.POSE
+    live.order = [letter(p) for p in before]
+    live.last_px = int((sd.render(before, look, random.Random(index)).height > cl.RAISED_MM).sum())
+    dx, dy, yaw = {"shift": (7, -5, 4), "turn": (75, 0, 90), "tilt": (15, -6, 15)}.get(
+        mode, (0, 0, 0)
+    )
+    pose = cl.cr.CubePose(sd.POSE.x + dx, sd.POSE.y + dy, yaw)
+    b.look = replace(look, true_pose=pose)
+    for asm in (rest, before):
+        result = b.place(asm)
+        assert world_state(result.pieces, result.pose) == world_state(asm, pose)
+
+
+def test_complete_cube_rotated_without_removing():
+    """완성 후 높이가 변하지 않아도 윗면의 색을 보고 회전 방향을 따라간다."""
+    b = Bench()
+    b.live.state = dict(SOL)
+    b.live.pose = sd.POSE
+    b.live.order = [letter(p) for p in ORDER]
+    b.live.last_px = int((sd.render(SOL, LOOK, random.Random(0)).height > cl.RAISED_MM).sum())
+    pose = cl.cr.CubePose(sd.POSE.x + 75, sd.POSE.y, 90)
+    b.look = replace(LOOK, true_pose=pose)
+    result = b.place(SOL)
+    assert result.order == [letter(p) for p in ORDER]
+    assert world_state(result.pieces, result.pose) == world_state(SOL, pose)
+
+
+def test_rotation_does_not_drop_dark_piece():
+    """옛 자리가 비고 깊이 면적이 줄어도 두 사진에 P가 보이면 순서를 유지한다."""
+    b = Bench()
+    piece = "soma_p"
+    asm = {piece: SOL[piece]}
+    b.place(asm)
+    live = b.live
+    old = live.pose
+    live.pose = replace(old, x=old.x + 75)
+    live._shape = lambda *_: ({"known": 100, "patch": 80}, {"known": 75, "patch": 60})
+    view = wide(sd.render(asm, LOOK, b.rng))
+    live._unsure(view, b.t, live.last_px // 2, None, True, False, 0)
+    assert live.order == ["P", "P~"]
+    assert world_state(live.state, live.pose) == world_state(asm, sd.POSE)
+
+
+def test_missing_color_in_both_views_defers_weak_guess():
+    """양쪽 모두 다른 조각만 보이면 높이가 맞지 않는 새 조각을 추가하지 않는다."""
+    live = cl.CubeLive()
+    piece = ORDER[0]
+    guess = cl.cr.Guess(piece, SOL[piece], 35, 0, 1)
+    reading = cl.Reading(guess, sd.POSE, {})
+    live._shape = lambda *_: ({"known": 100, "patch": 0}, {"known": 75, "patch": 1})
+    assert live._verify_weak(reading, [piece], None) is None
+    live._shape = lambda *_: ({"known": 100, "patch": 0}, {"known": 75, "patch": 45})
+    assert live._verify_weak(reading, [piece], None) is reading
+
+
+def test_relocate_first_piece_before_adding_second():
+    """첫 조각을 10 cm 옮기며 둘째를 놓으면 현재 사진을 기준으로 두 조각을 맞춘다."""
+    asm = {k: SOL[k] for k in ORDER[:2]}
+    view = wide(sd.render(asm, LOOK, random.Random(5)))
+    old = replace(sd.POSE, x=sd.POSE.x + 100)
+    r = cl.read_view({ORDER[0]: SOL[ORDER[0]]}, view, old, left=[ORDER[1]])
+    assert r.guess.piece == ORDER[1]
+    assert world_state(r.state, r.pose) == world_state(asm, sd.POSE)

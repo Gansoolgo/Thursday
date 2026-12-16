@@ -22,7 +22,7 @@ import numpy as np
 from app.vision.cube_reader import CUBE_MM, CubePose
 from app.vision.soma_pose import CameraModel
 
-STEP_MM = 2.0  # 빛을 따라가며 칸을 볼 간격
+_LOW = np.indices((3, 3, 3)).reshape(3, -1) * CUBE_MM  # 각 칸의 최소 좌표
 
 
 def from_depth_model(m) -> CameraModel:
@@ -61,18 +61,22 @@ class ColorTable:
 
     def classify(self, rgb: np.ndarray, px: np.ndarray, r: int = 2) -> np.ndarray:
         """픽셀 (u, v) 들의 조각 이름 ('' = 모름 · 매트 · 그림자). 둘레 (2r+1)² 중앙값으로 본다."""
-        lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(float)
-        h, w = lab.shape[:2]
+        h, w = rgb.shape[:2]
         out = np.full(len(px), "", dtype=object)
-        for n, (u, v) in enumerate(np.round(np.asarray(px, float)).astype(int)):
-            if not (r <= u < w - r and r <= v < h - r):
-                continue
-            c = np.median(lab[v - r : v + r + 1, u - r : u + r + 1].reshape(-1, 3), axis=0)
-            lw = np.array([self.l_weight, 1.0, 1.0])
-            d = np.linalg.norm((self.lab - c) * lw, axis=1)
-            k = int(np.argmin(d))
-            if d[k] <= self.max_dist:
-                out[n] = self.names[k]
+        u, v = np.rint(np.asarray(px, float).reshape(-1, 2)).astype(int).T
+        ok = (u >= r) & (u < w - r) & (v >= r) & (v < h - r)
+        if not ok.any() or not self.names:
+            return out
+        # 전체 사진을 매번 변환하지 않고 필요한 픽셀 주변만 한 번에 색표와 비교한다.
+        dy, dx = np.mgrid[-r : r + 1, -r : r + 1]
+        patches = rgb[v[ok, None] + dy.ravel(), u[ok, None] + dx.ravel()]
+        lab = cv2.cvtColor(patches, cv2.COLOR_RGB2LAB)
+        median = np.median(lab, axis=1)
+        diff = (self.lab - median[:, None]) * [self.l_weight, 1.0, 1.0]
+        dist = np.linalg.norm(diff, axis=2)
+        best = np.argmin(dist, axis=1)
+        matched = dist[np.arange(len(best)), best] <= self.max_dist
+        out[np.flatnonzero(ok)[matched]] = np.asarray(self.names)[best[matched]]
         return out
 
 
@@ -85,6 +89,7 @@ class CubeRays:
 
     px: np.ndarray  # (N, 2) 픽셀 (u, v)
     cells: np.ndarray  # (N, M) int
+    heights: np.ndarray  # 같은 순서로 처음 만나는 면의 높이(mm)
 
     @classmethod
     def at_points(cls, cam: CameraModel, pose: CubePose, px: np.ndarray) -> CubeRays:
@@ -100,28 +105,30 @@ class CubeRays:
         dv = -d[:, 0] * np.sin(a) + d[:, 1] * np.cos(a)
         o = np.array([float(cu), float(cv), c[2]])
         D = np.c_[du, dv, d[:, 2]]
-        # 상자 [0,75]³ 에 들어가고 나가는 거리 (slab)
-        side = 3 * CUBE_MM
-        with np.errstate(divide="ignore", invalid="ignore"):
-            t1 = (0.0 - o) / D
-            t2 = (side - o) / D
-        tmin = np.nanmax(np.minimum(t1, t2), axis=1)
-        tmax = np.nanmin(np.maximum(t1, t2), axis=1)
-        hit = tmax > np.maximum(tmin, 0)
-        m = int(np.ceil(np.sqrt(3) * side / STEP_MM)) + 2
-        cells = np.full((len(px), m), -1, int)
-        steps = np.arange(m) * STEP_MM + STEP_MM / 2
-        for n in np.nonzero(hit)[0]:
-            t = max(tmin[n], 0) + steps
-            t = t[t < tmax[n]]
-            P = o + t[:, None] * D[n]
-            idx = np.floor(P / CUBE_MM).astype(int)
-            ok = np.all((idx >= 0) & (idx < 3), axis=1)
-            flat = idx[ok, 0] * 9 + idx[ok, 1] * 3 + idx[ok, 2]
-            _, first = np.unique(flat, return_index=True)
-            seq = flat[np.sort(first)]
-            cells[n, : len(seq)] = seq
-        return cls(px, cells)
+        # 칸의 두 대각 꼭짓점으로 여섯 면을 정한다. 세 축에서 모두 칸 안인 거리만
+        # 남기면 비스듬한 모서리도 일정 간격으로 빛을 따라갈 때처럼 건너뛰지 않는다.
+        enter = np.zeros((len(px), 27))
+        leave = np.full_like(enter, np.inf)
+        for axis, low in enumerate(_LOW):
+            direction = D[:, axis, None]
+            parallel = np.abs(direction) < 1e-12
+            denom = np.where(parallel, 1, direction)
+            start = low - o[axis]
+            end = start + CUBE_MM
+            t0, t1 = start / denom, end / denom
+            enter = np.maximum(enter, np.where(parallel, 0, np.minimum(t0, t1)))
+            inside = (start <= 0) & (end > 0)
+            far = np.where(parallel, np.where(inside, np.inf, 0), np.maximum(t0, t1))
+            leave = np.minimum(leave, far)
+        enter[leave - enter <= 1e-8] = np.inf  # 꼭짓점만 스치면 면이 보이지 않는다
+        # 축마다 내부 경계 두 개를 지나므로 한 줄에 최대 일곱 칸이다.
+        cells = np.argsort(enter, axis=1)[:, :7]
+        distance = np.take_along_axis(enter, cells, axis=1)
+        empty = ~np.isfinite(distance)
+        cells[empty] = -1
+        distance[empty] = 0
+        heights = o[2] + distance * D[:, 2, None]
+        return cls(px, cells, heights)
 
     @classmethod
     def grid(cls, cam: CameraModel, pose: CubePose, shape, step_px: int = 4) -> CubeRays:
@@ -140,20 +147,27 @@ class CubeRays:
         us, vs = np.meshgrid(np.arange(u0, u1 + 1, step_px), np.arange(v0, v1 + 1, step_px))
         r = cls.at_points(cam, pose, np.c_[us.ravel(), vs.ravel()])
         keep = (r.cells >= 0).any(axis=1)
-        return cls(r.px[keep], r.cells[keep])
+        return cls(r.px[keep], r.cells[keep], r.heights[keep])
 
     def expected(self, asm: dict[str, frozenset]) -> np.ndarray:
         """그 조립이면 픽셀마다 보일 조각 ('' = 큐브 칸은 지나지만 모두 빔 → 뒤의 것이 보임)."""
-        owner = np.full(28, "", dtype=object)  # 마지막 칸(-1)은 빈 것
+        return self.visible(asm)[0]
+
+    def visible(self, asm: dict[str, frozenset]) -> tuple[np.ndarray, np.ndarray]:
+        """가려지지 않은 첫 면의 조각 이름과 높이. 빈 곳은 작업대 높이 0이다."""
+        owner = np.full(28, "", dtype=object)
+        occupied = np.zeros(28, dtype=bool)
         for p, cs in asm.items():
             for x, y, z in cs:
-                owner[x * 9 + y * 3 + z] = p
-        seen = owner[self.cells]  # -1 → owner[-1] = ''
-        full = seen != ""
+                idx = x * 9 + y * 3 + z
+                owner[idx] = p
+                occupied[idx] = True
+        full = occupied[self.cells]
+        row = np.arange(len(full))
         first = np.argmax(full, axis=1)
-        out = seen[np.arange(len(seen)), first]
-        out[~full.any(axis=1)] = ""
-        return out
+        hit = full[row, first]
+        idx = np.where(hit, self.cells[row, first], -1)
+        return owner[idx], np.where(hit, self.heights[row, first], 0.0)
 
     def mismatch(self, asm: dict[str, frozenset], observed: np.ndarray) -> tuple[int, int]:
         """(색이 다른 픽셀 수, 비교한 픽셀 수). 비교 = 조각이 보여야 하고 픽셀 색도 읽힌 곳."""
