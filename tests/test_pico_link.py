@@ -24,6 +24,21 @@ def test_find_ports_by_interface_number():
     assert pl.find_ports([]) == {}
 
 
+def test_find_ports_linux_location():
+    # 리눅스(파이 5) pyserial: location = "버스-포트:설정.인터페이스"
+    ports = [
+        port("/dev/ttyACM0", "USB VID:PID=2E8A:4013 SER=117B LOCATION=1-1.3:1.0", "1-1.3:1.0"),
+        port("/dev/ttyACM1", "USB VID:PID=2E8A:4013 SER=117B LOCATION=1-1.3:1.2", "1-1.3:1.2"),
+        port("/dev/ttyACM2", "USB VID:PID=2E8A:4013 SER=117B LOCATION=1-1.3:1.4", "1-1.3:1.4"),
+    ]
+    assert pl.find_ports(ports) == {
+        "follower_1": "/dev/ttyACM0",
+        "follower_2": "/dev/ttyACM1",
+        "control": "/dev/ttyACM2",
+    }
+    assert pl.interface_of("1-1.3") is None  # 인터페이스 없는 허브 포트 번호는 무시
+
+
 def test_parse_state_lines():
     assert pl.parse_line("STATE RUN") == {"kind": "state", "state": "RUN", "reasons": []}
     ev = pl.parse_line("STATE STOP reasons=BUTTON|HEARTBEAT since_ms=535\r")
@@ -32,7 +47,11 @@ def test_parse_state_lines():
         "state": "STOP",
         "reasons": ["BUTTON", "HEARTBEAT"],
         "since_ms": 535,
+        "ready": None,  # 옛 펌웨어 줄
     }
+    ev = pl.parse_line("STATE STOP reasons=BUTTON since_ms=535 ready=0")
+    assert ev["reasons"] == ["BUTTON"] and ev["ready"] is False
+    assert pl.parse_line("STATE STOP reasons=BUTTON since_ms=535 ready=1")["ready"] is True
 
 
 def test_parse_hold_and_release_blocked():
@@ -45,8 +64,14 @@ def test_parse_hold_and_release_blocked():
 
 
 def test_parse_pins_meaning():
-    ev = pl.parse_line("PINS estop_gp14=1 release_gp15=0 danger_gp16=1")
+    ev = pl.parse_line("PINS estop_gp14=1 release_gp17=0 danger_gp16=1")
     assert ev == {"kind": "pins", "estop_open": True, "release_down": True, "danger": False}
+
+
+def test_parse_pins_old_firmware_gp15():
+    # 풀기 버튼이 GP15 였던 옛 펌웨어 줄도 읽는다
+    ev = pl.parse_line("PINS estop_gp14=0 release_gp15=0 danger_gp16=1")
+    assert ev["release_down"] is True
 
 
 def test_parse_status_lines():
@@ -74,7 +99,7 @@ def test_apply_updates_state():
     for line in (
         "STATE STOP reasons=BUTTON since_ms=5",
         "HOLD arm=follower_1 ok=0/6 us=18104",
-        "PINS estop_gp14=1 release_gp15=1 danger_gp16=1",
+        "PINS estop_gp14=1 release_gp17=1 danger_gp16=1",
         "HB timeout_ms=300 seen=1",
     ):
         link._apply(pl.parse_line(line))
@@ -107,3 +132,32 @@ def test_stop_time_is_stamped_once():
     link._apply(pl.parse_line("STATE RUN"))
     link._apply(pl.parse_line("STATE STOP reasons=HOST"))
     assert link.state.stop_t >= t0
+
+
+def test_phase_three_states():
+    """눌림 → 버튼 풀림(재시작 대기) → 재시작. Pico 가 보내는 줄 순서대로."""
+    link = pl.PicoLink("COMX")
+    link.state.connected = True
+    assert link.state.phase == "?"
+    link._apply(pl.parse_line("STATE STOP reasons=BUTTON since_ms=5 ready=0"))
+    assert link.state.phase == "pressed"
+    link._apply(pl.parse_line("STATE STOP reasons=BUTTON since_ms=5 ready=1"))
+    assert link.state.phase == "waiting_restart"
+    link._apply(pl.parse_line("STATE STOP reasons=BUTTON since_ms=5 ready=0"))  # 다시 누름
+    assert link.state.phase == "pressed"
+    link._apply(pl.parse_line("STATE RUN"))
+    assert link.state.phase == "run" and link.state.ready is None
+    link.state.connected = False
+    assert link.state.phase == "?"
+
+
+def test_phase_old_firmware_uses_pins():
+    """ready 가 없는 옛 펌웨어: PINS 의 버튼 값으로 대신 판단."""
+    link = pl.PicoLink("COMX")
+    link.state.connected = True
+    link._apply(pl.parse_line("STATE STOP reasons=BUTTON since_ms=5"))
+    assert link.state.phase == "?"  # PINS 아직 없음
+    link._apply(pl.parse_line("PINS estop_gp14=1 release_gp17=1 danger_gp16=1"))
+    assert link.state.phase == "pressed"
+    link._apply(pl.parse_line("PINS estop_gp14=0 release_gp17=1 danger_gp16=1"))
+    assert link.state.phase == "waiting_restart"

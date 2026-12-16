@@ -235,20 +235,31 @@ def valid_pose(v) -> bool:
     )
 
 
-def load_poses(path: Path) -> list[list[int] | None]:
-    """파일이 없거나 이상하면 [None, None] (이상한 값으로 움직이지 않게)."""
+def _read_poses_file(path: Path) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        poses = data.get("follower_1", [None, None])
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def load_poses(path: Path, arm: str = "follower_1") -> list[list[int] | None]:
+    """arm 자리(Pico 포트 이름)의 자세 두 개.
+    파일이 없거나 이상하면 [None, None] (이상한 값으로 움직이지 않게)."""
+    try:
+        poses = _read_poses_file(path).get(arm, [None, None])
         return [v if valid_pose(v) else None for v in (list(poses) + [None, None])[:2]]
-    except (OSError, ValueError, AttributeError):
+    except (TypeError, AttributeError):
         return [None, None]
 
 
-def save_poses(path: Path, poses: list[list[int] | None]) -> bool:
+def save_poses(path: Path, poses: list[list[int] | None], arm: str = "follower_1") -> bool:
+    """arm 자리의 자세만 바꾼다 (다른 팔 자세는 그대로 둠)."""
     try:
+        data = _read_poses_file(path)
+        data[arm] = poses
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"follower_1": poses}, indent=1), encoding="utf-8")
+        path.write_text(json.dumps(data, indent=1), encoding="utf-8")
         return True
     except OSError:
         return False

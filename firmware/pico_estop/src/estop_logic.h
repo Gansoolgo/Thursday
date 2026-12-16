@@ -55,8 +55,18 @@ void estop_set_hb_timeout(estop_t *s, uint32_t timeout_ms, uint32_t now_ms);
 // 지금 풀 수 있나 (원인이 모두 사라짐). 못 풀면 막는 원인을 돌려준다 (0 = 풀 수 있음).
 uint32_t estop_blocking(const estop_t *s, const estop_inputs_t *in);
 
+// 정지 중이고 지금 풀기 버튼을 누르면 풀리는가 (STATE STOP 줄의 ready=1).
+// 노트북이 "비상 정지 눌림"과 "버튼은 풀렸고 재시작 대기"를 구분하는 데 쓴다. RUN 이면 false.
+bool estop_ready(const estop_t *s, const estop_inputs_t *in);
+
 // 사람이 풀기 버튼을 눌렀다. 풀렸으면 true.
 bool estop_release(estop_t *s, const estop_inputs_t *in);
+
+// 실험용 원격 풀기 (BENCH_REMOTE_RELEASE 로 빌드한 펌웨어에서만 연결됨, 평소 펌웨어는 거부).
+// 정지 원인이 위험 신호 · 노트북 STOP 뿐이고 원인이 모두 사라졌을 때만 푼다.
+// 비상 정지 버튼 · heartbeat 끊김 · 워치독으로 선 경우는 실물 버튼으로만. 풀렸으면 true.
+#define REMOTE_RELEASE_OK (REASON_DANGER | REASON_HOST)
+bool estop_remote_release(estop_t *s, const estop_inputs_t *in);
 
 // "BUTTON|DANGER" 같은 글자로 (buf 는 64 바이트 이상)
 const char *estop_reason_text(uint32_t reasons, char *buf, unsigned size);

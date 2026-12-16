@@ -60,6 +60,9 @@ bool ft_is_read_only(uint8_t instr);
 // 패킷을 만들어 out 에 쓰고 길이를 돌려준다. out 은 FT_MAX_PACKET 이상.
 size_t ft_build_read(uint8_t *out, uint8_t id, uint8_t addr, uint8_t n);
 
+// SYNC_READ: ids[0..count) 의 addr 부터 n 바이트를 한 번에 요청. 답은 서보마다 상태 패킷 하나씩. 넘치면 0.
+size_t ft_build_sync_read(uint8_t *out, uint8_t addr, uint8_t n, const uint8_t *ids, size_t count);
+
 // SYNC_WRITE: ids[i] 에 data[i*n_per .. +n_per) 를 addr 부터 쓴다. 넘치면 0.
 size_t ft_build_sync_write(uint8_t *out, uint8_t addr, uint8_t n_per, const uint8_t *ids,
                            const uint8_t *data, size_t count);
