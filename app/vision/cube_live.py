@@ -34,9 +34,7 @@ from app.vision import cube_reader as cr
 from app.vision.soma_pose import CameraModel
 
 REF_SPAN_MM, REF_STEP_MM, REF_YAW_DEG = 10.0, 2.5, 4.0  # 큐브 자리 다듬기 범위
-COLOR_W = (
-    15.0  # 두 카메라 색이 틀린 비율 × 이 값을 점수에 (돌려 놓은 큐브는 높이가 흐려 색을 더 믿음)
-)
+COLOR_W = 15.0  # 두 카메라 색과 표면 높이의 오차 비율에 곱할 가중치
 FILL_MIN_SEEN = 3  # 가려진 기둥 채우기: 그래도 이만큼은 재져야 읽는다
 FILL_BELOW = 7  # 이보다 적게 재질 때만 채운다 (원래 판독이 포기하던 때만 — 7 이상이면 그대로)
 REREAD_SCORE = 10.0  # 조각 1개일 때 다음 조각 점수가 이보다 나쁘면 첫 조각도 다시 읽기
@@ -82,17 +80,19 @@ def _pose_cost(h: np.ndarray, X: np.ndarray, Y: np.ndarray, q: cr.CubePose) -> f
     inside = (i >= 0) & (i < 3) & (j >= 0) & (j < 3)
     inner = inside & (fu > 4) & (fu < 21) & (fv > 4) & (fv < 21)
     out = (~inside) & (h > 12.5) & (u > -25) & (u < 100) & (v > -25) & (v < 100)
-    cost, n = 0.0, 0
-    for a in range(3):
-        for b in range(3):
-            hv = h[inner & (i == a) & (j == b)]
-            if len(hv) < 8 or hv.max() < 12.5:
-                continue
-            cost += float(hv.std()) * len(hv)
-            n += len(hv)
-    if n == 0:
+    # 9칸을 따로 자르지 않고 각 칸의 개수, 높이 합, 제곱합을 한 번에 모은다.
+    group = (3 * i[inner] + j[inner]).astype(int)
+    values = h[inner].astype(float, copy=False)
+    counts = np.bincount(group, minlength=9)
+    high = np.bincount(group[values >= 12.5], minlength=9)
+    valid = (counts >= 8) & (high > 0)
+    if not valid.any():
         return float("inf")
-    return cost / n + 0.02 * float(out.sum())
+    n = counts[valid]
+    total = np.bincount(group, values, minlength=9)[valid]
+    squares = np.bincount(group, values * values, minlength=9)[valid]
+    weighted_std = np.sqrt(np.maximum(n * squares - total * total, 0))
+    return float(weighted_std.sum() / n.sum() + 0.02 * out.sum())
 
 
 def find_cube(view: cr.TopView, prev: cr.CubePose | None = None, yaw_fn=None) -> cr.CubePose | None:
@@ -190,6 +190,8 @@ def _reread_first(state, view, pose, left, color_for_pose, blur_mm) -> Reading |
     (q,) = state
     cand = list(left) if left is not None else [k for k in SHAPES if k not in state]
     best = None
+    # 같은 격자에서는 카메라 광선과 실제 픽셀 색을 한 번만 구한다.
+    kw = _kw(cand, color_for_pose, pose, blur_mm, True)
     for c in soma.placements(q):
         if min(z for _, _, z in c) != 0:
             continue
@@ -198,10 +200,71 @@ def _reread_first(state, view, pose, left, color_for_pose, blur_mm) -> Reading |
             before,
             fill_hidden(view, pose, before, blur_mm),
             pose,
-            **_kw(cand, color_for_pose, pose, blur_mm, True),
+            **kw,
         )
         if g.piece is not None and (best is None or g.score < best.guess.score):
             best = Reading(g, pose, before, "첫 조각 자리를 다시 읽음")
+    return best
+
+
+def _rigid_states(state):
+    """조립을 통째로 돌리고 옮긴다. 조각 사이의 상대 위치는 바꾸지 않는다."""
+    for _ in range(4):
+        cells = frozenset().union(*state.values())
+        xs, ys, _zs = zip(*cells, strict=True)
+        for dx in range(-min(xs), 3 - max(xs)):
+            for dy in range(-min(ys), 3 - max(ys)):
+                yield {
+                    p: frozenset((x + dx, y + dy, z) for x, y, z in cs) for p, cs in state.items()
+                }
+        state = {p: frozenset((2 - y, x, z) for x, y, z in cs) for p, cs in state.items()}
+
+
+def _refit_added(state, pieces, view, color, yaw, blur):
+    """큐브가 통째로 움직였을 때 상대 배치를 보존한 채 놓을 수 있는 자리를 찾는다."""
+    pose = cr.find_cube(view, yaw_fn=yaw)
+    if pose is None:
+        return None
+    candidates = []
+    for before in _rigid_states(state):
+        filled = frozenset().union(*before.values())
+        for piece in pieces:
+            for cells in soma.placements(piece):
+                if not cells.isdisjoint(filled) or not soma.supported(cells, filled):
+                    continue
+                # 새 격자는 점유한 최소 모서리에서 시작한다. 같은 배치의 중복을 뺀다.
+                all_cells = filled | cells
+                if min(x for x, y, z in all_cells) or min(y for x, y, z in all_cells):
+                    continue
+                heights = cr._levels({**before, piece: cells})[0]
+                candidates.append((cr._expect(heights, blur), before, piece, cells))
+    if not candidates:
+        return None
+    expected = np.array([e for e, *_ in candidates])
+    scores = []
+    # 깊이로 먼저 후보를 좁힌 뒤 상위 후보만 두 카메라에 투영한다.
+    offsets = np.arange(-cr.CUBE_MM / 2, cr.CUBE_MM / 2 + 0.1, cr.CUBE_MM / 5)
+    for dx in offsets:
+        for dy in offsets:
+            q = cr.CubePose(pose.x + dx, pose.y + dy, pose.yaw_deg)
+            h = cr.columns(view, q)[0]
+            if np.isfinite(h).sum() < CLEAR_MIN_COLS:
+                continue
+            err = np.nanmean(np.abs(expected - h), axis=(1, 2))
+            for i in np.argsort(err, kind="stable")[:4]:
+                scores.append((float(err[i]), i, q))
+    scores.sort(key=lambda row: row[0])
+    cache = {}
+    best = None
+    for err, i, q in scores[:20]:
+        key = (q.x, q.y)
+        if key not in cache:
+            cache[key] = color(q)
+        _, before, piece, cells = candidates[i]
+        score = err + COLOR_W * cache[key]({**before, piece: cells})
+        if best is None or score < best.guess.score:
+            guess = cr.Guess(piece, cells, score, 0.0, len(candidates))
+            best = Reading(guess, q, before, "기존 조립을 통째로 돌려 다시 맞춤")
     return best
 
 
@@ -250,6 +313,9 @@ def read_view(
     better = lambda s: s <= REREAD_MAX and (g.piece is None or s <= g.score - REREAD_GAIN)  # noqa: E731
     if len(state) == 1 and (g.piece is None or g.score > REREAD_SCORE):
         p = r.pose if r.pose is not None else pose
+        if fresh and g.reason.startswith("큐브 자리가 맞지 않아요"):
+            # 남은 한 조각까지 돌렸으면 옛 원점에서 두 조각을 맞출 수 없다.
+            p = find_cube(view, yaw_fn=yaw_fn) or p
         rr = _reread_first(state, view, p, left, color_for_pose, blur_mm) if p is not None else None
         if rr is not None and better(rr.guess.score):
             return rr
@@ -468,6 +534,51 @@ class CubeLive:
         d = np.nan_to_num(self._hts(view, pose) - self._expect(state), nan=0.0)
         return float(np.clip(d, 0, None).sum() / cr.CUBE_MM)
 
+    def _remaining(self, view: cr.TopView, pose: cr.CubePose) -> tuple[str | None, dict] | None:
+        """큐브가 돌아갔어도 아홉 기둥이 모두 맞고 빠진 조각이 하나로 정해지는지 본다."""
+        h, colors = cr.columns(view, pose)
+        if not np.isfinite(h).all():
+            return None
+        same_height = np.max(np.abs(h - self._expect(self.state))) < cr.CUBE_MM / 2
+        if same_height and not self._color and not any(any(row) for row in colors):
+            return None
+        if cr.outside_height(view, pose) > RAISED_MM:
+            return None
+        # 빠진 조각 위에 다른 조각이 남아 공중에 뜨는 가설은 제외한다.
+        matches = []
+        # 완성된 큐브는 돌려도 높이가 똑같다. 색으로 방향만 확인한다.
+        for gone in [None] if same_height else [None, *self.state]:
+            rest = {k: v for k, v in self.state.items() if k != gone}
+            filled = frozenset().union(*rest.values())
+            if not soma.supported(filled, frozenset()):
+                continue
+            for moved in _rigid_states(rest):
+                levels, top = cr._levels(moved)
+                delta = np.abs(h - cr._expect(levels, self.blur_mm))
+                if delta.max() >= cr.CUBE_MM / 2:
+                    continue
+                if any(
+                    c and t and c != t
+                    for row, exp in zip(colors, top, strict=True)
+                    for c, t in zip(row, exp, strict=True)
+                ):
+                    continue
+                matches.append((float(delta.mean()), gone, moved))
+        if not matches or len({m[1] for m in matches}) > 1:
+            return None
+        if len(matches) > 1 and not self._color:
+            return None  # 높이만으로 회전 방향을 구분할 수 없다
+        if len(matches) > 1 and self._color:
+            check = self._color(pose)
+            matches = [(err + COLOR_W * check(st), gone, st) for err, gone, st in matches]
+            matches.sort(key=lambda m: m[0])
+            if matches[1][0] - matches[0][0] < AMBIG_MARGIN:
+                return None
+        _, gone, moved = matches[0]
+        if moved == self.state and pose == self.pose:
+            return None
+        return gone, moved
+
     def removed_piece(self, view: cr.TopView) -> str | None:
         """'X 없는 상태' 가 지금 높이를 REMOVE_GAIN_MM 넘게 더 잘 설명하면 X."""
         if not self.state or self.pose is None:
@@ -591,6 +702,57 @@ class CubeLive:
         self.new = None
         self.note(f"뺌 {_name(q)} {why}".rstrip())
 
+    def _patch_size(self, r: Reading) -> int | None:
+        """두 카메라 중 새 조각 색이 더 크게 이어진 쪽. 측정 불가와 0을 구분한다."""
+        if self._shape is None:
+            return None
+        try:
+            views = self._shape(r.guess.piece, r.state, r.pose)
+        except Exception as ex:
+            self.note(f"모양 비교 실패: {ex}")
+            return None
+        if any(v is None or v.get("known", 0) < COLOR_MIN_PX for v in views):
+            return None
+        return max(v["patch"] for v in views)
+
+    def _verify_weak(self, r: Reading, cand, view) -> Reading | None:
+        """높이가 잘 안 맞으면 두 사진에서 실제로 보이는 색 덩어리로 후보를 가른다."""
+        if r.guess.score <= REREAD_MAX or self._shape is None:
+            return r
+        if (
+            len(self.state) >= 2
+            and self._color is not None
+            and cand
+            and len(cand) <= SLOT_PRIOR_MAX
+        ):
+            fit = _refit_added(self.state, cand, view, self._color, self._yaw, self.blur_mm)
+            if fit and fit.guess.score + REREAD_GAIN < r.guess.score:
+                r = fit
+        size = self._patch_size(r)
+        if size is None:
+            return r
+        best = r
+        if cand and 1 < len(cand) <= SLOT_PRIOR_MAX:
+            for piece in cand:
+                if piece == r.guess.piece:
+                    continue
+                g = cr.read_placement(
+                    r.before,
+                    fill_hidden(view, r.pose, r.before, self.blur_mm),
+                    r.pose,
+                    **_kw([piece], self._color, r.pose, self.blur_mm, True),
+                )
+                if not g.piece or g.score > r.guess.score + AMBIG_MARGIN:
+                    continue
+                alt = Reading(g, r.pose, r.before, "두 카메라 색 덩어리 비교")
+                support = self._patch_size(alt)
+                if support is not None and support >= max(2 * size, COLOR_MIN_PX // 2):
+                    best, size = alt, support
+        if size < 3:
+            self.note(f"보류: {_name(r.guess.piece)} 색이 두 카메라에 없음")
+            return None
+        return best
+
     def _shift(self, view, left) -> Reading | None:
         """격자 한 칸 밀림을 느슨하게 → 1등 후보 (없으면 None)."""
         if not self.state or self.pose is None:
@@ -624,6 +786,7 @@ class CubeLive:
     def step_view(self, obs: Obs) -> CubeReport:
         self.t = obs.t
         if obs.hand:
+            self._pending = None
             self.busy, self.quiet_t, self.tries = True, None, 0
             return self.report()
         if self.quiet_t is None:
@@ -687,9 +850,47 @@ class CubeLive:
             returned = True
         if not self.state:
             self.pose = None
+        if returned:
+            self.last_px = cur_px
+        elif self.pose is not None and len(self.state) > 1 and cur_px <= MULTI_SAME * self.last_px:
+            pose = self.pose
+            match = self._remaining(view, pose)
+            if match is None:
+                # 조각을 빼며 비스듬히 돌렸으면 이전 격자의 기둥을 그대로 비교할 수 없다.
+                delta = self._expect(self.state) - self._hts(view, pose)
+                if np.nansum(delta) > 1.5 * cr.CUBE_MM:
+                    found = find_cube(view, pose, self._yaw)
+                    if found is not None:
+                        match = self._remaining(view, found)
+                        pose = found
+            if match is not None:
+                gone, moved = match
+                if gone:
+                    self._drop(gone, "(남은 기둥 높이 일치)")
+                self.state, self.pose = moved, pose
+                self.last_px = cur_px
+                self.multi = 0
+                return
         out = [p for p in SHAPES if p not in in_slots and p not in self.state and p not in seen]
         cand = out or None
         no_out = bool(in_slots) and cand is None  # 모든 조각이 칸이나 큐브에 있음 → 새 조각 없음
+
+        # 하나를 빼고 다른 조각을 놓으면 두 조각이 모두 칸 밖에 있을 수 있다.
+        if (
+            len(self.state) == 1
+            and (in_slots or seen)
+            and cand
+            and cur_px < REMOVE_KEEP * self.last_px
+        ):
+            old = next(iter(self.state))
+            single = _read(
+                {}, view, None, [old, *cand], self._color, self._yaw, self.blur_mm, loose=True
+            )
+            if single.guess.piece in cand and single.guess.score <= REREAD_MAX:
+                self._drop(old, "(한 조각 교체)")
+                self._take(single, False, cur_px)
+                self.multi = 0
+                return
 
         free = [p for p in SHAPES if p not in self.state and p not in seen] if seen else None
         r = self._read(view, left=free, main=True)
@@ -698,6 +899,9 @@ class CubeLive:
             # 엄격하게는 격자를 옮겨도 안 맞음 → 느슨하게 1등 후보, 충분히 높아졌으면 '?' 로 받기
             rs = self._shift(view, free)
             if rs and self.added_cells(rs.before, rs.pose, view) >= MIN_ADDED * len(rs.guess.cells):
+                rs = self._verify_weak(rs, cand, view)
+                if rs is None:
+                    return
                 self._take(rs, False, cur_px)
                 g = _none("새로 놓인 조각이 없어요 (격자 밀림 → 받음)")
         if (
@@ -719,7 +923,10 @@ class CubeLive:
         if g.piece is not None and no_out:
             g = _none("칸에서 꺼낸 조각 없음")
         if g.piece is not None:
-            self._take(r, True, cur_px)
+            checked = self._verify_weak(r, cand, view)
+            if checked is None:
+                return
+            self._take(checked, checked.guess.score <= REREAD_MAX, cur_px)
         elif g.reason.startswith("새로 놓인 조각이 없어요"):
             pass
         elif g.reason.startswith("큐브가 안 보여요"):
@@ -764,6 +971,20 @@ class CubeLive:
         """새 조각으로 확실히 못 읽음 → 뺌 · 옮김 · 바꿔 끼움 · 건드림 · '?' 받기."""
         gone = self.removed_piece(view)
         last = self.last_px
+        if gone and len(self.state) == 1 and no_out and cur_px and self._shape:
+            # 어두운 조각을 돌리면 깊이 구멍 때문에 넓이가 줄어도 양쪽 사진에는 남는다.
+            single = _read({}, view, None, [gone], self._color, self._yaw, self.blur_mm, True)
+            if (
+                single.guess.piece == gone
+                and single.guess.score <= REREAD_SCORE
+                and (self._patch_size(single) or 0) >= COLOR_MIN_PX
+            ):
+                self._push()
+                self.state, self.pose = single.state, single.pose
+                self.last_px, self.new = cur_px, gone
+                self.order.append(_name(gone) + "~")
+                self.note(f"{_name(gone)} 위치를 색과 높이로 다시 확인")
+                return
         if (
             gone is not None
             and len(self.state) <= 1

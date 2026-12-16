@@ -4,7 +4,7 @@
 - 작업대 높이 지도 (수납칸 · 전달 칸은 0 mm 로 지워 큐브로 안 봄)
 - 손 (작업대 위 높은 점 · 가장자리로 들어온 팔 · 조각 색이 아닌 솟은 점 · 밝기 변화)
 - 칸 출석 (칸 둘레 높은 점의 색 투표) · 보관대 어딘가에 보이는 조각
-- 두 카메라 색 비교 함수 (앞을 가린 픽셀은 뺀다) → read_view 점수에 넣음
+- 두 카메라 색과 위 카메라 깊이 비교 함수 (앞을 가린 픽셀은 뺀다) → read_view 점수에 넣음
 
 설정은 읽기만: config/zones.yaml (건넴 띠) · config/slots_soma.yaml (수납칸 · 전달 칸) ·
 config/camera_calibration.yaml (옆 카메라 H). 위 카메라 3D 모델은 soma_real 세션(calib.json).
@@ -55,7 +55,7 @@ SHAPE_PAD_PX, SHAPE_STEP = 40, 3  # 색 확인: 큐브 상자가 비치는 곳 �
 class Layout:
     """작업대 구역 · 칸 자리 (팀 config 읽기만)."""
 
-    asm_y_max: float  # 작업대(사람 구역) y 끝 = 건넴 띠 5 mm 앞
+    asm_y_max: float  # 영상 판독 범위의 y 끝 (손 안전 구역과 별개)
     handover: list[tuple[float, float]]  # 전달 칸 가운데
     slot_half: float  # 칸 반 + 둘레 10 mm
     storage: dict[str, tuple[float, float]]  # 수납칸 가운데
@@ -64,15 +64,19 @@ class Layout:
     def from_config(cls, root: Path = ROOT) -> Layout:
         z = yaml.safe_load((root / "config" / "zones.yaml").read_text(encoding="utf-8"))
         s = yaml.safe_load((root / "config" / "slots_soma.yaml").read_text(encoding="utf-8"))
+        handover = [tuple(v["center_mm"]) for v in s["handover"].values()]
+        half = float(s["slot_mm"][0]) / 2 + 10.0
+        # 손 기준 건넴 띠가 가까워져도 두 전달 칸 사이의 큐브는 끝까지 본다.
+        limit = float(z["handover_band"]["y_min"]) - 5.0
         return cls(
-            float(z["handover_band"]["y_min"]) - 5.0,
-            [tuple(v["center_mm"]) for v in s["handover"].values()],
-            float(s["slot_mm"][0]) / 2 + 10.0,
+            max([limit, *(y + half for _, y in handover)]),
+            handover,
+            half,
             {k: tuple(v["center_mm"]) for k, v in s["storage"].items()},
         )
 
     def in_assembly(self, X, Y) -> np.ndarray:
-        """작업대 안인가 — 매트 안, 사람 구역, 전달 칸 밖."""
+        """작업대 안인가 — 매트 안, 판독 범위 안, 전달 칸 밖."""
         X, Y = np.asarray(X, float), np.asarray(Y, float)
         with np.errstate(invalid="ignore"):
             ok = (X > 5) & (X < MAT_X - 5) & (Y > 5) & (Y < self.asm_y_max)
@@ -268,11 +272,13 @@ class CubeCameras:
         """손 자리가 큐브(읽는 자리) 둘레 HAND_NEAR_MM 안에 걸치나."""
         if pose is None:
             return True
-        cx, cy = pose.to_table(np.array(37.5), np.array(37.5))
-        half = 37.5 * np.sqrt(2) + HAND_NEAR_MM
-        with np.errstate(invalid="ignore"):
-            box = (np.abs(X - float(cx)) < half) & (np.abs(Y - float(cy)) < half)
-        return int((region & box).sum()) > HAND_NEAR_PX
+        # 회전한 정사각형에서 손까지의 실제 거리. 둘레를 감싼 큰 상자는
+        # 꼭짓점 밖의 빈 공간까지 손이 큐브에 닿은 것으로 보았다.
+        u, v = pose.to_cube(X[region], Y[region])
+        side = 3 * cr.CUBE_MM
+        du = u - np.clip(u, 0, side)
+        dv = v - np.clip(v, 0, side)
+        return int(np.count_nonzero(np.hypot(du, dv) < HAND_NEAR_MM)) > HAND_NEAR_PX
 
     def _hi_storage(self, h, X, Y) -> np.ndarray:
         with np.errstate(invalid="ignore"):
@@ -345,7 +351,7 @@ class CubeCameras:
             return np.isfinite(d_obs) & (d_obs < tmin - OCCL_MM)
 
     def color_for_pose(self, top_rgb, side_rgb, X, Y, Z) -> Callable:
-        """자리 p → (조립 → 두 카메라 픽셀 색이 다른 비율 0~1) 함수."""
+        """자리 p → (조립 → 색과 표면 높이의 오차 0~1) 함수."""
 
         def at(p: cr.CubePose):
             vs = []
@@ -355,17 +361,35 @@ class CubeCameras:
             ):
                 rays = cc.CubeRays.grid(cam, p, rgb.shape, 4)
                 obs = self.colors[key].classify(rgb, rays.px)
+                depth = None
                 if key == "top" and len(rays.px):
-                    obs[self._occluded(p, rays.px, X, Y, Z)] = ""  # 앞을 가린 픽셀은 비교 안 함
-                vs.append((rays, obs))
+                    hidden = self._occluded(p, rays.px, X, Y, Z)
+                    obs[hidden] = ""
+                    u, v = rays.px.astype(int).T
+                    depth = Z[v, u] - self.plane.z(X[v, u], Y[v, u])
+                    depth[hidden] = np.nan
+                vs.append((rays, obs, depth))
 
             def f(asm):
                 bad = n = 0
-                for rays, obs in vs:
-                    b, k = rays.mismatch(asm, obs)
+                surface = None
+                for rays, obs, depth in vs:
+                    exp, heights = rays.visible(asm)
+                    known = (exp != "") & (obs != "")
+                    k = int(known.sum())
                     if k >= 20:
-                        bad, n = bad + b, n + k
-                return bad / n if n else 0.0
+                        bad += int(np.count_nonzero(known & (exp != obs)))
+                        n += k
+                    if depth is not None:
+                        # 예측 윤곽 밖으로 튀어나온 부분도 센다. 깊이 구멍과 앞의 손은 제외한다.
+                        valid = np.isfinite(depth) & ((heights > 0) | (depth > RAISED_MM))
+                        if valid.sum() >= 20:
+                            delta = np.abs(heights[valid] - depth[valid])
+                            surface = float(np.minimum(delta / cr.CUBE_MM, 1.0).mean())
+                color = bad / n if n else 0.0
+                if surface is None:
+                    return color
+                return 0.7 * color + 0.3 * surface
 
             return f
 
@@ -390,15 +414,29 @@ class CubeCameras:
         u1, v1 = np.clip(np.ceil(uv.max(0)) + SHAPE_PAD_PX, 0, [w - 1, h - 1]).astype(int)
         us, vs = np.meshgrid(np.arange(u0, u1 + 1, SHAPE_STEP), np.arange(v0, v1 + 1, SHAPE_STEP))
         px = np.c_[us.ravel(), vs.ravel()].astype(float)
-        exp = cc.CubeRays.at_points(cam, p, px).expected(asm)
+        rays = cc.CubeRays.at_points(cam, p, px)
+        exp = rays.expected(asm)
         obs = self.colors[key].classify(rgb, px)
         if xyz is not None:
             obs[self._occluded(p, px, *xyz)] = ""
+        # 격자가 밀렸을 때도 큐브 안에서 같은 색이 한 덩어리로 보이는지 확인한다.
+        inside = rays.cells[:, 0] >= 0
+        if xyz is not None:
+            X, Y, Z = xyz
+            depth = Z[vs, us] - self.plane.z(X[vs, us], Y[vs, us])
+            inside &= depth.ravel() > RAISED_MM
         mine = exp == piece
         n = int(mine.sum())
         if n == 0:
             return None
-        return dict(n=n, miss=float((obs[mine] != piece).mean()))
+        mask = (inside & (obs == piece)).reshape(us.shape).astype(np.uint8)
+        _, _, stats, _ = cv2.connectedComponentsWithStats(mask)
+        return dict(
+            n=n,
+            miss=float((obs[mine] != piece).mean()),
+            known=int(np.count_nonzero(inside & (obs != ""))),
+            patch=int(stats[1:, cv2.CC_STAT_AREA].max(initial=0)),
+        )
 
     def _zone(self, h, X, Y, pose) -> cr.CubePose:
         """읽을 범위: 큐브가 있으면 큐브를 따라가고, 없으면 작업대에서 가장 큰 솟은 덩어리."""
@@ -436,7 +474,7 @@ class CubeCameras:
             zone = self._zone(np.where(region, 0.0, h), X, Y, pose)
             if pose is None and self.zone is None:
                 return cl.Obs(None, t, hand=True)  # 큐브를 아직 못 찾음 → 손이 빠질 때까지
-            if self._hand_near(region, X, Y, zone):
+            if self._hand_near(region, X, Y, pose or zone):
                 return cl.Obs(None, t, hand=True)
             top_d = np.where(region, 0, top_d)
             h = np.where(region, 0.0, h)
