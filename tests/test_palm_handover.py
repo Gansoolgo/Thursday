@@ -688,7 +688,11 @@ def test_palm_segmentation_reads_the_fifth_class(monkeypatch):
     rows[0, 8, 0] = 0.9  # 5번째 클래스
     rows[0, 9, 0] = 1.0  # 마스크 계수
     proto = np.ones((1, 32, 160, 160), np.float32)
-    monkeypatch.setattr(backend, "_get", lambda key, make: lambda b: {0: rows, 1: proto})
+    from types import SimpleNamespace
+
+    req = SimpleNamespace(infer=lambda b: {0: rows, 1: proto})  # 부를 때마다 새 요청 (12/15)
+    model = SimpleNamespace(create_infer_request=lambda: req)
+    monkeypatch.setattr(backend, "_get", lambda key, make: model)
     ((kind, score, mask),) = backend.palm_segmentation(Path("x.xml"), "CPU", RGB)
     assert kind == "gripper_on_palm" and score == pytest.approx(0.9)
     assert mask.shape == (480, 640) and mask[240, 320] and not mask[100, 100]
