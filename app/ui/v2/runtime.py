@@ -287,6 +287,7 @@ def attach_cube(brain) -> None:
                 )
 
             brain.cube_loop.delivery_queue = delivery_queue
+            brain.cube_loop.given_order = lambda: tuple(getattr(asm_, "placed", ()))
             asm_.screen_rank = lambda seen: [
                 "soma_" + m["piece"].lower() for m in next_moves(seen, keep=7)
             ]

@@ -1,10 +1,8 @@
 """한방 v2 — 위 카메라 화면에 다음 조각 자리 겹쳐 그리기 (#235 PR-C).
 
 다음 조각 후보 1등의 칸마다 윗면 네모를 위 카메라 픽셀로 옮겨(판독기 보정의 top_cam.project)
-겹쳐 그리기 도형 {"kind": "cube", ...} 으로 낸다.
-화면(ops.js)은 cube.js 의 HBCube.overlay 로 그린다.
-12/15 부터 서버는 이 도형을 카메라 화면에 붙이지 않는다 (실물 조각과 헷갈려 뺌).
-도형을 만드는 부품은 다시 켤 때를 위해 남겨 두고 시험한다. 로봇은 움직이지 않는다.
+겹쳐 그리기 도형 {"kind": "cube", ...} 으로 낸다. 서버는 기존 도형(구역 · 칸 · 손) 뒤에 붙이고,
+화면(ops.js)은 cube.js 의 HBCube.overlay 로 그린다. 로봇은 움직이지 않는다.
 """
 
 from __future__ import annotations
@@ -192,13 +190,32 @@ def overlay_of(brain):  # noqa: F811
         return json.loads(c.app.state.server.state_message())["overlay"]
 
 
-def test_server_does_not_draw_cube_on_camera(brain):  # noqa: F811
-    """판독기의 다음 조각 자리는 카메라 화면에 그리지 않는다 (실물과 헷갈려 뺌, 12/15).
-    판독기가 도형을 내거나 계산이 실패해도 카메라 도형 목록은 그대로."""
+def test_server_appends_cube_shapes(brain):  # noqa: F811
+    """기존 도형 뒤에 큐브 도형이 붙는다."""
     base = overlay_of(brain)
     brain.cube_loop = LoopStub([SHAPE])
-    assert overlay_of(brain) == base
+    got = overlay_of(brain)
+    assert got[: len(base)] == base and got[len(base) :] == [SHAPE]
+
+
+def test_server_keeps_other_shapes_when_cube_fails(brain):  # noqa: F811
+    """큐브 도형 계산이 실패해도 다른 도형은 그대로 나가고, 안내 글 하나만 붙는다."""
+    base = overlay_of(brain)
     brain.cube_loop = LoopStub(error=RuntimeError("계산 실패"))
+    got = overlay_of(brain)
+    assert got[: len(base)] == base
+    extra = got[len(base) :]
+    assert len(extra) == 1 and extra[0]["kind"] == "note" and extra[0]["state"] == "warn"
+
+
+def test_server_without_cube_overlay_method(brain):  # noqa: F811
+    """overlay() 가 없는 큐브 루프(예전 모양)여도 도형 목록은 그대로."""
+    base = overlay_of(brain)
+
+    class Old(LoopStub):
+        overlay = None
+
+    brain.cube_loop = Old()
     assert overlay_of(brain) == base
 
 

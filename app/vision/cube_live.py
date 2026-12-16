@@ -375,6 +375,7 @@ QUIET_S = 1.0  # 손이 빠지고 이만큼 조용하면 읽기
 # 조용할 때도 계속 다시 읽어 틀린 것을 고친다 (12/15). 바뀐 결과는 두 번 연속 같을 때만 받는다
 # (깊이 흔들림으로 한 번 잘못 본 헛조각을 막음). REREAD_S: 다시 읽는 간격, 0 = 매 장면, None = 안 함
 REREAD_S: float | None = 0.0
+NEAR_CONFIRM = 3  # 손이 큐브에 닿아 있을 때 바뀐 결과는 이만큼 연속 같아야 받는다 (평소 2)
 _KEEP = ("state", "pose", "order", "new", "history", "last_px", "multi", "ambiguous", "slots")
 _KEEP += ("busy", "quiet_t", "tries", "log")
 RAISED_MM = 12.0  # 작업대 위 '솟은' 점 (솟은 양 = 이런 점 수)
@@ -412,6 +413,7 @@ class Obs:
     view: cr.TopView | None  # 작업대(조립 구역) 위 높이 지도 (손이 있으면 None 이어도 됨)
     t: float  # 초
     hand: bool = False  # 작업대 위에 손 · 팔이 있음
+    near: bool = False  # 손이 큐브에 닿아 있지만 손 자리만 지우고 읽음 → 더 여러 번 확인
     slots: dict[str, str] | None = None  # 칸 이름 → 들어 있는 조각 (None = 칸 정보 없음)
     seen: frozenset[str] = frozenset()  # 보관대 어딘가에 보이는 조각 (칸 밖이어도)
     raised_px: int | None = None  # 작업대 전체 솟은 점 수 (None = 지도에서 셈) — 뺌 · 옮김 판단
@@ -509,6 +511,7 @@ class CubeLive:
         self.read_t = -1e9  # 마지막으로 읽은 때
         self._seat_ok = False
         self._pending: tuple | None = None  # 다시 읽기에서 처음 본 바뀐 결과 (한 번 더 보면 받음)
+        self._seen_n = 0  # 그 결과를 연속 몇 번 봤나
         self.tries = 0
 
     def reset(self) -> None:
@@ -842,10 +845,11 @@ class CubeLive:
             self._seat_ok = normal and bool(self.ambiguous)
             return
         self._seat_ok = False
-        if self._pending == got:
-            self._pending = None  # 두 번 연속 같은 결과 → 받음
+        self._seen_n = self._seen_n + 1 if self._pending == got else 1
+        if self._seen_n >= (NEAR_CONFIRM if obs.near else 2):
+            self._pending, self._seen_n = None, 0  # 연속 같은 결과 → 받음
             return
-        self._pending = got  # 처음 본 결과 → 되돌리고 다음 장면에서 한 번 더 확인
+        self._pending = got  # 아직 → 되돌리고 다음 장면에서 한 번 더 확인
         for k, v in keep.items():
             setattr(self, k, v)
 

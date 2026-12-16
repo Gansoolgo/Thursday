@@ -40,6 +40,10 @@ MOVE_PX = 1500  # 앞 프레임과 밝기가 크게 다른 픽셀 수 → 움직
 # 손이 큐브에서 떨어져 있으면 손 자리만 지우고 계속 읽는다 (12/15).
 # 큐브 둘레 HAND_NEAR_MM 안에 손 자리가 HAND_NEAR_PX 넘게 있으면 기다림.
 HAND_NEAR_MM, HAND_NEAR_PX = 35.0, 60
+# 손이 큐브에 닿아 있어도 기다리지 않고 손 자리만 지우고 계속 읽는다 (12/16 사용자: "손 있으면 계속
+# 멈춰"). 손이 닿아 있을 때 바뀐 결과는 cube_live.NEAR_CONFIRM 번 연속 같아야 받는다.
+# False = 예전처럼 손이 빠질 때까지 기다림.
+HAND_KEEP_READING = True
 RAISED_MM = 12.0  # 솟은 점
 SLOT_NEAR_MM = 55.0  # 칸 가운데에서 이 안의 높은 점은 그 칸 것
 SLOT_MIN_PTS = 60  # 높은 점이 이만큼 있어야 '조각 있음'
@@ -457,7 +461,7 @@ class CubeCameras:
         X, Y, Z = self.model.table_points(top_d)
         with np.errstate(invalid="ignore"):
             h = np.nan_to_num(Z - self.plane.z(X, Y), nan=0.0)
-        moving = 0
+        moving, near = 0, False
         seeds = np.zeros(h.shape, bool)
         if self.use_motion:
             gray = cv2.GaussianBlur(cv2.cvtColor(top_rgb, cv2.COLOR_RGB2GRAY), (5, 5), 0)
@@ -474,7 +478,8 @@ class CubeCameras:
             zone = self._zone(np.where(region, 0.0, h), X, Y, pose)
             if pose is None and self.zone is None:
                 return cl.Obs(None, t, hand=True)  # 큐브를 아직 못 찾음 → 손이 빠질 때까지
-            if self._hand_near(region, X, Y, pose or zone):
+            near = self._hand_near(region, X, Y, pose or zone)
+            if near and not HAND_KEEP_READING:
                 return cl.Obs(None, t, hand=True)
             top_d = np.where(region, 0, top_d)
             h = np.where(region, 0.0, h)
@@ -506,4 +511,4 @@ class CubeCameras:
 
         with np.errstate(invalid="ignore"):
             raised = int((_inmat(X, Y) & self.layout.in_assembly(X, Y) & (h > RAISED_MM)).sum())
-        return cl.Obs(assembly_view(view, self.layout), t, raised_px=raised, fill=fill)
+        return cl.Obs(assembly_view(view, self.layout), t, near=near, raised_px=raised, fill=fill)

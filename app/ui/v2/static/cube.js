@@ -186,7 +186,9 @@
 
     const demo = c.reason?.startsWith("가짜 장비:");
     setText("cube-status", (demo ? "모의 · " : "") + (STATUS[r.status] || r.status));
-    setText("cube-order", r.order.length ? `놓은 순서: ${r.order.join(" → ")}` : "놓은 조각 없음");
+    // 놓은 순서: 조립 중이면 팔이 가져다준 순서 (빈 판이면 처음부터), 아니면 판독 순서
+    const order = Array.isArray(c.given) ? c.given : r.order;
+    setText("cube-order", order.length ? `놓은 순서: ${order.join(" → ")}` : "놓은 조각 없음");
     setText("cube-ways", `남은 해답 ${r.ways_left}가지`);
     const uncertain = c.uncertain || r.status === "hand" || r.ambiguous?.length || c.age_s > 5;
     const target = c.target && letterOf(c.target);
