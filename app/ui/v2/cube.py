@@ -231,6 +231,17 @@ class CubeLoop:
         except Exception as e:  # 한 번 실패해도 다음 화면에서 다시
             self.reason = f"읽다 멈춤: {type(e).__name__}: {e}"
 
+    opening_piece: Callable[[], str | None] | None = None
+
+    def _moves(self, pieces: dict) -> list[dict]:
+        # 실제 집기가 시작된 첫 조각을 목록과 화면 도형에 똑같이 반영한다.
+        first = self.opening_piece() if not pieces and self.opening_piece else None
+        if not first:
+            return next_moves(pieces)
+        moves = next_moves(pieces, keep=7)
+        moves.sort(key=lambda m: m["piece"] != first[5:].upper())
+        return moves[:NEXT_KEEP]
+
     def status(self) -> dict:
         with self._lock:
             rep, read_at = self.report, self.read_at
@@ -240,7 +251,7 @@ class CubeLoop:
             "reason": self.off or self.reason,
             "age_s": None if read_at is None else round(max(0.0, self.wall() - read_at), 1),
             "report": None if rep is None else rep.to_dict(),
-            "next": [] if rep is None else next_moves(rep.pieces),
+            "next": [] if rep is None else self._moves(rep.pieces),
             "log": [text for _, text in log],
         }
 
@@ -261,7 +272,7 @@ class CubeLoop:
         cam = getattr(getattr(self.live, "cams", None), "top_cam", None)
         if rep is None or rep.pose is None or size is None or cam is None:
             return []
-        return next_shapes(next_moves(rep.pieces, keep=1), rep.pose, cam.project, size)
+        return next_shapes(self._moves(rep.pieces)[:1], rep.pose, cam.project, size)
 
 
 # ---------- 가짜 장비 ----------

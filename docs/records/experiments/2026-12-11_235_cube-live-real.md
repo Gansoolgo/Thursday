@@ -1,6 +1,6 @@
 # 실험 기록: 한방 v2 앱에서 소마 큐브 판독을 실물로 돌려 보기
 
-결론: 12월 16일 녹화 재생은 8/11, 연속 제거·재조립 모의 시험은 216/216이었다. 12월 11일 실물 시험에서는 빼지 않으면 2번 모두 완성했고, 빼면 2번 모두 복구하지 못했다. 수정 뒤 실물 확인은 남았다.
+결론: 12월 16일 녹화 재생은 8/11, 연속 제거·재조립 모의 시험은 216/216이었다. 12월 11일 실물 시험에서는 빼지 않으면 2번 모두 완성했고, 빼면 2번 모두 복구하지 못했다. 양팔 준비와 AI 추천은 모의 조립에서 확인했다. 첫 조각 모의 추첨에서 연속 반복은 3,436회에서 1,163회로 줄었다. 수정 뒤 실물 확인은 남았다.
 
 - 결과: 부분 성공
 - 날짜: 2026-12-11
@@ -199,3 +199,46 @@ shift Counter({('names', True): 72, ('pose', True): 72})
 tilt Counter({('names', True): 72, ('pose', True): 72})
 ```
 </details>
+
+## 2026-12-16 · 판독 기반 양팔 준비와 AI 추천 (초안)
+
+양팔 동시 집기와 세 번째 후보 전달은 모의 시험에서 확인했다. 실제 팔과 스피커는 확인하지 않았다.
+
+- #235 · Codex · 부분 성공
+- 양팔이 동시에 집을 때 첫 조각을 고른 뒤 두 번째 순위가 바뀌는지 확인했다. 모의 점수 L 9, P 8, T 7, V 6에서 L을 정한 뒤 T 5, P 2로 다시 계산해 L과 T를 집었다. 두 팔이 집는 동안 AI에 V 후보를 보냈다.
+- Phi에 모의 L·T 좌표와 V 1, Z 3 후보를 전달했다. 초기 응답은 30.28초, 14.76초 모두 선택 실패였다. 완전한 Plan 예시를 넣고 대기 한도를 90초로 둔 진단에서는 Z를 선택했다(17.11초, 4.73초). 앱 기본 한도는 8초다. 미리 불러온 모델은 기본 한도에서 Z를 선택했다(4.42초, 최종 4.8초).
+- 초기 모의 시험 267 passed in 87.03s (0:01:27). 최종 269 passed in 65.11s (0:01:05). Ruff All checks passed!
+- 다음 확인은 실물 판독과 음성 안내, 양팔 전달 순서, Pi 응답 시간이다.
+
+### 최종 확인 명령
+
+```powershell
+$bin='.venv/Scripts'
+& "$bin/python.exe" -B -m pytest -q -p no:cacheprovider tests/test_cube_assembly.py tests/test_assembly.py tests/test_assembly_flow.py tests/test_server_v2.py --tb=short
+& "$bin/ruff.exe" check --no-cache app/core/cube_advisor.py app/core/assembly.py app/ui/v2/runtime.py app/ui/settings.py app/vision/backend.py tests/test_cube_assembly.py
+& "$bin/python.exe" -B -c "import time; from app.core.cube_advisor import CubeAdvisor; from app.ui import ai; from app.vision import backend; backend.llm_warm(ai.model_path('llm'),ai.default_device('llm')); a=CubeAdvisor(); opts={p:dict(object_id=p+'_0',ways=n) for p,n in [('soma_v',1),('soma_z',3)]}; seen={'soma_l':[(1,0,0),(2,0,0),(2,0,1),(2,0,2)],'soma_t':[(0,2,0),(1,2,0),(1,2,1),(2,2,0)]}; args=(seen,list(seen),opts)
+for i in range(1):
+ a.reset(); t=time.monotonic(); a.choose(*args); print(a.future.result(90),a.choose(*args),round(time.monotonic()-t,2))"
+```
+
+## 2026-12-16 · 첫 조각 반복 완화 (초안)
+
+모의 추첨 10,000회에서 직전과 같은 조각이 나온 횟수는 3,436회에서 1,163회로 줄었다. 첫 회를 제외한 비교 횟수는 9,999회다.
+
+- #235 · Codex · 모의 시험 성공. 실제 장비 확인은 남았다.
+- 모든 조각을 쓸 수 있는 첫 상태에서 해답 수 상위 세 조각을 사용했다. 경계 동점은 포함한다. 직전 첫 조각의 가중치만 1/4로 줄였다.
+- 감점 전 L 3854, P 3571, T 2575. 감점 후 L 3668, P 3522, T 2810.
+- 화면 연결 전 271 passed in 67.43s (0:01:07). 화면 연결 후 80 passed in 9.40s. 두 시험에 같은 항목이 포함된다.
+
+```powershell
+$bin='.venv/Scripts'
+& "$bin/python.exe" -B -c "import random,collections; from app.core.assembly import _opening_piece; from app.core.soma import next_pieces
+counts=next_pieces()
+for penalty in [False,True]:
+ random.seed(235); prev=None; hits=0; totals=collections.Counter()
+ for _ in range(10000):
+  p=_opening_piece(counts,prev if penalty else None); hits+=p==prev; totals[p]+=1; prev=p
+ print(penalty,totals,hits)"
+& "$bin/python.exe" -B -m pytest -q -p no:cacheprovider tests/test_cube_assembly.py tests/test_assembly.py tests/test_assembly_flow.py tests/test_server_v2.py --tb=short
+& "$bin/python.exe" -B -m pytest -q -p no:cacheprovider tests/test_cube_assembly.py --tb=short tests/test_cube_card_v2.py tests/test_cube_loop_v2.py tests/test_cube_overlay_v2.py
+```

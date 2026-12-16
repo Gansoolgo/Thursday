@@ -266,7 +266,20 @@ def attach_cube(brain) -> None:
     asm_ = getattr(brain, "assembly", None)
     latest = getattr(getattr(brain, "cube_loop", None), "latest", None)
     if asm_ is not None and callable(latest):
+        from app.core.cube_advisor import CubeAdvisor
+
         asm_.cube = latest
+        asm_.advisor = CubeAdvisor()
+        from app.ui.v2.cube import CubeLoop
+
+        if isinstance(brain.cube_loop, CubeLoop):
+            brain.cube_loop.opening_piece = lambda: (
+                asm_.opening
+                if getattr(asm_, "active", False)
+                and asm_.opening
+                and (asm_.opening in asm_.order or asm_.opening in asm_.placed)
+                else None
+            )
 
 
 def warm_llm() -> threading.Thread | None:

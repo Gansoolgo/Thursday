@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+import json
+import threading
 from types import SimpleNamespace
 
 from test_assembly import Skills, flow, settle, two, ws
@@ -20,6 +22,7 @@ from test_brain_v2 import hub
 
 from app.core import assembly as asm
 from app.core import soma
+from app.core.cube_advisor import CubeAdvisor
 from app.ui.v2 import cube as cb
 from app.ui.v2 import runtime
 from app.vision import cube_live as cl
@@ -530,3 +533,190 @@ def test_r1b_f5_the_reader_s_first_waiting_report_does_not_fix_the_old_cube(two)
     a.cube.rep = _lt()  # 첫 실제 판독: 지난 큐브
     a._cube_sync(world["ws"])
     assert a._used() == [] and a.bench.seen == {}
+
+
+def _plan(oid):
+    return json.dumps(
+        dict(
+            decision="execute",
+            goal="hand_over",
+            task_id=None,
+            question=None,
+            reason=None,
+            steps=[dict(skill="hand_over", object_id=oid, slot_id=None)],
+        )
+    )
+
+
+def test_ai_reads_cells_and_announces_only_selected_piece(two):
+    a, sk = _flow(two, {"ws": ws(("soma_v", "S1"), ("soma_z", "S2"))}, rep=_lt())
+    requests = []
+
+    def model(messages, schema):
+        requests.append(json.loads(messages[-1]["content"]))
+        return _plan("soma_v_0")
+
+    a.advisor = CubeAdvisor(model)
+    a.start()
+    words = a.tick(True, set())
+    a.advisor.future.result(timeout=2)
+    if not a.jobs:
+        words += a.tick(True, set())
+    assert requests[0]["cells"] == _lt()["pieces"]
+    assert "soma_v" in requests[0]["candidates"]
+    assert asm.piece_name("soma_v") in " ".join(words)
+    settle(a, two)
+    assert sk.calls[0][2] == "soma_v"
+
+
+def test_ai_prefetch_in_order(two, monkeypatch):
+    monkeypatch.setattr(asm, "_opening_piece", lambda counts, previous: "soma_l")
+    sk = Skills()
+    a = flow(
+        two, sk, lambda: ws(("soma_p", "S1"), ("soma_l", "S4"), ("soma_t", "S2"), ("soma_v", "S5"))
+    )
+    a.next_pieces = lambda seq: {
+        (): {"soma_l": 9, "soma_p": 8, "soma_t": 7, "soma_v": 6},
+        ("soma_l",): {"soma_t": 5, "soma_p": 2},
+        ("soma_l", "soma_t"): {"soma_v": 2},
+    }.get(tuple(seq), {})
+    a.cube = Reader(report({}))
+    requests = []
+
+    def model(messages, schema):
+        data = json.loads(messages[-1]["content"])
+        requests.append(data)
+        return _plan(next(iter(data["candidates"].values()))["object_id"])
+
+    a.advisor = CubeAdvisor(model)
+    a.start()
+    sk.go.clear()
+    try:
+        words = a.tick(True, set())
+        assert two.busy_arms() == {"follower_1", "follower_2"}
+        assert a.order == ["soma_l", "soma_t"]
+        assert not requests
+        assert all(asm.piece_name(p) in " ".join(words) for p in a.order)
+        a.tick(True, set())
+        a.advisor.future.result(timeout=2)
+        assert len(requests) == 1
+        assert requests[0]["sequence"] == a.order
+        assert list(requests[0]["candidates"]) == ["soma_v"]
+    finally:
+        sk.go.set()
+    settle(a, two)
+    assert len(a.holding) == 2
+    assert a._due() == a.order[0]
+
+
+def test_ai_timeout_and_stale_answer():
+    release = threading.Event()
+
+    def slow(messages, schema):
+        release.wait(2)
+        return _plan("v")
+
+    options = {"V": {"object_id": "v", "ways": 1}}
+    advisor = CubeAdvisor(slow, timeout=0)
+    assert advisor.choose({}, [], options) == (False, None)
+    assert advisor.choose({}, ["T"], options) == (False, None)
+    release.set()
+    advisor.future.result(timeout=2)
+    assert advisor.choose({}, ["T"], options) == (False, None)
+
+
+def test_ai_unknown_target_falls_back(two):
+    a, sk = _flow(two, {"ws": ws(("soma_v", "S1"), ("soma_z", "S2"))}, rep=_lt())
+    a.advisor = CubeAdvisor(lambda *_: _plan("unknown"))
+    a.start()
+    words = a.tick(True, set())
+    a.advisor.future.result(timeout=2)
+    if not a.jobs:
+        words += a.tick(True, set())
+    settle(a, two)
+    assert sk.calls[0][2] == "soma_z"
+    assert asm.piece_name("soma_z") in " ".join(words)
+
+
+def test_ai_cannot_override_gate(two):
+    a, sk = _flow(two, {"ws": ws(("soma_v", "S1"), ("soma_z", "S2"))}, rep=_lt())
+    a.advisor = CubeAdvisor(lambda *_: _plan("soma_v_0"))
+    a.gate = lambda oid, ws: "거절" if oid == "soma_v_0" else None
+    a.start()
+    words = a.tick(True, set())
+    a.advisor.future.result(timeout=2)
+    if not a.jobs:
+        words += a.tick(True, set())
+    settle(a, two)
+    assert [call[2] for call in sk.calls] == ["soma_z"]
+    assert asm.piece_name("soma_z") in " ".join(words)
+    assert asm.piece_name("soma_v") not in " ".join(words)
+
+
+def test_ai_timeout_uses_existing_choice(two):
+    a, sk = _flow(two, {"ws": ws(("soma_v", "S1"), ("soma_z", "S2"))}, rep=_lt())
+    a.advisor = CubeAdvisor(lambda *_: _plan("soma_v_0"), timeout=0)
+    a.start()
+    words = a.tick(True, set())
+    settle(a, two)
+    assert sk.calls[0][2] == "soma_z"
+    assert asm.piece_name("soma_z") in " ".join(words)
+
+
+def test_opening_weights_and_ties(monkeypatch):
+    draws = []
+
+    def draw(pool, weights, k):
+        draws.append((pool, weights, k))
+        return [pool[-1]]
+
+    monkeypatch.setattr(asm.random, "choices", draw)
+    counts = {"L": 12, "P": 9, "T": 7, "V": 7, "A": 6, "Z": 0}
+    assert asm._opening_piece(counts, "L") == "V"
+    assert draws == [(["L", "P", "T", "V"], [3, 9, 7, 7], 1)]
+    assert asm._opening_piece({"Z": 0}, None) is None
+    assert asm._opening_piece({"P": 1}, "P") == "P"
+
+
+def test_opening_once_per_round_and_actual_fallback(two, monkeypatch):
+    calls = []
+
+    def choose(counts, previous):
+        calls.append(previous)
+        return "soma_t"
+
+    monkeypatch.setattr(asm, "_opening_piece", choose)
+    sk = Skills()
+    a = flow(two, sk, lambda: ws(("soma_p", "S1"), ("soma_t", "S2")))
+    a.cube = Reader(report({}))
+    a.advisor = CubeAdvisor(lambda *_: _plan("unknown"))
+    a.gate = lambda oid, ws: "거절" if oid == "soma_t_0" else None
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    assert a.last_opening == "soma_p"
+    a.stop()
+    a.start()
+    a.tick(True, set())
+    assert calls == [None]
+    a._gave("follower_1", "soma_p", "hand")
+    a.placed = list(a.pieces)
+    a.start()
+    a.gate = lambda *_: None
+    a.tick(True, set())
+    settle(a, two)
+    assert calls == [None, "soma_p"]
+    assert a.last_opening == "soma_t"
+
+
+def test_confirmed_opening_first_on_screen():
+    loop = cb.CubeLoop(frames=lambda: (None, None, None, None), make_live=lambda: None)
+    original = cb.next_moves({})
+    target = cb.next_moves({}, keep=7)[-1]["piece"]
+    a = SimpleNamespace(active=True, opening="soma_" + target.lower(), order=[], placed=[])
+    runtime.attach_cube(SimpleNamespace(assembly=a, cube_loop=loop))
+    assert loop._moves({}) == original
+    a.order.append(a.opening)
+    assert loop._moves({})[0]["piece"] == target
+    assert loop._moves({"soma_l": L2}) == cb.next_moves({"soma_l": L2})
+    assert cb.next_moves({}) == original
