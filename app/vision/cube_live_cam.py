@@ -40,6 +40,10 @@ MOVE_PX = 1500  # 앞 프레임과 밝기가 크게 다른 픽셀 수 → 움직
 # 손이 큐브에서 떨어져 있으면 손 자리만 지우고 계속 읽는다 (12/15).
 # 큐브 둘레 HAND_NEAR_MM 안에 손 자리가 HAND_NEAR_PX 넘게 있으면 기다림.
 HAND_NEAR_MM, HAND_NEAR_PX = 35.0, 60
+# 손이 큐브에 닿아 있어도 기다리지 않고 손 자리만 지우고 계속 읽는다 (12/16 사용자: "손 있으면 계속
+# 멈춰"). 손이 닿아 있을 때 바뀐 결과는 cube_live.NEAR_CONFIRM 번 연속 같아야 받는다.
+# False = 예전처럼 손이 빠질 때까지 기다림.
+HAND_KEEP_READING = True
 RAISED_MM = 12.0  # 솟은 점
 SLOT_NEAR_MM = 55.0  # 칸 가운데에서 이 안의 높은 점은 그 칸 것
 SLOT_MIN_PTS = 60  # 높은 점이 이만큼 있어야 '조각 있음'
@@ -227,6 +231,8 @@ class CubeCameras:
         self.use_motion = True  # 녹화(1~2초 간격)는 밝기 변화로 못 봄 → False
         self.zone: cr.CubePose | None = None
         self._gray = None
+        # 한 장면 안에서 같은 X · Y 로 여러 번 구하던 구역 표시를 한 번만 (속도, 12/16)
+        self._masks: tuple | None = None
 
     @classmethod
     def from_session(cls, folder: Path, colors: Path, cfg: dict | None = None) -> CubeCameras:
@@ -238,12 +244,31 @@ class CubeCameras:
         return cls(cal, side, load_colors(colors), Layout.from_config())
 
     # ---- 사진에서 보는 것들 ----
+    def _area(self, X, Y) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """(매트 안, 작업대 안, 보관대 구역) 표시 — 같은 X · Y 면 앞에서 구한 것을 그대로.
+
+        640×480 점마다 구역을 따지는 일이 한 장면에 열 번쯤 반복돼 느렸다 (12/16).
+        X 배열이 같은 물건(is)일 때만 다시 쓰므로 다음 장면 사진에는 새로 구한다."""
+        masks = getattr(self, "_masks", None)  # (__init__ 없이 만든 시험용 물건도 되게)
+        if masks is None or masks[0] is not X or masks[1] is not Y:
+            inmat = np.empty(X.shape, bool)
+            area = np.empty(X.shape, bool)
+            store = np.empty(X.shape, bool)
+            # 32 줄씩 나눠 따진다 (큰 임시 배열이 느려서 — 점마다 따로 보는 일이라 결과는 같음)
+            for r0 in range(0, X.shape[0], 32):
+                x, y = X[r0 : r0 + 32], Y[r0 : r0 + 32]
+                inmat[r0 : r0 + 32] = _inmat(x, y)
+                area[r0 : r0 + 32] = inmat[r0 : r0 + 32] & self.layout.in_assembly(x, y)
+                store[r0 : r0 + 32] = self.layout.in_storage(x, y)
+            self._masks = (X, Y, inmat, area, store)
+        return self._masks[2], self._masks[3], self._masks[4]
+
     def _unknown(self, h, X, Y, top_rgb, seeds: np.ndarray | None = None) -> int:
         """작업대 위 솟았는데 어느 조각 색도 아닌 점 수 (어림) — 책상에 얹은 손 · 소매.
 
         seeds 를 주면 그런 점 자리를 True 로 적는다 (손 자리 찾기용)."""
         with np.errstate(invalid="ignore"):
-            m = _inmat(X, Y) & self.layout.in_assembly(X, Y) & (h > RAISED_MM)
+            m = self._area(X, Y)[1] & (h > RAISED_MM)
         rr, cc_ = np.nonzero(m)
         if len(rr) < HAND_UNK:
             return 0
@@ -257,7 +282,7 @@ class CubeCameras:
     def _hand_region(self, h, X, Y, seeds) -> np.ndarray:
         """손 자리: 손 씨앗(높은 점 · 가장자리 팔 · 조각 색 아닌 점 · 움직임)이 닿은 솟은 덩어리."""
         with np.errstate(invalid="ignore"):
-            near = _inmat(X, Y) & (Y < self.layout.asm_y_max + 30)
+            near = self._area(X, Y)[0] & (Y < self.layout.asm_y_max + 30)
             raised = (near & (h > RAISED_MM)).astype(np.uint8)
             edge = near & ((X < EDGE_MM) | (X > MAT_X - EDGE_MM) | (Y < EDGE_MM))
             seeds = seeds | (near & (h > HIGH_MM)) | (edge & (h > ARM_MM))
@@ -282,7 +307,7 @@ class CubeCameras:
 
     def _hi_storage(self, h, X, Y) -> np.ndarray:
         with np.errstate(invalid="ignore"):
-            return (h > RAISED_MM) & (h < 85) & self.layout.in_storage(X, Y)
+            return (h > RAISED_MM) & (h < 85) & self._area(X, Y)[2]
 
     def slot_votes(self, h, X, Y, Z, top_rgb) -> dict:
         """칸마다 (높은 점 수, {조각: 표 수}) — 칸 둘레 높은 점의 사진 색으로 투표."""
@@ -351,9 +376,24 @@ class CubeCameras:
             return np.isfinite(d_obs) & (d_obs < tmin - OCCL_MM)
 
     def color_for_pose(self, top_rgb, side_rgb, X, Y, Z) -> Callable:
-        """자리 p → (조립 → 색과 표면 높이의 오차 0~1) 함수."""
+        """자리 p → (조립 → 색과 표면 높이의 오차 0~1) 함수.
+
+        같은 자리 · 같은 조립을 여러 번 물어도 처음 계산한 값을 돌려준다 (이 장면 사진 안에서만,
+        결과는 같고 빠르다 — 12/16 재보니 한 장면에 같은 자리를 수십 번 계산했음)."""
+        poses: dict = {}
+        # 조각 이름 → 번호 ('' = 0). 글자 비교는 느려서 번호로 비교한다 (같은 이름 = 같은 번호)
+        code: dict[str, int] = {"": 0}
+
+        def codes(names) -> np.ndarray:
+            return np.array([code.setdefault(n, len(code)) for n in names], dtype=np.int64)
 
         def at(p: cr.CubePose):
+            key = (p.x, p.y, p.yaw_deg)
+            if key not in poses:
+                poses[key] = _at(p)
+            return poses[key]
+
+        def _at(p: cr.CubePose):
             vs = []
             for cam, rgb, key in (
                 (self.top_cam, top_rgb, "top"),
@@ -368,29 +408,93 @@ class CubeCameras:
                     u, v = rays.px.astype(int).T
                     depth = Z[v, u] - self.plane.z(X[v, u], Y[v, u])
                     depth[hidden] = np.nan
-                vs.append((rays, obs, depth))
+                vs.append((rays, codes(obs), depth))
+
+            done: dict = {}
+
+            def _key(asm):
+                try:
+                    key = tuple(asm.items())  # 순서까지 같은 조립만 같은 것으로 (안전하게)
+                    hash(key)
+                    return key
+                except TypeError:  # 칸 목록이 list 처럼 기억 못 하는 꼴이면 기억 안 함
+                    return None
 
             def f(asm):
-                bad = n = 0
-                surface = None
+                return many([asm])[0]
+
+            def many(asms):
+                """조립 여러 개의 오차를 한꺼번에 (하나씩 f 로 부른 것과 같은 값, 더 빠름)."""
+                keys = [_key(a) for a in asms]
+                todo = [i for i, k in enumerate(keys) if k is None or k not in done]
+                got = dict(zip(todo, _many([asms[i] for i in todo]), strict=True))
+                out = []
+                for i, k in enumerate(keys):
+                    if i in got:
+                        if k is not None:
+                            done[k] = got[i]
+                        out.append(got[i])
+                    else:
+                        out.append(done[k])
+                return out
+
+            cell_ids: dict = {}
+
+            def cells_of(cs) -> np.ndarray:
+                """조각 칸들 → 칸 번호 배열 (x*9 + y*3 + z). 같은 칸 모음이면 앞에서 만든 것."""
+                try:
+                    return cell_ids[cs]
+                except (KeyError, TypeError):
+                    got = np.array([x * 9 + y * 3 + z for x, y, z in cs], dtype=np.int64)
+                    try:
+                        cell_ids[cs] = got
+                    except TypeError:  # 기억 못 하는 꼴 (list 등) → 그냥 씀
+                        pass
+                    return got
+
+            def _many(asms, chunk: int = 64):
+                res = []
+                for c0 in range(0, len(asms), chunk):  # 작은 묶음씩 (큰 임시 배열은 느림)
+                    res += _batch(asms[c0 : c0 + chunk])
+                return res
+
+            def _batch(asms):
+                # rays.visible(asm) 과 같은 일을 번호로: 조립마다 칸 주인 조각 번호 · 찬 칸 표시
+                owner = np.zeros((len(asms), 28), dtype=np.int64)
+                occupied = np.zeros((len(asms), 28), dtype=bool)
+                for r, asm in enumerate(asms):
+                    for piece, cs in asm.items():  # 조각 순서대로 (겹치면 뒤 조각이 이김)
+                        c = code.setdefault(piece, len(code))
+                        at_ = cells_of(cs)
+                        owner[r, at_] = c
+                        occupied[r, at_] = True
+                bad = [0] * len(asms)
+                n = [0] * len(asms)
+                surface: list = [None] * len(asms)
                 for rays, obs, depth in vs:
-                    exp, heights = rays.visible(asm)
-                    known = (exp != "") & (obs != "")
-                    k = int(known.sum())
-                    if k >= 20:
-                        bad += int(np.count_nonzero(known & (exp != obs)))
-                        n += k
+                    idx, heights = rays.first_hit_many(occupied)  # (조립 수, 픽셀 수)
+                    # 칸 번호 -1 (없음) → 27 (늘 빈 칸, 주인 0 = '')
+                    exp = np.take_along_axis(owner, np.where(idx < 0, 27, idx), axis=1)
+                    known = (exp != 0) & (obs != 0)
+                    ks = known.sum(axis=1)
+                    bads = np.count_nonzero(known & (exp != obs), axis=1)
+                    for r in np.flatnonzero(ks >= 20):
+                        bad[r] += int(bads[r])
+                        n[r] += int(ks[r])
                     if depth is not None:
                         # 예측 윤곽 밖으로 튀어나온 부분도 센다. 깊이 구멍과 앞의 손은 제외한다.
                         valid = np.isfinite(depth) & ((heights > 0) | (depth > RAISED_MM))
-                        if valid.sum() >= 20:
-                            delta = np.abs(heights[valid] - depth[valid])
-                            surface = float(np.minimum(delta / cr.CUBE_MM, 1.0).mean())
-                color = bad / n if n else 0.0
-                if surface is None:
-                    return color
-                return 0.7 * color + 0.3 * surface
+                        for r in np.flatnonzero(valid.sum(axis=1) >= 20):
+                            ok = valid[r]
+                            delta = np.abs(heights[r][ok] - depth[ok])
+                            surface[r] = float(np.minimum(delta / cr.CUBE_MM, 1.0).mean())
+                out = []
+                for r in range(len(asms)):
+                    color = bad[r] / n[r] if n[r] else 0.0
+                    out.append(color if surface[r] is None else 0.7 * color + 0.3 * surface[r])
+                return out
 
+            f.many = many  # read_placement 가 후보 전부를 한꺼번에 물을 때 씀
             return f
 
         return at
@@ -444,7 +548,7 @@ class CubeCameras:
             cx, cy = pose.to_table(np.array(37.5), np.array(37.5))
             return cr.CubePose(float(cx) - 37.5, float(cy) - 37.5, 0.0)
         with np.errstate(invalid="ignore"):
-            m = (_inmat(X, Y) & self.layout.in_assembly(X, Y) & (h > 12.5)).astype(np.uint8)
+            m = (self._area(X, Y)[1] & (h > 12.5)).astype(np.uint8)
         n, lab, st, _ = cv2.connectedComponentsWithStats(m)
         if n >= 2:
             k = 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
@@ -454,16 +558,17 @@ class CubeCameras:
         return self.zone or cr.CubePose(MAT_X / 2 - 37.5, 80.0, 0.0)
 
     def observe(self, top_rgb, top_d, side_rgb, t, pose, slots) -> cl.Obs:
-        X, Y, Z = self.model.table_points(top_d)
+        X, Y, Z = self.model.table_points(top_d)  # 깊이 → 작업대 점 (한 장면에 한 번만)
         with np.errstate(invalid="ignore"):
-            h = np.nan_to_num(Z - self.plane.z(X, Y), nan=0.0)
-        moving = 0
+            Zt = Z - self.plane.z(X, Y)  # 매트에서 잰 높이 (못 잰 곳 NaN) — 높이 지도에도 씀
+            h = np.nan_to_num(Zt, nan=0.0)
+        moving, near = 0, False
         seeds = np.zeros(h.shape, bool)
         if self.use_motion:
             gray = cv2.GaussianBlur(cv2.cvtColor(top_rgb, cv2.COLOR_RGB2GRAY), (5, 5), 0)
             if self._gray is not None:
-                near = _inmat(X, Y) & (Y < self.layout.asm_y_max + 30)
-                mv = (cv2.absdiff(gray, self._gray) > 25) & near
+                on_mat = self._area(X, Y)[0] & (Y < self.layout.asm_y_max + 30)
+                mv = (cv2.absdiff(gray, self._gray) > 25) & on_mat
                 moving = int(mv.sum())
                 seeds |= mv
             self._gray = gray
@@ -474,18 +579,21 @@ class CubeCameras:
             zone = self._zone(np.where(region, 0.0, h), X, Y, pose)
             if pose is None and self.zone is None:
                 return cl.Obs(None, t, hand=True)  # 큐브를 아직 못 찾음 → 손이 빠질 때까지
-            if self._hand_near(region, X, Y, pose or zone):
+            near = self._hand_near(region, X, Y, pose or zone)
+            if near and not HAND_KEEP_READING:
                 return cl.Obs(None, t, hand=True)
-            top_d = np.where(region, 0, top_d)
+            # 깊이 0 (= 못 잼) 과 같은 뜻: 그 점의 Z 를 NaN 으로 → 높이 지도에서 빠짐
+            Zt = np.where(region, np.nan, Zt)
             h = np.where(region, 0.0, h)
         zone = self._zone(h, X, Y, pose)
         view = dt.make_topview(
             self.model,
             top_d,
             zone,
-            plane=self.plane,
+            plane=None,  # 매트 높이는 위 Zt 에서 이미 뺐음 (같은 계산을 두 번 안 함)
             scale=self.cal.scale,
             margin_mm=ZONE_MARGIN_MM,
+            points=(X, Y, Zt),
         )
 
         def fill():  # 읽을 때만 (칸 출석 · 보관대 · 색 비교는 무거움)
@@ -493,8 +601,14 @@ class CubeCameras:
             seen = self.storage_seen(h, X, Y, top_rgb)
             color = self.color_for_pose(top_rgb, side_rgb, X, Y, Z)
 
-            def yaw(pts):
-                return cc.image_yaw(top_rgb, self.top_cam, pts)
+            yaws: dict = {}
+
+            def yaw(pts):  # 같은 덩어리 점이면 앞에서 구한 사진 각도 그대로
+                pts = np.ascontiguousarray(pts, float)
+                key = (pts.shape, pts.tobytes())
+                if key not in yaws:
+                    yaws[key] = cc.image_yaw(top_rgb, self.top_cam, pts)
+                return yaws[key]
 
             def shape(piece, asm, p):  # 새 조각 자리 색 확인 (옆 · 위 카메라)
                 return (
@@ -505,5 +619,5 @@ class CubeCameras:
             return sl, seen, color, yaw, shape
 
         with np.errstate(invalid="ignore"):
-            raised = int((_inmat(X, Y) & self.layout.in_assembly(X, Y) & (h > RAISED_MM)).sum())
-        return cl.Obs(assembly_view(view, self.layout), t, raised_px=raised, fill=fill)
+            raised = int((self._area(X, Y)[1] & (h > RAISED_MM)).sum())
+        return cl.Obs(assembly_view(view, self.layout), t, near=near, raised_px=raised, fill=fill)

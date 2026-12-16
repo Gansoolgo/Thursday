@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import math
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -21,6 +23,49 @@ import numpy as np
 from app.core import soma
 
 CUBE_MM = 25.0
+
+# ---------------- 한 장면 기억장소 (속도, 12/16) ----------------
+# 판독기(cube_live)는 한 장면에서 같은 지도 · 같은 큐브 자리로 기둥 높이를 수십 번 다시 쟀다.
+# memo_scope() 안에서만 처음 잰 값을 기억해 두고 그대로 돌려준다 (결과는 똑같고 빠르다).
+# 밖에서는 기억하지 않는다 — 지도를 그 자리에서 고쳐 쓰는 시험 코드도 있어서 (안전하게).
+# threading.local = 실(스레드)마다 따로 쓰는 상자 — 판독 실과 다른 실이 서로 섞이지 않게.
+_LOCAL = threading.local()
+
+
+def _memo() -> dict | None:
+    """지금 쓰는 기억장소 (memo_scope 밖이면 None = 기억 안 함)."""
+    return getattr(_LOCAL, "memo", None)
+
+
+@contextmanager
+def memo_scope():
+    """with memo_scope(): 안에서는 같은 지도 · 자리의 계산을 기억한다 (안쪽에서 또 열면 바깥 것).
+
+    약속: 이 안에서는 지도(TopView)의 높이 배열을 그 자리에서 고치지 않는다 (새 지도를 만든다)."""
+    if _memo() is not None:
+        yield _memo()
+        return
+    _LOCAL.memo = {}
+    try:
+        yield _LOCAL.memo
+    finally:
+        _LOCAL.memo = None
+
+
+def _recall(key: tuple, owners: tuple, make):
+    """기억장소에 key 가 있고 그때 물건들(owners)이 지금과 같은 물건이면 그 값, 아니면 make().
+
+    key 에는 id(물건) 을 넣는다 — id 는 물건이 살아 있을 때만 믿을 수 있어 물건 자체도 같이
+    기억해 두고 is 로 확인한다."""
+    memo = _memo()
+    if memo is None:
+        return make()
+    hit = memo.get(key)
+    if hit is not None and all(a is b for a, b in zip(hit[0], owners, strict=True)):
+        return hit[1]
+    val = make()
+    memo[key] = (owners, val)
+    return val
 
 
 @dataclass(frozen=True)
@@ -66,6 +111,13 @@ def columns(view: TopView, pose: CubePose, inner: float = 0.6) -> tuple[np.ndarr
 
     기둥 가운데 inner 비율만 본다 (틈 · 모서리 피함).
     """
+    hts, cols = _recall(
+        ("columns", id(view), pose, inner), (view,), lambda: _columns(view, pose, inner)
+    )
+    return hts.copy(), [row[:] for row in cols]  # 받은 쪽이 고쳐도 기억한 값은 그대로
+
+
+def _columns(view: TopView, pose: CubePose, inner: float) -> tuple[np.ndarray, list]:
     X, Y = view.grid()
     u, v = pose.to_cube(X, Y)
     hts = np.full((3, 3), np.nan)
@@ -101,6 +153,14 @@ def outside_height(
     흐림이 큐브 안 높이를 바깥으로 번지게 하므로 테두리 10 mm 안은 보지 않는다 (시그마 7 mm 에서
     50 mm 턱이 10 mm 밖에서 약 4 mm). 받침 · 모서리 자는 base 로 빠진다.
     """
+    return _recall(
+        ("outside", id(view), pose, near, far, id(base)),
+        (view, base),
+        lambda: _outside_height(view, pose, base, near, far),
+    )
+
+
+def _outside_height(view: TopView, pose: CubePose, base, near: float, far: float) -> float:
     X, Y = view.grid()
     u, v = pose.to_cube(X, Y)
     side = 3 * CUBE_MM
@@ -180,6 +240,29 @@ class Guess:
     reason: str = ""  # 모를 때 사람에게 할 말
 
 
+def _candidates(filled: frozenset, left) -> tuple:
+    """남은 조각 × 겹치지 않고 받침 있는 자리."""
+    cand = {(p, c) for p in left for c in soma.placements(p) if c.isdisjoint(filled)}
+    return tuple((p, c) for p, c in cand if soma.supported(c, filled))
+
+
+def _masked_mean_max(vals: np.ndarray, mask: np.ndarray) -> tuple[list, list]:
+    """줄마다 mask 인 값들의 (평균, 최댓값) — 없으면 0.0. 같은 mask 모양 줄끼리 묶어 한꺼번에.
+
+    줄마다 vals[r][mask[r]].mean() 한 것과 같은 값 (같은 길이 줄을 axis=1 로 더하면 numpy 가
+    줄마다 같은 순서로 더한다 — 12/16 확인)."""
+    means, maxs = [0.0] * len(vals), [0.0] * len(vals)
+    pattern = mask @ (1 << np.arange(mask.shape[1]))
+    for pat in np.unique(pattern):
+        if pat == 0:
+            continue
+        rows = np.flatnonzero(pattern == pat)
+        sub = vals[rows][:, mask[rows[0]]]
+        for r, m, x in zip(rows, sub.mean(axis=1), sub.max(axis=1), strict=True):
+            means[r], maxs[r] = float(m), float(x)
+    return means, maxs
+
+
 def read_placement(
     before: dict[str, frozenset],
     view: TopView,
@@ -216,9 +299,10 @@ def read_placement(
     filled = frozenset().union(*before.values()) if before else frozenset()
     if only_solutions:
         cand = {(p, s[p]) for s in soma.matching(before) for p in left}
+        cand = [(p, c) for p, c in cand if soma.supported(c, filled)]
     else:
-        cand = {(p, c) for p in left for c in soma.placements(p) if c.isdisjoint(filled)}
-    cand = [(p, c) for p, c in cand if soma.supported(c, filled)]
+        # 같은 장면에서 (찬 칸, 남은 조각) 이 같으면 후보도 같다 → 기억해 둔 것 (memo_scope 안)
+        cand = _recall(("cand", filled, tuple(left)), (), lambda: _candidates(filled, left))
     hts, cols = columns(view, pose)
     ok = ~np.isnan(hts)
     if ok.sum() < 7:
@@ -239,17 +323,37 @@ def read_placement(
     if not blur_mm and ok.any() and float(np.nanmax(np.where(ok, off, 0))) > seat_mm:
         return Guess(None, None, math.inf, 0.0, 0, "조각이 덜 들어갔거나 걸쳐 있어요 — 눌러 주세요")
     scored = []
-    for p, c in cand:
-        eh, et = _levels({**before, p: c})
-        e = _expect(eh, blur_mm)
-        d = np.abs(hts - e)[ok]
-        err = float(d.mean()) if ok.any() else 0.0
+    asms = [{**before, p: c} for p, c in cand]  # 후보마다 놓은 뒤 조립
+    # 색 확인을 후보 전부에 한꺼번에 물을 수 있으면 (cube_live_cam 의 many) 미리 구해 둔다
+    # (하나씩 물을 때와 값은 같고 빠름, 12/16)
+    many = getattr(color_check, "many", None)
+    pens = many(asms) if many is not None and color_check else None
+    if cand:
+        # 속도 (12/16): 후보마다 따로 하던 높이 비교를 (후보 수, 3, 3) 배열로 한꺼번에 한다.
+        # 줄(후보)마다 같은 식 · 같은 순서로 더하므로 하나씩 할 때와 소수점 끝자리까지 같다.
+        lv = [_levels(a) for a in asms]
+        diff = hts - np.array([_expect(eh, blur_mm) for eh, _ in lv])  # (후보 수, 3, 3)
+        d_ok = np.abs(diff)[:, ok]  # 잰 기둥만 (후보 수, 잰 기둥 수)
+        errs = d_ok.mean(axis=1) if ok.any() else np.zeros(len(cand))
+        d_max = d_ok.max(axis=1)
+        new = np.array(
+            [
+                [[et[i][j] == p for j in range(3)] for i in range(3)]
+                for (p, _), (_, et) in zip(cand, lv, strict=True)
+            ]
+        )
+        new &= ok
+        lifts, tops = _masked_mean_max(diff.reshape(len(cand), 9), new.reshape(len(cand), 9))
+    for k, (p, c) in enumerate(cand):
+        et = lv[k][1]
+        err = float(errs[k])
         bad = sum(1 for i in range(3) for j in range(3) if cols[i][j] and cols[i][j] != et[i][j])
-        new = ok & np.array([[et[i][j] == p for j in range(3)] for i in range(3)])
-        lift = float((hts - e)[new].mean()) if new.any() else 0.0
-        top = float((hts - e)[new].max()) if new.any() else 0.0  # 새 조각 기둥 중 가장 뜬 곳
-        pen = color_check({**before, p: c}) * color_check_weight if color_check else 0.0
-        scored.append((err + bad * color_weight / 9 + pen, p, c, float(d.max()), lift, top))
+        lift, top = lifts[k], tops[k]  # 새 조각 기둥 평균 · 가장 뜬 곳
+        if pens is not None:
+            pen = pens[k] * color_check_weight
+        else:
+            pen = color_check(asms[k]) * color_check_weight if color_check else 0.0
+        scored.append((err + bad * color_weight / 9 + pen, p, c, float(d_max[k]), lift, top))
     if not scored:
         return Guess(None, None, math.inf, 0.0, 0, "놓을 수 있는 조각 · 자리가 없어요")
     scored.sort(key=lambda t: (t[0], t[1], sorted(t[2])))

@@ -23,6 +23,7 @@ PR2a: 시간 흐름 — CubeLive.step_view(Obs) → CubeReport
 from __future__ import annotations
 
 import copy
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
@@ -95,8 +96,79 @@ def _pose_cost(h: np.ndarray, X: np.ndarray, Y: np.ndarray, q: cr.CubePose) -> f
     return float(weighted_std.sum() / n.sum() + 0.02 * out.sum())
 
 
+def _pose_costs(h: np.ndarray, X: np.ndarray, Y: np.ndarray, st: cr.CubePose, dyaws, shifts):
+    """_pose_cost 를 st 둘레 자리 여러 개(각도 dyaws × dx shifts × dy shifts)에 한꺼번에.
+
+    자리 하나씩 부르면 numpy 를 1458 번 따로 불러 느렸다 (12/16 재보니 큐브 자리 찾기 한 번에
+    0.2 초 넘음). 여기서는 자리 하나를 한 줄로 쌓은 2차원 배열(자리 수 × 점 수)로 한 번에 센다.
+    계산 식 · 더하는 순서는 _pose_cost 와 같게 해서 소수점 끝자리까지 같은 값이 나온다.
+    돌려줌: (점수 배열, [(각도 차, dx, dy)]) — 각도 바깥 · dx · dy 안쪽 순서 (원래 반복 순서).
+    """
+    combos = [(dyaw, dx, dy) for dyaw in dyaws for dx in shifts for dy in shifts]
+    qx = np.array([st.x + dx for dx in shifts for _ in shifts])[:, None]  # (dx·dy 자리 수, 1)
+    qy = np.array([st.y + dy for _ in shifts for dy in shifts])[:, None]
+    dx_all, dy_all = X[None, :] - qx, Y[None, :] - qy
+    high_pt = h > 12.5
+    # 한 번에 다루는 줄 수: 배열 하나가 약 6000 칸(48 KB) 안이 되게. 윈도우에서는 큰 임시 배열을
+    # 만들 때마다 메모리를 새로 받아 오느라 몇 배 느려졌다 (12/16 실측) → 작은 조각으로 나눠 계산
+    step = max(1, min(len(qx), 6000 // max(1, len(X))))
+    parts = []
+    for dyaw in dyaws:
+        a = math.radians(st.yaw_deg + dyaw)  # CubePose.to_cube 와 똑같이 math 로
+        for r0 in range(0, len(qx), step):
+            dx_, dy_ = dx_all[r0 : r0 + step], dy_all[r0 : r0 + step]
+            u = dx_ * math.cos(a) + dy_ * math.sin(a)  # CubePose.to_cube 와 같은 식
+            v = -dx_ * math.sin(a) + dy_ * math.cos(a)
+            i, j = np.floor(u / cr.CUBE_MM), np.floor(v / cr.CUBE_MM)
+            fu, fv = u - i * cr.CUBE_MM, v - j * cr.CUBE_MM
+            inside = (i >= 0) & (i < 3) & (j >= 0) & (j < 3)
+            inner = inside & (fu > 4) & (fu < 21) & (fv > 4) & (fv < 21)
+            far = (~inside) & high_pt & (u > -25) & (u < 100) & (v > -25) & (v < 100)
+            # 자리마다 9칸 → (자리 번호 × 9 + 칸 번호) 로 한 번에 센다 (칸 안 더하는 순서는 그대로)
+            rows, cols = np.nonzero(inner)
+            group = 9 * rows + (3 * i[inner] + j[inner]).astype(int)
+            values = h[cols].astype(float, copy=False)
+            m = 9 * len(dx_)
+            parts.append(
+                (
+                    np.bincount(group, minlength=m).reshape(-1, 9),
+                    np.bincount(group[values >= 12.5], minlength=m).reshape(-1, 9),
+                    np.bincount(group, values, minlength=m).reshape(-1, 9),
+                    np.bincount(group, values * values, minlength=m).reshape(-1, 9),
+                    far.sum(axis=1),
+                )
+            )
+    counts, high, total, squares, out = (np.concatenate(x) for x in zip(*parts, strict=True))
+    valid = (counts >= 8) & (high > 0)
+    weighted_std = np.sqrt(np.maximum(counts * squares - total * total, 0))
+    cost = np.full(len(combos), np.inf)
+    # 쓸 칸 모양(valid)이 같은 자리끼리 묶어 더한다: 줄마다 따로 .sum() 한 것과 같은 값
+    # (같은 길이 줄을 axis=1 로 더하면 numpy 가 줄마다 같은 순서로 더함 — 12/16 확인)
+    pattern = valid @ (1 << np.arange(9))
+    for pat in np.unique(pattern):
+        if pat == 0:
+            continue  # 쓸 칸이 없으면 inf (원래와 같음)
+        r = np.flatnonzero(pattern == pat)
+        cols = np.flatnonzero(valid[r[0]])
+        ws = weighted_std[r][:, cols].sum(axis=1)
+        n = counts[r][:, cols].sum(axis=1)
+        cost[r] = ws / n + 0.02 * out[r]
+    return cost, combos
+
+
 def find_cube(view: cr.TopView, prev: cr.CubePose | None = None, yaw_fn=None) -> cr.CubePose | None:
-    """cube_reader.find_cube 자리에서 출발해 x · y · 각도를 함께 바꿔 칸이 가장 고른 자리."""
+    """cube_reader.find_cube 자리에서 출발해 x · y · 각도를 함께 바꿔 칸이 가장 고른 자리.
+
+    한 장면(step_view 한 번) 안에서 같은 지도로 또 부르면 (읽기 · 다시 읽기 · 옮김 확인)
+    처음 결과를 그대로 돌려준다 (cube_reader.memo_scope — 결과는 같고 빠르다)."""
+    return cr._recall(
+        ("find_cube", id(view), prev, id(yaw_fn)),
+        (view, yaw_fn),
+        lambda: _find_cube(view, prev, yaw_fn),
+    )
+
+
+def _find_cube(view: cr.TopView, prev: cr.CubePose | None, yaw_fn) -> cr.CubePose | None:
     p0 = cr.find_cube(view, prev, yaw_fn=yaw_fn)
     if p0 is None:
         return None
@@ -110,14 +182,13 @@ def find_cube(view: cr.TopView, prev: cr.CubePose | None = None, yaw_fn=None) ->
     if prev is not None and abs(((prev.yaw_deg - p0.yaw_deg + 45) % 90) - 45) < 6:
         starts.append(prev)
     best = (_pose_cost(hs, Xs, Ys, p0), p0)
+    shifts = np.arange(-REF_SPAN_MM, REF_SPAN_MM + 1e-9, REF_STEP_MM)
+    dyaws = np.arange(-REF_YAW_DEG, REF_YAW_DEG + 1e-9, 1.0)
     for st in starts:
-        for dyaw in np.arange(-REF_YAW_DEG, REF_YAW_DEG + 1e-9, 1.0):
-            for dx in np.arange(-REF_SPAN_MM, REF_SPAN_MM + 1e-9, REF_STEP_MM):
-                for dy in np.arange(-REF_SPAN_MM, REF_SPAN_MM + 1e-9, REF_STEP_MM):
-                    q = cr.CubePose(st.x + dx, st.y + dy, st.yaw_deg + dyaw)
-                    c = _pose_cost(hs, Xs, Ys, q)
-                    if c < best[0] - 0.05:
-                        best = (c, q)
+        cost, combos = _pose_costs(hs, Xs, Ys, st, dyaws, shifts)
+        for c, (dyaw, dx, dy) in zip(cost.tolist(), combos, strict=True):  # 원래 반복 순서 그대로
+            if c < best[0] - 0.05:
+                best = (c, cr.CubePose(st.x + dx, st.y + dy, st.yaw_deg + dyaw))
     return best[1]
 
 
@@ -375,6 +446,7 @@ QUIET_S = 1.0  # 손이 빠지고 이만큼 조용하면 읽기
 # 조용할 때도 계속 다시 읽어 틀린 것을 고친다 (12/15). 바뀐 결과는 두 번 연속 같을 때만 받는다
 # (깊이 흔들림으로 한 번 잘못 본 헛조각을 막음). REREAD_S: 다시 읽는 간격, 0 = 매 장면, None = 안 함
 REREAD_S: float | None = 0.0
+NEAR_CONFIRM = 3  # 손이 큐브에 닿아 있을 때 바뀐 결과는 이만큼 연속 같아야 받는다 (평소 2)
 _KEEP = ("state", "pose", "order", "new", "history", "last_px", "multi", "ambiguous", "slots")
 _KEEP += ("busy", "quiet_t", "tries", "log")
 RAISED_MM = 12.0  # 작업대 위 '솟은' 점 (솟은 양 = 이런 점 수)
@@ -412,6 +484,7 @@ class Obs:
     view: cr.TopView | None  # 작업대(조립 구역) 위 높이 지도 (손이 있으면 None 이어도 됨)
     t: float  # 초
     hand: bool = False  # 작업대 위에 손 · 팔이 있음
+    near: bool = False  # 손이 큐브에 닿아 있지만 손 자리만 지우고 읽음 → 더 여러 번 확인
     slots: dict[str, str] | None = None  # 칸 이름 → 들어 있는 조각 (None = 칸 정보 없음)
     seen: frozenset[str] = frozenset()  # 보관대 어딘가에 보이는 조각 (칸 밖이어도)
     raised_px: int | None = None  # 작업대 전체 솟은 점 수 (None = 지도에서 셈) — 뺌 · 옮김 판단
@@ -509,6 +582,7 @@ class CubeLive:
         self.read_t = -1e9  # 마지막으로 읽은 때
         self._seat_ok = False
         self._pending: tuple | None = None  # 다시 읽기에서 처음 본 바뀐 결과 (한 번 더 보면 받음)
+        self._seen_n = 0  # 그 결과를 연속 몇 번 봤나
         self.tries = 0
 
     def reset(self) -> None:
@@ -785,6 +859,10 @@ class CubeLive:
         )
 
     def step_view(self, obs: Obs) -> CubeReport:
+        with cr.memo_scope():  # 이 장면 동안만 같은 계산을 기억 (다음 장면엔 새 지도라 비움)
+            return self._step_view(obs)
+
+    def _step_view(self, obs: Obs) -> CubeReport:
         self.t = obs.t
         if obs.hand:
             self._seat_ok = False
@@ -842,10 +920,11 @@ class CubeLive:
             self._seat_ok = normal and bool(self.ambiguous)
             return
         self._seat_ok = False
-        if self._pending == got:
-            self._pending = None  # 두 번 연속 같은 결과 → 받음
+        self._seen_n = self._seen_n + 1 if self._pending == got else 1
+        if self._seen_n >= (NEAR_CONFIRM if obs.near else 2):
+            self._pending, self._seen_n = None, 0  # 연속 같은 결과 → 받음
             return
-        self._pending = got  # 처음 본 결과 → 되돌리고 다음 장면에서 한 번 더 확인
+        self._pending = got  # 아직 → 되돌리고 다음 장면에서 한 번 더 확인
         for k, v in keep.items():
             setattr(self, k, v)
 

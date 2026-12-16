@@ -330,6 +330,7 @@ def attach_cube(brain) -> None:
             brain.cube_loop.delivery_queue = delivery_queue
             # 빈 큐브의 첫 조각: 화면에 뽑아 둔 조각을 팔도 건넨다 (12/16)
             asm_.screen_opening = brain.cube_loop.opening
+            brain.cube_loop.given_order = lambda: tuple(getattr(asm_, "placed", ()))
             asm_.screen_rank = lambda seen: [
                 "soma_" + m["piece"].lower() for m in next_moves(seen, keep=7)
             ]
