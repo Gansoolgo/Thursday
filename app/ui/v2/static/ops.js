@@ -447,12 +447,38 @@
     setText($("#doing"), HB.plainDoing(s));
     $("#doing").title = s.doing || "";
     $("#now-card").dataset.now = now;
+    renderArmRows(s);
     const label = now === "idle" && s.fsm === "DONE" ? "끝났어요" : now === "work" && s.fsm === "HOLD" && !HB.moving(s) ? "보류했어요" : NOW_LABEL[now];
     setText($("#now-state"), label);
     for (const id of ["#doing", "#ops-ask-text"]) {
       const node = $(id);
       node.dataset.long = node.textContent.length > LONG_TEXT ? "1" : "0";
     }
+  }
+
+  // 팔마다 한 줄: 같은 내용이면 다시 그리지 않는다 (0.5초마다 상태가 온다)
+  function renderArmRows(s) {
+    const list = $("#arm-rows");
+    const rows = HB.armRows ? HB.armRows(s) : [];
+    const key = JSON.stringify(rows);
+    if (list.dataset.key === key) return;
+    list.dataset.key = key;
+    list.hidden = rows.length === 0;
+    list.replaceChildren(
+      ...rows.map((r) => {
+        const li = document.createElement("li");
+        li.className = "arm-row";
+        li.dataset.state = r.state;
+        const name = document.createElement("span");
+        name.className = "arm-row-name";
+        name.textContent = r.name;
+        const what = document.createElement("span");
+        what.className = "arm-row-text";
+        what.textContent = r.text;
+        li.append(name, what);
+        return li;
+      }),
+    );
   }
 
   // 보정 경고 줄은 calib.js 가 채운다. 여기서는 접은 한 줄(몇 건 · 첫 줄)만 만든다.

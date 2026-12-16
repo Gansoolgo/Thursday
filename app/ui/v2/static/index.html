@@ -111,6 +111,8 @@
             <span id="fsm-chip" class="chip" data-state="idle">대기</span>
           </div>
           <p id="doing" class="now-text">시키실 일을 기다리고 있어요.</p>
+          <!-- 조립 중 팔마다 지금 하는 일 (doing.js armRows, ops.js 가 채움) -->
+          <ul id="arm-rows" class="arm-rows" aria-label="팔마다 지금 하는 일" hidden></ul>
           <p id="said" class="now-sub"></p>
           <!-- 로봇이 물으면 이 자리에 질문이 나온다: 말로만 대답하는 질문이라 화면 밖에 있으면 놓친다 -->
           <div id="ops-ask" hidden>

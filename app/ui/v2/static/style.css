@@ -369,6 +369,16 @@ summary { cursor: pointer; min-height: var(--tap); display: flex; align-items: c
 .now-text[data-long="1"] { font-size: 1.15rem; line-height: 1.35; }
 .now-sub { margin: 4px 0 0; color: var(--muted); font-size: 0.95rem; overflow-wrap: anywhere; }
 .now-sub:empty { display: none; }
+/* 조립 중 팔마다 한 줄 (ops.js renderArmRows) */
+.arm-rows { list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.arm-rows[hidden] { display: none; }
+.arm-row { display: flex; gap: 10px; align-items: baseline; padding: 6px 12px; border: 1px solid var(--muted); border-left-width: 6px; border-radius: 8px; font-size: 1.15rem; }
+.arm-row-name { font-weight: 700; white-space: nowrap; }
+.arm-row-text { overflow-wrap: anywhere; }
+.arm-row[data-state="work"] { border-color: var(--busy); }
+.arm-row[data-state="hold"] { border-color: var(--ok); }
+.arm-row[data-state="stop"] { border-color: var(--stop); }
+.arm-row[data-state="idle"] { color: var(--muted); }
 /* 큰 문장이 길면 마지막 말은 한 줄만 (전체는 "음성 · 손짓" 을 펼치거나 마우스를 올리면 보인다) */
 .now-text[data-long="1"] + #said { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 물을 때는 질문이 큰 문장 자리를 쓴다 */

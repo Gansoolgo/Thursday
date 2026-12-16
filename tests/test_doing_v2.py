@@ -254,3 +254,45 @@ def test_f5_result_counts_steps_across_other_rows():
         {**done, "steps": [seen, ran("l"), end]},  # 시작 줄이 잘렸다: 몇 가지였는지 모른다
     )
     assert r == ["다 했어요.", "L 조각을 건넸어요.", "다 했어요."]
+
+
+# ---------------- 팔마다 한 줄 (12/16) ----------------
+def arm_rows(state: dict):
+    r = run_js(
+        "const HB = {}; const { doc, win } = S.makeDom();"
+        "S.load(`${STATIC}/doing.js`, { doc, win }, { HB });"
+        f"out(HB.armRows({json.dumps(state, ensure_ascii=False)}));"
+    )
+    return [(x["name"], x["state"], x["text"]) for x in r]
+
+
+def test_arm_rows_show_each_arm_during_assembly():
+    s = {
+        "assembly": {
+            "active": True,
+            "jobs": {"follower_1": "pick:soma_t"},
+            "holding": {"follower_2": "soma_z"},
+            "astray": [],
+        },
+        "arm_stops": {},
+    }
+    assert arm_rows(s) == [
+        ("팔 1", "work", "T 조각을 집고 있어요"),
+        ("팔 2", "hold", "Z 조각을 들고 기다려요"),
+    ]
+
+
+def test_arm_rows_say_which_arm_is_paused():
+    s = {
+        "assembly": {"active": True, "jobs": {"follower_2": "give:soma_a"}, "holding": {}},
+        "arm_stops": {"follower_2": "손바닥 안 보임"},
+    }
+    assert arm_rows(s) == [
+        ("팔 1", "idle", "쉬는 중"),
+        ("팔 2", "stop", "잠깐 멈춤 — 곧 저절로 풀려요"),
+    ]
+
+
+def test_arm_rows_hidden_without_assembly():
+    assert arm_rows({"assembly": {"active": False, "jobs": {}, "holding": {}}}) == []
+    assert arm_rows({}) == []
