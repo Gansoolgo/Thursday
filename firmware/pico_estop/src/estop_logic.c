@@ -61,11 +61,20 @@ uint32_t estop_blocking(const estop_t *s, const estop_inputs_t *in) {
     return b;
 }
 
+bool estop_ready(const estop_t *s, const estop_inputs_t *in) {
+    return s->state == ESTOP_STOP && estop_blocking(s, in) == 0;
+}
+
 bool estop_release(estop_t *s, const estop_inputs_t *in) {
     if (s->state != ESTOP_STOP || estop_blocking(s, in)) return false;
     s->state = ESTOP_RUN;
     s->reasons = 0;
     return true;
+}
+
+bool estop_remote_release(estop_t *s, const estop_inputs_t *in) {
+    if (s->state != ESTOP_STOP || (s->reasons & ~(uint32_t)REMOTE_RELEASE_OK)) return false;
+    return estop_release(s, in);
 }
 
 const char *estop_reason_text(uint32_t reasons, char *buf, unsigned size) {

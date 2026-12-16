@@ -31,13 +31,23 @@ add_executable(pico_estop
     src/main.c
     src/feetech.c
     src/estop_logic.c
+    src/bench.c
+    src/hold.c
     src/usb_descriptors.c
 )
 
 target_include_directories(pico_estop PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
 
+# 실험용 빌드: 제어 포트 RELEASE 허용 (위험 신호 · 노트북 STOP 으로 선 경우만). 평소에는 끔.
+#   cmake -B build_bench -DBENCH_REMOTE_RELEASE=ON → build_bench/pico_estop_bench.uf2
+option(BENCH_REMOTE_RELEASE "실험용: 원격 풀기 허용 (위험 신호 · 노트북 STOP 만)" OFF)
+if(BENCH_REMOTE_RELEASE)
+    target_compile_definitions(pico_estop PRIVATE BENCH_REMOTE_RELEASE=1)
+    set_target_properties(pico_estop PROPERTIES OUTPUT_NAME pico_estop_bench)
+endif()
+
 # 우리 코드만 경고를 모두 켠다 (SDK 코드는 그대로)
-set_source_files_properties(src/main.c src/feetech.c src/estop_logic.c src/usb_descriptors.c
+set_source_files_properties(src/main.c src/feetech.c src/estop_logic.c src/bench.c src/hold.c src/usb_descriptors.c
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra")
 
 target_link_libraries(pico_estop

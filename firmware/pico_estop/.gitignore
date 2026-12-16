@@ -1,3 +1,4 @@
 build/
 test/test_logic
 test/test_logic.exe
+build_bench/
