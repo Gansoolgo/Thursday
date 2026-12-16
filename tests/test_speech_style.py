@@ -14,11 +14,13 @@ import pytest
 from app.core import brain as br
 from app.core import speech_style as ss
 from app.core.config_v2 import from_dict
+from app.core.voice import Listening
 from tests.test_brain_v2 import (
     Clock,
     World,
     hub,  # noqa: F401 (hub fixture 재사용)
 )
+from tests.test_voice_loop_v2 import rig, wait_until  # noqa: F401 (rig fixture 재사용)
 
 
 def short(text: str) -> str:
@@ -212,7 +214,8 @@ def test_team_table(text, want):
 @pytest.mark.parametrize(
     "text, want",
     [
-        ("끝내지 못했어요. TIMEOUT", "끝내지 못했어요."),  # 모르는 코드는 빼기만
+        ("끝내지 못했어요. TIMEOUT", "시간 안에 끝나지 않아 끝내지 못했어요."),  # 코드는 사람 말로
+        ("끝내지 못했어요. NO_SUCH_CODE", "끝내지 못했어요."),  # 모르는 코드는 빼기만
         ("끝내지 못했어요. 다른 팔과 길이 겹쳐요", "다른 팔과 길이 겹쳐 끝내지 못했어요."),
         (
             "정면 카메라 보정이 12mm 틀어져서 팔을 막았어요. 설정 탭에서 보정을 다시 맞춰 주세요.",
@@ -273,7 +276,101 @@ def test_name_once_in_twenty():
     assert out[0] == "멈췄어요."
 
 
-# ── ⑤-4 · ⑤-6 두뇌에 붙였을 때 ─────────────────────────────────────────────────
+# ── 리뷰 (#281 효신) 2 · 3 · 4번 ─────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "text, want",
+    [
+        # 2. 안내가 중간에 끊기지 않는다 ("… 팔을" 로 끝나지 않게)
+        (
+            "팔 1이 무리해서 그 팔만 멈췄어요 (과부하). 다른 팔은 계속할게요. "
+            "팔을 확인한 뒤 화면에서 정지를 풀어 주세요.",
+            "팔 1이 무리해서 그 팔만 멈췄어요. 다른 팔은 계속할게요.",
+        ),
+        # 3. 이어 붙일 수 있는 실패 이유는 이유 + 결과 한 문장으로
+        ("끝내지 못했어요. 놓은 자리가 맞지 않아요", "놓은 자리가 맞지 않아 끝내지 못했어요."),
+        (
+            "끝내지 못했어요. 한 번에 할 수 있는 동작 수를 넘었어요",
+            "한 번에 할 수 있는 동작 수를 넘어 끝내지 못했어요.",
+        ),
+        (
+            "끝내지 못했어요. BUDGET_EXCEEDED · 12단계",
+            "한 번에 할 수 있는 동작 수를 넘어 끝내지 못했어요.",
+        ),
+        # 3. 이어 붙이지 못하는 이유는 버리지 않고 그대로 읽는다
+        ("끝내지 못했어요. 칸 3 위가 막혔음", "끝내지 못했어요. 칸 3 위가 막혔음."),
+        # 4. 안전 말은 항상 남는다
+        (
+            "끝내지 못했어요. 조각을 잡은 채 멈췄어요. 멀티탭을 꺼 주세요.",
+            "조각을 잡은 채 멈춰 끝내지 못했어요. 멀티탭을 꺼 주세요.",
+        ),
+        (
+            "끝내지 못했어요. GRASP_FAILED · 놓침. follower_b 정지 명령이 실패했어요. 멀티탭 스위치를 꺼 주세요",
+            "조각을 놓쳐 끝내지 못했어요. 팔 2 정지 명령이 실패했어요. 멀티탭 스위치를 꺼 주세요.",
+        ),
+    ],
+)
+def test_review_fixes(text, want):
+    assert short(text) == want
+
+
+@pytest.mark.parametrize("text", [t for t, _ in TEAM_TABLE] + [
+    "팔 1이 무리해서 그 팔만 멈췄어요 (x). 다른 팔은 계속할게요. 팔을 확인한 뒤 화면에서 정지를 풀어 주세요.",
+    "끝내지 못했어요. 조각을 잡은 채 멈췄어요. 멀티탭을 꺼 주세요.",
+])  # fmt: skip
+def test_safety_words_stay_and_sentences_end(text):
+    """멀티탭 · 받치기 말은 남고, 소리 말은 문장부호로 끝난다 (끊긴 말 없음)."""
+    got = short(text)
+    for safe in ("멀티탭", "받치고 계신가요"):
+        assert (safe in got) == (safe in text)
+    assert got == "" or got[-1] in ".?!" or got == text  # 원래 그대로인 말은 그대로 둔다
+
+
+# ── 리뷰 1번: 질문을 다듬어 말해도 "응" 을 듣는다 (VoiceLoop 까지) ───────────────────
+
+
+@pytest.mark.parametrize("every", [20, 1])  # 1 = 매번 "휘성님, " 이 붙는 경우
+def test_question_spoken_short_still_hears_yes(rig, every):  # noqa: F811
+    r = rig("써스데이 팔 1 토크 꺼 줘", "응")
+    r.brain.speech_style = ss.SpeechStyle(every=every)
+    r.mic.feed_speech()
+    assert wait_until(lambda: r.brain.question is not None)
+    prompt = r.brain.question["prompt"]
+    spoken = ss.SpeechStyle.short(prompt)
+    assert spoken != prompt  # 소리 말이 실제로 짧아진 질문
+    assert wait_until(lambda: any(s.endswith(spoken) for s in r.speaker.said))
+    assert prompt not in r.speaker.said
+    assert wait_until(lambda: r.loop.turn.state is Listening.ANSWER)
+    r.wait_clock(1.0)
+    r.mic.feed_speech()  # 호출어 없는 "응"
+    assert wait_until(lambda: r.hub.arm("follower_a").torque_on is False)
+    assert r.brain.question is None
+
+
+def test_voice_speaks_short_but_screen_keeps_full(rig):  # noqa: F811
+    r = rig()
+    r.brain.speech_style = ss.SpeechStyle()
+    r.brain._talk("끝내지 못했어요. GRASP_FAILED · 놓침")
+    assert wait_until(lambda: "조각을 놓쳐 끝내지 못했어요." in r.speaker.said)
+    assert r.brain.said[-1]["text"] == "끝내지 못했어요. GRASP_FAILED · 놓침"  # 화면 글자는 그대로
+
+
+def test_voice_without_style_is_same_as_before(rig):  # noqa: F811
+    r = rig()
+    r.brain._talk("끝내지 못했어요. GRASP_FAILED · 놓침")
+    assert wait_until(lambda: "끝내지 못했어요. GRASP_FAILED · 놓침" in r.speaker.said)
+
+
+def test_ack_words_never_get_the_name():
+    """ "네?" · 되묻기는 다듬지 않고 이름도 안 붙인다 (듣는 창 판단이 이 글자를 본다)."""
+    from app.core import voice_loop as vl
+
+    style = ss.SpeechStyle(every=1)
+    assert [style.sound(t) for t in vl.LISTEN_AGAIN] == list(vl.LISTEN_AGAIN)
+
+
+# ── ⑤-4 · ⑤-6 두뇌 ───────────────────────────────────────────────────────────
 
 
 def _brain(hub, style):  # noqa: F811
@@ -283,17 +380,12 @@ def _brain(hub, style):  # noqa: F811
     return b, spoken
 
 
-def test_brain_speaks_short_but_screen_keeps_full(hub):  # noqa: F811
+def test_brain_hands_the_original_to_the_mouth(hub):  # noqa: F811
+    """두뇌는 원래 문장을 넘긴다 (다듬기는 입 스레드가 스피커 바로 전에 — 질문 비교가 맞게)."""
     b, spoken = _brain(hub, ss.SpeechStyle())
     b._talk("끝내지 못했어요. GRASP_FAILED · 놓침")
-    assert spoken[-1] == "조각을 놓쳐 끝내지 못했어요."
-    assert b.said[-1]["text"] == "끝내지 못했어요. GRASP_FAILED · 놓침"  # 화면 글자는 그대로
-
-
-def test_brain_without_style_is_same_as_before(hub):  # noqa: F811
-    b, spoken = _brain(hub, None)
-    b._talk("끝내지 못했어요. GRASP_FAILED · 놓침")
     assert spoken[-1] == "끝내지 못했어요. GRASP_FAILED · 놓침"
+    assert b.speech_style is not None
 
 
 def test_brain_quiet_line_not_spoken(hub):  # noqa: F811

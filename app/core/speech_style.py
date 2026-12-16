@@ -12,6 +12,8 @@
 6. 안전 말(멀티탭을 꺼 주세요 · 팔을 받치고 계신가요?)은 남긴다.
 
 표에 없는 말은 규칙 3 · 4 · 5 와 같은 말 두 번 겹침만 고친다.
+다듬기는 입 스레드(voice_loop._speak_one)가 스피커 바로 전에 부른다 (SpeechStyle.sound).
+두뇌에서 먼저 줄이면 질문 · 대답 비교가 어긋나 "응" 을 못 듣는다 (PR #281 리뷰 1번).
 로봇은 움직이지 않는다. 문자열만 바꾼다.
 """
 
@@ -46,6 +48,8 @@ _LINK_ENDS = (
     ("겹쳐요", "겹쳐"),
     ("멈췄어요", "멈춰"),
     ("않았어요", "않아"),
+    ("않아요", "않아"),
+    ("넘었어요", "넘어"),
     ("이에요", "이라"),
     ("예요", "라"),
 )
@@ -73,16 +77,30 @@ def _link(reason: str) -> str | None:
     return None
 
 
+def _code_words() -> dict[str, str]:
+    """두뇌의 실패 코드 → 사람 말 표 (부를 때 가져온다: 두뇌 ↔ 이 파일이 서로 import 하지 않게)."""
+    from app.core.brain import _CODE_WORDS
+
+    return _CODE_WORDS
+
+
 def _failed(m: re.Match) -> str:
-    """ "끝내지 못했어요. {이유}" → "{이유}해 끝내지 못했어요." (뒤 안내는 화면에만)."""
-    reason = _PAREN.sub("", m.group(1))
-    code = _CODE.search(reason)
+    """ "끝내지 못했어요. {이유}" → "{이유}해 끝내지 못했어요." (뒤 안내는 화면에만).
+
+    이어 붙이지 못하는 이유는 버리지 않고 그대로 읽는다 (PR #281 리뷰 3번).
+    안전 말은 SpeechStyle.short 가 다시 붙인다 (리뷰 4번).
+    """
+    rest = _PAREN.sub("", m.group(1)).strip()
+    first = next((s.strip() for s in _SENT.findall(rest) if s.strip()), "")
+    if not first:
+        return "끝내지 못했어요."
+    code = _CODE.search(first)
     if code:
-        link = _FAIL_CODES.get(code.group(0))
-    else:
-        first = _SENT.match(reason.strip())
-        link = _link(first.group(0)) if first else None
-    return f"{link} 끝내지 못했어요." if link else "끝내지 못했어요."
+        name = code.group(0)
+        link = _FAIL_CODES.get(name) or _link(_code_words().get(name, ""))
+        return f"{link} 끝내지 못했어요." if link else "끝내지 못했어요."
+    link = _link(first)
+    return f"{link} 끝내지 못했어요." if link else f"끝내지 못했어요. {first.rstrip('.')}."
 
 
 def _cant_move(m: re.Match) -> str:
@@ -133,7 +151,7 @@ _RULES: list[Rule] = [
     _r(r"^손이 비켜서 하던 것을 이어서 할게요\.$", "손이 비켜서 이어 할게요."),
     _r(r"손 감지가 멈춰서 팔을 세웠어요\.", "손 감지가 멈춰 팔을 세웠어요."),
     # 6. 정지 (36 ~ 43)
-    _r(r" ?확인한 뒤 화면에서 정지를 풀어 주세요\.", ""),
+    _r(r" ?(?:팔을 )?확인한 뒤 화면에서 정지를 풀어 주세요\.", ""),
     _r(r"^작업대를 확인해 주세요\. 정지를 풀까요\?$", "작업대를 확인하고 정지를 풀까요?"),
     _r(r"^비상정지했어요\. .*$", "비상정지했어요."),
     _r(r"^빨간 비상정지 버튼이 해제됐어요\..*$", "빨간 버튼이 풀렸어요."),
@@ -208,6 +226,27 @@ def _tidy(text: str) -> str:
     return re.sub(r"\s{2,}", " ", text).strip()
 
 
+# 안전 말: 어떤 규칙을 거쳐도 소리에서 빠지면 안 된다 (PR #281 리뷰 4번)
+SAFETY_WORDS = ("정지 명령이 실패", "멀티탭", "받치고 계신가요")
+# 다듬지 않는 말: 듣는 창을 여는 "네?" · 되묻기 (voice_loop.LISTEN_AGAIN 과 같은 글자)
+KEEP_AS_IS = ("네?", "다시 말씀해 주실래요?")
+
+
+def _bare(s: str) -> str:
+    return s.strip().rstrip(".?!").strip()
+
+
+def _keep_safety(original: str, out: str) -> str:
+    """원래 문장에 있던 안전 말이 out 에서 빠졌으면 원래 차례대로 뒤에 다시 붙인다."""
+    kept = [_bare(s) for s in _SENT.findall(out)]
+    add = []
+    for s in _SENT.findall(_PAREN.sub("", original)):
+        s = s.strip()
+        if s and any(w in s for w in SAFETY_WORDS) and _bare(s) not in kept:
+            add.append(s if s[-1] in ".?!" else s + ".")
+    return " ".join([out, *add]).strip() if add else out
+
+
 class SpeechStyle:
     """Brain 이 스피커로 보내기 전에 부른다. 화면 글자는 바꾸지 않는다."""
 
@@ -215,6 +254,12 @@ class SpeechStyle:
         self.name = name
         self.every = every
         self.count = 0
+
+    def sound(self, text: str) -> str:
+        """입 스레드가 스피커로 보내기 바로 전에 부른다. "네?" · 되묻기는 그대로 (이름도 안 셈)."""
+        if text in KEEP_AS_IS:
+            return text
+        return self.shape(text)
 
     def shape(self, text: str) -> str:
         """소리로 할 말. 20번에 1번 앞에 "휘성님, "."""
@@ -230,6 +275,7 @@ class SpeechStyle:
         out = str(text or "").strip()
         for key, say in _ARM_IDS.items():
             out = out.replace(key, say)
+        original = out
         for pattern, repl in _RULES:
             out = pattern.sub(repl, out)
-        return _tidy(out)
+        return _keep_safety(original, _tidy(out))

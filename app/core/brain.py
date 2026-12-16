@@ -990,7 +990,9 @@ class Brain:
         speech_style=None,
     ):
         self.hub = hub
-        # 소리로 낼 말만 짧게 다듬는 것 (app.core.speech_style.SpeechStyle, #280). None 이면 그대로
+        # 소리로 낼 말만 짧게 다듬는 것 (app.core.speech_style.SpeechStyle, #280). None 이면 그대로.
+        # 두뇌는 들고만 있고 입 스레드(voice_loop._speak_one)가 스피커 바로 전에 쓴다 — 질문 · 대답
+        # 비교는 원래 문장으로 해야 해서 (PR #281 리뷰 1번)
         self.speech_style = speech_style
         self.parts = parts
         self.cfg = config or from_dict(None)
@@ -1167,8 +1169,6 @@ class Brain:
         del self.said[:-20]
         if not aloud:
             return
-        if self.speech_style is not None:  # 화면 글자(said)는 그대로, 소리만 짧게 (#280)
-            text = self.speech_style.shape(text)
         try:
             self.speak(text)
             self.speak_error = None
