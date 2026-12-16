@@ -41,7 +41,7 @@ TIE_DEG = 1e-6  # 그때 |θ| 차이가 이 안이면 같은 크기로 본다
 MAX_OPEN_MM = CUBE + 5  # 집게 최대 벌림 (soma_codex.top_layer_grasp 와 같음)
 # 모델 상자를 이만큼 넓혀 마스크를 자른다. 12/07 효신 님 실물: 손목 사진은 조각이 가까워 상자가
 # 조각 끝보다 41~104px 짧게 나왔고, 0.5 에서 17장 중 16장이 끝까지 덮임.
-# 넓혀서 섞인 배경은 largest_blob 이 버린다.
+# 넓혀서 섞인 배경은 piece_mask (조각 색) · largest_blob 이 버린다.
 BOX_GROW = 0.5
 # 조각 밖 살색이 사진의 이만큼 넘으면 손이 있다고 본다 (12/07 실물 10장: 손 4.8~13%, 없음 0~0.6%).
 HAND_MAX = 0.02
@@ -49,7 +49,9 @@ HAND_MAX = 0.02
 # (wrist_ruler_ui: 모서리 (100, 265) · 집게 끝 (137.5, 292.5) · 방향 90°)
 # 값 = 보는 방향(solve 에 넘기는 yaw)을 x 축으로 한 좌표에서 "조각 칸 무게중심 − 손끝" (mm).
 VIEW_CENTER_MM = (-8.75, 6.25)
-VIEW_ABOVE_MM = 20.0  # 보는 높이 = 조각 꼭대기 + 이만큼 (설계 4절)
+# 보는 높이 = 조각 꼭대기 + 이만큼 (설계 4절). 12/15 20 → 25: 팔 1 이 처져 (계획 45 → 실제 35~39mm)
+# 정답 촬영 도구의 길 바닥 (꼭대기 + 10mm) 에 걸렸다. 정답 세트가 하나도 없을 때 바꿈 (사용자 결정)
+VIEW_ABOVE_MM = 25.0
 
 
 # ---------------- 정답 세트 ----------------
@@ -386,6 +388,27 @@ def seg_model(devices_path: Path = DEVICES) -> tuple[Path, str]:
     return xml, device
 
 
+# 색이 거의 없는 화소 (흰 칸 종이 · 반사광 · 회색 매트) 를 마스크에서 뺄 때의 채도 하한
+# (HSV S, 0~255). 12/15 팔 1: 마스크가 옆 흰 칸 종이 · 반사로 번져 IoU 0.46~0.64 (빼면
+# 0.89~0.95). 보라 P · 갈색 B 는 조각도 깎여 늘 쓰지 않고, 정답과 덜 겹칠 때만 다시 본다.
+CLEAN_SAT_MIN = 40
+
+
+def clean_mask(rgb: np.ndarray, mask: np.ndarray | None, sat_min: int = CLEAN_SAT_MIN):
+    """마스크에서 채도가 낮은 화소를 빼고 가장 큰 덩어리 + 작은 틈 메우기. 다 빠지면 None."""
+    import cv2
+
+    rgb = np.asarray(rgb)
+    if mask is None or rgb.ndim != 3:
+        return None
+    hsv = cv2.cvtColor(np.ascontiguousarray(rgb, np.uint8), cv2.COLOR_RGB2HSV)
+    m = np.asarray(mask, bool) & (hsv[..., 1] >= sat_min)
+    if not m.any():
+        return None
+    m = largest_blob(m)
+    return cv2.morphologyEx(m.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8)) > 0
+
+
 def largest_blob(m: np.ndarray) -> np.ndarray:
     """가장 큰 덩어리만 남긴다. 12/07: 집게 끝(노란 손가락)이 조각 영역에 작게 섞여 들어옴.
     집게는 사진 속에서 늘 같은 자리라, 남겨 두면 어긋남을 0 쪽으로 끌어당긴다."""
@@ -397,20 +420,60 @@ def largest_blob(m: np.ndarray) -> np.ndarray:
     return lab == 1 + int(np.argmax(st[1:, cv2.CC_STAT_AREA]))
 
 
-def all_masks(
-    rgb: np.ndarray, model: tuple[Path, str] | None = None
+def raw_masks(
+    rgb: np.ndarray, model: tuple[Path, str] | None = None, scale: float | None = None
 ) -> list[tuple[str, float, np.ndarray]]:
-    """손목 사진의 조각 마스크 [(조각 ID, 점수, 마스크)].
-
-    상자를 넓혀 자르고 가장 큰 덩어리만 남긴다.
+    """손목 사진의 조각 후보 [(조각 ID, 점수, 원래 크기 마스크)] — 덩어리를 고르기 전.
 
     model: (모델 .xml, 추론 장치). 없으면 seg_model() 로 config 에서 읽는다.
+    scale: 모델에 넣기 전 줄이는 비율. None = SEG_SCALE.
     """
     from app.vision import backend
 
     xml, device = model if model is not None else seg_model()
-    hits = backend.soma_segmentation(xml, device, rgb, box_grow=BOX_GROW)
-    return [(pid, s, largest_blob(m)) for pid, s, m in hits]
+    small, back = _shrink(rgb, SEG_SCALE if scale is None else scale)
+    hits = backend.soma_segmentation(xml, device, small, box_grow=BOX_GROW)
+    return [(pid, s, back(m)) for pid, s, m in hits]
+
+
+def all_masks(
+    rgb: np.ndarray, model: tuple[Path, str] | None = None, scale: float | None = None
+) -> list[tuple[str, float, np.ndarray]]:
+    """손목 사진의 조각 마스크 [(조각 ID, 점수, 마스크)].
+
+    상자를 넓혀 자르고 후보마다 가장 큰 덩어리만 남긴다 (손 검사 · spike 용).
+    맞추기 · 잡힘 판정은 wrist_mask (조각 색으로 고름) 를 쓴다.
+    """
+    return [(pid, s, largest_blob(m)) for pid, s, m in raw_masks(rgb, model, scale)]
+
+
+# 손목 사진을 이만큼 줄여 (가운데, 둘레는 사진 중간 색) 모델에 넣는다. 보는 자리 (조각 위
+# 약 5cm) 에서는 조각이 화면을 거의 채워, 학습 때 드물던 크기라 V · T 점수가 0.22 · 0.46 으로
+# 떨어졌다. 75% 로 줄이면 0.97 · 0.92, L 은 0.96 → 0.98 (12/15 팔 1 손목 사진). 1.0 = 예전
+SEG_SCALE = 0.75
+# SEG_SCALE 로 그 조각을 못 찾을 때만 차례로 더 줄여 다시 본다. 조각을 쥐고 든 사진은 보는 자리보다
+# 더 가까워 75% 로도 못 찾았다 (12/15 팔 1 T: 75% 없음 → 60% 0.81 · 50% 0.87).
+SEG_SCALE_RETRY = (0.6, 0.5)
+
+
+def _shrink(rgb: np.ndarray, scale: float):
+    """(줄여 가운데에 둔 사진, 그 사진의 마스크 → 원래 크기 마스크 함수)."""
+    import cv2
+
+    if scale >= 1.0:
+        return rgb, lambda m: np.asarray(m, bool)
+    h, w = rgb.shape[:2]
+    sw, sh = max(1, round(w * scale)), max(1, round(h * scale))
+    x0, y0 = (w - sw) // 2, (h - sh) // 2
+    canvas = np.empty_like(rgb)
+    canvas[...] = np.median(rgb.reshape(-1, rgb.shape[-1]), axis=0).astype(rgb.dtype)
+    canvas[y0 : y0 + sh, x0 : x0 + sw] = cv2.resize(rgb, (sw, sh), interpolation=cv2.INTER_AREA)
+
+    def back(m) -> np.ndarray:
+        part = np.asarray(m, np.uint8)[y0 : y0 + sh, x0 : x0 + sw]
+        return cv2.resize(part, (w, h), interpolation=cv2.INTER_NEAREST).astype(bool)
+
+    return canvas, back
 
 
 def pick_mask(hits: Sequence, piece: str | None) -> np.ndarray | None:
@@ -419,11 +482,88 @@ def pick_mask(hits: Sequence, piece: str | None) -> np.ndarray | None:
     return largest_blob(max(ms, key=lambda m: m.sum())) if ms else None
 
 
+# ---- 조각 색으로 마스크 고르기 (12/15) ----
+# 왜: 집게 손가락이 조각을 가리면 모델이 조각을 두 후보 · 여러 덩어리로 나눈다.
+# "가장 큰 덩어리 하나" 만 남기면 가려진 옆 칸이 사진마다 들어왔다 빠졌다 해서, 정답 마스크부터
+# 칸이 빠진 채 저장되고 (팔 1 Z: 9529 · 6359 화소 버림) 같은 자리 사진이 IoU 0.73 · 0.93 으로
+# 갈렸다. 상자를 넓혀 섞인
+# 배경 · 손가락 · 흰 종이 · 반사는 버려야 한다. 소마 조각은 한 가지 색이므로, 조각 색과 같은 색상
+# (Lab a · b 평면의 각도) 이고 채도가 충분한 화소만 그 조각 후보 둘레에서 모은다. 색상으로 보는
+# 까닭: 그늘진 옆면은 채도 · 밝기가 줄어도 색상은 그대로다 (a · b 거리로 보면 옆면이 빠졌다).
+# 저장된 정답 · J 사진 130장으로 잼 (지금 방식 → 이 방식): 고칠 양 오차 평균 1.45 → 0.70mm,
+# IoU 최소 0.54 → 0.84 (docs/records/experiments/2026-12-15_real-test.md).
+COLOR_GROW_PX = 15  # 후보 마스크 둘레 이만큼까지 같은 색이면 넣는다 (모델이 덜 덮은 가장자리)
+COLOR_GAP_PX = 25  # 가장 확실한 덩어리에서 이만큼 안에 닿는 같은 색 덩어리만 (손가락 너머 옆 칸)
+COLOR_MIN_FRAC = 0.03  # 이보다 작은 같은 색 덩어리는 버림 (가장 확실한 덩어리 넓이 대비)
+COLOR_HUE_DEG = 25.0  # 조각 색상에서 이 각도 안
+COLOR_CHROMA_K = 0.35  # 채도가 조각 채도 × 이만큼보다 커야 (회색 매트 · 흰 종이는 채도 0 근처)
+COLOR_MIN_CHROMA = 6.0  # 조각 채도가 이보다 낮으면 (흑백 · 회색 사진) 색으로 고르지 않음
+
+
+def piece_mask(
+    rgb: np.ndarray, hits: Sequence[tuple[str, float, np.ndarray]], piece: str | None
+) -> np.ndarray | None:
+    """조각 후보들 (raw_masks) → 그 조각 마스크. 그 조각 후보가 없으면 None.
+
+    piece=None 이면 모든 조각 후보 중에서 고른다.
+    """
+    import cv2
+
+    same = [np.asarray(m, bool) for pid, _, m in hits if piece is None or pid[:-2] == piece]
+    if not same:
+        return None
+    main = max((largest_blob(m) for m in same), key=lambda b: int(b.sum()))
+    rgb = np.asarray(rgb)
+    if rgb.ndim != 3 or rgb.shape[:2] != main.shape or not main.any():
+        return main
+    lab = cv2.cvtColor(np.ascontiguousarray(rgb, np.uint8), cv2.COLOR_RGB2LAB).astype(np.float32)
+    a, b = lab[..., 1] - 128.0, lab[..., 2] - 128.0
+    c = np.hypot(a, b)
+    # 조각 색 = 후보 안에서 채도가 높은 절반의 가운데 값 (후보에 섞인 매트 · 종이에 끌리지 않게)
+    strong = main & (c >= max(COLOR_MIN_CHROMA, float(np.median(c[main]))))
+    if not strong.any():
+        return main  # 색이 있는 화소가 없음 (흑백 · 회색) → 예전처럼 가장 큰 덩어리
+    ca, cb = float(np.median(a[strong])), float(np.median(b[strong]))
+    chroma = math.hypot(ca, cb)
+    if chroma < COLOR_MIN_CHROMA:
+        return main  # 색으로 가를 수 없음 → 예전처럼 가장 큰 덩어리
+    h0 = math.degrees(math.atan2(cb, ca))  # 조각 색상 (도)
+    dh = np.abs((np.degrees(np.arctan2(b, a)) - h0 + 180.0) % 360.0 - 180.0)
+    near_color = (dh < COLOR_HUE_DEG) & (c > COLOR_CHROMA_K * chroma)
+    # 가장 확실한 덩어리 = 후보 안 같은 색 중 가장 큰 덩어리 (멀리 떨어진 같은 색 물건은 아님)
+    core = largest_blob(main & near_color)
+    if not core.any():
+        return main
+    union = np.logical_or.reduce(same)
+    g = 2 * COLOR_GROW_PX + 1
+    zone = cv2.dilate(union.astype(np.uint8), np.ones((g, g), np.uint8)) > 0
+    cand = zone & near_color
+    k = 2 * COLOR_GAP_PX + 1
+    near = cv2.dilate(core.astype(np.uint8), np.ones((k, k), np.uint8)) > 0
+    n, lab_i, st, _ = cv2.connectedComponentsWithStats(cand.astype(np.uint8), connectivity=8)
+    keep = np.zeros(main.shape, bool)
+    floor = COLOR_MIN_FRAC * float(core.sum())
+    for i in range(1, n):
+        comp = lab_i == i
+        if st[i, cv2.CC_STAT_AREA] >= floor and (comp & near).any():
+            keep |= comp
+    if not keep.any():
+        return main
+    return cv2.morphologyEx(keep.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8)) > 0
+
+
 def wrist_mask(
     rgb: np.ndarray, piece: str | None, model: tuple[Path, str] | None = None
 ) -> np.ndarray | None:
-    """손목 사진 1장 → 그 조각 마스크 (compare_ref · is_held 에 넣는 값)."""
-    return pick_mask(all_masks(rgb, model), piece)
+    """손목 사진 1장 → 그 조각 마스크 (compare_ref · is_held 에 넣는 값, piece_mask).
+
+    SEG_SCALE 로 못 찾으면 SEG_SCALE_RETRY 로 더 줄여 본다 (찾으면 그 결과).
+    """
+    for scale in (SEG_SCALE, *SEG_SCALE_RETRY):
+        m = piece_mask(rgb, raw_masks(rgb, model, scale), piece)
+        if m is not None and m.any():
+            return m
+    return None
 
 
 # ---------------- 손목 사진 속 손 ----------------
