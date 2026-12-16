@@ -718,15 +718,15 @@ def _linked_loop(a, rep):
     return loop
 
 
-def test_confirmed_opening_first_on_screen():
-    original = cb.next_moves({})
+def test_empty_cube_screen_shows_the_drawn_opening():
+    """빈 큐브 화면은 가중치 추첨으로 뽑은 첫 조각 하나를 보이고, 조립 순서가 생기면 그걸 따른다."""
     target = cb.next_moves({}, keep=7)[-1]["piece"]
     a = SimpleNamespace(active=True, order=[], placed=[])
     loop = _linked_loop(a, report({}))
-    assert loop.status()["next"] == original
+    first = loop.status()["next"]
+    assert len(first) == 1 and "soma_" + first[0]["piece"].lower() == loop.opening()
     a.order.append("soma_" + target.lower())
     assert loop.status()["next"][0]["piece"] == target
-    assert cb.next_moves({}) == original
 
 
 def test_screen_delivery_and_overlay_follow_unplaced_piece():
@@ -770,46 +770,15 @@ def test_screen_best_position_beats_total_across_positions(two):
     assert sk.calls[0][2] == loop.status()["target"] == "soma_z"
 
 
-def test_live_no_solution_does_not_pick_by_kind(two):
+def test_live_no_solution_picks_by_kind(two):
+    """판독한 모습에 맞는 해답이 없어도 (판독이 틀렸을 수 있다) 기다리지 않고 종류만으로 집는다."""
     a, sk = _flow(two, {"ws": ws(("soma_v", "S1"))})
-    loop = _linked_loop(a, report({"soma_l": L2, "soma_t": L2}))
+    _linked_loop(a, report({"soma_l": L2, "soma_t": L2}))
     a.start()
-    a.tick(True, set())
-    assert not sk.calls
-    assert not loop.status()["next"]
-
-
-def test_live_ambiguous_pauses_only_until_confirmed(two):
-    a, sk = _flow(two, {"ws": ws(("soma_t", "S1"), ("soma_z", "S2"))}, used=("soma_l",))
-    loop = _linked_loop(a, report({"soma_l": L2}, ambiguous=[{"kind": "seat"}]))
-    a.start()
-    assert any("불확실" in line for line in a.tick(True, set()))
-    assert a.active and a.cube_unsure and not sk.calls
-    loop.report = cl.CubeReport.from_dict(report({"soma_l": L2}, order=["L?"]))
-    loop.read_at += 0.1
-    assert not a.tick(True, set())
-    assert a.active and a.cube_unsure and not sk.calls
-    loop.report = cl.CubeReport.from_dict(report({"soma_l": L2}))
-    loop.read_at += 0.1
     a.tick(True, set())
     settle(a, two)
-    assert not a.cube_unsure
-    assert sk.calls[0][2] == loop.status()["target"] == "soma_z"
-
-
-# ---------------- 판독이 안 되어 가만히 있을 때 (#287) ----------------
-def _stuck(two, rep, *, wait=True, table=(("soma_t", "S1"), ("soma_z", "S2"))):
-    """판독 때문에 새 집기를 미룬 조립. 시계를 CUBE_ASK_S 만큼 넘긴다."""
-    a, sk = _flow(two, {"ws": ws(*table)}, used=("soma_l",))
-    loop = _linked_loop(a, rep)
-    now = [100.0]
-    a.clock = lambda: now[0]
-    a.start()
-    a.tick(True, set())
-    if wait:
-        now[0] += asm.CUBE_ASK_S + 1
-        a.tick(True, set())
-    return a, sk, loop, now
+    assert [c[2] for c in sk.calls] == ["soma_v"]
+    assert a.take_ask() is None
 
 
 UNSURE = [
@@ -819,65 +788,33 @@ UNSURE = [
 ]
 
 
-@pytest.mark.parametrize(
-    "rep,why", list(zip(UNSURE, ["큐브에 놓은", "L 조각", "손이 보여"], strict=True))
-)
-def test_stuck_reading_asks_after_a_while(two, rep, why):
-    a, sk, _, now = _stuck(two, rep, wait=False)
-    now[0] += asm.CUBE_ASK_S - 1
-    a.tick(True, set())
-    assert a.take_ask() is None  # 잠깐은 조용히 기다린다
-    now[0] += 2
-    a.tick(True, set())
-    q = a.take_ask()
-    assert q["kind"] == "cube" and why in q["prompt"] and "이어서 드릴까요?" in q["prompt"]
-    assert not sk.calls  # 대답 전에는 움직이지 않는다
-
-
-def test_yes_goes_on_by_kind_until_a_sure_reading(two):
-    a, sk, loop, _ = _stuck(two, UNSURE[0])
-    q = a.take_ask()
-    assert "이어서" in a.answer(q["piece"], True)
-    a.tick(True, set())
+@pytest.mark.parametrize("rep", UNSURE)
+def test_unsure_reading_never_holds_or_asks(two, rep):
+    """판독이 애매해도 새 집기를 미루지 않고, 오래 가도 질문하지 않는다 (#287 없앰)."""
+    a, sk = _flow(two, {"ws": ws(("soma_t", "S1"), ("soma_z", "S2"))}, used=("soma_l",))
+    _linked_loop(a, rep)
+    now = [100.0]
+    a.clock = lambda: now[0]
+    a.start()
+    said = a.tick(True, set())
+    assert not any("불확실" in line for line in said)
     settle(a, two)
-    assert len(sk.calls) == 1 and a.cube_skip
+    assert len(sk.calls) == 1
+    now[0] += 120
+    a.tick(True, set())
+    assert a.take_ask() is None and a.active
+
+
+def test_sure_reading_is_used_again_after_unsure(two):
+    a, sk = _flow(two, {"ws": ws(("soma_t", "S1"), ("soma_z", "S2"))}, used=("soma_l",))
+    loop = _linked_loop(a, report({"soma_l": L2}, ambiguous=[{"kind": "seat"}]))
     loop.report = cl.CubeReport.from_dict(report({"soma_l": L2}))
     loop.read_at += 0.1
+    a.start()
     a.tick(True, set())
+    settle(a, two)
     assert not a.cube_unsure and a.bench.seen == {"soma_l": L2}
-
-
-def test_no_or_no_answer_waits_and_asks_again_later(two):
-    a, sk, _, now = _stuck(two, UNSURE[0])
-    assert "기다릴게요" in a.answer(a.take_ask()["piece"], False)
-    now[0] += asm.CUBE_ASK_AGAIN_S - 1
-    a.tick(True, set())
-    assert a.take_ask() is None and not sk.calls
-    now[0] += 2
-    a.tick(True, set())
-    assert a.take_ask()["kind"] == "cube"
-    a.drop_ask()
-    assert not a.cube_skip and not sk.calls
-
-
-def test_the_question_is_dropped_when_the_reading_comes_back(two):
-    a, sk, loop, _ = _stuck(two, UNSURE[0])
-    loop.report = cl.CubeReport.from_dict(report({"soma_l": L2}))
-    loop.read_at += 0.1
-    a.tick(True, set())
-    assert a.take_ask() is None and not a.cube_skip
-    settle(a, two)
-    assert sk.calls[0][2] == "soma_z"  # 판독에 맞춰 고른다
-
-
-def test_a_frozen_camera_is_told(two):
-    a, _, loop, now = _stuck(two, UNSURE[0], wait=False)
-    loop.read_at = loop.wall() - cb.STALL_S - 1
-    loop.reason = "위 카메라 화면이 30초째 그대로예요"
-    a.cube_at = loop.read_at  # 새 판독은 오지 않는다
-    now[0] += asm.CUBE_ASK_S + 1
-    a.tick(True, set())
-    assert "위 카메라 화면이 안 들어와서" in a.take_ask()["prompt"]
+    assert sk.calls[0][2] == loop.status()["target"] == "soma_z"
 
 
 def test_stalled_words():
@@ -888,24 +825,3 @@ def test_stalled_words():
     assert loop.stalled() == "큐브 판독이 멈춰 있어요"
     loop.off = "색표 없음"
     assert loop.stalled() == "큐브 판독이 꺼져 있어요"
-
-
-def test_wrong_reading_without_a_solution_can_be_passed_over(two):
-    """판독한 모습에 맞는 조각이 없을 때도 (판독이 틀렸을 수 있다) 사람 말로만 이어 간다."""
-    a, sk, _, _ = _stuck(two, report({"soma_l": L2, "soma_t": L2}), table=(("soma_v", "S1"),))
-    assert not sk.calls
-    q = a.take_ask()
-    assert q["kind"] == "cube" and "맞는 조각이 없어요" in q["prompt"]
-    a.answer(q["piece"], True)
-    a.tick(True, set())
-    settle(a, two)
-    assert [c[2] for c in sk.calls] == ["soma_v"]
-
-
-def test_no_question_while_handing_over(two):
-    a, _, _, now = _stuck(two, UNSURE[0], wait=False)
-    a.holding["follower_1"] = ("soma_z", "S2")
-    a._cube_wait("unsure", [])
-    now[0] += asm.CUBE_ASK_S * 3
-    a._cube_wait("unsure", [])
-    assert a.ask is None

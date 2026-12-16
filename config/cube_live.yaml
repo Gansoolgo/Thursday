@@ -8,5 +8,5 @@
 session: config/cube_live
 colors: config/cube_live/soma_colors.json
 
-period_s: 1.0   # 몇 초마다 읽나
+period_s: 0.3   # 몇 초마다 읽나 (12/16 1.0 → 0.3, 한 번 읽기 약 0.1초)
 max_age_s: 3.0  # 위 카메라 화면이 이보다 오래되면 읽지 않음 (카메라 멈춤)

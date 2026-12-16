@@ -68,15 +68,56 @@ def test_loop_reads_fresh_frame():
     assert st["log"] == ["읽음 L"]
 
 
-def test_loop_skips_while_arm_moving():
-    """팔이 움직이는 중이면 읽지 않고 이유를 남긴다 (팔이 큐브를 가리거나 손으로 잘못 봄)."""
-    clock, live = Clock(), FakeLive()
-    loop = cube.CubeLoop(
-        frames=frames_at(clock), make_live=lambda: live, moving=lambda: True, wall=clock
-    )
+def test_loop_reads_even_while_arms_move():
+    """팔이 움직여도 계속 읽는다 (12/16). 큐브 위 팔 · 손은 판독기가 손으로 보고 건너뛴다."""
+    clock, live = Clock(), FakeLive(first_piece())
+    loop = cube.CubeLoop(frames=frames_at(clock), make_live=lambda: live, wall=clock)
+    assert "moving" not in cube.CubeLoop.__init__.__code__.co_varnames
     loop.step_once()
-    assert live.calls == 0
-    assert "팔" in loop.status()["reason"]
+    assert live.calls == 1 and loop.status()["reason"] is None
+    assert loop.period_s == 0.3
+
+
+def test_empty_cube_shows_the_drawn_opening_and_keeps_it(monkeypatch):
+    """빈 큐브 화면은 화면 가중치로 뽑은 첫 조각 하나만 보이고, 다시 그려도 그대로다 (12/16)."""
+    from app.core import assembly as asm
+
+    seen = []
+
+    def draw(counts, previous):
+        seen.append((dict(counts), previous))
+        return "soma_t"
+
+    monkeypatch.setattr(asm, "_opening_piece", draw)
+    clock, live = Clock(), FakeLive({})
+    loop = cube.CubeLoop(frames=frames_at(clock), make_live=lambda: live, wall=clock)
+    loop.step_once()
+    for _ in range(3):
+        st = loop.status()
+        assert [m["piece"] for m in st["next"]] == ["T"]
+    assert len(seen) == 1
+    ways = {"soma_" + m["piece"].lower(): m["ways"] for m in cube.next_moves({}, keep=7)}
+    assert seen[0] == (ways, None)  # 가중치 = 빈 큐브 화면 순위의 해답 수
+    # 팔이 T 를 못 집으면 집을 수 있는 것 안에서 다시 뽑고 화면도 바뀐다
+    monkeypatch.setattr(asm, "_opening_piece", lambda counts, previous: sorted(counts)[0])
+    assert loop.opening({"soma_l", "soma_v"}) == "soma_l"
+    assert [m["piece"] for m in loop.status()["next"]] == ["L"]
+
+
+def test_opening_is_drawn_again_after_the_first_piece_is_placed(monkeypatch):
+    """첫 조각이 큐브에 놓이면 뽑아 둔 것을 지우고, 다음 빈 큐브는 지난 첫 조각을 덜 뽑는다."""
+    from app.core import assembly as asm
+
+    prev = []
+    monkeypatch.setattr(asm, "_opening_piece", lambda c, p: prev.append(p) or "soma_l")
+    clock, live = Clock(), FakeLive({})
+    loop = cube.CubeLoop(frames=frames_at(clock), make_live=lambda: live, wall=clock)
+    assert loop.opening() == "soma_l"
+    live.state = first_piece()
+    clock.t += 1.0
+    loop.step_once()
+    assert loop._opening is None and loop._last_opening == next(iter(first_piece()))
+    assert loop.opening() == "soma_l" and prev == [None, next(iter(first_piece()))]
 
 
 def test_loop_skips_stale_frame():
@@ -143,7 +184,7 @@ def test_config_missing_keeps_loop_off(tmp_path):
     p = tmp_path / "cube_live.yaml"
     p.write_text("session: ''\ncolors: ''\n", encoding="utf-8")
     assert cube.load_config(p)["session"] == ""
-    assert cube.load_config(tmp_path / "없음.yaml")["period_s"] == 1.0
+    assert cube.load_config(tmp_path / "없음.yaml")["period_s"] == 0.3
     h = runtime.build_mock_hub(CFG)
     try:
         loop = runtime.build_cube(CFG, h, mock=False, config_path=p)(None)

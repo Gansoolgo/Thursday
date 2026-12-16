@@ -287,6 +287,8 @@ def attach_cube(brain) -> None:
                 )
 
             brain.cube_loop.delivery_queue = delivery_queue
+            # 빈 큐브의 첫 조각: 화면에 뽑아 둔 조각을 팔도 건넨다 (12/16)
+            asm_.screen_opening = brain.cube_loop.opening
             asm_.screen_rank = lambda seen: [
                 "soma_" + m["piece"].lower() for m in next_moves(seen, keep=7)
             ]
@@ -1288,7 +1290,7 @@ def build_cube(
 
     실장비: 위 카메라("top") 색 + 깊이 · 옆 카메라("side") 색 → app/vision/cube_live.CubeLive.
         보정 세션 · 색표 경로는 config/cube_live.yaml. 비어 있거나 없으면 꺼진 채 이유만 보인다.
-        팔이 움직이는 동안은 읽지 않는다 (ArmMotion — 작업대 보기와 같은 판단).
+        팔이 움직이는 동안에도 계속 읽는다 (12/16). 큐브 위 팔 · 손은 판독기가 손으로 보고 건너뛴다.
     --mock: 해답 하나를 4초마다 한 조각씩 놓는 가짜 보고 (SampleCube).
     """
     from app.ui.v2 import cube as cb
@@ -1316,11 +1318,9 @@ def build_cube(
         return rgb, depth, side, hub.frame_time("top") or None
 
     def make(brain) -> cb.CubeLoop:
-        motion = ArmMotion(hub)
         return cb.CubeLoop(
             frames=frames,
             make_live=make_live,
-            moving=lambda: bool(motion.poll()),
             period_s=conf["period_s"],
             max_age_s=conf["max_age_s"],
         )

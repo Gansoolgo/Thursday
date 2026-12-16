@@ -97,10 +97,6 @@ _FOLD_LAST = re.compile(
 NO_WAY = "이 조각으로는 완성할 수 있는 경우가 없어요. 원래 자리로 돌려 주세요."
 # 손바닥 전달 중 손을 뺌 (#234 E6)
 KEEP_ASK = "계속 받으시겠습니까?"
-# 판독이 확실하지 않아 새 조각을 못 고른 채 이만큼 가만히 있으면 판독 없이 이어 갈지 묻는다
-CUBE_ASK_S = 10.0
-CUBE_ASK_AGAIN_S = 60.0  # 대답이 없거나 "아니" 면 이만큼 뒤에 다시 묻는다
-
 # 조립 흐름이 집어 들고 기다린다는 안내 (시작 · 사람 첫 조각 뒤)
 HOLD_WORDS = "띠 위에 손을 펴면 드릴게요."  # 핵심만 (12/14)
 TRIES = 2  # 한 조각을 집어 보는 횟수 (실패 1번은 다시 해 본다)
@@ -283,6 +279,8 @@ class Assembly(EndFlow):
         self.cube_ask_t: float | None = None  # 이 시각까지 그대로면 묻는다
         self.cube_skip = False  # 사람이 판독 없이 이어 가라고 했다 (확실한 판독이 오면 풀린다)
         self.screen_rank = None  # 실시간 판독 화면과 같은 자리별 해답 수 순서
+        # 빈 큐브의 첫 조각을 판독 화면에서 받는다 (집을 수 있는 조각들 → 화면 추첨 조각, 12/16)
+        self.screen_opening: Callable[[set], str | None] | None = None
         self.screen_skip = set()
         self.last_opening: str | None = None
         self.opening: str | None = None
@@ -959,8 +957,8 @@ class Assembly(EndFlow):
     def go_without_cube(self) -> str | None:
         """판독을 기다리느라 멈춰 있으면 조각 종류만으로 이어 간다. 할 말 (안 멈췄으면 None).
 
-        사람이 "이어서 줘" · "응" 이라고 했을 때만. 손 · 가드레일 · 팔 검사는 그대로다.
-        확실하고 맞는 판독이 오면 저절로 판독을 다시 쓴다 (_pick_next).
+        12/16 부터 조립은 판독을 기다리지 않으므로 (애매하면 조각 종류만으로 고름) cube_held 가
+        서지 않아 늘 None 이다. 두뇌의 "이어서 줘" 길이 부르므로 남겨 둔다.
         """
         if self.cube_held is None or self.cube_skip:
             return None
@@ -975,45 +973,6 @@ class Assembly(EndFlow):
         if self.holding:
             return HOLD_WORDS
         return self.waiting or ""
-
-    def _cube_words(self) -> str:
-        """판독이 왜 안 되는지 사람이 알아들을 말."""
-        try:
-            why = self.cube_why() if self.cube_why is not None else None
-        except Exception:  # 이유를 못 읽어도 조립은 그대로
-            why = None
-        if why:
-            return f"{why}."
-        if self.cube_held == "no_way":
-            return "큐브를 읽은 모습에 맞는 조각이 없어요."
-        rep = self.cube_rep if isinstance(self.cube_rep, dict) else {}
-        if self._cube_waiting(rep):
-            return "큐브 앞에 손이 보여서 아직 못 읽었어요."
-        names = [
-            f"{str(n).lstrip('-').rstrip('?~')} 조각"
-            for n in rep.get("order") or []
-            if str(n)[-1:] in ("?", "~")
-        ]
-        what = " · ".join(dict.fromkeys(names)) or "큐브에 놓은 조각"
-        return f"{what} 자리를 확실히 못 읽었어요."
-
-    def _cube_wait(self, held: str, say: list[str]) -> list[str]:
-        """판독 때문에 새 집기를 미룬다. 팔이 쉬는 채로 오래가면 판독 없이 이어 갈지 묻는다."""
-        self.cube_held = held
-        if self.jobs or self.holding:
-            self.cube_ask_t = None  # 건네는 중이다 — 가만히 있는 게 아니다
-            return say
-        now = self.clock()
-        if self.cube_ask_t is None:
-            self.cube_ask_t = now + CUBE_ASK_S
-        elif now >= self.cube_ask_t and self.ask is None and self.asking is None:
-            self.cube_ask_t = now + CUBE_ASK_AGAIN_S
-            self.ask = {
-                "kind": "cube",
-                "piece": "",
-                "prompt": f"{self._cube_words()} 놓은 자리는 보지 않고 이어서 드릴까요?",
-            }
-        return say
 
     def _same_answer(self, q: dict, yes: bool) -> str:
         piece, at = q["piece"], tuple(q["at"])
@@ -2005,14 +1964,6 @@ class Assembly(EndFlow):
                 self._start_unfold(arm, side[arm])
         if self._all_given():
             return []
-        if self.screen_rank and self.cube_unsure and not self.cube_skip:
-            # 중단 복구와 이미 쥔 조각 전달은 유지하고, 새 집기만 확정 판독까지 보류한다.
-            self.table_unknown = True
-            if self.advisor is not None:
-                self.advisor.reset()
-            return self._cube_wait(
-                "unsure", self._wait("조각 위치가 불확실해요. 다시 읽고 다음 조각을 고를게요.")
-            )
         if self.world_by_arm is None:
             here = self._in_reach(ws)
         else:  # 팔마다 그 팔 화면에서 그 팔이 집을 것만
@@ -2030,17 +1981,21 @@ class Assembly(EndFlow):
         strict = self.advisor is not None and bool(getattr(self.bench, "seen", None))
         if self.cube_skip and not self.cube_unsure and (not strict or self.bench.strict(seq)):
             self.cube_skip = False  # 확실하고 맞는 판독이 왔다 — 다시 판독에 맞춰 고른다
-        candidates = self.bench.strict if strict and not self.cube_skip else self._cand
+        # 판독이 애매하거나 (손 · 팔에 가림 포함) 판독과 맞는 해답이 없으면 기다리지 않고 조각
+        # 종류만으로 고른다. 판독은 계속 읽어 고치므로 확실해지면 다음 고르기부터 다시 쓴다 (12/16)
+        use_seen = strict and not self.cube_skip and not self.cube_unsure
+        candidates = self.bench.strict if use_seen else self._cand
         cand = candidates(seq)
         if not cand and not busy and set(self.pieces) <= set(seq):
             return []  # 판독으로는 큐브가 다 찼다 — 끝은 건넨 · 쓴 조각으로만 정한다 (R1-F1)
+        if not cand and not busy and use_seen and self._cand(seq):
+            candidates = self._cand  # 판독이 틀렸을 수 있다 — 종류만으로 이어 간다
+            cand = candidates(seq)
         if not cand and not busy:
             # 경우의 수 0 (#234 A4): 멈추지 않고 한 번 말한 뒤 기다린다. 사람이 조각을 수납칸에
             # 돌려놓으면(E3, 두뇌가 returned() 로 알림) 다시 계산해 이어 간다
             say = [] if self.waiting == NO_WAY else [NO_WAY]
             self.waiting = NO_WAY
-            if strict and not self.cube_skip and self._cand(seq):
-                return self._cube_wait("no_way", say)  # 판독이 틀렸을 수 있다
             return say
         self.cube_ask_t = None
         preferred = None
@@ -2067,8 +2022,12 @@ class Assembly(EndFlow):
                 and not self._still_unpickable(p, here[p])
             }
             if not seq and not busy and not self.placed and options:
-                # 같은 조립에서 화면이 갱신될 때마다 다시 추첨하지 않는다.
-                if self.opening not in options:
+                if self.screen_opening is not None:
+                    # 판독 화면이 처음부터 보여 준 조각 (화면 가중치 추첨). 팔이 못 집으면 집을
+                    # 수 있는 조각 안에서 화면이 다시 뽑고 화면도 그 조각으로 바뀐다 (12/16)
+                    self.opening = self.screen_opening(set(options)) or self.opening
+                elif self.opening not in options:
+                    # 같은 조립에서 화면이 갱신될 때마다 다시 추첨하지 않는다.
                     self.opening = _opening_piece({p: cand[p] for p in options}, self.last_opening)
                 preferred = self.opening
             elif (
