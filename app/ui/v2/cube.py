@@ -194,6 +194,7 @@ class CubeLoop:
         self.report: cl.CubeReport | None = None
         self.read_at: float | None = None  # 마지막으로 읽은 화면 시각
         self.size: tuple[int, int] | None = None  # 마지막으로 읽은 위 카메라 화면 (너비, 높이)
+        self._given_base = 0  # 빈 판으로 읽힌 때까지 가져다준 조각 수 (그 뒤부터 순서를 셈)
         self.running = False
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -246,10 +247,29 @@ class CubeLoop:
             size = (int(top.shape[1]), int(top.shape[0]))
             with self._lock:
                 self.report, self.read_at, self.reason, self.size = rep, t, None, size
+            if not rep.pieces:  # 큐브가 비었다 → 놓은 순서를 처음부터 (12/16 사용자)
+                self._given_base = len(self._given())
         except Exception as e:  # 한 번 실패해도 다음 화면에서 다시
             self.reason = f"읽다 멈춤: {type(e).__name__}: {e}"
 
     delivery_queue: Callable[[], tuple[str, ...]] | None = None
+    # 팔이 사람에게 가져다준 조각 (건넨 순서, "soma_x"). 카드의 '놓은 순서' 는 이것을 쓴다.
+    given_order: Callable[[], tuple[str, ...]] | None = None
+
+    def _given(self) -> tuple[str, ...]:
+        try:
+            return tuple(self.given_order()) if self.given_order else ()
+        except Exception:  # 조립 흐름이 깨져도 판독은 계속
+            return ()
+
+    def given_letters(self) -> list[str] | None:
+        """빈 판 이후 가져다준 조각 글자 (순서대로). 조립 흐름이 없으면 None."""
+        if self.given_order is None:
+            return None
+        got = self._given()
+        if len(got) < self._given_base:  # 조립을 새로 시작해 목록이 줄었다
+            self._given_base = 0
+        return [p[5:].upper() for p in got[self._given_base :]]
 
     def _advice(self, rep, read_at) -> dict:
         pieces = rep.pieces if rep else {}
@@ -285,6 +305,7 @@ class CubeLoop:
             "age_s": None if read_at is None else round(max(0.0, self.wall() - read_at), 1),
             "report": None if rep is None else rep.to_dict(),
             **self._advice(rep, read_at),
+            "given": self.given_letters(),
             "log": [text for _, text in log],
         }
 
