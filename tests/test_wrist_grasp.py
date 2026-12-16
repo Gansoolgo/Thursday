@@ -255,6 +255,60 @@ def near(obj: ObjectInfo, xy, tol: float) -> bool:
 
 
 # ---------------- 맞추기 ----------------
+def _roll_pick(view_roll):
+    base = pick_ref_for()
+
+    def pick(arm_id, obj):
+        return replace(base(arm_id, obj), view_roll=view_roll)
+
+    return pick
+
+
+def test_view_pose_seeds_wrist_roll_at_ref_plus_theta():
+    """12/15: IK 는 집게 방향을 180° 같게 봐서 90° 돌린 조각에서 카메라가 반대로 도는 해를 골랐다
+    → 보는 자세는 손목 돌림 씨앗을 (정답 때 돌림 + θ) 로 준다."""
+    seeds = []
+
+    def spy(x, y, z, yaw, seed, down):
+        seeds.append(list(seed))
+        return (x, y, z, yaw, 12.0)  # 손목 돌림 12° 해
+
+    sc = Scene()
+    al, *_ = make(sc, solve=spy, pick_ref=_roll_pick(2.0))
+    al.run(piece(150.0, 330.0, yaw=10.0))
+    assert seeds and seeds[0][4] == pytest.approx(12.0)  # 2 + θ 10
+
+
+def test_view_pose_adds_rotation_center_offset_for_turned_piece():
+    """12/15 팔 2: 돌린 조각을 보면 (R(θ) − I) d 만큼 어긋났다 → 보는 자리에 미리 더한다."""
+    got = {}
+
+    def run(offset, yaw):
+        pts = []
+
+        def spy(x, y, z, yaw_, seed, down):
+            pts.append((x, y))
+            return (x, y, z, yaw_, 0.0)
+
+        sc = Scene()
+        al, *_ = make(sc, solve=spy, cfg=config(rot_offset_mm=offset))
+        al.run(piece(150.0, 330.0, yaw=yaw))
+        return np.array(pts[0])
+
+    d = (-13.0, 12.6)
+    got["off"] = run(d, 90.0) - run((0.0, 0.0), 90.0)
+    assert got["off"] == pytest.approx((wg.rot(90.0) - np.eye(2)) @ np.array(d), abs=1e-6)
+    assert run(d, 0.0) == pytest.approx(run((0.0, 0.0), 0.0))  # 안 돌렸으면 그대로
+
+
+def test_view_pose_refuses_a_wrist_solution_turned_the_other_way():
+    sc = Scene()
+    al, arm, _, _ = make(sc, pick_ref=_roll_pick(100.0))  # 가짜 IK 는 늘 돌림 0° 해
+    r = al.run(piece(150.0, 330.0), grasp=lambda o: pytest.fail("집으면 안 됨"))
+    assert r.status == "SKIPPED" and "못 돎" in r.reason
+    assert arm.calls == 0  # 움직이기 전에 멈춤
+
+
 def test_8mm_offset_converges_within_four_fixes():
     sc = Scene()
     al, arm, _, _ = make(sc)
@@ -416,6 +470,82 @@ def test_stop_conditions_send_no_more_moves(setup, code, status, moves):
     assert (r.status, r.code) == (status, code)
     assert arm.calls == moves
     assert r.obj_corrected is None
+
+
+def test_stop_keeps_last_wrist_photo_and_reason(tmp_path):
+    """12/15: IoU 0.72 로 멈췄는데 사진이 없어 원인을 못 봄 → photo_dir 을 주면 남긴다."""
+    import json
+
+    sc = Scene()
+    kw: dict = {}
+    obj = _low_iou(sc, kw)
+    al, _, _, _ = make(sc, photo_dir=tmp_path, **kw)
+    r = al.run(obj, grasp=lambda o: pytest.fail("집으면 안 됨"))
+    assert r.code == "STATE_INVALID"
+    pngs = sorted(p.name for p in tmp_path.glob("*.png"))
+    assert len(pngs) == 2 and any(n.endswith("_mask.png") for n in pngs)
+    (info,) = [json.loads(p.read_text(encoding="utf-8")) for p in tmp_path.glob("*.json")]
+    assert info["reason"] == r.reason and info["piece"] == obj.cls
+    assert info["steps"] and "iou" in info["steps"][-1]
+
+
+def test_unexpected_error_keeps_photo_and_traceback_then_reraises(tmp_path):
+    """12/15 팔 2 L: 맞추기 중 예외 → STATE_INVALID 로만 보여 이유를 못 봄.
+
+    사진 · Traceback 을 남기고 예외는 그대로 던진다."""
+    import json
+
+    def boom(img):
+        raise RuntimeError("시험용 예외")
+
+    sc = Scene()
+    al, _, _, _ = make(sc, photo_dir=tmp_path, hand_frac=boom)
+    with pytest.raises(RuntimeError, match="시험용 예외"):
+        al.run(piece(158.0, 330.0))
+    assert len(list(tmp_path.glob("*_ERROR.png"))) == 1
+    (info,) = [json.loads(p.read_text(encoding="utf-8")) for p in tmp_path.glob("*.json")]
+    assert info["code"] == "ERROR" and "RuntimeError: 시험용 예외" in info["reason"]
+    assert "Traceback" in info["steps"][-1]["traceback"]
+
+
+def test_no_photo_dir_keeps_nothing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    sc = Scene()
+    kw: dict = {}
+    obj = _low_iou(sc, kw)
+    al, _, _, _ = make(sc, **kw)
+    al.run(obj, grasp=lambda o: pytest.fail("집으면 안 됨"))
+    assert not list(tmp_path.rglob("*.png"))
+
+
+def test_settle_waits_out_a_slow_creep_with_a_longer_window():
+    """12/15: 서보 I 항을 넣으면 작은 이동 뒤 약 1초 동안 1°/s 로 천천히 더 간다.
+
+    0.1초 간격 비교 (예전) 는 이걸 멈춤으로 보고, 0.4초 간격 · 0.15° (앱 wrist_pick.SETTLE) 는
+    끝까지 기다린다."""
+    from dataclasses import replace
+
+    from app.skills import wrist_pick as wp
+
+    def creeping(al, clock):
+        t_end = clock.t + 1.5  # 이 시각까지 1°/s 로 움직임
+
+        def read():
+            left = max(0.0, t_end - clock.t)
+            return [10.0 - left, 0.0, 0.0, 0.0, 0.0, 40.0]
+
+        al._read = read
+        return t_end
+
+    sc = Scene()
+    al, _, _, clock = make(sc)
+    t_end = creeping(al, clock)
+    q, t = al._settle()
+    assert t < t_end - 0.5  # 예전 설정: 아직 움직이는 중에 멈췄다고 봄
+    al, _, _, clock = make(sc, cfg=replace(config(), **wp.SETTLE))
+    t_end = creeping(al, clock)
+    q, t = al._settle()
+    assert t >= t_end and q[0] == pytest.approx(10.0)  # 다 간 뒤의 값
 
 
 def test_timeout_stops_arm():

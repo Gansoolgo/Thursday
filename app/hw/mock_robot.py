@@ -151,8 +151,14 @@ class MockJointArm:
         return j
 
     def read_motors(self) -> list:
-        """부하 · 온도 문제 없음 (빈 목록 = 볼 모터 없음)."""
-        return [] if self.connected else None
+        """부하 · 온도 문제 없음. 조각을 쥐고 누르는 동안만 집게 부하 20% (실물 12/15 중간값)."""
+        if not self.connected:
+            return None
+        if self.piece_grip is not None and self.joints[GRIPPER] < self.piece_grip:
+            from app.hw.robot import MotorStatus
+
+            return [MotorStatus(6, "gripper", 20.0, 30.0, 12.0)]
+        return []
 
     def move_joints(self, target, speed_pct: float = 20, should_stop=None) -> str:
         if not self.connected:

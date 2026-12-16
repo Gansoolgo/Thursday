@@ -60,7 +60,8 @@ def begin(two, retry=True):
     a.start()
     a.tick(True, set())
     settle(a, two)
-    two.arm_stops.clear()  # 두뇌의 자동 풀림 대신
+    for arm in list(two.arm_stops):  # 두뇌의 자동 풀림 대신 (같은 길 — 팔 정지 표시도 풂)
+        assert two.release_arm(arm).ok
     return a, w, seen, notes
 
 

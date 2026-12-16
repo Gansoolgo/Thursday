@@ -53,6 +53,7 @@ def test_blue_z_middle_two_at_center_of_mass():
 
 
 def test_3d_pieces_grab_the_raised_cell():
+    # 12/15 실물 확인: A = 초록 (1, 0, 1), B = 갈색 (0, 1, 1) (grasp.SHAPES 주석)
     for shape, raised in [("soma_p", (0, 0, 1)), ("soma_a", (1, 0, 1)), ("soma_b", (0, 1, 1))]:
         g = best(shape, NARROW)
         assert g.cells == (raised,), shape

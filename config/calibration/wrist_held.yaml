@@ -1,0 +1,45 @@
+# 잡힘 네모 (spikes/wrist_held_box.py 가 씀). 팔 → 조각 → 네모 [x0, y0, x1, y1] 픽셀 · 문턱
+follower_1:
+  soma_a:
+    held_box_px: [208, 24, 344, 88]
+    held_min_frac: 0.45
+  soma_b:
+    held_box_px: [312, 8, 348, 80]
+    held_min_frac: 0.74
+  soma_l:
+    held_box_px: [212, 8, 272, 92]
+    held_min_frac: 0.5
+  soma_p:
+    held_box_px: [352, 160, 488, 192]
+    held_min_frac: 0.5
+  soma_t:
+    held_box_px: [28, 128, 184, 208]
+    held_min_frac: 0.5
+  soma_v:
+    held_box_px: [204, 36, 312, 136]
+    held_min_frac: 0.43
+  soma_z:
+    held_box_px: [376, 136, 476, 216]
+    held_min_frac: 0.5
+follower_2:
+  soma_a:
+    held_box_px: [248, 64, 376, 108]
+    held_min_frac: 0.56
+  soma_b:
+    held_box_px: [228, 16, 292, 72]
+    held_min_frac: 0.58
+  soma_l:
+    held_box_px: [52, 144, 232, 216]
+    held_min_frac: 0.49
+  soma_p:
+    held_box_px: [244, 8, 296, 60]
+    held_min_frac: 0.58
+  soma_t:
+    held_box_px: [48, 124, 188, 216]
+    held_min_frac: 0.5
+  soma_v:
+    held_box_px: [244, 8, 336, 104]
+    held_min_frac: 0.66
+  soma_z:
+    held_box_px: [232, 20, 268, 56]
+    held_min_frac: 0.52

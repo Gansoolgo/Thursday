@@ -24,11 +24,11 @@ ARMS = ("follower_1", "follower_2")
 START = {  # 처음 자리 — 팔 1 수납 3칸 · 팔 2 수납 4칸
     "soma_z": "S1",
     "soma_l": "S2",
-    "soma_b": "S3",
+    "soma_a": "S3",
     "soma_p": "S4",
     "soma_v": "S5",
     "soma_t": "S6",
-    "soma_a": "S7",
+    "soma_b": "S7",
 }
 
 

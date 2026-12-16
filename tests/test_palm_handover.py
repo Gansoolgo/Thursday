@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from pathlib import Path
@@ -727,7 +728,14 @@ def test_arrival_hand_ok_survives_a_short_gap_but_not_a_long_one():
     assert hand_ok() == ""
     look["v"] = now_look(palms=((125.0, 290.0),))  # 손바닥은 40mm 안이어야 한다
     t["now"] += 1.1
-    assert "안 보임" in hand_ok()
+    why = hand_ok()
+    assert "안 보임" in why
+    # 멈춘 이유에 놓을 곳 · 가장 가까운 손바닥 거리 · 도착 없음이 남는다 (12/14 7판 기록용)
+    d = math.dist((125.0, 290.0), TARGET)
+    assert f"놓을 곳 ({TARGET[0]:.0f}, {TARGET[1]:.0f})" in why
+    assert f"손바닥 {d:.0f}mm" in why and "도착 없음" in why
+    look["v"] = PalmLook()
+    assert "손바닥 없음" in hand_ok() and "결과 없음" in hand_ok()
 
 
 def test_the_side_camera_does_not_excuse_a_palm_seen_elsewhere():

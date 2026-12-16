@@ -28,7 +28,8 @@ def _center(slot):
 def _middle(a, held, q):
     """q 에서 쥔 조각 모서리의 가운데 (x, y) 와 가장 낮은 높이."""
     kin = pk.real_kinematics(a)
-    pts = motion.held_points(kin.tip, kin.frame, held["q_grasp"], held["corners"])(q)
+    tip = motion.real_tip(kin.tip, pk.DEFAULT_SETUPS[a].tip_fix)  # 쥔 조각은 실제 손끝을 따라감
+    pts = motion.held_points(tip, kin.frame, held["q_grasp"], held["corners"])(q)
     return np.mean(np.asarray(pts, float), axis=0)
 
 

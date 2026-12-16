@@ -171,7 +171,8 @@ def test_arm_pose_fold_standby_and_band(arm_id):
 
 def test_arm_pose_inside_area_and_recoverable_edge():
     assert pose_of("follower_1", reach("follower_1", (200.0, 300.0, 80.0))) == rd.READY
-    assert pose_of("follower_1", reach("follower_1", (40.0, 250.0, 80.0))) == rd.MOVABLE
+    # 12/14 확인 범위를 x 30 까지 넓힘 → 범위 밖 · 복귀 범위 안은 매트 왼쪽 끝 바깥 (x < 0)
+    assert pose_of("follower_1", reach("follower_1", (-10.0, 300.0, 80.0))) == rd.MOVABLE
 
 
 # ---------------------------------------------------------------- 두뇌: 켤 때 한 번 말하기 (R2)

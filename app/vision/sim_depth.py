@@ -21,8 +21,8 @@ MM_PER_PX = 2.0
 MARGIN_MM = 30.0
 DARK = {"soma_b", "soma_v"}  # 갈색 · 보라 — 깊이 카메라 빛을 잘 먹어 구멍이 나기 쉬운 색으로 가정
 LOOK_ALIKE = {
-    "soma_a": "soma_z",
-    "soma_z": "soma_a",
+    "soma_b": "soma_z",
+    "soma_z": "soma_b",
     "soma_p": "soma_l",
     "soma_l": "soma_p",
 }  # 갈↔빨, 노↔주

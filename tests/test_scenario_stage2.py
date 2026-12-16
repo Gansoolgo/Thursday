@@ -190,7 +190,8 @@ def test_b10_pick_fails_twice_then_the_piece_is_left_out():
     with sc.rig(flow.Case("fold", "asm")) as fr:
         sc.miss_grips(fr, 2)
         _start(fr)
-        fr.run_for(60.0, until=lambda: bool(fr.table.used()))
+        # 12/14 확인 범위를 넓혀 팔 2 가 다른 조각을 먼저 건넬 수 있다 → 뺀 조각이 생길 때까지 본다
+        fr.run_for(90.0, until=lambda: bool(fr.table.used()) and bool(fr.brain.assembly.excluded))
         says = sc.says(fr)
         out = sorted(fr.brain.assembly.excluded)
     assert any("다시 집을게요" in s for s in says), says
