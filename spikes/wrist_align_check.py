@@ -246,9 +246,11 @@ BOX_GROW = 0.5
 def all_masks(rgb: np.ndarray) -> list[tuple[str, float, np.ndarray]]:
     """손목 사진의 조각 마스크. 상자를 넓혀 자르고, 넓혀서 섞인 배경 조각은 버린다."""
     from app.vision.backend import soma_segmentation
+    from app.vision.wrist_ref import SEG_SCALE, _shrink
 
-    hits = soma_segmentation(model_path(), model_device(), rgb, box_grow=BOX_GROW)
-    return [(pid, s, largest_blob(m)) for pid, s, m in hits]
+    small, back = _shrink(rgb, SEG_SCALE)  # 앱과 같게 줄여 넣는다 (wrist_ref.SEG_SCALE, 12/15)
+    hits = soma_segmentation(model_path(), model_device(), small, box_grow=BOX_GROW)
+    return [(pid, s, largest_blob(back(m))) for pid, s, m in hits]
 
 
 def cmd_capture(a) -> int:
