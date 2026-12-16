@@ -36,3 +36,18 @@ def symlink():
             pytest.skip(f"이 PC 는 심볼릭 링크를 만들 권한이 없음: {e.strerror}")
 
     return make
+
+
+@pytest.fixture(autouse=True)
+def _no_finger_gap_in_sim(request, monkeypatch):
+    """시나리오 · 기울여 잡기 시험은 고정 손가락 띄우기 (FIXED_GAP_EXTRA_MM) 를 0 으로.
+
+    가짜 팔은 닫은 손끝이 칸 가운데에서 40mm 안이면 쥔 것으로 본다 (손가락 · 면은 모른다). 칸 끝
+    칸을 잡는 조각은 손끝이 5mm 옮겨 가면 그 원 밖으로 나가 못 쥔 것으로 세었다 (12/16). 기울여
+    잡기 · 칸 배치 확인 시험의 장면은 띄우기 전 손끝 자리로 "곧게는 안 됨" 을 맞춰 두었다.
+    """
+    name = request.module.__name__.rsplit(".", 1)[-1]
+    if name.startswith(("test_scenario", "test_tilt_grasp", "test_slot_layout_check")):
+        from app.skills import band_handover as bh
+
+        monkeypatch.setattr(bh, "FIXED_GAP_EXTRA_MM", 0.0)

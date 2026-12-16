@@ -507,6 +507,75 @@ def test_stop_conditions_send_no_more_moves(setup, code, status, moves):
     assert r.obj_corrected is None
 
 
+@pytest.mark.parametrize("setup", [_too_far, _not_found, _low_iou, _singular, _sum_over_20])
+def test_keep_going_ends_as_a_failed_piece_without_stopping_the_arm(setup):
+    """12/16 사용자 (정지는 Pico): 맞추기가 막혀도 팔을 세우지 않고 그 조각 실패로 끝낸다."""
+    sc = Scene()
+    kw: dict = {}
+    obj = setup(sc, kw)
+    al, arm, _, _ = make(sc, cfg=config(keep_going=True), **kw)
+    r = al.run(obj, grasp=lambda o: pytest.fail("집으면 안 됨"))
+    assert (r.status, r.code) == ("FAILED", "GRASP_FAILED")
+    assert "STATE_INVALID" in r.reason
+    assert not arm.inner.stopped and arm.inner.stops == 0
+
+
+def test_keep_going_still_ends_on_the_stop_button():
+    sc = Scene()
+    al, arm, _, _ = make(sc, cfg=config(keep_going=True))
+    sc.hooks.append(arm.inner.stop)
+    r = al.run(piece(158.0, 330.0))
+    assert (r.status, r.code) == ("HOLD", "ESTOP")
+
+
+def test_no_time_limit_and_a_hand_is_only_recorded():
+    """timeout_s · hand_max 가 None 이면 오래 걸려도 · 손목 사진에 손이 보여도 이어 간다."""
+    sc = Scene()
+    al, arm, _, clock = make(
+        sc, cfg=config(timeout_s=None, hand_max=None), hand_frac=lambda img: 0.3
+    )
+    sc.hooks.append(lambda: clock.sleep(31.0))
+    g = Grasper(arm, sc, ["LIFTED"])
+    sc.held = [True]
+    r = al.run(piece(158.0, 330.0), grasp=g)
+    assert r.status == "SUCCESS", r.reason
+    assert any(s.get("hand_frac") == 0.3 for s in r.steps)
+
+
+def test_plain_first_grasps_where_the_top_camera_saw_it():
+    """12/16 사용자: 첫 집기는 손목 사진 없이 위 카메라 값 그대로."""
+    sc = Scene(t=(4.0, -3.0))
+    al, arm, _, _ = make(sc, cfg=config(plain_first=True))
+    g = Grasper(arm, sc, ["LIFTED"])
+    sc.held = [True]
+    obj = piece(158.0, 330.0)
+    r = al.run(obj, grasp=g)
+    assert r.status == "SUCCESS" and r.attempts == 1 and not r.wrist_aligned
+    assert g.got == [obj] and photos(r) == []
+
+
+def test_plain_first_miss_then_the_wrist_corrects():
+    """첫 집기가 빈 집게면 집게를 열고 올라가 손목으로 고친 자리로 다시 집는다."""
+    sc = Scene(t=(4.0, -3.0))
+    al, arm, _, _ = make(sc, cfg=config(plain_first=True))
+    g = Grasper(arm, sc, ["MISSED", "LIFTED"])
+    sc.held = [True]
+    obj = piece(158.0, 330.0)
+    r = al.run(obj, grasp=g)
+    assert r.status == "SUCCESS" and r.attempts == 2 and r.wrist_aligned
+    assert g.got[0] == obj and photos(r)
+    assert near(g.got[1], sc.center(), 1.0)
+    assert "손목 안 봄" in r.failures[0]
+
+
+def test_plain_first_counts_toward_the_tries():
+    sc = Scene(t=(4.0, -3.0))
+    al, arm, _, _ = make(sc, cfg=config(plain_first=True))
+    g = Grasper(arm, sc, ["MISSED", "MISSED", "MISSED"])
+    r = al.run(piece(158.0, 330.0), grasp=g)
+    assert (r.status, r.code) == ("FAILED", "GRASP_FAILED") and len(g.got) == 3
+
+
 def test_stop_keeps_last_wrist_photo_and_reason(tmp_path):
     """12/15: IoU 0.72 로 멈췄는데 사진이 없어 원인을 못 봄 → photo_dir 을 주면 남긴다."""
     import json

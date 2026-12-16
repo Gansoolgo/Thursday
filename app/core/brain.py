@@ -1039,6 +1039,9 @@ class Brain:
         # 멈춘 손 (HandInfo.still) · 팔 하나 정지 자동 풀림 (D-20). runtime 이 설정값으로 바꾼다.
         self.still = hz.StillTracker()
         self.release_frames = 3
+        # 손 때문에 팔을 세우는 소프트웨어 정지 (로봇 구역 손 · 손 감지 멈춤 · 시작 전 손 확인).
+        # runtime 이 config/grasp.yaml keep_going 이 켜져 있으면 끈다 (12/16 사용자: 정지는 Pico)
+        self.hand_stops = True
         self.arm_clear: dict[str, int] = {}  # 팔 하나만 세운 팔 → 위험한 손이 안 보인 연속 횟수
         self.hand_stopped: set[str] = set()  # 두뇌가 손 때문에 세운다고 말한 팔 (풀 때도 말함)
         # 손 때문에 팔 하나가 멈춰 못 끝낸 명령 — 손이 비키면 남은 단계를 이어 감 (_try_resume)
@@ -1786,6 +1789,8 @@ class Brain:
         움직이는 팔 = 관절값으로 본 팔 ∪ 작업이 움직이라고 명령한 팔(hub.commanded_arms) ∪
         막 시작한 작업이 잡은 팔. 조립 작업 팔은 전달 칸 손 표시를 보지 않는다 (_robot_arms).
         """
+        if not self.hand_stops:
+            return None, None
         if views is None:
             return "손 위치를 몰라 모든 팔", None
         if _odd_zone(views):
@@ -3628,7 +3633,7 @@ class Brain:
             if a not in stops:
                 del self.arm_clear[a]  # 사람이 화면에서 모두 풀었다
         self.hand_stopped &= stops
-        danger = _robot_arms(views)
+        danger = _robot_arms(views) if self.hand_stops else set()  # 손을 안 보면 바로 셈
         freed = []
         for a in sorted(stops):
             if None in danger or a in danger:
@@ -3677,13 +3682,18 @@ class Brain:
                 stops = set(self.hub.arm_stops)
                 self.far_arms = {a: s for a, s in self.far_arms.items() if a in stops}
             self._say_calib_block()
-            if any(self.hub.teleop.values()) and not self._hand_fresh():
+            if self.hand_stops and any(self.hub.teleop.values()) and not self._hand_fresh():
                 failed = self.hub.stop_all()  # 원격조작 중 손 감지가 멈춤 (안전 4)
                 self._note_stop()
                 self._step("act", "ESTOP", "손 감지가 멈춰 원격조작 팔 정지 (확인 후 '정지 풀기')")
                 self._talk(self._stopped_words("손 감지가 멈춰서 팔을 세웠어요.", failed))
             job = self.job
-            if self.hub.busy() and not self.hub.estop and not self._hand_fresh():
+            if (
+                self.hand_stops
+                and self.hub.busy()
+                and not self.hub.estop
+                and not self._hand_fresh()
+            ):
                 failed = self.hub.stop_all()  # 실행 중 손 감지가 멈춤 (안전 4, 조립 작업도)
                 self._note_stop()
                 if job is not None and not job["m"]["done"]:
@@ -5048,6 +5058,8 @@ class Brain:
         """조립 작업 시작 직전(hub 잠금 안) 막는 이유: 손 감지 안 돎 · 그 팔 가까이 로봇 구역 손."""
         if self.closing:
             return "앱을 끄는 중이에요."
+        if not self.hand_stops:
+            return None
         if not self._hand_fresh():
             return "손 감지가 안 돌아요."
         danger = _robot_arms(self.hand_seen[1])

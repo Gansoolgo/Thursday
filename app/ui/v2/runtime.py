@@ -242,6 +242,7 @@ def build_brain(
     )
     holder["brain"] = brain
     attach_assembly(brain, wrist_aligner(cfg, hub))
+    keep_going(brain)
     if voice is not None:
         brain.voice = holder["voice"] = voice(brain)
     if gesture is not None:
@@ -257,6 +258,46 @@ def build_brain(
         brain.cube_loop = cube(brain)
         attach_cube(brain)
     return brain
+
+
+def keep_going(brain, on: bool | None = None) -> None:
+    """config/grasp.yaml keep_going: 소프트웨어 정지 없이 이어 감 (12/16 사용자, 정지는 Pico)."""
+    from app.core import grasp_config
+
+    if on is None:
+        on = grasp_config.load().keep_going
+    brain.hand_stops = not on
+    a = getattr(brain, "assembly", None)
+    if a is not None:
+        a.keep_going = on
+
+
+SIDE_TARGETS = 3  # 조립 중 측면으로 늘 다시 맞출 조각 수 (곧 집을 조각, 화면 순위 위에서부터)
+
+
+def side_targets(brain, keep: int = SIDE_TARGETS) -> list[str] | None:
+    """측면 도움이 늘 확인할 조각: 조립 중 화면이 곧 건넬 조각 ("soma_x"). None 이면 모든 조각.
+
+    빈 큐브면 화면이 뽑아 둔 첫 조각부터, 그다음은 판독 화면 순위 (next_moves) 에서 아직 안 건넨
+    조각. 조립 중이 아니거나 화면 순위가 없으면 None (사람 명령으로 집을 수 있어 모두 본다).
+    나머지 조각은 측면으로 보지 않고, 위에서 헷갈리면 차례가 올 때까지 집지 않음으로 둔다
+    (12/16 — 모두 맞추면 한 장에 4초 넘게 걸림).
+    """
+    a = getattr(brain, "assembly", None)
+    rank = getattr(a, "screen_rank", None)
+    if a is None or not getattr(a, "active", False) or rank is None:
+        return None
+    busy = {p for p, _ in a.holding.values()} | {j.piece for j in a.jobs.values() if j.piece}
+    done = set(a.placed) | busy | set(a.excluded)
+    want: list[str] = []
+    opening = getattr(a, "screen_opening", None)
+    if not a.placed and not busy and opening is not None:
+        first = opening(None)
+        if first:
+            want.append(first)
+    seen = dict(getattr(a.bench, "seen", None) or {})
+    want += [p for p in rank(seen) if p not in done and p not in want]
+    return want[:keep]
 
 
 def attach_cube(brain) -> None:
@@ -1243,6 +1284,8 @@ def build_world(cfg: V2Config, hub: hb.Hub, *, mock: bool) -> Callable:
     def make(brain) -> WorldLoop:
         motion = ArmMotion(hub)
         log = getattr(brain, "log", None)
+        if side is not None:
+            side.targets = lambda: side_targets(brain)
 
         def on_reason(reason: str | None, info: dict) -> None:
             log.note("world", {"reason": reason, **info})
@@ -1318,12 +1361,16 @@ def build_cube(
         return rgb, depth, side, hub.frame_time("top") or None
 
     def make(brain) -> cb.CubeLoop:
-        return cb.CubeLoop(
+        loop = cb.CubeLoop(
             frames=frames,
             make_live=make_live,
             period_s=conf["period_s"],
             max_age_s=conf["max_age_s"],
         )
+        log = getattr(brain, "log", None)
+        if log is not None:  # 판독 상태가 바뀔 때마다 사건 기록에 {"type": "cube", ...} (12/16)
+            loop.on_note = lambda snap: log.note("cube", snap)
+        return loop
 
     return make
 

@@ -669,6 +669,10 @@ LOAD_WORDS = re.compile(r"(부하|온도) \d")  # motion._load_danger · _temp_d
 # pick_hold 에서 이 걸음부터는 집게가 조각을 쥔 것을 확인한 뒤다 (plan_pick_hold 의 걸음 이름)
 HELD_STEPS = ("A 위로 들기", "쥔 채 더 들어 올리기", "대기 자리 (쥔 채)")
 CLOSING_STEP = "집게 닫기"
+# 집으러 내려갈 때 고정 손가락을 조각 면에서 이만큼 더 띄운다 (집게 축 y, 고정 손가락 쪽 = −).
+# 12/16 사용자: 고정 손가락이 면에 붙어 내려가다 윗면에 걸림. 연 손가락 사이 45mm · 조각 25mm 라
+# 움직이는 손가락 쪽 여유는 그만큼 준다. 집는 데만 쓴다 (놓기 · 되돌리기는 그대로)
+FIXED_GAP_EXTRA_MM = 5.0
 AWAY_MM = 100.0  # 손끝이 전달 칸 가운데에서 이보다 멀면 "전달 칸 쪽에 선 팔" 이 아니다
 
 
@@ -1522,6 +1526,7 @@ class BandHandover:
                 continue
             try:  # 칸별 확인 값이 있는 팔: 확인한 칸 · 방향만, 잡는 높이 · 닫힘 보정은 그 칸 값
                 gz, shift = pk._measured(s, self.slots, a, gz, "집는 곳")
+                shift = (shift[0], shift[1] - FIXED_GAP_EXTRA_MM)
             except ValueError as e:
                 reasons.append(str(e))
                 continue

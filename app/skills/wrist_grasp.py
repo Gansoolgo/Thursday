@@ -42,7 +42,7 @@ HOLD_CODES = frozenset({"ESTOP", "STATE_INVALID", "TIMEOUT"})  # interfaces 8장
 class AlignConfig:
     """맞추기 숫자. 실물 시험 전 제안 값이다 (문서 2절 · 5절)."""
 
-    stop_mm: float = 1.0  # 남은 양 멈춤 기준 (spike 값, R0 로 정함)
+    stop_mm: float = 1.0  # 남은 양 멈춤 기준 (spike 값, R0 로 정함. 앱 값은 wrist_pick.APP_ALIGN)
     stop_yaw_deg: float = 1.0  # 남은 돌림 기준 (제안 1°, R0 로 정함)
     max_fixes: int = 4  # 한 시도에서 고쳐 옮기는 최대 횟수
     max_step_mm: float = 15.0  # 한 번에 이보다 어긋나면 TOO_FAR (compare_ref)
@@ -53,8 +53,16 @@ class AlignConfig:
     # compare_ref 는 IoU 하한이 없다 → 이보다 낮게 겹치면 결과를 쓰지 않는다.
     # [확인 필요] 기본값. 12/07 실물 시험 2 의 IoU 는 0.87~0.94 였다.
     min_iou: float = 0.8
-    hand_max: float = 0.02  # 손목 사진 살색 비율이 이보다 크면 손이 보임 (spike HAND_MAX)
-    timeout_s: float = 30.0  # 맞추기 전체 (집기 실행 시간은 빼고 셈)
+    # 손목 사진 살색 비율이 이보다 크면 손이 보임으로 멈춤 (spike HAND_MAX).
+    # None = 멈추지 않고 기록만 (12/16 사용자: 정지는 Pico 가 맡음)
+    hand_max: float | None = 0.02
+    timeout_s: float | None = 30.0  # 맞추기 전체 (집기 실행 시간은 빼고 셈). None = 상한 없음
+    # 첫 시도는 손목 카메라 없이 위 · 측면 카메라 값으로 바로 집고, 못 잡았을 때만 손목으로 고친다
+    # (12/16 사용자 결정. 잡힘은 held_by 로 판정 — 앱은 집게 부하)
+    plain_first: bool = False
+    # 멈추고 사람을 부르는 대신 (HOLD) 그 조각 실패 (GRASP_FAILED) 로 끝낸다 — 조립은 그 조각만
+    # 미루고 계속한다 (12/16 사용자). ■ 정지 · 작업 취소 (ESTOP) 만 그대로
+    keep_going: bool = False
     settle_wait_s: float = 0.5  # 이동이 끝나고 첫 관절 읽기까지
     settle_poll_s: float = 0.1  # 관절 읽기 간격
     settle_tol_deg: float = 0.3  # settle_window_s 앞 값과 차이가 모든 관절 이 안이면 멈춤
@@ -317,6 +325,10 @@ class WristAligner:
             return self._run(obj, grasp, retry_budget, approach)
         except _Halt as h:
             self._keep_photo(obj, h)
+            if self.config.keep_going and h.code != "ESTOP":
+                # 팔을 세우지 않는다 — 부르는 쪽이 빈 집게로 대기 자리로 데려가고 조각을 미룬다
+                why = h.reason if h.code == "GRASP_FAILED" else f"{h.code}: {h.reason}"
+                return self._result("FAILED", "GRASP_FAILED", None, why)
             if h.code == "TIMEOUT":
                 self._stop_arm()  # 맞추기가 너무 오래 걸림 → 팔 세움
             # 정지 · 작업 취소 · 손으로 끝난 시도는 재시도로 세지 않는다 (설계 Q3 1))
@@ -401,8 +413,22 @@ class WristAligner:
             tries += max(0, min(int(self.config.max_retries), int(retry_budget)))
         if approach is not None:
             self._approach(approach)
-        self._goto_view(track, first=True)
         after_miss = False
+        if grasp is not None and self.config.plain_first:
+            self._held_box_check()
+            # 첫 시도: 손목 사진 없이 위 · 측면 카메라 값 그대로 집는다 (12/16 사용자)
+            self._attempt += 1
+            self._steps.append({"attempt": self._attempt, "plain": True})
+            why, up = self._grasp_once(grasp, obj)
+            if not why:
+                return self._result("SUCCESS", None, obj, aligned=False)
+            self._failures.append(f"시도 {self._attempt} (손목 안 봄): {why}")
+            self._retreat(track, up)  # 집게 열고 올라가 보는 자세로 → 손목으로 고친다
+            if self._attempt >= tries:
+                raise _Halt("GRASP_FAILED", f"{self._attempt}번 시도에 못 잡음 — {why}")
+            after_miss = True
+        else:
+            self._goto_view(track, first=True)
         while True:
             self._attempt += 1
             self._may_relocate = after_miss and not self._relocated
@@ -413,10 +439,7 @@ class WristAligner:
                 obj_c = self._corrected(track)
                 if grasp is None:
                     return self._result("SUCCESS", None, obj_c)
-                no_box = self.held_calib is None or self.held_calib.held_box_px is None
-                if self.config.held_by == "photo" and no_box:
-                    # 잡힘 확인을 못 하니 집지 않음 (리뷰 ①, 네모 없는 보정값도 · 12/07 Codex)
-                    raise _Halt("STATE_INVALID", f"{self.arm_id} 잡힘 네모 없음 (wrist_held.yaml)")
+                self._held_box_check()
                 self._problem(obj_c, "고친 자리")
                 why, up = self._grasp_once(grasp, obj_c)
                 if not why:
@@ -428,6 +451,12 @@ class WristAligner:
             if self._attempt >= tries:
                 raise _Halt("GRASP_FAILED", f"{self._attempt}번 시도에 못 잡음 — {why}")
             after_miss = grasped
+
+    def _held_box_check(self) -> None:
+        no_box = self.held_calib is None or self.held_calib.held_box_px is None
+        if self.config.held_by == "photo" and no_box:
+            # 잡힘 확인을 못 하니 집지 않음 (리뷰 ①, 네모 없는 보정값도 · 12/07 Codex)
+            raise _Halt("STATE_INVALID", f"{self.arm_id} 잡힘 네모 없음 (wrist_held.yaml)")
 
     def _start(self, obj: ObjectInfo) -> _Track | str:
         """1 · 2 · 3단계: 위 카메라 자세 → 정답 세트 · (θ, t) → 첫 보는 자리 (출발 전 검사)."""
@@ -591,15 +620,20 @@ class WristAligner:
         _, t_set = self._settle()
         self._check()
         img = self._fresh(t_set)
-        if img is None:  # 카메라 문제를 재시도로 덮지 않음 (Q2 가)
-            raise _Halt("STATE_INVALID", "들어 올린 뒤 손목 사진 없음")
-        self._last_photo = (img, None)
-        self._hand(img, "held")
-        mask = self.segment(img)
-        self._last_photo = (img, mask)
+        mask = None
+        if img is None:
+            if self.config.held_by != "grip":  # 카메라 문제를 재시도로 덮지 않음 (Q2 가)
+                raise _Halt("STATE_INVALID", "들어 올린 뒤 손목 사진 없음")
+            # 부하로 판정 — 사진은 기록용이라 없어도 계속한다 (12/16)
+            self._steps.append({"attempt": self._attempt, "held_photo": "없음"})
+        else:
+            self._last_photo = (img, None)
+            self._hand(img, "held")
+            mask = self.segment(img)
+            self._last_photo = (img, mask)
         self._check()
         has_box = self.held_calib is not None and self.held_calib.held_box_px is not None
-        photo = bool(has_box and wa.is_held(mask, self.held_calib))
+        photo = bool(has_box and mask is not None and wa.is_held(mask, self.held_calib))
         frac = None
         if mask is not None and has_box:
             x0, y0, x1, y1 = self.held_calib.held_box_px
@@ -805,7 +839,7 @@ class WristAligner:
             {"attempt": self._attempt, "hand_frac": round(frac, 5), "hand_where": where}
         )
         self._log_hand(frac, where)
-        if frac > self.config.hand_max:
+        if self.config.hand_max is not None and frac > self.config.hand_max:
             raise _Halt("ARM_CONFLICT", f"손목 사진에 손이 보임 (살색 {frac:.1%})")
 
     def _log_hand(self, frac: float, where: str) -> None:
@@ -871,6 +905,8 @@ class WristAligner:
             raise _Halt("TIMEOUT", over)
 
     def _overtime(self) -> str:
+        if self.config.timeout_s is None:
+            return ""
         used = self._used_s + self.clock() - self._seg_t0
         if used > self.config.timeout_s:
             return f"맞추기 {used:.0f}초 > {self.config.timeout_s:.0f}초"

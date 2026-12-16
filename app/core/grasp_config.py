@@ -25,6 +25,10 @@ class GraspConfig:
     resume_auto: bool = True  # 손 정지가 풀리면 묻지 않고 이어 감 (결정 3-2)
     back_any_slot: bool = True  # 집은 칸이 찼으면 가까운 빈 수납칸에 되돌림 (A3)
     stop_one_arm: bool = True  # 부하 · 온도 정지는 그 팔만 (결정 19)
+    # 소프트웨어 정지 없이 이어 감 (12/16 사용자: 정지는 Pico 가 맡음).
+    # 손 정지 · 손 감지 멈춤 정지를 끄고, 모두 정지 대신 그 팔만 잠깐 세웠다 풀어 대기 자리로.
+    # 못 집은 조각은 뒤로 미룬다
+    keep_going: bool = False
     taken_after_s: float = 5.0  # 놓은 조각을 못 본 채 칸이 비면 이 뒤 가져간 것 (결정 23). 0 = 끔
     hand_clear_mm: float = 60.0  # 전달 칸 가운데에서 손이 이 안이면 기다림 (결정 24)
     ask_same: bool = True  # 조립 중 같은 조각이 둘로 보이면 어느 것인지 묻기 (결정 7)
@@ -65,6 +69,7 @@ class GraspConfig:
             "resume_auto",
             "back_any_slot",
             "stop_one_arm",
+            "keep_going",
             "ask_same",
             "trust_flat",
             "place_turn",

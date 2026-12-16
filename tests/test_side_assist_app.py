@@ -163,3 +163,80 @@ def test_broken_side_calibration_keeps_looking_with_the_top_camera(calls):
     run(sa.SideBuilder(lambda: (RGB, 10.0), load_camera=broken))
     side = calls["apply"][0]["side"]
     assert side.model is None and "깨진 파일" in side.note
+
+
+# ---- 곧 집을 조각만 늘 확인 (12/16) ----
+def test_builder_checks_every_piece_without_targets(calls):
+    run(builder([cam(np.eye(3))]))
+    kw = calls["apply"][0]
+    assert kw["always"] is True and tuple(kw["always_for"]) == ()
+
+
+def test_builder_checks_only_targets_when_given(calls):
+    run(builder([cam(np.eye(3))], targets=lambda: ["soma_t", "soma_z"]))
+    kw = calls["apply"][0]
+    assert kw["always"] is False and list(kw["always_for"]) == ["soma_t", "soma_z"]
+
+
+@pytest.mark.parametrize("targets", [lambda: None, lambda: 1 / 0])
+def test_builder_checks_every_piece_when_targets_unknown(calls, targets):
+    run(builder([cam(np.eye(3))], targets=targets))
+    assert calls["apply"][0]["always"] is True
+
+
+def _asm(**kw):
+    base = dict(
+        active=True,
+        placed=[],
+        holding={},
+        jobs={},
+        excluded=set(),
+        bench=SimpleNamespace(seen={}),
+        screen_rank=lambda seen: ["soma_t", "soma_z", "soma_l", "soma_v", "soma_p"],
+        screen_opening=lambda options: "soma_l",
+    )
+    return SimpleNamespace(assembly=SimpleNamespace(**{**base, **kw}))
+
+
+def test_side_targets_follow_the_screen():
+    from app.ui.v2 import runtime
+
+    assert runtime.side_targets(_asm()) == ["soma_l", "soma_t", "soma_z"]
+    held = {"follower_2": ("soma_t", "soma_t_0")}
+    job = {"follower_1": SimpleNamespace(piece="soma_z")}
+    b = _asm(placed=["soma_l"], holding=held, jobs=job, excluded={"soma_v"})
+    assert runtime.side_targets(b) == ["soma_p"]
+
+
+@pytest.mark.parametrize(
+    "brain",
+    [
+        SimpleNamespace(),
+        _asm(active=False),
+        _asm(screen_rank=None),
+    ],
+)
+def test_side_targets_none_means_every_piece(brain):
+    from app.ui.v2 import runtime
+
+    assert runtime.side_targets(brain) is None
+
+
+def test_keep_going_switch_reaches_brain_and_assembly():
+    """config/grasp.yaml keep_going → 두뇌 손 정지 끔 · 조립은 그 팔만 세우고 이어 감 (12/16)."""
+    from types import SimpleNamespace
+
+    brain = SimpleNamespace(hand_stops=True, assembly=SimpleNamespace(keep_going=False))
+    runtime.keep_going(brain, True)
+    assert brain.hand_stops is False and brain.assembly.keep_going is True
+    runtime.keep_going(brain, False)
+    assert brain.hand_stops is True and brain.assembly.keep_going is False
+
+
+def test_repo_grasp_settings_keep_going():
+    from app.core import grasp_config
+
+    assert grasp_config.load().keep_going is True
+    assert grasp_config.from_dict(None).keep_going is False  # 파일이 없으면 예전 그대로
+    with pytest.raises(ValueError):
+        grasp_config.from_dict({"keep_going": "yes"})

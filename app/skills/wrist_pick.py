@@ -37,6 +37,17 @@ HELD_BY = "grip"  # 앱의 잡힘 판정: 집게 위치 + 부하 (12/15 사용�
 # [32, 2, 32]) 으로 작은 이동 뒤 1초쯤 천천히 더 가는 것을 끝까지 기다린다 (12/15 측정 최대 1°/s
 # → 0.4초면 0.4° 로 걸림). 사진이 움직이는 중에 찍히면 고칠 양이 틀어진다
 SETTLE = {"settle_window_s": 0.4, "settle_tol_deg": 0.15, "settle_max_s": 2.5}
+# 앱의 맞추기 값 (12/16 사용자): 첫 시도는 손목 없이 위 · 측면 값으로 바로 집고, 집게 부하가 없으면
+# 그때 손목으로 고친다. 3mm 안이면 더 고치지 않고 내려간다 (1mm 는 다 맞았는데도 자꾸 고쳤다).
+# 시간 상한 · 손목 사진 손 정지는 없고, 맞추기가 막히면 팔을 세우지 않고 그 조각 실패로 끝낸다
+# (조립이 그 조각을 미루고 계속). 정지는 Pico 가 맡는다
+APP_ALIGN = {
+    "stop_mm": 3.0,
+    "plain_first": True,
+    "timeout_s": None,
+    "hand_max": None,
+    "keep_going": True,
+}
 VIEW_ROT_OFFSET_MM: dict[str, tuple[float, float]] = {"follower_2": (-13.0, 12.6)}
 
 
@@ -204,7 +215,7 @@ def factory(
             danger=danger,
             cancelled=cancelled,
             config=replace(
-                config or wg.AlignConfig(),
+                config or wg.AlignConfig(**APP_ALIGN),  # 시험이 config 를 주면 그 값 그대로
                 rot_offset_mm=VIEW_ROT_OFFSET_MM.get(arm_id, (0.0, 0.0)),
                 held_by=HELD_BY,
                 **SETTLE,

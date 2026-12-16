@@ -770,6 +770,18 @@ def test_screen_best_position_beats_total_across_positions(two):
     assert sk.calls[0][2] == loop.status()["target"] == "soma_z"
 
 
+def test_piece_with_unknown_turn_waits_for_one_with_known_turn(two):
+    """측면이 아직 안 본 (방향 모름) 조각보다 방향을 아는 조각을 먼저 집는다 (12/16)."""
+    table = ws(("soma_t", "S1"), ("soma_z", "S2"))
+    table["objects"][1]["yaw_deg"] = None
+    a, sk = _flow(two, {"ws": table}, used=("soma_l",))
+    _linked_loop(a, report({"soma_l": L2}))
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    assert [c[2] for c in sk.calls] == ["soma_t"]
+
+
 def test_live_no_solution_picks_by_kind(two):
     """판독한 모습에 맞는 해답이 없어도 (판독이 틀렸을 수 있다) 기다리지 않고 종류만으로 집는다."""
     a, sk = _flow(two, {"ws": ws(("soma_v", "S1"))})

@@ -75,7 +75,7 @@ def test_loop_reads_even_while_arms_move():
     assert "moving" not in cube.CubeLoop.__init__.__code__.co_varnames
     loop.step_once()
     assert live.calls == 1 and loop.status()["reason"] is None
-    assert loop.period_s == 0.3
+    assert loop.period_s == 1.0
 
 
 def test_empty_cube_shows_the_drawn_opening_and_keeps_it(monkeypatch):
@@ -118,6 +118,44 @@ def test_opening_is_drawn_again_after_the_first_piece_is_placed(monkeypatch):
     loop.step_once()
     assert loop._opening is None and loop._last_opening == next(iter(first_piece()))
     assert loop.opening() == "soma_l" and prev == [None, next(iter(first_piece()))]
+
+
+def test_state_changes_are_noted_once_each():
+    """판독 상태가 바뀔 때만 기록에 한 줄 (같은 상태를 다시 읽으면 남기지 않는다, 12/16)."""
+    clock, live = Clock(), FakeLive(first_piece())
+    loop = cube.CubeLoop(frames=frames_at(clock), make_live=lambda: live, wall=clock)
+    notes = []
+    loop.on_note = notes.append
+    loop.step_once()
+    clock.t += 1
+    loop.step_once()
+    assert len(notes) == 1 and live.calls == 2
+    assert notes[0]["shown"] == "자리 보임" and notes[0]["status"] == "reading"
+    assert notes[0]["next"] and notes[0]["order"] == [p[5:].upper() for p in first_piece()]
+    live.state = {}
+    clock.t += 1
+    loop.step_once()
+    assert len(notes) == 2 and notes[1]["order"] == []
+
+
+def test_note_says_why_nothing_is_shown():
+    clock, live = Clock(), FakeLive(first_piece())
+    loop = cube.CubeLoop(frames=frames_at(clock), make_live=lambda: live, wall=clock)
+    loop.step_once()
+    loop.delivery_queue = lambda: ("soma_x",)  # 놓을 해답이 없는 조각
+    assert loop.snapshot()["shown"] == "놓을 해답 없음 (빈칸)"
+    loop.report = cl.CubeReport.from_dict({**loop.report.to_dict(), "status": "hand"})
+    assert loop.snapshot()["shown"] == "불확실 (자리 안 보임)"
+    clock.t += 10  # 화면이 낡았다
+    assert loop.snapshot()["shown"] == "불확실 (자리 안 보임)"
+
+
+def test_a_broken_note_does_not_stop_reading():
+    clock, live = Clock(), FakeLive(first_piece())
+    loop = cube.CubeLoop(frames=frames_at(clock), make_live=lambda: live, wall=clock)
+    loop.on_note = lambda snap: 1 / 0
+    loop.step_once()
+    assert live.calls == 1 and loop.report is not None
 
 
 def test_loop_skips_stale_frame():
@@ -184,7 +222,7 @@ def test_config_missing_keeps_loop_off(tmp_path):
     p = tmp_path / "cube_live.yaml"
     p.write_text("session: ''\ncolors: ''\n", encoding="utf-8")
     assert cube.load_config(p)["session"] == ""
-    assert cube.load_config(tmp_path / "없음.yaml")["period_s"] == 0.3
+    assert cube.load_config(tmp_path / "없음.yaml")["period_s"] == 1.0
     h = runtime.build_mock_hub(CFG)
     try:
         loop = runtime.build_cube(CFG, h, mock=False, config_path=p)(None)

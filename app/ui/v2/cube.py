@@ -31,7 +31,7 @@ from app.vision import cube_reader as cr
 
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG_PATH = ROOT / "config" / "cube_live.yaml"
-DEFAULTS = {"session": "", "colors": "", "period_s": 0.3, "max_age_s": 3.0}
+DEFAULTS = {"session": "", "colors": "", "period_s": 1.0, "max_age_s": 3.0}
 LOG_KEEP = 8  # 화면에 보낼 최근 판단 수
 NEXT_KEEP = 3  # 화면에 보낼 다음 후보 수
 
@@ -184,7 +184,7 @@ class CubeLoop:
         *,
         frames: Callable[[], tuple],
         make_live: Callable[[], object],
-        period_s: float = 0.3,
+        period_s: float = 1.0,
         max_age_s: float = 3.0,
         wall: Callable[[], float] = time.time,
     ):
@@ -202,6 +202,9 @@ class CubeLoop:
         self._thread: threading.Thread | None = None
         self._opening: str | None = None  # 빈 큐브에 보여 줄 첫 조각 ("soma_x")
         self._last_opening: str | None = None  # 지난 큐브의 첫 조각 (같은 조각이 덜 뽑히게)
+        # 판독 상태가 바뀔 때마다 한 줄 (사건 기록 {"type": "cube", ...}). 화면 동작은 그대로
+        self.on_note: Callable[[dict], None] | None = None
+        self._noted: dict | None = None
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -225,7 +228,50 @@ class CubeLoop:
                 break
 
     def step_once(self) -> None:
-        """한 번 보기. 예외는 이유로 남기고 계속 돈다."""
+        """한 번 보기. 예외는 이유로 남기고 계속 돈다. 상태가 바뀌었으면 기록에 한 줄."""
+        self._step()
+        if self.on_note is not None:
+            try:
+                self._note()
+            except Exception:  # 기록이 안 돼도 판독은 계속
+                pass
+
+    def snapshot(self) -> dict:
+        """기록할 판독 상태: 무엇을 읽었고 화면에 무엇을 (왜 안) 보이나."""
+        with self._lock:
+            rep, read_at = self.report, self.read_at
+        adv = self._advice(rep, read_at)
+        d = rep.to_dict() if rep is not None else {}
+        nxt = [m["piece"] for m in adv["next"][:3]]
+        if self.off or rep is None:
+            shown = "꺼짐 · 아직 못 읽음"
+        elif adv["uncertain"]:
+            shown = "불확실 (자리 안 보임)"
+        elif d.get("status") != "reading":
+            shown = f"판독 상태 {d.get('status')} (자리 안 보임)"
+        elif not nxt:
+            shown = "놓을 해답 없음 (빈칸)"
+        else:
+            shown = "자리 보임"
+        return {
+            "shown": shown,
+            "status": d.get("status"),
+            "order": d.get("order"),
+            "ambiguous": [a.get("kind") for a in d.get("ambiguous") or []],
+            "new": d.get("new"),
+            "ways_left": d.get("ways_left"),
+            "target": adv["target"],
+            "next": nxt,
+            "reason": self.off or self.reason,
+        }
+
+    def _note(self) -> None:
+        snap = self.snapshot()
+        if snap != self._noted:
+            self._noted = snap
+            self.on_note(snap)
+
+    def _step(self) -> None:
         if self.live is None and self.off is None:
             try:
                 self.live = self.make_live()
