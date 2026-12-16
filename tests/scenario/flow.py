@@ -816,7 +816,8 @@ class FlowRig:
         q = b.question
         now = self.clock.t
         self._answer_start()
-        if q is not None and q["kind"] == "plan" and q["qid"] not in self.answered:
+        # 정지를 푼 뒤 "조립을 이어서 할까요?" (12/15) 에도 "응"
+        if q is not None and q["kind"] in ("plan", "asm_resume") and q["qid"] not in self.answered:
             self.answered.add(q["qid"])
             self.pending.append(("응", now + YES_AFTER_S))
         if self.event_fired is not None and self.case.event == "stop" and self.hub.estop:

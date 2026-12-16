@@ -1,4 +1,4 @@
-"""갈색 A · 보라 P 손목 카메라 윤곽 보정: SAM 이 그림자로 보고 뺀 어두운 면을 채움.
+"""갈색 B · 보라 P 손목 카메라 윤곽 보정: SAM 이 그림자로 보고 뺀 어두운 면을 채움.
 
 python -m spikes.soma_seg.dark_fix single   # 조각 하나만 찍은 장면: 어두운 영역 → SAM 상자 · 점 → SAM ∪ 어두운 영역
 python -m spikes.soma_seg.dark_fix mixed    # 섞인 장면: 윤곽에 붙은 어두운 면만 합침 (다른 조각 라벨 자리는 뺌)
@@ -23,7 +23,7 @@ from spikes.soma_seg.common import (
     write_manifest,
 )
 
-DARK = {"soma_a": NAMES.index("soma_a"), "soma_p": NAMES.index("soma_p")}
+DARK = {"soma_b": NAMES.index("soma_b"), "soma_p": NAMES.index("soma_p")}
 
 
 def load_masks(img_path: Path):
@@ -94,7 +94,7 @@ def fix_mixed(f: np.ndarray, items) -> bool:
             if o is not it:
                 others |= cv2.dilate(o[1], np.ones((5, 5), np.uint8)) > 0
         cand = C.dark_region(f, purple=(c == DARK["soma_p"]))
-        if c == DARK["soma_a"]:  # 거의 검은 옆면은 채도가 낮음
+        if c == DARK["soma_b"]:  # 거의 검은 옆면은 채도가 낮음
             cand |= v < ref - 90
         near = cv2.dilate(m, np.ones((31, 31), np.uint8)) > 0
         new = (m.astype(bool) | (cand & near & ~others)).astype(np.uint8)

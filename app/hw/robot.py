@@ -33,6 +33,10 @@ JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_ro
 JMIN = [-110.0, -100.0, -97.0, -95.0, -157.0, 0.0]  # 도 (그리퍼는 0~100 %) — so101.urdf 범위
 JMAX = [110.0, 100.0, 97.0, 95.0, 163.0, 100.0]
 MAX_STEP_DEG = 10.0  # 명령 한 번에 움직이는 최대 각도 (LeRobot max_relative_target)
+# 팔로워 서보 위치 제어 게인으로 받는 범위 (SO101Arm pid). Feetech 공장값 P 32 · I 0 · D 32,
+# LeRobot 은 떨림을 줄이려 P 16 으로 낮춰 쓴다. 이 밖은 시험하지 않은 값이라 받지 않는다.
+PID_P_RANGE = (8, 48)
+PID_I_MAX = 8
 # 원격조작 한 박자(1/60초)에 목표가 바뀔 수 있는 최대 각도 — "이전 목표" 기준 (#110).
 # 6° × 60 = 초당 360°: 사람이 리더를 움직이는 속도는 그대로 따라가고, 리더 값이 튀거나
 # 켤 때 자세가 많이 달라도 팔로워가 한 번에 확 튀지 않음. (LeRobot 기본 원격조작은 상한 없음)
@@ -211,12 +215,79 @@ def _release_port(dev) -> None:
         pass
 
 
+def check_follower_gains(pid) -> tuple[int, int, int] | None:
+    """서보 게인 (P, I, D) 검사. None 은 그대로 (LeRobot 기본).
+
+    정수 셋만 받고, 범위 밖이거나 정수가 아니면 ValueError.
+
+    적은 값을 int() 로 자르지 않는다: [32, 0.5, 32] 의 I 가 0 이 되거나 [48.9, -0.5, 32] 가
+    (48, 0, 32) 로 통과해 다른 게인이 조용히 서보에 쓰이는 것을 막는다 (Codex 리뷰 12/16).
+    진짜 팔 (SO101Arm) 과 가짜 팔 (MockSO101Arm) 이 같은 규칙을 쓴다.
+    """
+    if pid is None:
+        return None
+    ok = (
+        isinstance(pid, (tuple, list))
+        and len(pid) == 3
+        and all(isinstance(v, int) and not isinstance(v, bool) for v in pid)
+    )
+    if ok:
+        p, i, d = pid
+        ok = PID_P_RANGE[0] <= p <= PID_P_RANGE[1] and 0 <= i <= PID_I_MAX and 0 <= d <= 255
+    if not ok:
+        raise ValueError(
+            f"pid 범위 밖 또는 정수가 아님: {pid} "
+            f"(정수 3개 P {PID_P_RANGE}, I 0~{PID_I_MAX}, D 0~255)"
+        )
+    return (p, i, d)
+
+
+def configure_follower(dev, pid: tuple[int, int, int]) -> None:
+    """LeRobot SOFollower.configure 와 같은 일을 하되, 위치 제어 게인 pid 는 관절 5개에만 쓴다.
+
+    집게는 LeRobot 기본 게인 (dev.config) 그대로 둔다 (12/15):
+    - 쥐는 동안 집게는 일부러 목표에 못 닿은 채 누른다. I 항이 그 오차를 쌓으면 힘이 계속
+      세져 모터가 뜨거워질 수 있다.
+    - 잡힘 판정 (집게 부하 ≥ 5%, wrist_grasp held_by="grip") · 쥐는 힘 보정이 기본 게인에서 쟀다.
+    LeRobot 0.6.1 so_follower.configure 를 따라 썼다 — 판을 올리면 같은지 다시 본다.
+    """
+    from lerobot.motors.feetech import OperatingMode
+
+    c = dev.config
+    default = (c.position_p_coefficient, c.position_i_coefficient, c.position_d_coefficient)
+    bus = dev.bus
+    with bus.torque_disabled():
+        bus.configure_motors()
+        for motor in bus.motors:
+            p, i, d = default if motor == "gripper" else pid
+            bus.write("Operating_Mode", motor, OperatingMode.POSITION.value)
+            bus.write("P_Coefficient", motor, p)
+            bus.write("I_Coefficient", motor, i)
+            bus.write("D_Coefficient", motor, d)
+            if motor == "gripper":
+                bus.write("Max_Torque_Limit", motor, 500)  # LeRobot 과 같음: 과열 막기
+                bus.write("Protection_Current", motor, 250)
+                bus.write("Overload_Torque", motor, 25)
+
+
 class SO101Arm:
     """SO-101 팔 하나 (role = "follower" 팔로워 | "leader" 리더)."""
 
-    def __init__(self, port: str, role: str = "follower", arm_id: str | None = None):
+    def __init__(
+        self,
+        port: str,
+        role: str = "follower",
+        arm_id: str | None = None,
+        pid: tuple[int, int, int] | None = None,
+    ):
+        """pid: 팔로워 서보 위치 제어 (P, I, D). None = LeRobot 기본 (16, 0, 32).
+
+        12/15 측정: P 16 · I 0 이면 1~2° 안쪽 명령을 무시하고 중력 처짐 3.5° 를 못 메운다
+        (spikes/joint_step_test.py). 연결할 때마다 LeRobot 이 다시 쓰는 값이다.
+        """
         if role not in ("follower", "leader"):
             raise ValueError("role 은 follower 또는 leader")
+        self.pid = check_follower_gains(pid)
         self.port, self.role, self.arm_id = port, role, arm_id or role
         self.dev = None
         self.status = "연결 안 됨"
@@ -244,6 +315,11 @@ class SO101Arm:
                     disable_torque_on_disconnect=False,
                 )
                 self.dev = SOFollower(cfg)
+                if self.pid is not None:
+                    # LeRobot configure 는 같은 게인을 집게에도 쓴다 → 관절만 바꾸는 것으로
+                    # 갈아 끼움
+                    pid = self.pid
+                    self.dev.configure = lambda dev=self.dev: configure_follower(dev, pid)
             else:
                 from lerobot.teleoperators.so_leader import SOLeader, SOLeaderTeleopConfig
 

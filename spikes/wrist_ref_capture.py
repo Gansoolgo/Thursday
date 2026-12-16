@@ -65,6 +65,8 @@ OFFSETS = ((6, 6), (-6, 6), (-6, -6), (6, -6), (8, 0), (-8, 0), (0, 8), (0, -8))
 CHECKS = ((5, 0), (0, 5), (-5, 0), (0, -5))  # 맞는지 보기 (맞추기에 안 씀)
 YAW_FIT = (8.0, -8.0)  # 돌림 비율 맞추기 (°)
 YAW_CHECK = (5.0,)
+# --hand-max 상한: 손이 들어오면 화면의 10% 를 넘게 차지한다 (12/15 V: 가장자리 · 패드만 0.034)
+HAND_MAX_LIMIT = 0.05
 HIGH_MM = 30.0  # 보는 자리로 갈 때 먼저 서는 높이 = 보는 높이 + 이만큼
 CLEAR_MM = 10.0  # 팔이 지나는 가장 낮은 높이 = 조각 꼭대기 + 이만큼
 SETTLE_S = 0.8
@@ -200,15 +202,19 @@ class Capture:
         danger: Callable[[], str] | None = None,
         speed: float = motion.SPEED_PCT,
         folder: Path | None = None,
+        hand_max: float = wr.HAND_MAX,
     ):
         if not 1 <= speed <= motion.SPEED_MAX:
             raise Stop(f"속도는 1~{motion.SPEED_MAX:.0f}%")
+        if not wr.HAND_MAX <= hand_max <= HAND_MAX_LIMIT:
+            raise Stop(f"--hand-max 는 {wr.HAND_MAX} ~ {HAND_MAX_LIMIT}")
         self.arm, self.job, self.kin, self.setup = arm, job, kin, setup
         self.cams, self.cam_name = cams, cam_name
         self.segment, self.hand_frac = segment, hand_frac
         self.confirm, self.say, self.clock, self.sleep = confirm, say, clock, sleep
         self.danger = danger if danger is not None else motion.danger_check(arm)
         self.speed, self.folder = float(speed), folder
+        self.hand_max = float(hand_max)
         self.records: list[dict] = []
 
     # ---------- 팔 ----------
@@ -232,7 +238,7 @@ class Capture:
         rgb, _ = self.cams.snapshot(self.cam_name)
         if rgb is None:
             raise Stop(f"{name}: 손목 사진이 없습니다")
-        if self.hand_frac(rgb, self.segment(rgb)) > wr.HAND_MAX:
+        if self.hand_frac(rgb, self.segment(rgb)) > self.hand_max:
             raise Stop(f"{name}: 손목 사진에 손이 보입니다 — 움직이지 않았습니다")
         step = motion.Step(name, (*(float(v) for v in q5[:5]), float(self.setup.open_pct)))
         r = motion.execute(
@@ -265,7 +271,7 @@ class Capture:
             self._keep(name, rgb, None, q)
             raise Stop(f"{name}: 손목 사진에서 {self.job.piece} 를 못 찾았습니다")
         self._keep(name, rgb, mask, q)
-        if self.hand_frac(rgb, mask) > wr.HAND_MAX:
+        if self.hand_frac(rgb, mask) > self.hand_max:
             raise Stop(f"{name}: 손목 사진에 손이 보입니다")
         return mask.astype(bool), rgb, q
 
@@ -441,6 +447,13 @@ def main(argv=None) -> int:
         p.add_argument("--corner", type=float, nargs=2, metavar=("X", "Y"))
         p.add_argument("--view-yaw", type=float, default=VIEW_YAW)
         p.add_argument("--speed", type=float, default=motion.SPEED_PCT)
+        p.add_argument(
+            "--hand-max",
+            type=float,
+            default=wr.HAND_MAX,
+            help="손목 사진 살색 비율이 이보다 크면 손으로 보고 멈춤 (기본 0.02, 최대 0.05). "
+            "조각을 못 찾아 조각 가장자리 · 집게 노란 패드가 살색으로 잡힐 때만 올린다",
+        )
         p.add_argument("--src", help="손목 카메라 직접 지정 (예: usb:2)")
         p.add_argument("--plan-only", action="store_true", help="계산만 (팔 · 카메라 안 엶)")
         p.add_argument("--overwrite", action="store_true", help="저장해 둔 세트를 덮어쓴다")
@@ -496,6 +509,7 @@ def main(argv=None) -> int:
                 wr.hand_fraction,
                 _enter,
                 speed=a.speed,
+                hand_max=a.hand_max,
                 folder=folder,
             )
             try:

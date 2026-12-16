@@ -1,9 +1,9 @@
 /* 한방 v2 운영 탭 — 「소마 큐브」 카드 (#235 PR-B).
    상태 소식 snapshot.cube (app/ui/v2/cube.py) 를 받아 보인다:
-     상태 · 놓은 순서 · 이어지는 해답 수 · 다음 조각 후보 · 물을 것 · 최근 판단 · 3D 큐브 그림.
-   - 그림은 canvas 2D. 투명은 쓰지 않는다 (뒤 칸부터 앞 칸 순서로 칠해 앞 칸이 덮는다).
-     다음 조각 자리는 그 조각 색을 흰색 쪽으로 섞은 옅은 색 (불투명).
-   - 조각 색 = 실물 색 (config/worlds/soma.yaml): V 빨강 · L 주황 · T 노랑 · Z 파랑 · A 갈색 · B 초록 · P 보라
+     상태 · 놓은 순서 · 남은 해답 수 · 다음 조각 후보 · 물을 것 · 최근 판단 · 3D 큐브 그림.
+   - 그림은 canvas 2D. 놓인 조각은 불투명 (뒤 칸부터 앞 칸 순서로 칠해 앞 칸이 덮는다).
+     다음 조각 자리는 놓인 조각과 다르게: 비치는 조각 색 + 조각 색 점선 테두리 (12/15).
+   - 조각 색 = 실물 색 (config/worlds/soma.yaml): V 빨강 · L 주황 · T 노랑 · Z 파랑 · A 초록 · B 갈색 · P 보라
    - 글자는 모두 textContent 로만 넣는다. 대답 버튼은 없다 (말 · 글자 칸으로 대답, 3단계에서). */
 (() => {
   "use strict";
@@ -13,17 +13,18 @@
     L: "#f76b15",
     T: "#f5d90a",
     Z: "#3e63dd",
-    A: "#8d5a3b",
-    B: "#30a46c",
+    A: "#30a46c",
+    B: "#8d5a3b",
     P: "#8e4ec6",
   };
   const OTHER = "#94a3b8";
   const EDGE = "#0b0f14";
+  const NEXT_ALPHA = 0.35; // 다음 조각 자리 비침 정도 (0 = 안 보임, 1 = 놓인 조각과 같음)
   const STATUS = {
-    hand: "손이 보여요 — 손이 빠지면 읽어요 (기다리는 중)",
-    reading: "읽는 중이에요",
+    hand: "손이 빠지길 기다리는 중",
+    reading: "읽는 중",
     done: "다 맞췄어요!",
-    dead_end: "이대로는 해답이 없어요 — 마지막 조각을 다시 봐 주세요",
+    dead_end: "해답 없음 · 마지막 조각 확인",
   };
   const $ = (id) => document.getElementById(id);
 
@@ -57,12 +58,19 @@
     if (next && next.cells) {
       for (const c of next.cells) cubes.push({ piece: letterOf(next.piece), cell: c.map(Number), next: true });
     }
+    // 판독 좌표는 카메라용으로 유지하고 그림의 복사본만 같은 거리만큼 옮긴다.
+    for (const axis of [0, 1]) {
+      const values = cubes.map((q) => q.cell[axis]);
+      const shift = Math.max(0, -Math.min(...values)) - Math.max(0, Math.max(...values) - 2);
+      for (const q of cubes) q.cell[axis] += shift;
+    }
     cubes.sort((a, b) => a.cell[0] + a.cell[1] - (b.cell[0] + b.cell[1]) || a.cell[2] - b.cell[2]);
     const out = [];
     for (const q of cubes) {
-      const base = q.next ? mix(color(q.piece), "#ffffff", 0.6) : color(q.piece);
+      const base = color(q.piece);
       const [x, y, z] = q.cell;
-      const f = (face, pts, c) => out.push({ piece: q.piece, cell: q.cell, face, next: q.next, color: c, pts });
+      const f = (face, pts, c) =>
+        out.push({ piece: q.piece, cell: q.cell, face, next: q.next, color: c, edge: q.next ? base : EDGE, pts });
       f("left", [[x, y + 1, z], [x + 1, y + 1, z], [x + 1, y + 1, z + 1], [x, y + 1, z + 1]], mix(base, "#000000", 0.4));
       f("right", [[x + 1, y, z], [x + 1, y + 1, z], [x + 1, y + 1, z + 1], [x + 1, y, z + 1]], mix(base, "#000000", 0.25));
       f("top", [[x, y, z + 1], [x + 1, y, z + 1], [x + 1, y + 1, z + 1], [x, y + 1, z + 1]], base);
@@ -118,8 +126,22 @@
       });
       ctx.closePath();
       ctx.fillStyle = f.color;
-      ctx.fill();
-      ctx.stroke();
+      if (f.next) {
+        // 다음 조각 자리: 비치게 칠하고 조각 색 점선 테두리 (놓인 조각과 헷갈리지 않게)
+        ctx.globalAlpha = NEXT_ALPHA;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.setLineDash([4, 3]);
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = f.edge;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = EDGE;
+      } else {
+        ctx.fill();
+        ctx.stroke();
+      }
     }
   }
 
@@ -147,6 +169,7 @@
     setText("cube-status", status);
     setText("cube-order", "");
     setText("cube-ways", "");
+    setHidden("cube-picks", true);
     setList($("cube-next"), []);
     setList($("cube-log"), []);
     setHidden("cube-ask", true);
@@ -156,24 +179,34 @@
   }
 
   function render(c) {
-    if (!c) return clear("판독기가 이 앱에 연결되지 않았어요", "");
+    if (!c) return clear("판독기 미연결", "");
     if (!c.on) return clear("판독 꺼짐", c.reason || "");
     const r = c.report;
-    if (!r) return clear("아직 읽지 않았어요", c.reason || "");
+    if (!r) return clear("대기 중", c.reason || "");
 
-    setText("cube-status", STATUS[r.status] || r.status);
-    setText("cube-order", r.order.length ? `놓은 순서: ${r.order.join(" → ")}` : "아직 놓은 조각이 없어요");
-    setText("cube-ways", `이어지는 해답 ${r.ways_left}가지`);
-    const next = r.status === "done" ? [] : c.next || [];
-    setList($("cube-next"), next.map((m) => `${m.piece} — 이 자리에 놓으면 해답 ${m.ways}가지`));
+    const demo = c.reason?.startsWith("가짜 장비:");
+    setText("cube-status", (demo ? "모의 · " : "") + (STATUS[r.status] || r.status));
+    setText("cube-order", r.order.length ? `놓은 순서: ${r.order.join(" → ")}` : "놓은 조각 없음");
+    setText("cube-ways", `남은 해답 ${r.ways_left}가지`);
+    const uncertain = c.uncertain || r.status === "hand" || r.ambiguous?.length || c.age_s > 5;
+    const target = c.target && letterOf(c.target);
+    const next = uncertain || r.status !== "reading" ? [] :
+      (c.next || []).filter(m => !target || m.piece === target);
+    setText("cube-picks-title", target ? "전달 조각 위치" : "배치 후보");
+    setHidden("cube-picks", !next.length);
+    setList($("cube-next"), next.map((m) => `${m.piece} · ${m.ways}가지`));
     setList($("cube-log"), c.log || []);
 
     const asks = r.ambiguous || [];
     setHidden("cube-ask", !asks.length);
     setText("cube-ask-text", asks.length ? asks[asks.length - 1].say : "");
 
-    let reason = c.reason || "";
+    let reason = demo ? "" : c.reason || "";
     if (c.age_s != null && c.age_s > 5) reason = `${reason}${reason ? " · " : ""}마지막으로 읽은 지 ${Math.round(c.age_s)}초`;
+    if (!reason && !asks.length && r.status === "reading") {
+      if (uncertain) reason = "판독 확인 중";
+      else if (target && !next.length) reason = target + " 배치 위치 미확인";
+    }
     setText("cube-reason", reason);
     setHidden("cube-reason", !reason);
 

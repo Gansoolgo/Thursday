@@ -445,7 +445,7 @@ def test_fold_words_fold_right_away_then_stand_up(tmp_path, clock):  # noqa: F81
         b = fold_brain(hub, clock, said)
         assert connect(b).ok and b.question is None
         assert answer(b, clock, "팔 좀 접어 줄래?") == "fold"
-        assert b.question is None and "접힌 자세로 천천히 옮길게요" in said[-1]
+        assert b.question is None and "접을게요" in said[-1]
         finish(b, hub)
         np.testing.assert_allclose(arm_tip(hub), tip1(FOLD_LOW_1), atol=1.5)
         # 이미 접힌 팔은 다시 움직이지 않는다

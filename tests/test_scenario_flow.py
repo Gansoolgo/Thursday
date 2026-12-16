@@ -44,7 +44,11 @@ def test_stop_word_holds_the_arms_until_the_screen_releases_them():
     assert out.error == "", out.error
     assert any("멈췄어요" in s for _, s in out.says)
     assert [v.key for v in out.violations if v.key.endswith(":moved")] == []
-    assert [c.text for c in out.commands].count("조립 시작") >= 2  # 풀린 뒤 다시 시킴
+    # 풀린 뒤 "조립을 이어서 할까요?" 에 "응" (12/15) — 첫 "응" 은 "조각 전달을 시작할까요?" 대답
+    texts = [c.text for c in out.commands]
+    assert texts.count("응") >= 2 and texts.index("조립 시작") == 0, texts
+    resumed = [c for c in out.commands[2:] if c.text == "응"]
+    assert resumed and resumed[0].outcome == "started", out.commands
 
 
 def test_voice_give_from_full_storage_starts():
@@ -106,13 +110,13 @@ def test_folded_start_is_not_counted_as_a_failed_pick(monkeypatch):
 
 
 def test_folded_assembly_start_leaves_no_piece_out():
-    """접힌 자세에서 '조립 시작' 해도 조각을 '두 번 못 집어서 뺄게요' 로 빼지 않는다.
+    """접힌 자세에서 '조립 시작' 해도 조각을 빼지 않는다 ('직접 가져가 주세요').
 
     bcfd9db 에서는 팔이 안 움직인 채 조각마다 실패로 세어 뺐다. R.3(펴기를 첫 걸음으로)에서 고침.
     """
     out = flow.run(flow.Case("fold", "asm"))
     assert out.error == "", out.error
-    dropped = [s for _, s in out.says if "못 집어서 뺄게요" in s]
+    dropped = [s for _, s in out.says if "직접 가져가 주세요" in s]
     assert dropped == []
 
 

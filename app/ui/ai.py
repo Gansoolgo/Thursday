@@ -136,6 +136,7 @@ def transcribe(
         "ms": int((time.perf_counter() - t0) * 1000),
         "silent": False,
         "plain": text,
+        "hinted": hinted,  # 예문을 준 쪽 글자 (이름 판단에 쓴다, 12/14)
         "prompted": chosen == hinted and hinted != text,
     }
 

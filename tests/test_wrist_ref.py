@@ -5,6 +5,7 @@
 """
 
 import math
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -13,6 +14,7 @@ cv2 = pytest.importorskip("cv2")
 
 from app.skills.grasp import SHAPES  # noqa: E402
 from app.vision import wrist_align as wa  # noqa: E402
+from app.vision import wrist_ref as wr  # noqa: E402
 
 CUBE = 25.0
 F, W, H = 330.0, 640, 480
@@ -212,6 +214,7 @@ def test_all_masks_widens_box_and_keeps_biggest(monkeypatch):
     from app.vision import backend
     from spikes import wrist_align_check as wc
 
+    monkeypatch.setattr(wr, "SEG_SCALE", 1.0)  # 줄이기는 아래 test_all_masks_shrinks_* 에서 본다
     m = np.zeros((40, 40), bool)
     m[5:25, 5:25] = True
     m[35:38, 35:38] = True  # 넓힌 상자에 걸린 배경 조각
@@ -281,3 +284,125 @@ def test_model_device_from_config(monkeypatch):
     assert wc.model_device() == "CPU"
     monkeypatch.setattr(wc, "_devices", lambda: {})
     assert wc.model_device() == "CPU"
+
+
+def test_all_masks_shrinks_the_photo_and_maps_the_mask_back(monkeypatch):
+    """보는 자리에서 조각이 화면을 채우면 점수가 떨어져 (12/15 V 0.22 · T 0.46), 75% 로 줄여 넣고
+    찾은 마스크는 원래 크기 · 자리로 되돌린다."""
+    from app.vision import backend
+
+    got = []
+
+    def fake(path, device, rgb, confidence=0.5, box_grow=0.0):
+        got.append(rgb.shape)
+        h, w = rgb.shape[:2]
+        sw, sh = round(w * 0.75), round(h * 0.75)
+        x0, y0 = (w - sw) // 2, (h - sh) // 2
+        m = np.zeros((h, w), bool)
+        m[y0 : y0 + sh, x0 : x0 + sw // 2] = True  # 줄인 사진의 왼쪽 반
+        return [("soma_t_0", 0.9, m)]
+
+    monkeypatch.setattr(backend, "soma_segmentation", fake)
+    rgb = np.zeros((480, 640, 3), np.uint8)
+    ((_, _, mask),) = wr.all_masks(rgb, (Path("m.xml"), "CPU"))
+    assert got == [(480, 640, 3)]  # 모델에는 같은 크기 사진 (가운데에 줄여 둠)
+    assert mask.shape == (480, 640)
+    assert mask[:, :310].all() and not mask[:, 330:].any()  # 원래 사진의 왼쪽 반
+
+
+def test_wrist_mask_shrinks_more_only_when_not_found(monkeypatch):
+    """75% 로 그 조각을 못 찾으면 60% · 50% 로 더 줄여 본다 (12/15 T 쥔 사진). 찾으면 더 안 본다."""
+    from app.vision import backend
+
+    tried = []
+
+    def fake(path, device, rgb, confidence=0.5, box_grow=0.0):
+        h, w = rgb.shape[:2]
+        corner = tuple(int(v) for v in rgb[0, 0])  # 둘레 색이 같으니 줄인 크기는 가운데로 본다
+        filled = int((rgb[h // 2] != corner).any(axis=-1).sum())  # 줄인 사진이 차지한 폭
+        tried.append(round(filled / w, 2))
+        m = np.zeros((h, w), bool)
+        m[h // 2 - 5 : h // 2 + 5, w // 2 - 5 : w // 2 + 5] = True
+        return [("soma_t_0", 0.8, m)] if filled / w < 0.65 else [("soma_l_0", 0.9, m)]
+
+    monkeypatch.setattr(backend, "soma_segmentation", fake)
+    rgb = np.full((48, 64, 3), 200, np.uint8)
+    rgb[:, :32] = 10  # 사진 중간 색 (둘레) 과 다른 색이 줄인 자리를 채운다
+    rgb[:, 32:] = 90
+    model = (Path("m.xml"), "CPU")
+    assert wr.wrist_mask(rgb, "soma_t", model).any()
+    assert tried == [0.75, 0.59]  # 75% 에서 없음 → 60% 에서 찾고 멈춤
+    tried.clear()
+    assert wr.wrist_mask(rgb, "soma_l", model).any()
+    assert tried == [0.75]  # 75% 에서 찾으면 더 줄이지 않는다
+    tried.clear()
+    assert wr.wrist_mask(rgb, "soma_v", model) is None
+    assert tried == [0.75, 0.59, 0.5]  # 끝까지 못 찾으면 None
+
+
+def test_no_shrink_when_scale_is_one(monkeypatch):
+    monkeypatch.setattr(wr, "SEG_SCALE", 1.0)
+    small, back = wr._shrink(np.ones((4, 6, 3), np.uint8), 1.0)
+    assert small.shape == (4, 6, 3) and back(np.ones((4, 6))).all()
+
+
+BLUE, YELLOW, MAT, PAPER = (30, 50, 170), (220, 190, 40), (128, 128, 128), (250, 250, 250)
+
+
+def _z_scene():
+    """파란 조각 (왼쪽 큰 덩어리 + 오른쪽 칸) 을 노란 손가락이 세로로 가린 사진."""
+    rgb = np.full((120, 160, 3), MAT, np.uint8)
+    rgb[30:90, 20:80] = BLUE  # 왼쪽 큰 덩어리
+    rgb[30:70, 95:130] = BLUE  # 손가락 너머 오른쪽 칸
+    rgb[20:80, 80:95] = YELLOW  # 집게 손가락 (조각을 가림)
+    return rgb
+
+
+def test_piece_mask_joins_the_cell_split_off_by_the_gripper_finger():
+    """12/15 팔 1 Z: 손가락에 가려 모델이 두 후보로 나눔 → 가장 큰 것만 쓰면 옆 칸이 빠졌다."""
+    rgb = _z_scene()
+    left = np.zeros(rgb.shape[:2], bool)
+    left[25:95, 15:96] = True  # 넓힌 상자: 손가락 · 매트가 섞임
+    right = np.zeros_like(left)
+    right[28:72, 92:133] = True
+    hits = [("soma_z_0", 0.97, left), ("soma_z_0", 0.86, right)]
+    m = wr.piece_mask(rgb, hits, "soma_z")
+    assert m[60, 50] and m[50, 110]  # 두 덩어리 다
+    assert not m[50, 87]  # 손가락은 뺌
+    assert not m[92, 50] and not m[27, 20]  # 넓힌 상자에 섞인 매트는 뺌
+    assert wr.pick_mask([(p, s, wr.largest_blob(x)) for p, s, x in hits], "soma_z")[50, 110] == 0
+
+
+def test_piece_mask_drops_white_paper_glare_and_a_far_same_colour_blob():
+    rgb = np.full((120, 160, 3), MAT, np.uint8)
+    rgb[30:90, 20:80] = BLUE
+    rgb[30:90, 80:120] = PAPER  # 붙은 흰 칸 종이
+    rgb[100:115, 140:155] = BLUE  # 멀리 떨어진 같은 색 (다른 물건)
+    cand = np.zeros(rgb.shape[:2], bool)
+    cand[25:118, 15:158] = True
+    m = wr.piece_mask(rgb, [("soma_z_0", 0.9, cand)], "soma_z")
+    assert m[60, 50] and not m[60, 100] and not m[108, 148]
+    assert wr.piece_mask(rgb, [("soma_l_0", 0.9, cand)], "soma_z") is None  # 다른 조각뿐
+
+
+def test_piece_mask_without_colour_keeps_the_biggest_blob():
+    """흑백 · 회색 사진 (가짜 카메라 · 시험) 은 색으로 가를 수 없어 예전처럼 가장 큰 덩어리."""
+    m = np.zeros((40, 40), bool)
+    m[5:25, 5:25] = True
+    m[35:38, 35:38] = True
+    for rgb in (np.zeros((40, 40, 3), np.uint8), np.zeros((40, 40), np.uint8)):
+        out = wr.piece_mask(rgb, [("soma_l_0", 0.9, m)], "soma_l")
+        assert out.sum() == 400 and not out[36, 36]
+
+
+def test_clean_mask_drops_white_paper_and_glare_next_to_the_piece():
+    """12/15 팔 1: 조각 마스크가 옆 흰 칸 종이로 번짐 → 채도 낮은 화소를 뺀다."""
+    rgb = np.full((60, 80, 3), 128, np.uint8)  # 회색 매트
+    rgb[10:40, 10:40] = (200, 30, 30)  # 빨간 조각
+    rgb[10:40, 40:70] = (250, 250, 250)  # 붙은 흰 종이
+    mask = np.zeros((60, 80), bool)
+    mask[10:40, 10:70] = True  # 모델이 종이까지 잡음
+    m = wr.clean_mask(rgb, mask)
+    assert m[20, 20] and not m[20, 55]
+    assert wr.clean_mask(rgb[..., 0], mask) is None  # 흑백은 건드리지 않음
+    assert wr.clean_mask(rgb, np.zeros_like(mask)) is None

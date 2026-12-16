@@ -496,7 +496,7 @@ def find_cube(
 def _fill_holes(height: np.ndarray, min_mm: float, reach_px: int = 10) -> np.ndarray:
     """깊이가 빈 곳(NaN) 중 솟은 곳에 둘러싸인 곳만 이웃 높이로 채우고, 나머지는 0.
 
-    어두운 조각(보라 P · 갈색 A) 윗면은 깊이 카메라 빛을 먹어 통째로 빈다 (12/08 녹화).
+    어두운 조각(보라 P · 갈색 B) 윗면은 깊이 카메라 빛을 먹어 통째로 빈다 (12/08 녹화).
     빈 곳을 바닥(0)으로 보면 덩어리 모양이 깨진다.
     '둘러싸임' = 위 · 아래 · 왼 · 오른 네 방향 중 셋 이상에 reach_px 안 솟은 곳이 있음.
     높은 조각 옆 깊이 그림자(한쪽만 조각)까지 채우면 덩어리가 한 칸 커졌다 (12/09).
@@ -541,8 +541,10 @@ def _same_grid_near(pose: CubePose, prev: CubePose, full: np.ndarray, yaw: float
 
 
 def reindex(asm: dict[str, frozenset], old: CubePose, new: CubePose) -> dict | None:
-    """old 자리 칸 번호 → new 자리 칸 번호 (칸 가운데를 옮겨 반올림). 3×3 밖이면 None."""
+    """이전 격자를 새 격자로 옮긴다. 조각이 휘어지거나 겹치는 반올림은 거부한다."""
     out = {}
+    turns = round((old.yaw_deg - new.yaw_deg) / 90) % 4
+    offset = None
     for p, cs in asm.items():
         moved = []
         for x, y, z in cs:
@@ -551,6 +553,12 @@ def reindex(asm: dict[str, frozenset], old: CubePose, new: CubePose) -> dict | N
             i, j = int(np.floor(float(u) / CUBE_MM)), int(np.floor(float(v) / CUBE_MM))
             if not (0 <= i < 3 and 0 <= j < 3):
                 return None
+            for _ in range(turns):
+                x, y = -y, x
+            shift = (i - x, j - y)
+            if offset is not None and shift != offset:
+                return None
+            offset = shift
             moved.append((i, j, z))
         out[p] = frozenset(moved)
     return out
