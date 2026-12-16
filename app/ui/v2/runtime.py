@@ -270,16 +270,23 @@ def attach_cube(brain) -> None:
 
         asm_.cube = latest
         asm_.advisor = CubeAdvisor()
-        from app.ui.v2.cube import CubeLoop
+        from app.ui.v2.cube import CubeLoop, next_moves
 
         if isinstance(brain.cube_loop, CubeLoop):
-            brain.cube_loop.opening_piece = lambda: (
-                asm_.opening
-                if getattr(asm_, "active", False)
-                and asm_.opening
-                and (asm_.opening in asm_.order or asm_.opening in asm_.placed)
-                else None
-            )
+
+            def delivery_queue():
+                if not getattr(asm_, "active", False):
+                    return ()
+                aside = getattr(asm_, "aside", ())
+                skip = getattr(asm_, "screen_skip", ())
+                return tuple(p for p in asm_.placed if p not in aside) + tuple(
+                    p for p in asm_.order if p not in skip
+                )
+
+            brain.cube_loop.delivery_queue = delivery_queue
+            asm_.screen_rank = lambda seen: [
+                "soma_" + m["piece"].lower() for m in next_moves(seen, keep=7)
+            ]
 
 
 def warm_llm() -> threading.Thread | None:

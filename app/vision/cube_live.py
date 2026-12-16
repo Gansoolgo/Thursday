@@ -507,6 +507,7 @@ class CubeLive:
         self.busy = True  # 켤 때 이미 놓인 조각도 한 번 읽는다 (12/09)
         self.quiet_t: float | None = None
         self.read_t = -1e9  # 마지막으로 읽은 때
+        self._seat_ok = False
         self._pending: tuple | None = None  # 다시 읽기에서 처음 본 바뀐 결과 (한 번 더 보면 받음)
         self.tries = 0
 
@@ -786,6 +787,7 @@ class CubeLive:
     def step_view(self, obs: Obs) -> CubeReport:
         self.t = obs.t
         if obs.hand:
+            self._seat_ok = False
             self._pending = None
             self.busy, self.quiet_t, self.tries = True, None, 0
             return self.report()
@@ -793,7 +795,11 @@ class CubeLive:
             self.quiet_t = obs.t
         if self.busy and obs.t - self.quiet_t >= QUIET_S - 1e-6:
             self.busy = False
+            old = self.state.copy()
+            seats = [a for a in self.ambiguous if a["kind"] == "seat"]
             self._read_once(obs)
+            if old == self.state and not self.ambiguous:
+                self.ambiguous = seats
             self.read_t = obs.t
         elif (
             not self.busy
@@ -803,6 +809,21 @@ class CubeLive:
         ):
             self._reread(obs)
         return self.report()
+
+    def _seat_normal(self, obs: Obs, asks: list[dict]) -> bool:
+        """같은 조각의 보이는 모든 기둥이 정상 오차 안에 들어왔는지 확인한다."""
+        if len(asks) != 1 or asks[0]["kind"] != "seat" or self.pose is None or obs.view is None:
+            return False
+        levels, top = cr._levels(self.state)
+        mask = np.zeros((3, 3), dtype=bool)
+        for piece in self.state:
+            if asks[0]["options"] == [_name(piece)]:
+                mask = np.asarray(top) == piece
+                break
+        if not mask.any():
+            return False
+        delta = self._hts(obs.view, self.pose)[mask] - cr._expect(levels, self.blur_mm)[mask]
+        return bool(np.all(np.isfinite(delta) & (np.abs(delta) <= 10.0)))
 
     def _reread(self, obs: Obs) -> None:
         """다시 읽기: 바뀐 게 없으면 그대로. 바뀌었으면 두 번 연속 같은 결과일 때만 받는다."""
@@ -815,9 +836,12 @@ class CubeLive:
         )
         if self.order == keep["order"] and self.state == keep["state"]:
             self._pending = None
-            if not self.ambiguous:
-                self.ambiguous = keep["ambiguous"]  # 바뀐 게 없으면 묻던 것은 그대로 둔다
+            normal = not self.ambiguous and self._seat_normal(obs, keep["ambiguous"])
+            if not self.ambiguous and not (normal and self._seat_ok):
+                self.ambiguous = keep["ambiguous"]
+            self._seat_ok = normal and bool(self.ambiguous)
             return
+        self._seat_ok = False
         if self._pending == got:
             self._pending = None  # 두 번 연속 같은 결과 → 받음
             return

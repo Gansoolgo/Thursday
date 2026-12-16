@@ -58,6 +58,12 @@
     if (next && next.cells) {
       for (const c of next.cells) cubes.push({ piece: letterOf(next.piece), cell: c.map(Number), next: true });
     }
+    // 판독 좌표는 카메라용으로 유지하고 그림의 복사본만 같은 거리만큼 옮긴다.
+    for (const axis of [0, 1]) {
+      const values = cubes.map((q) => q.cell[axis]);
+      const shift = Math.max(0, -Math.min(...values)) - Math.max(0, Math.max(...values) - 2);
+      for (const q of cubes) q.cell[axis] += shift;
+    }
     cubes.sort((a, b) => a.cell[0] + a.cell[1] - (b.cell[0] + b.cell[1]) || a.cell[2] - b.cell[2]);
     const out = [];
     for (const q of cubes) {
@@ -182,7 +188,11 @@
     setText("cube-status", (demo ? "모의 · " : "") + (STATUS[r.status] || r.status));
     setText("cube-order", r.order.length ? `놓은 순서: ${r.order.join(" → ")}` : "놓은 조각 없음");
     setText("cube-ways", `남은 해답 ${r.ways_left}가지`);
-    const next = r.status === "done" ? [] : c.next || [];
+    const uncertain = c.uncertain || r.status === "hand" || r.ambiguous?.length || c.age_s > 5;
+    const target = c.target && letterOf(c.target);
+    const next = uncertain || r.status !== "reading" ? [] :
+      (c.next || []).filter(m => !target || m.piece === target);
+    setText("cube-picks-title", target ? "전달 조각 위치" : "배치 후보");
     setHidden("cube-picks", !next.length);
     setList($("cube-next"), next.map((m) => `${m.piece} · ${m.ways}가지`));
     setList($("cube-log"), c.log || []);
@@ -193,6 +203,10 @@
 
     let reason = demo ? "" : c.reason || "";
     if (c.age_s != null && c.age_s > 5) reason = `${reason}${reason ? " · " : ""}마지막으로 읽은 지 ${Math.round(c.age_s)}초`;
+    if (!reason && !asks.length && r.status === "reading") {
+      if (uncertain) reason = "판독 확인 중";
+      else if (target && !next.length) reason = target + " 배치 위치 미확인";
+    }
     setText("cube-reason", reason);
     setHidden("cube-reason", !reason);
 

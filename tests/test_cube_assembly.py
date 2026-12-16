@@ -709,14 +709,88 @@ def test_opening_once_per_round_and_actual_fallback(two, monkeypatch):
     assert a.last_opening == "soma_t"
 
 
-def test_confirmed_opening_first_on_screen():
+def _linked_loop(a, rep):
     loop = cb.CubeLoop(frames=lambda: (None, None, None, None), make_live=lambda: None)
+    runtime.attach_cube(SimpleNamespace(assembly=a, cube_loop=loop))
+    loop.report = cl.CubeReport.from_dict(rep)
+    loop.read_at = loop.wall()
+    return loop
+
+
+def test_confirmed_opening_first_on_screen():
     original = cb.next_moves({})
     target = cb.next_moves({}, keep=7)[-1]["piece"]
-    a = SimpleNamespace(active=True, opening="soma_" + target.lower(), order=[], placed=[])
-    runtime.attach_cube(SimpleNamespace(assembly=a, cube_loop=loop))
-    assert loop._moves({}) == original
-    a.order.append(a.opening)
-    assert loop._moves({})[0]["piece"] == target
-    assert loop._moves({"soma_l": L2}) == cb.next_moves({"soma_l": L2})
+    a = SimpleNamespace(active=True, order=[], placed=[])
+    loop = _linked_loop(a, report({}))
+    assert loop.status()["next"] == original
+    a.order.append("soma_" + target.lower())
+    assert loop.status()["next"][0]["piece"] == target
     assert cb.next_moves({}) == original
+
+
+def test_screen_delivery_and_overlay_follow_unplaced_piece():
+    a = SimpleNamespace(active=True, placed=["soma_l"], order=["soma_v", "soma_z"])
+    loop = _linked_loop(a, report({}))
+    assert loop.status()["target"] == "soma_l"
+    loop.report = cl.CubeReport.from_dict(report({"soma_l": L2}))
+    assert loop.status()["target"] == "soma_v"
+    assert [m["piece"] for m in loop.status()["next"]] == ["V"]
+    loop.live = SimpleNamespace(
+        cams=SimpleNamespace(top_cam=SimpleNamespace(project=lambda xyz: xyz[:, :2]))
+    )
+    loop.size = (100, 100)
+    assert {m["piece"] for m in loop.overlay()} == {"V"}
+    a.placed.append(a.order.pop(0))
+    assert loop.status()["target"] == "soma_v"
+    a.aside = {"soma_v"}
+    assert loop.status()["target"] == "soma_z"
+    for rep in [
+        report({"soma_l": L2}, status="hand"),
+        report({"soma_l": L2}, order=["L?"]),
+        report({"soma_l": L2}, ambiguous=[{"kind": "seat"}]),
+    ]:
+        loop.report = cl.CubeReport.from_dict(rep)
+        assert loop.status()["uncertain"]
+        assert loop.status()["next"] == loop.overlay() == []
+    a.order = ["soma_p"]
+    loop.report = cl.CubeReport.from_dict(_lt())
+    assert loop.status()["target"] == "soma_p"
+    assert loop.status()["next"] == loop.overlay() == []
+
+
+def test_screen_best_position_beats_total_across_positions(two):
+    a, sk = _flow(two, {"ws": ws(("soma_t", "S1"), ("soma_z", "S2"))}, used=("soma_l",))
+    loop = _linked_loop(a, report({"soma_l": L2}))
+    assert loop.status()["next"][0]["piece"] == "Z"
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    assert a.bench.seen == {"soma_l": L2}
+    assert sk.calls[0][2] == loop.status()["target"] == "soma_z"
+
+
+def test_live_no_solution_does_not_pick_by_kind(two):
+    a, sk = _flow(two, {"ws": ws(("soma_v", "S1"))})
+    loop = _linked_loop(a, report({"soma_l": L2, "soma_t": L2}))
+    a.start()
+    a.tick(True, set())
+    assert not sk.calls
+    assert not loop.status()["next"]
+
+
+def test_live_ambiguous_pauses_only_until_confirmed(two):
+    a, sk = _flow(two, {"ws": ws(("soma_t", "S1"), ("soma_z", "S2"))}, used=("soma_l",))
+    loop = _linked_loop(a, report({"soma_l": L2}, ambiguous=[{"kind": "seat"}]))
+    a.start()
+    assert any("불확실" in line for line in a.tick(True, set()))
+    assert a.active and a.cube_unsure and not sk.calls
+    loop.report = cl.CubeReport.from_dict(report({"soma_l": L2}, order=["L?"]))
+    loop.read_at += 0.1
+    assert not a.tick(True, set())
+    assert a.active and a.cube_unsure and not sk.calls
+    loop.report = cl.CubeReport.from_dict(report({"soma_l": L2}))
+    loop.read_at += 0.1
+    a.tick(True, set())
+    settle(a, two)
+    assert not a.cube_unsure
+    assert sk.calls[0][2] == loop.status()["target"] == "soma_z"

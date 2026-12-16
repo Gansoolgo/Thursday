@@ -101,6 +101,24 @@ def test_reread_takes_change_only_when_seen_twice(monkeypatch):
     assert len(r.order) == 2
 
 
+def test_seat_needs_two_clean_depth_reads(monkeypatch):
+    b = Bench()
+    one = {ORDER[0]: SOL[ORDER[0]]}
+    b.place(one)
+    live = b.live
+    live.ambiguous = []
+    live._ask("seat", "높이 확인", [letter(ORDER[0])])
+    monkeypatch.setattr(live, "_read_once", lambda obs: setattr(live, "ambiguous", []))
+    expected = live._expect(live.state)
+    errors = iter((0, np.nan, 0, 17, 0, 0))
+    monkeypatch.setattr(live, "_hts", lambda view, pose: expected + next(errors))
+    for _ in range(5):
+        assert b.frame(one).ambiguous
+    assert not b.frame(one).ambiguous
+    live._ask("check", "모양 확인", [letter(ORDER[0])])
+    assert b.frame(one).ambiguous and b.frame(one).ambiguous
+
+
 def test_seven_pieces_to_done():
     """7조각을 하나씩 → 순서 7개 · 상태 done · 남은 해답 수는 줄기만 한다."""
     b = Bench()

@@ -117,6 +117,16 @@ def test_off_shows_reason():
 
 
 @needs_node
+def test_only_show_the_delivery_target():
+    c = sample(2)
+    c["target"] = "soma_" + c["next"][-1]["piece"].lower()
+    assert show(c)["next"] == [show(sample(2))["next"][-1]]
+    c["uncertain"] = True
+    assert show(c)["next"] == []
+    assert show(sample(3))["next"] == []
+
+
+@needs_node
 def test_not_connected():
     """두뇌에 판독기가 없으면(cube None) 연결 안 됨이라고만."""
     assert "연결" in show(None)["status"]
@@ -177,3 +187,34 @@ def test_page_has_card_and_script():
     assert (ROOT / "app" / "ui" / "v2" / "static" / "style.css").read_text(encoding="utf-8").count(
         "#cube-"
     ) >= 1
+
+
+@needs_node
+def test_shifted_t_and_p_fit_without_moving_camera_cells():
+    """사진의 T와 P. 카메라용 y=3을 보존하고 그림에서만 둘 다 한 칸 옮긴다."""
+    t = [[0, 1, 0], [1, 1, 0], [2, 1, 0], [1, 2, 0]]
+    move = cube.next_moves({"soma_t": frozenset(map(tuple, t))})[0]
+    assert move["piece"] == "P" and move["ways"] == 93
+    assert max(c[1] for c in move["cells"]) == 3
+    result = run_js(
+        PAGE
+        + f"const t={json.dumps(t)}, p={json.dumps(move)};"
+        + "out([win.HBCube.faces({soma_t:t},p),t,p]);"
+    )
+    faces, original, proposal = result
+    assert original == t and proposal == move
+    for letter, cells in [("T", t), ("P", move["cells"])]:
+        got = frozenset(tuple(f["cell"]) for f in faces if f["piece"] == letter)
+        assert got == {(x, y - 1, z) for x, y, z in cells}
+        assert got in soma.placements("soma_" + letter.lower())
+    assert len({tuple(f["cell"]) for f in faces}) == 8
+
+
+def test_all_complete_layouts_can_be_stacked():
+    """받침이 있는 조각을 먼저 놓아도 다른 조각의 받침은 줄지 않는다."""
+    for sol in soma.solutions():
+        filled = set()
+        while filled != soma.CUBE:
+            ready = [c for c in sol.values() if not c & filled and soma.supported(c, filled)]
+            assert ready
+            filled.update(*ready)

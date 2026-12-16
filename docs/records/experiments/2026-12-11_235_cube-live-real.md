@@ -1,6 +1,6 @@
 # 실험 기록: 한방 v2 앱에서 소마 큐브 판독을 실물로 돌려 보기
 
-결론: 12월 16일 녹화 재생은 8/11, 연속 제거·재조립 모의 시험은 216/216이었다. 12월 11일 실물 시험에서는 빼지 않으면 2번 모두 완성했고, 빼면 2번 모두 복구하지 못했다. 양팔 준비와 AI 추천은 모의 조립에서 확인했다. 첫 조각 모의 추첨에서 연속 반복은 3,436회에서 1,163회로 줄었다. 간결한 카드 화면 관련 시험 80개를 통과했다. 수정 뒤 실물 확인은 남았다.
+결론: 12월 16일 녹화 재생은 8/11, 연속 제거·재조립 모의 시험은 216/216이었다. 12월 11일 실물 시험에서는 빼지 않으면 2번 모두 완성했고, 빼면 2번 모두 복구하지 못했다. 양팔 준비와 AI 추천은 모의 조립에서 확인했다. 첫 조각 모의 추첨에서 연속 반복은 3,436회에서 1,163회로 줄었다. 간결한 카드 화면 관련 시험 80개를 통과했다. 수정 뒤 실물 확인은 남았다. 12월 16일 모의 시험에서 화면 추천과 첫 집기가 Z로 일치했다. 같은 날 실물에서는 L과 A를 알아봤지만 L 하나일 때 위치를 확정하지 못했다.
 
 - 결과: 부분 성공
 - 날짜: 2026-12-11
@@ -249,3 +249,69 @@ for penalty in [False,True]:
 - SampleCube의 두 조각 상태를 Chrome에서 확인했다. 남은 해답 61가지, 추천 T 13가지, L 10가지, P 8가지였다.
 - `python -B -m pytest -q -p no:cacheprovider tests/test_cube_assembly.py --tb=short tests/test_cube_card_v2.py tests/test_cube_loop_v2.py tests/test_cube_overlay_v2.py` → 80 passed in 9.55s
 - `ruff check --no-cache tests/test_cube_card_v2.py` → All checks passed!
+
+## 2026-12-16 · T 다음 P 추천 그림 재현 (초안)
+
+- #235 · Codex · 사진과 같은 방향의 T를 모의 입력했다. 실물 좌표는 확인하지 않았다.
+- T 시작 행 1에서 고정 격자 해답은 0개, 격자 이동을 허용하면 480개다. P 추천 4칸 중 3칸은 y=3이다. 시작 행 0으로 함께 옮기면 P가 격자 안에 들어오며 겹침 없이 해답 93개다.
+- 받침 조건으로 끝까지 채울 수 있는 수는 T 480/480, T와 P 93/93이다. 실물 배치 시험은 하지 않았다.
+
+```powershell
+$bin='.venv/Scripts'
+& "$bin/python.exe" -B -c "from app.ui.v2 import cube as c; from app.vision.cube_live import ways_left; from app.core import soma
+for y in [0,1]:
+ t=frozenset([(0,y,0),(1,y,0),(2,y,0),(1,y+1,0)]); s={'soma_t':t}; print(y,ways_left(s),len(c._ids(s)),c.next_moves(s)); p=frozenset(map(tuple,c.next_moves(s)[0]['cells']));print('P valid',p in soma.placements('soma_p'), 'overlap',p&t,'pair',ways_left(dict(s,soma_p=p)))
+"
+& "$bin/python.exe" -B -c "from app.ui.v2 import cube as c; from app.core import soma
+s={'soma_t':frozenset([(0,0,0),(1,0,0),(2,0,0),(1,1,0)])}
+for n in range(2):
+ ids=c._ids(s); good=0
+ for i in ids:
+  sol=c._SOLS[i]; filled=set().union(*s.values())
+  while True:
+   new=filled.union(*(cells for cells in sol.values() if soma.supported(cells,filled)))
+   if new==filled: break
+   filled=new
+  good+=len(filled)==27
+ print(len(ids),good)
+ s['soma_p']=frozenset(map(tuple,c.next_moves(s)[0]['cells']))
+"
+```
+
+## 2026-12-16 · #279 추천 격자와 실물 조립 관찰 (초안)
+
+모의 화면에서는 T와 P가 같은 격자 안에 들어갔다. 실물은 기존 서버에서 3개를 전달한 뒤 H1 복귀 오차로 조립이 멈췄다.
+
+- #235 · Codex · 부분 성공. 새 카드와 hand3_v3 적용 전의 실물 서버를 관찰했다. 사람이 조립을 시작했다. 앱 /ws에 보낸 질문은 “작업대 상태 알려 줘”였다. 응답은 “위 카메라가 아직 조각을 못 봤어요.”였다.
+- /ws 상태를 150초 동안 관찰했다. L 손 전달 뒤 첫 판독은 L 480가지였다. L 높이 17mm 확인 질문이 남았고 cube_used는 비었다. 화면 후보는 Z 76, T 72, P 49였고 양팔은 V와 A를 집었다.
+- V는 H2, A는 H1에 놓았다. A를 놓을 때 Z 집기를 시작했다. “전달 칸 1에서 돌아오다가 팔 1이 멈췄어요 (STATE_INVALID · 자리에 안 옴 — 손끝 17mm 차이 (기준 15mm) — 집게 안 닫음).” 이후 조립은 비활성이었다.
+- 정면과 측면에서 L과 A가 붙어 있고 V가 따로 있는 장면을 확인했다. 판독은 L·A 8가지였다. 위치와 방향의 정량 오차는 (확인 필요). 영상 파일은 저장하지 않았다.
+- 모의 시험에서 전체 11520개 해답을 받침 조건으로 끝까지 쌓을 수 있었다. 새 화면의 실물 시험은 (확인 필요).
+
+```powershell
+$bin='.venv/Scripts'
+& "$bin/python.exe" -B -m pytest -q -p no:cacheprovider tests/test_cube_assembly.py --tb=short tests/test_cube_card_v2.py tests/test_cube_loop_v2.py tests/test_cube_overlay_v2.py tests/test_assembly.py tests/test_assembly_flow.py tests/test_palm_handover.py tests/test_server_v2.py
+# 375 passed, 1 skipped in 111.90s (0:01:51)
+& "$bin/ruff.exe" check --no-cache app/core/assembly.py tests/test_cube_assembly.py tests/test_cube_card_v2.py; & "$bin/ruff.exe" format --check --no-cache app/core/assembly.py tests/test_cube_assembly.py tests/test_cube_card_v2.py; git diff --check; & "$bin/python.exe" -B -m pytest -q -p no:cacheprovider tests/test_cube_assembly.py --tb=short tests/test_cube_card_v2.py tests/test_cube_loop_v2.py tests/test_cube_overlay_v2.py
+# All checks passed!
+# 3 files already formatted
+# 83 passed in 18.00s
+```
+
+## 2026-12-16 · 판독 화면과 전달 순서 일치 (초안)
+
+모의 장비에서 화면의 첫 추천과 팔이 처음 집는 조각이 Z로 일치했다. 실물 시험은 하지 않았다.
+
+- #235 · Codex 구현 · Claude 분리와 재시험 · 부분 성공
+- 세운 L에서 화면은 Z를 추천했지만 팔은 T를 골랐다. 화면은 가장 좋은 한 자리의 해답 수를, 팔은 모든 자리의 합을 썼기 때문이다. 이제 두 팔이 비고 판독이 확정되면 화면 순서를 먼저 쓴다.
+- 판독이 애매하면 추천을 숨기고 새로 집지 않는다. 확정되면 다시 집는다.
+- 높이 확인 질문은 정상 높이가 두 번 이어지면 사라진다. 실물에서는 L 높이가 17mm 높다는 질문이 계속 남았다.
+- 실물에서 판독 정확도가 달라지는지는 (확인 필요).
+
+```powershell
+$py='C:/Users/lenovo/Downloads/Thursday/.venv/Scripts/python.exe'
+& $py -B -m pytest -q -p no:cacheprovider --tb=short
+# 5845 passed, 10 skipped, 2 xfailed, 1 xpassed, 1 warning in 972.25s (0:16:12)
+& $py -m ruff check --no-cache .
+# All checks passed!
+```
