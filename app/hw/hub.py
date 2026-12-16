@@ -438,7 +438,20 @@ class Hub:
                 return Done(False, "작업 중에는 다시 연결할 수 없습니다")
             self._drop_arm(slot)
             role, default_id = ARM_SLOTS[slot][1], ARM_SLOTS[slot][2]
-            arm = self.arm_factory(port, role, arm_id or default_id)
+            # 팔로워 서보 위치 제어 게인 (devices.yaml robots.<자리>.pid = [P, I, D]).
+            # 없으면 LeRobot 기본. 관절 5개에만 쓰고 집게는 기본 그대로
+            # (robot.configure_follower, 12/15 측정)
+            pid = self.robot_default(slot).get("pid") if role == "follower" else None
+            if pid and not isinstance(pid, (list, tuple)):
+                why = f"[P, I, D] 목록이어야 함: {pid!r}"
+                return Done(False, f"서보 게인 설정 오류 ({slot}): {why}")
+            try:
+                if pid:
+                    arm = self.arm_factory(port, role, arm_id or default_id, pid=tuple(pid))
+                else:
+                    arm = self.arm_factory(port, role, arm_id or default_id)
+            except ValueError as e:  # 게인 설정이 틀리면 그 팔만 연결 실패 (모두 연결은 계속)
+                return Done(False, f"서보 게인 설정 오류 ({slot}): {e}")
             with contextlib.suppress(Exception):  # 기록기를 못 붙여도 연결은 그대로
                 arm.motion_log = self.motion_log
             try:

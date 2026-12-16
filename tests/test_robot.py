@@ -151,6 +151,80 @@ def test_connect_failure_is_a_status_not_a_crash():
     assert arm.error
 
 
+def test_follower_gains_go_to_joints_only_not_the_gripper():
+    """12/15: P 32 · I 2 로 작은 명령 무시 · 처짐이 줄었다. 집게는 쥐는 동안 I 가 힘을 쌓아 과열될
+    수 있고 잡힘 판정 (부하 5%) 이 기본 게인에서 잰 값이라 LeRobot 기본 게인 그대로 둔다."""
+    import contextlib
+    from types import SimpleNamespace
+
+    writes = []
+
+    class Bus:
+        motors = [
+            "shoulder_pan",
+            "shoulder_lift",
+            "elbow_flex",
+            "wrist_flex",
+            "wrist_roll",
+            "gripper",
+        ]
+        torque_off = False
+
+        @contextlib.contextmanager
+        def torque_disabled(self):
+            self.torque_off = True
+            yield
+            self.torque_off = False
+
+        def configure_motors(self):
+            writes.append(("configure_motors",))
+
+        def write(self, name, motor, value):
+            assert self.torque_off  # EEPROM 값은 토크를 끈 채 쓴다 (LeRobot 과 같음)
+            writes.append((name, motor, value))
+
+    cfg = SimpleNamespace(
+        position_p_coefficient=16, position_i_coefficient=0, position_d_coefficient=32
+    )
+    rb.configure_follower(SimpleNamespace(bus=Bus(), config=cfg), (32, 2, 30))
+    got = {(n, m): v for n, m, v in (w for w in writes if len(w) == 3)}
+    for j in Bus.motors[:5]:
+        assert (
+            got[("P_Coefficient", j)],
+            got[("I_Coefficient", j)],
+            got[("D_Coefficient", j)],
+        ) == (32, 2, 30)
+    assert (got[("P_Coefficient", "gripper")], got[("I_Coefficient", "gripper")]) == (16, 0)
+    assert got[("Max_Torque_Limit", "gripper")] == 500 and writes[0] == ("configure_motors",)
+
+
+def test_follower_gains_out_of_range_are_refused():
+    with pytest.raises(ValueError):
+        rb.SO101Arm("COM_TEST", pid=(60, 0, 32))
+    with pytest.raises(ValueError):
+        rb.SO101Arm("COM_TEST", pid=(32, 9, 32))
+    assert rb.SO101Arm("COM_TEST").pid is None  # 기본 = LeRobot 게인 (바꾸지 않음)
+
+
+def test_follower_gains_are_checked_before_any_rounding():
+    """Codex 리뷰 (12/16): int() 로 먼저 자르면 [32, 0.5, 32] 의 I 가 0 이 되고 [48.9, -0.5, 32] 가
+    (48, 0, 32) 로 통과해, 적은 값과 다른 게인이 조용히 서보에 들어간다. 정수만 받는다."""
+    for bad in (
+        (32, 0.5, 32),
+        (48.9, 0, 32),
+        (32, -0.5, 32),
+        (32, -1, 32),
+        (True, 0, 32),
+        (32, 2, 256),
+        (32, 2, 32.5),
+        ("32", 2, 32),
+        (32, 2),
+    ):
+        with pytest.raises(ValueError):
+            rb.SO101Arm("COM_TEST", pid=bad)
+    assert rb.SO101Arm("COM_TEST", pid=[32, 2, 32]).pid == (32, 2, 32)  # YAML 은 목록
+
+
 def test_steps_start_and_end_gently():
     """S 곡선 (#96): 처음 · 마지막 걸음이 가운데 걸음보다 작다 → 출발 · 정지가 툭 끊기지 않음."""
     steps = rb.steps_toward([0] * 6, [27, 0, 0, 0, 0, 0], speed_pct=30)
