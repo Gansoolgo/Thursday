@@ -142,7 +142,8 @@ def took_pico_restart(path: Path = PICO_RESTART_MARK, max_s: float = PICO_RESTAR
         path.unlink()
     except OSError:
         pass
-    return t is not None and 0 <= time.time() - t <= max_s
+    # 적을 때 소수 셋째 자리로 반올림해 바로 읽으면 조금 미래일 수 있다 (CI 12/17)
+    return t is not None and -1.0 <= time.time() - t <= max_s
 
 
 def build_hub(cfg: V2Config, *, mock: bool) -> hb.Hub:
