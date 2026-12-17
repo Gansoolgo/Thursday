@@ -334,6 +334,8 @@ def attach_cube(brain) -> None:
             asm_.screen_rank = lambda seen: [
                 "soma_" + m["piece"].lower() for m in next_moves(seen, keep=7)
             ]
+            # 판독기 주도 조립: 조립 흐름도 판독기의 같은 계획을 따른다 (다음 조각 · 건넬 차례)
+            asm_.plan = getattr(brain.cube_loop, "plan", None)
 
 
 def warm_llm() -> threading.Thread | None:
@@ -1371,6 +1373,10 @@ def build_cube(
         log = getattr(brain, "log", None)
         if log is not None:  # 판독 상태가 바뀔 때마다 사건 기록에 {"type": "cube", ...} (12/16)
             loop.on_note = lambda snap: log.note("cube", snap)
+        if conf["reader_led"]:  # 판독기 주도 조립 (시험용, docs/intent/reader-led-assembly.md)
+            from app.core.reader_plan import ReaderPlan
+
+            loop.plan = ReaderPlan()
         return loop
 
     return make

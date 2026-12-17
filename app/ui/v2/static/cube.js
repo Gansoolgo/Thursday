@@ -192,7 +192,8 @@
     setText("cube-ways", `남은 해답 ${r.ways_left}가지`);
     const uncertain = c.uncertain || r.status === "hand" || r.ambiguous?.length || c.age_s > 5;
     const target = c.target && letterOf(c.target);
-    const next = uncertain || r.status !== "reading" ? [] :
+    // fixed: 판독기 주도 조립 — 계획의 점선은 손 · 애매함과 상관없이 그대로 그린다
+    const next = c.fixed ? (c.next || []) : uncertain || r.status !== "reading" ? [] :
       (c.next || []).filter(m => !target || m.piece === target);
     setText("cube-picks-title", target ? "전달 조각 위치" : "배치 후보");
     setHidden("cube-picks", !next.length);
@@ -205,7 +206,7 @@
 
     let reason = demo ? "" : c.reason || "";
     if (c.age_s != null && c.age_s > 5) reason = `${reason}${reason ? " · " : ""}마지막으로 읽은 지 ${Math.round(c.age_s)}초`;
-    if (!reason && !asks.length && r.status === "reading") {
+    if (!reason && !asks.length && r.status === "reading" && !c.fixed) {
       if (uncertain) reason = "판독 확인 중";
       else if (target && !next.length) reason = target + " 배치 위치 미확인";
     }
