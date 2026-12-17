@@ -167,8 +167,12 @@ def test_p1_2_recheck_place_held_checks_that_the_arm_came_back():
         return [60.0, 130.0, 80.0, *t[3:]] if t[2] > 140.0 else None
 
     arm = LagArm([150.0, 235.0, 150.0, 0.0, 0.0, 15.0], stuck)
-    r = drop_skill(arm).place_held("follower_1", "H1", HELD)
+    releases = []
+    r = drop_skill(arm).place_held(
+        "follower_1", "H1", HELD, on_release=lambda ts: releases.append(len(arm.sent))
+    )
     assert r.status == "HOLD" and r.observations.get("released") is True  # 놓기는 했다
+    assert len(releases) == 1 and releases[0] < len(arm.sent)  # 복귀 명령 전에 알렸다.
     # 대기 자리에 안 왔으니 빈 집게를 닫지 않고 그 자리에 세운다 (12/09 빈 집게 닫기 전 도착 확인)
     assert r.observations["run_status"] == "FAILED"
     assert "집게 안 닫음" in r.observations["run_message"] and arm.stopped
@@ -223,12 +227,12 @@ def test_p2_1_the_last_drop_waits_for_the_arm_to_come_back_before_finishing(two)
     a.held_t = {"follower_1": clock.t - 10}
     a.tick(True, set())
     said = settle(a, two)
-    assert a.active and a.astray == {"follower_1"} and "조립 끝" not in " ".join(said)
+    assert a.active and a.astray == {"follower_1"} and "조각을 다 건넸어요." not in said
     two.release_arm("follower_1")
     a.tick(True, set())
     assert sk.calls[-1] == ("back", "follower_1")
     said = settle(a, two)
-    assert said[-1] == "조각을 다 건넸어요. 조립 끝!" and not a.active
+    assert said[-1] == "조각을 다 건넸어요." and not a.active
 
 
 # ---------------- P2-2 열기 명령을 보냈는지 · 열렸는지 모름 ----------------

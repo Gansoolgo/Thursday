@@ -11,8 +11,6 @@ from __future__ import annotations
 from test_assembly import Skills, flow, settle, two, ws
 from test_brain_v2 import hub
 
-from app.core import assembly as asm
-
 
 class _Clock:
     def __init__(self) -> None:
@@ -37,32 +35,44 @@ def test_i7_table_unknown_is_not_said_while_an_arm_is_moving(two):
     assert said == [] and a.table_unknown
 
 
-def test_i7_table_unknown_is_said_at_most_once_in_the_window(two):
-    """I7: 쉬는 동안 화면이 없으면 한 번 말하고, WS_UNKNOWN_AGAIN_S 안에는 다시 말하지 않는다."""
+def test_i7_waits_silently_then_picks_from_new_view(two):
+    """I7: 화면이 돌아오면 추가 명령 없이 집는다."""
     clock = _Clock()
     seen = {"ws": None}
     a = flow(two, Skills(ok_arms=("follower_1",)), lambda: seen["ws"], clock=clock)
     a.start()
-    first = a._pick_next(set())
-    assert first == [f"기다릴게요. {asm.WS_UNKNOWN}"]
-    a.waiting = None  # 그사이 다른 일이 기다리는 말을 지웠다 (집기 시작 등)
-    clock.t += asm.WS_UNKNOWN_AGAIN_S - 1
-    assert a._pick_next(set()) == []
-    a.waiting = None
-    clock.t += 2
-    assert a._pick_next(set()) == first
+    for _ in range(3):
+        assert a.tick(True, set()) == [] and not a.jobs
+        clock.t += 20
+    seen["ws"] = ws(("soma_p", "S1"))
+    assert a.tick(True, set()) == []
+    assert a.jobs["follower_1"].piece == "soma_p"
 
 
-def test_i7_table_unknown_is_said_after_the_move_if_it_stays_unknown(two):
-    """I7: 움직이는 동안 말하지 않은 것은 움직임이 끝난 뒤에도 모르면 그때 말한다."""
+def test_i7_waits_silently_for_a_frame_after_unfolding(two):
+    """I7: 팔을 편 뒤에도 편 시각보다 새 화면이 올 때까지 기다린다."""
     clock = _Clock()
     seen = {"ws": None}
     a = flow(two, Skills(ok_arms=("follower_1",)), lambda: seen["ws"], clock=clock)
     a.start()
-    a.jobs["follower_2"] = object()  # 다른 팔이 움직이는 중
-    assert a._pick_next(set()) == []
-    a.jobs.clear()
-    assert a._pick_next(set()) == [f"기다릴게요. {asm.WS_UNKNOWN}"]
+    a.unfolded_at["follower_1"] = clock.t
+    seen["ws"] = {**ws(("soma_p", "S1")), "timestamp": clock.t}
+    assert a.tick(True, set()) == [] and not a.jobs and a.table_unknown
+    seen["ws"]["timestamp"] += 1
+    assert a.tick(True, set()) == []
+    assert a.jobs["follower_1"].piece == "soma_p"
+
+
+def test_holding_speech_expires_when_the_piece_leaves_the_gripper(two):
+    a = flow(two, Skills(ok_arms=("follower_1",)), lambda: ws(("soma_p", "S1")))
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    cue = next(text for text in said if "들고 있어요" in text)
+    current = a.speech_checks[cue]
+    assert current()
+    a._gave("follower_1", "soma_p", "hand")
+    assert not current()
 
 
 def test_i8_failure_code_alone_is_said_in_words():

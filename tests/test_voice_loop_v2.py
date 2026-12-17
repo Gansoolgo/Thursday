@@ -544,6 +544,54 @@ def test_answer_window_opens_only_for_the_question_that_was_spoken(rig):
     assert wait_until(lambda: r.loop.turn.state is Listening.ANSWER)
 
 
+def test_speech_queue_skips_expired_motion_status_and_replaced_question():
+    r = Rig()
+    loop = vl.VoiceLoop(r.brain, speaker=r.speaker)
+    r.brain.question = {"qid": 1, "prompt": "옮길까요?", "kind": "plan"}
+    loop.say("옮길까요?")
+    loop.say("다 했어요.", current=lambda: True)
+    loop.say("팔을 멈췄어요.")
+    r.clock.advance(vl.MOTION_SPEECH_MAX_WAIT_S + 0.1)
+    r.brain.question = {"qid": 2, "prompt": "이어서 할까요?", "kind": "plan"}
+    loop.say("이어서 할까요?")
+    loop.start()
+    try:
+        assert wait_until(lambda: loop.turn.state is Listening.ANSWER)
+        assert r.speaker.said == ["팔을 멈췄어요.", "이어서 할까요?"]
+    finally:
+        loop.stop()
+        r.hub.close()
+
+
+def test_motion_speech_records_queue_and_speaker_times(monkeypatch):
+    r = Rig()
+    notes = []
+    monkeypatch.setattr(r.brain.log, "note", lambda kind, row: notes.append((kind, row)))
+    loop = vl.VoiceLoop(r.brain, speaker=r.speaker)
+    line = "P 조각을 놓았어요."
+    loop.say(line, current=lambda: True)
+    queued_at = r.clock()
+    r.clock.advance(0.5)
+    loop.start()
+    try:
+        assert wait_until(lambda: bool(notes))
+        assert notes == [
+            (
+                "motion_speech",
+                {
+                    "text": line,
+                    "queued_at": queued_at,
+                    "dispatched_at": queued_at + 0.5,
+                    "finished_at": queued_at + 0.5,
+                    "ok": True,
+                },
+            )
+        ]
+    finally:
+        loop.stop()
+        r.hub.close()
+
+
 def test_answer_spoken_within_the_deadline_is_not_lost_to_slow_processing(rig):
     """[R5-F5] 기한 안에 한 대답이 처리가 늦어 기한 뒤에 끝나도 만료로 버려지지 않는다."""
     r = rig()
@@ -730,7 +778,7 @@ def test_wake_word_over_the_robots_voice_cuts_it_off_and_is_obeyed(rig):
     r = rig("써스데이 설정 열어 줘", barge_in=True)
     r.loop.guard.speaking_started(500.0)
     with r.loop._lock:
-        r.loop._queue.append(("아직 남은 말", None))
+        r.loop._queue.append(("아직 남은 말", None, None, r.clock()))
     r.loop._handle_segment([1000] * 400, 501.0, 501.5)
     assert r.speaker.stops == 1 and not r.loop._queue  # 하던 말 · 남은 말 모두 멈춤
     assert r.loop.say_cuts == 1  # 다 못 한 말이 있다 — 자동 정리가 다시 말한 뒤 움직이게

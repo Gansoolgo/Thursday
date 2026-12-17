@@ -269,7 +269,8 @@ def test_no_world_state_holds(b, hub, world, clock, said):
     voice(b, ROBOT, clock)
     world.ws = None
     voice(b, "응", clock)
-    assert hub.motion is None and "칸 상태" in said[-1]
+    assert hub.motion is None
+    assert said[-1] == "잠시 뒤 다시 요청해 주세요."
 
 
 # ---------------- 안전 2: 손 감지가 4초 넘게 안 돌면 안 움직임 ----------------

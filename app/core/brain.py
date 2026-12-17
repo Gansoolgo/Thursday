@@ -180,7 +180,7 @@ def start_reply(text: str) -> str | None:
 # 실패 코드만 남았을 때 사람에게 들려줄 말 (I8 — "끝내지 못했어요. GRASP_FAILED" 를 읽지 않게)
 _CODE_WORDS = {
     "ESTOP": "정지돼서 멈췄어요",
-    "STATE_INVALID": "팔이나 작업대 상태를 확인하지 못했어요",
+    "STATE_INVALID": "안전하게 진행할 수 없어요",
     "OBJECT_NOT_FOUND": "조각을 찾지 못했어요",
     "AMBIGUOUS": "어느 조각인지 하나로 정하지 못했어요",
     "SLOT_OCCUPIED": "놓을 칸이 차 있어요",
@@ -1168,21 +1168,33 @@ class Brain:
             return "restart"
         return None
 
-    def _talk(self, text: str, aloud: bool = True) -> None:
+    def _talk(
+        self, text: str, aloud: bool = True, *, current: Callable[[], bool] | None = None
+    ) -> None:
         """자막(said)에 남기고, aloud 면 소리로도 낸다 (맨 위 설명의 "소리로 내는 말")."""
         self.said.append({"t": self.clock(), "text": text})
         del self.said[:-20]
         if not aloud:
             return
         try:
-            self.speak(text)
+            if current is not None and self.voice is not None:
+                self.voice.say(text, current=current)
+            else:
+                self.speak(text)
             self.speak_error = None
         except Exception as e:  # 소리가 안 나도 자막 · 기록은 남는다
             self.speak_error = f"{type(e).__name__}: {e}"
 
-    def _say(self, text: str, f: str = "IDLE", aloud: bool = True) -> None:
+    def _say(
+        self,
+        text: str,
+        f: str = "IDLE",
+        aloud: bool = True,
+        *,
+        current: Callable[[], bool] | None = None,
+    ) -> None:
         self._step("say", f, f'로봇 말: "{text}"')
-        self._talk(text, aloud)
+        self._talk(text, aloud, current=current)
 
     def _note(self, text: str, f: str = "IDLE") -> None:
         """_say 와 같게 기록하되 소리는 내지 않는다."""
@@ -2108,7 +2120,12 @@ class Brain:
         if self.parts.world_state() is None and self._transient_unknown() is None:
             # 칸 상태를 모르고 기다려도 알 수 없으면(보기 부품 없음 · 꺼짐) 바로 보류를 알린다.
             # 잠깐 모르는 것(첫 화면 전 · 팔이 막 움직임)은 실행 직전에 기다린다 (R4)
-            self._hold({"text": text, "lat": lat}, 0, "작업대 칸 상태를 아직 몰라요.")
+            self._hold(
+                {"text": text, "lat": lat},
+                0,
+                "작업대 칸 상태를 아직 몰라요.",
+                words="잠시 뒤 다시 요청해 주세요.",
+            )
             return
         kw = {} if seq0 is None else {"stop_seq": seq0}  # 말을 들은 뒤 정지가 있었는지 본다
         # 이 말의 세대 · 검사한 조각 자리 — 쉬는 자세로 접는 중에 들은 일인지 보려고 (R4 재검토)
@@ -2117,7 +2134,7 @@ class Brain:
             q = self._new_q(
                 "plan", "", text=text, plan=plan, check=r.get("check", True), lat=lat, **kw
             )
-            self._say(f"{_spoken(plan)}.")
+            q["announce_start"] = True
             self.t_active = self.clock()
             self._start_skills(q, 0)  # 지금 작업대로 Gate · 손 · 단계를 다시 본다
             return
@@ -2134,13 +2151,13 @@ class Brain:
         # 시계가 거꾸로 가면(음수) 신선하다고 믿지 않는다. 0.5초는 두 시계의 작은 어긋남 몫
         return -0.5 <= age <= self.cfg.hand_fresh_s
 
-    def _hold(self, p: dict, asked: int, why: str) -> None:
+    def _hold(self, p: dict, asked: int, why: str, *, words: str | None = None) -> None:
         p["held"] = why  # 맡긴 정리가 시작 못 한 까닭으로 쓴다
         self._step("act", "HOLD", f"실행 안 함: {why}")
         if p.get("todo") or (isinstance(p.get("errand"), er.Errand) and p["errand"].auto):
             return  # 켤 때 접기 · 이어 접기 · 자동 정리: 로봇이 먼저 하는 일 — 조금 뒤 다시 본다
         self._event(p["text"], "FAILED", dict(p["lat"], motion=None), asked)
-        self._say(f"지금은 못 움직여요. {why}", "HOLD")
+        self._say(words or f"지금은 못 움직여요. {why}", "HOLD")
 
     def _execute(self, q: dict, asked: int) -> None:
         """'응': 정리 제안이면 다시 계산 · 검사, 그다음 실행."""
@@ -2224,7 +2241,12 @@ class Brain:
             return
         ws = self.parts.world_state()
         if ws is None:
-            self._hold(p, asked, self._waited_words(p) + "작업대 칸 상태를 아직 몰라요.")
+            self._hold(
+                p,
+                asked,
+                self._waited_words(p) + "작업대 칸 상태를 아직 몰라요.",
+                words="잠시 뒤 다시 요청해 주세요.",
+            )
             return
         if p.get("still") is not None and not (
             isinstance(ws, dict) and er.same_table(p["still"], er.snapshot(ws))
@@ -2296,7 +2318,20 @@ class Brain:
         )
         self._job_started(p, asked, steps, started, m, blocked)
         if self.job is not None and self.job["m"] is m:
-            self.job["ws"] = ws  # 이어 가기가 집을 조각 자리를 보려고
+            job = self.job
+            job["ws"] = ws  # 이어 가기가 집을 조각 자리를 보려고
+            if p.get("announce_start"):
+                self._say(
+                    f"{_spoken(checked)}.",
+                    "EXECUTE",
+                    current=lambda: (
+                        self.job is job
+                        and not m["done"]
+                        and not job.get("stopped")
+                        and self._stop_seq() == job["seq"]
+                        and not self.hub.estop
+                    ),
+                )
 
     def _start_guard(self, p: dict, known: set, blocked: list[str]) -> Callable[[], str | None]:
         def guard() -> str | None:
@@ -2436,7 +2471,13 @@ class Brain:
             if p.get("errand"):  # 맡긴 정리: 사람이 없으니 말하지 않고 적어 둔다 (F1)
                 self._errand_result(job, None)
             elif not p.get("rest"):  # 쉬는 자세로 접기는 시작할 때 말했다
-                self._talk("다 했어요.")
+                gen, seq = self.gen, self._stop_seq()
+                self._talk(
+                    "다 했어요.",
+                    current=lambda: (
+                        self.job is None and self.gen == gen and self._stop_seq() == seq
+                    ),
+                )
             if p.get("plan") and not p.get("errand"):
                 self.tidy.job_ok()
             if not p.get("fold"):
@@ -2512,7 +2553,11 @@ class Brain:
                     p["errand"].end("held")
                     self._say_errand(p["errand"])
             else:
-                self._talk(f"끝내지 못했어요. {code_words(why)}")
+                last = (m["out"] or [None])[-1]
+                if last is not None and (last.observations or {}).get("world_view_missing"):
+                    self._talk("잠시 뒤 다시 요청해 주세요.")
+                else:
+                    self._talk(f"끝내지 못했어요. {code_words(why)}")
 
     # ---------- 손 정지 뒤 이어 가기 (12/08) ----------
     def _hand_hits(self, job: dict) -> dict[str, tuple[bool, float]]:
@@ -3298,7 +3343,7 @@ class Brain:
         elif status == "UNAVAILABLE":
             self._talk("이 작업대는 아직 정리할 수 없어요.")
         else:
-            self._talk("작업대 칸 상태를 몰라서 정리 계획을 세우지 못했어요.")
+            self._talk("정리를 시작하지 못했어요. 잠시 뒤 다시 요청해 주세요.")
 
     def _gate_layout(self, text: str, plan: dict) -> tuple[dict, float]:
         """정리 제안(pick_place 목록)을 지금 상태로 안전 검사. 칸 · 물건은 최적화가 정하므로
@@ -3355,7 +3400,7 @@ class Brain:
         )
         prop = obs.get("proposal") if status == "HOLD" else None
         if prop is None or prop.get("preview"):
-            self._say("지금 작업대를 다시 확인하지 못해서 옮기지 않을게요.")
+            self._say("정리를 시작하지 않았어요. 필요하면 다시 요청해 주세요.")
             self._event(q["text"], "CANCEL", q["lat"], 1)
             return False
         if prop["steps"] != q["layout"]["steps"]:
@@ -3723,8 +3768,13 @@ class Brain:
                     job = self.job
                     if job is not None and not job["m"]["done"] and not job.get("stopped"):
                         job["stopped"] = "assembly"
+                checks = getattr(self.assembly, "speech_checks", {})
                 for text in said:
-                    self._say(text, self.log.fsm)
+                    if (
+                        text
+                        != "기다릴게요. 조각 위치가 불확실해요. 다시 읽고 다음 조각을 고를게요."
+                    ):
+                        self._say(text, self.log.fsm, current=checks.get(text))
                 # 조립이 정지를 늦게 알아챘다 (그새 화면에서 이미 풀림) — 풀 때 못 물었으니
                 # 지금 묻는다
                 self._ask_resume()
@@ -3735,6 +3785,14 @@ class Brain:
                     self._rest_due(self._asm_seq)
                 self._note_assembly()  # 질문 전에 쓴 조각을 적는다 (그새 쓴 조각은 묻지 않게)
                 q = self.question
+                if (
+                    q is not None
+                    and q["kind"] == "assembly"
+                    and (self.assembly.asking or {}).get("kind") == "cube"
+                    and self.assembly.cube_held is None
+                ):
+                    self._drop_question()  # 판독이 돌아와 조립을 이었으면 대기 중인 질문도 거둔다.
+                    q = None
                 if self.assembly.asking is not None and (q is None or q["kind"] != "assembly"):
                     # 묻던 질문이 다른 질문에 덮였다 — 묻는 중 표시를 풀어
                     # 다른 조각을 물을 수 있게 (P2-4)
@@ -3743,8 +3801,13 @@ class Brain:
                     # 계획을 만드는 중에는 묻지 않는다 — 곧 나올 계획 질문과 겹친다 (P2-4)
                     ask = self.assembly.take_ask()
                     if ask is not None:
-                        self.question = self._new_q("assembly", ask["prompt"], piece=ask["piece"])
-                        self._ask(ask["prompt"])
+                        prompt = (
+                            "큐브에 놓은 자리는 건너뛰고 다음 조각을 드릴까요?"
+                            if ask.get("kind") == "cube"
+                            else ask["prompt"]
+                        )
+                        self.question = self._new_q("assembly", prompt, piece=ask["piece"])
+                        self._ask(prompt)
             r = self.app.expire()
             if r is not None:
                 if self.question is not None and self.question["kind"] == "app":
@@ -4020,7 +4083,7 @@ class Brain:
         read_world = self.parts.world_state
         top0 = sb.obstacle_top(read_world())
         if top0 is None:
-            self._talk("작업대를 다시 보는 중이에요. 새로 보이면 움직일게요.")
+            self._step("act", "HOLD", "새 작업대 화면을 기다림")
         kin, hub = self._standby_kin, self.hub
         go = sb.go_standby if kind == "standby" else sb.go_fold
         anywhere = self.cfg.fold_anywhere
@@ -4053,7 +4116,8 @@ class Brain:
                     return [SkillResult("HOLD", "ESTOP", {"reason": "정지"}, t, time.time())]
                 if time.monotonic() >= end:
                     why = f"작업대 칸 상태를 아직 몰라요 ({POSE_WORLD_WAIT_S:.0f}초 기다림)"
-                    return [SkillResult("HOLD", "STATE_INVALID", {"reason": why}, t, time.time())]
+                    obs = {"reason": why, "world_view_missing": True}
+                    return [SkillResult("HOLD", "STATE_INVALID", obs, t, time.time())]
                 time.sleep(0.2)
                 try:
                     top = sb.obstacle_top(read_world())
@@ -4986,7 +5050,7 @@ class Brain:
                 hold,
             )
             return
-        why = None
+        why = words = None
         what = None if waited or self.hub.estop else self._transient_unknown()
         if what is not None:
             self._wait_then(what, lambda: self._start_assembly(text, waited=True, first=first))
@@ -5002,10 +5066,11 @@ class Brain:
             why = bad
         elif self.parts.world_state() is None:
             why = "작업대 칸 상태를 아직 몰라서 조립을 시작하지 않았어요."
+            words = "잠시 뒤 ‘조립 시작’이라고 다시 말해 주세요."
         if why:
-            self._step("act", "HOLD", f'조립 시작 안 함: "{text}"')
+            self._step("act", "HOLD", f'조립 시작 안 함: "{text}" ({why})')
             self._event(text, "FAILED", dict(lat, motion=None))
-            self._say(self._waited_words({"waited": waited}) + why, "HOLD")
+            self._say(words or self._waited_words({"waited": waited}) + why, "HOLD")
             return
         resume = asm.is_resume(text)
         if resume:
@@ -5279,7 +5344,8 @@ class Brain:
         top = sb.obstacle_top(ws)
         if top is None:
             why = "작업대 높이를 몰라 팔을 펴지 않았어요"
-            return SkillResult("HOLD", "STATE_INVALID", {"reason": why, "unfold": True}, t, t)
+            obs = {"reason": why, "unfold": True, "world_view_missing": True}
+            return SkillResult("HOLD", "STATE_INVALID", obs, t, t)
         kin, anywhere = self._standby_kin, self.cfg.fold_anywhere
         if anywhere:
             self._mark_far(arm_ids)
@@ -5411,11 +5477,14 @@ class Brain:
         """
         from app.core.types import SkillResult
 
-        def held(cancelled, why):
+        def held(cancelled, why, *, world_view_missing=False):
             t = time.time()
             if cancelled():
                 return SkillResult("HOLD", "ESTOP", {"reason": "■ 정지 — 실행 안 함"}, t, t)
-            return SkillResult("HOLD", "STATE_INVALID", {"reason": why}, t, t)
+            obs = {"reason": why}
+            if world_view_missing:
+                obs["world_view_missing"] = True
+            return SkillResult("HOLD", "STATE_INVALID", obs, t, t)
 
         def work(cancelled, arms):
             out: list = []
@@ -5453,7 +5522,7 @@ class Brain:
                 tried.add(i)
                 before = world if i == 0 else self._fresh_world(cancelled)
                 if before is None:
-                    out[i] = held(cancelled, "작업대를 다시 보지 못해 팔을 펴지 않았어요")
+                    out[i] = held(cancelled, "펴기 전 새 작업대 화면 없음", world_view_missing=True)
                     return out
                 bad = self._unfold(targets, arms, before, cancelled)
                 if bad is not None:
@@ -5461,7 +5530,7 @@ class Brain:
                     return out
                 after = self._fresh_world(cancelled)
                 if after is None:
-                    out[i] = held(cancelled, "팔을 편 뒤 작업대를 다시 보지 못했어요")
+                    out[i] = held(cancelled, "펴기 뒤 새 작업대 화면 없음", world_view_missing=True)
                     return out
                 if p is not None:
                     tail = None if src is None else src[i:]
@@ -5477,7 +5546,6 @@ class Brain:
     # ---------- 잠깐 모르면 기다리기 (R4 · WBS R.2, 12/09) ----------
     WAIT_S = POSE_WORLD_WAIT_S  # 대기 자세 · 접기의 작업대 기다리기와 같은 값
     WAIT_POLL_S = 0.2
-    WAIT_WORDS = "작업대를 보는 중이에요. 보이면 바로 시작할게요."
 
     def _loop_running(self, loop) -> bool:
         """보기 부품이 돌고 있어 곧 결과가 올 수 있나. 모델이 없으면 기다려도 안 온다."""
@@ -5521,14 +5589,12 @@ class Brain:
 
         팔은 기다리는 동안 움직이지 않는다. resume 은 두뇌 잠금 안에서 시작 검사(정지 · 손 ·
         Gate)를 처음부터 다시 한다. 그 사이 새 말 · 정지가 오면 버린다 (말 세대 · 정지 번호).
-        "작업대를 보는 중이에요" 는 한 번만 말한다.
         """
         gen0, seq0 = self.gen, self._stop_seq()
         token = {"what": what, "since": self.clock(), "gen": gen0, "seq": seq0}
         self.waiting = token
         note = f"기다림: {what} 결과가 아직 없어요 (최대 {self.WAIT_S:.0f}초)"
         self._step("act", "VALIDATE", note)
-        self._talk(self.WAIT_WORDS)
         wait_s, poll_s = self.WAIT_S, self.WAIT_POLL_S
 
         def run() -> None:

@@ -4,6 +4,7 @@
 팔은 움직이지 않는다 (Skill 은 가짜, 허브는 mock 팔).
 """
 
+import threading
 import time
 
 import numpy as np
@@ -110,7 +111,7 @@ class DropSkills(Skills):
         f = super().make(arms)
         box = self
 
-        def place_held(arm, slot, held, hand_ok=None):
+        def place_held(arm, slot, held, hand_ok=None, *, on_release=None):
             box.calls.append(("drop", arm, slot, held))
             box.hand_oks.append(hand_ok)
             box.go.wait(3)
@@ -128,6 +129,63 @@ class DropSkills(Skills):
 
         f.place_held, f.go_wait = place_held, go_wait
         return f
+
+
+@pytest.mark.parametrize(
+    ("where", "words"),
+    [("hand", "P 조각을 놓았어요."), ("H1", "P 조각을 전달 칸 1에 놓았어요.")],
+)
+def test_release_is_announced_before_return_and_only_once(two, clock, where, words):
+    arm = "follower_1"
+    sk = DropSkills()
+    a = flow(two, sk, None, clock)
+    a.start()
+    a.holding[arm] = ("soma_p", "soma_p_0")
+    opened, back = threading.Event(), threading.Event()
+    notes = []
+    a.note = lambda kind, row: notes.append((kind, row))
+    release_at = clock()
+
+    def place(*args, on_release, **kwargs):
+        on_release(release_at)
+        opened.set()
+        assert back.wait(4)
+        return SkillResult("SUCCESS", None, {"released": True}, release_at, clock())
+
+    def make_skill(arms):
+        fake = sk.make(arms)
+        fake.hand_over = fake.place_held = place
+        return fake
+
+    a.make_skill = make_skill
+    try:
+        if where == "hand":
+            a._start_give(arm, "soma_p", (120.0, 187.0))
+        else:
+            assert a._start_drop(arm, "soma_p", where)
+        assert opened.wait(2)
+        clock.t += 0.25
+        assert a.tick(True, set()) == [words]
+        assert a.speech_checks[words]() and two.busy() and not a.given
+        assert a.tick(True, set()) == []
+        assert notes == [
+            (
+                "delivery_release",
+                {
+                    "ts": release_at,
+                    "arm": arm,
+                    "piece": "soma_p",
+                    "where": where,
+                    "text": words,
+                },
+            )
+        ]
+        clock.t += 8
+    finally:
+        back.set()
+    assert wait_until(lambda: not two.busy())
+    assert words not in a.tick(True, set())
+    assert [receipt[:2] for receipt in a.given] == [("soma_p", where)]
 
 
 def wsh(*pieces, h1=None, h2=None):
@@ -225,7 +283,8 @@ def test_a_just_used_slot_stays_full_until_the_camera_sees_it_filled_and_emptied
     clock.t += asm.DROP_WAIT_S
     said = a.tick(True, set())  # 카메라는 아직 H1 이 빈 것으로 봄 (늦음) → 놓지 않는다
     assert [c[0] for c in sk.calls].count("drop") == 1
-    assert any("카메라가 아직 못 봤어요" in w for w in said)  # Codex P2-3: 확인 방법도 알림
+    assert any("이미 가져가셨으면 조립 시작" in w for w in said)
+    assert all("카메라" not in w for w in said)
     a.seen["ws"] = wsh(h1="soma_p_0")  # 카메라가 P 를 봄
     a.tick(True, set())
     assert a.slot_wait == {"H1": "seen"} and [c[0] for c in sk.calls].count("drop") == 1

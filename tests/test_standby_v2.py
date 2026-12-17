@@ -706,9 +706,9 @@ def test_f3_brain_needs_world_state_and_uses_its_tallest_piece(tmp_path, clock, 
         b = make_brain(hub, clock, said, world=world)
         connect(b)
         answer(b, clock)
-        assert any("다시 보는 중" in x for x in said)
+        assert not any("다시 보는 중" in x for x in said)
         finish(b, hub)  # 기다려도 안 보이면 움직이지 않는다
-        assert not hub.busy() and "작업대 칸 상태를 아직 몰라요" in " ".join(said[-2:])
+        assert not hub.busy() and said[-1] == "잠시 뒤 다시 요청해 주세요."
         seen = {}
         real = sb.go_standby
         monkeypatch.setattr(sb, "go_standby", lambda *a, **kw: seen.update(kw) or real(*a, **kw))
@@ -734,7 +734,7 @@ def test_pose_waits_for_a_fresh_world_state_then_moves(tmp_path, clock, monkeypa
         b = make_brain(hub, clock, said, world=world)
         connect(b)
         answer(b, clock)
-        assert hub.busy() and "다시 보는 중" in said[-1]
+        assert hub.busy() and not any("다시 보는 중" in x for x in said)
         time.sleep(0.5)
         assert "obstacle_top_mm" not in seen  # 아직 모르니 안 움직임
         world.ws = {"objects": [{"id": "t", "pose_mm": [300, 400, 25.0]}], "valid": True}

@@ -79,7 +79,7 @@ _ASKS_ROBOT = re.compile(r"주\s?시?면|줘\s?도|주셔도|주어도")
 _ANSWER_EVEN_IF_ASKED = ("negation", "later", "take_back", "tidy_later")
 _D_TARGET = re.compile(r"조각|블록|거|것|걸")
 _WHERE = ("어디", "있어", "있니", "있나", "있냐", "보여", "보이", "없어")
-NO_CAMERA = "위 카메라가 아직 조각을 못 봤어요."
+RETRY_VIEW = "잠시 뒤 다시 물어봐 주세요."
 SYSTEM = (
     "너는 작업실 조수 로봇팔 '써스데이'다. 사람이 건넨 말에 한국어 존댓말(~요)로 한 문장만, "
     "짧고 다정하게 대답한다. 묻지 않은 사용법이나 끝인사는 덧붙이지 않는다.\n"
@@ -90,8 +90,8 @@ SYSTEM = (
     "- 소마큐브: 모양이 다른 조각 7개(V · L · T · Z · A · B · P, 색이 모두 다름)로 "
     "3×3×3 정육면체를 만드는 퍼즐\n"
     "[규칙]\n"
-    "- 사람 이름, 지금 하는 일, 작업대 상태를 지어내지 않는다. 작업대에 무엇이 있는지 물으면 "
-    "모른다고 하고 '써스데이, 뭐 보여?' 라고 물어 달라고 한다.\n"
+    "- 사람 이름, 지금 하는 일, 작업대 상태를 지어내지 않는다. 관측이 없을 때 작업대 상태를 "
+    "먼저 언급하지 않는다. 조각 위치를 물으면 잠시 뒤 다시 물어봐 달라고 한다.\n"
     "- 팔을 움직이겠다고 약속하지 않는다. 시키려면 '써스데이, 빨간 조각 줘' 처럼 말하면 "
     "된다고 안내할 수 있다.\n"
     "- 고맙다는 말이 아니면 '천만에요' 로 시작하지 않는다. 사람 말을 되풀이하지 않는다.\n"
@@ -1076,7 +1076,7 @@ def facts(ws: dict | None, world: dict, doing: str = "") -> str:
 
     lines = []
     if not ws:
-        lines.append("[작업대] 카메라로 작업대를 아직 못 봤어요 (조각 위치를 몰라요)")
+        lines.append("[작업대] 관측 데이터 없음")
     else:
         here = logic.visible_objects(ws)
         seen = [
@@ -1140,7 +1140,7 @@ def rule_answer(text: str, ws: dict | None, world: dict, doing: str = "") -> str
     if not (slot or (objs and any(w in flat for w in _WHERE)) or asks_see):
         return None
     if not ws:
-        return NO_CAMERA
+        return RETRY_VIEW
     here = logic.visible_objects(ws)
     if slot:
         sid = f"{slot.group(1).upper()}{slot.group(2)}"

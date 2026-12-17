@@ -157,7 +157,7 @@ def build_brain(
     gesture: (두뇌) → 손짓 스레드(GestureLoop). 두뇌는 이 값을 스냅숏에 싣기만 한다.
     eyes: (두뇌) → 위 카메라 손 감지 스레드(EyesLoop). 두뇌의 eyes() 를 불러 안전 3 · 4 를 잇는다.
     world: (두뇌) → 작업대 보기(WorldLoop · SampleWorld, 작업 4.4). 없으면 World State 없음(None)
-        → 로봇 명령은 "작업대 칸 상태를 아직 몰라요" 로 멈춘다. Skill 실행은 첫 Skill 직전에
+        → 로봇은 화면을 기다리고, 계속 없으면 다시 요청하라고 안내한다. Skill 실행은 첫 Skill 직전에
         Gate 가 본 World State 를 world.check 로 다시 확인하고 (R6-F5), 놓은 뒤 확인 · 다음 단계는
         world.observe 로 팔이 멈춘 뒤 찍힌 새 화면을 기다린다 (R6-F1).
     cube: (두뇌) → 소마 큐브 판독(CubeLoop · SampleCube, #235). 화면에 판독 결과를 보이고,

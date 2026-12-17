@@ -202,3 +202,11 @@ def test_resume_words_tell_why_it_waits(b2, clock, said, holding):
     voice(b2, "이어서 줘", clock)
     assert ("손을 펴면" if holding else "T 조각이 수납칸에 안 보여요") in said[-1]
     assert "이미 조립을 진행" in said[-1] and not a.cube_skip
+
+
+def test_resume_words_skip_an_old_reason_while_waiting_for_a_view(b2, clock, said):
+    a = b2.assembly
+    a.placed, a.active, a.waiting = ["soma_l"], True, "T 조각이 수납칸에 안 보여요."
+    a.table_unknown = True
+    voice(b2, "이어서 줘", clock)
+    assert said[-1] == "이미 조립을 진행하고 있어요."

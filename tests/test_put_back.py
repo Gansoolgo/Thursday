@@ -376,13 +376,13 @@ def test_b13_a_cached_frame_older_than_the_job_does_not_move_the_arm(two):
     assert "follower_1" not in a.no_back
 
 
-def test_b13_no_table_view_while_stuck_says_one_thing(two):
-    """F4-5 재검토: 쥔 채 막혔는데 작업대 화면이 없으면 "칸 상태를 몰라" 하나만, 되풀이 없음."""
+def test_b13_no_table_view_while_stuck_waits_silently(two):
+    """F4-5 재검토: 쥔 채 막혔어도 새 화면 없이 되돌리거나 막힘을 알리지 않는다."""
     sk = BackSkills(ok_arms=("follower_1",))
     a = blocked_left(two, sk)
     a.seen["ws"] = None
     first = a.tick(True, set())
-    assert len(first) == 1 and calls(sk, "putback") == []
+    assert first == [] and calls(sk, "putback") == []
     assert a.tick(True, set()) == [] and a.tick(True, set()) == []
 
 
@@ -408,7 +408,7 @@ def test_b13_a_neighbour_that_moved_or_turned_is_passed_as_an_obstacle(two):
     assert sk.put_others == [["soma_t_0"]]
 
 
-def test_b13_table_view_lost_between_two_reads_in_one_tick_says_one_thing(two):
+def test_b13_table_view_lost_between_two_reads_in_one_tick_waits_silently(two):
     """F4-5 재검토 2: tick 은 화면을 받았는데 _pick_next 가 다시 읽을 때 없으면 — 말 하나."""
     sk = BackSkills(ok_arms=("follower_1",))
     a = blocked_left(two, sk)
@@ -421,7 +421,7 @@ def test_b13_table_view_lost_between_two_reads_in_one_tick_says_one_thing(two):
 
     a.world_state = flaky
     first = a.tick(True, set())
-    assert len(first) == 1 and calls(sk, "putback") == [], first
+    assert first == [] and calls(sk, "putback") == [], first
     assert a.tick(True, set()) == []
 
 

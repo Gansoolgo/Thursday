@@ -338,10 +338,10 @@ class FlowBrain(br.Brain):
 
     flow: FlowRig
 
-    def _talk(self, text: str, aloud: bool = True) -> None:
+    def _talk(self, text: str, aloud: bool = True, *, current=None) -> None:
         self.flow.log.says.append(inv.Say(text, self.clock()))
         self.flow.aloud.append(aloud)
-        super()._talk(text, aloud)
+        super()._talk(text, aloud, current=current)
 
     def _ask(self, prompt: str) -> None:
         self.flow.asks.append((self.clock(), prompt))
