@@ -66,7 +66,7 @@ def test_facts_name_pieces_with_color_and_slot():
 
 
 def test_facts_without_camera_say_so():
-    assert "작업대를 아직 못 봤어요" in an.facts(None, WORLD)
+    assert "[작업대] 관측 데이터 없음" in an.facts(None, WORLD)
 
 
 def test_facts_include_what_robot_is_doing():
@@ -103,7 +103,7 @@ def test_doing_question_says_what_robot_does():
 
 def test_fact_question_without_camera_says_so():
     r = an.reply("T 조각 어디 있어?", None, WORLD, _no_model)
-    assert r["route"] == "rule" and "못 봤어요" in r["text"]
+    assert r["route"] == "rule" and r["text"] == "잠시 뒤 다시 물어봐 주세요."
 
 
 def test_free_talk_uses_model_with_facts():

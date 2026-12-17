@@ -175,11 +175,11 @@ def test_c1_short_world_gap_waits_then_gives():
         fr.run_for(60.0, until=lambda: sc.given(fr, "soma_t"))
         says = sc.says(fr)
     assert sc.given(fr, "soma_t"), says
-    assert any("작업대를 보는 중" in s for s in says), says
+    assert not any("작업대" in s for s in says), says
     assert len(fr.cmd_log) == 1, says
 
 
-def test_c1_long_world_gap_says_why_and_does_not_move():
+def test_c1_long_world_gap_asks_to_retry_and_does_not_move():
     with sc.rig(flow.Case("fold", "give", "soma_t"), keep=T) as fr:
         fr.run_for(flow.CMD_AT_S)
         fr.brain.WAIT_S = 1.0  # 실제 시간 (기다리는 스레드) — 가짜 시계로 약 12초
@@ -188,7 +188,7 @@ def test_c1_long_world_gap_says_why_and_does_not_move():
         fr.run_for(20.0)
         says = sc.says(fr)
     assert fr.log.moves == [], says
-    assert any("작업대" in s and "기다렸지만" in s for s in says), says
+    assert "잠시 뒤 다시 요청해 주세요." in says
 
 
 # ---------------------------------------------------------------- C2 손 감지가 멈춤

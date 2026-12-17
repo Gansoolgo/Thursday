@@ -814,7 +814,7 @@ def test_unknown_table_height_while_unfolding_retries_without_leaving_the_arm(tw
     a.start()
     a.tick(True, set())
     said = settle(a, two)
-    assert any("작업대를 다시 보면 팔 1을 펴서 집을게요" in w for w in said)
+    assert said == []
     assert a.unfold_failed == {} and a.fails == {} and a.active
     settle(a, two)
     assert len(sk.calls) >= 2
@@ -875,7 +875,7 @@ def test_says_done_after_the_seventh_piece(two):
     a.seen["views"] = [dict(LEFT_HAND)]
     a.tick(True, set())
     said = settle(a, two)
-    assert a.placed[-1] == "soma_b" and said[-1] == "조각을 다 건넸어요. 조립 끝!"
+    assert a.placed[-1] == "soma_b" and said[-1] == "조각을 다 건넸어요."
     assert not a.active
 
 
@@ -910,6 +910,45 @@ def test_start_assembly_by_voice_asks_first_then_yes_starts(b2, two, clock, said
     b2.tick()
     assert wait_until(lambda: b2.skills.calls)
     assert any("조립 soma_p_0 건네기" in s["t"] for s in b2.log.steps() if s["k"] == "gate")
+
+
+def test_cube_progress_reports_only_the_decision(b2, said, monkeypatch):
+    a = b2.assembly
+    a.start()
+    monkeypatch.setattr(
+        a,
+        "tick",
+        lambda *args: ["기다릴게요. 조각 위치가 불확실해요. 다시 읽고 다음 조각을 고를게요."],
+    )
+    monkeypatch.setattr(
+        a,
+        "take_ask",
+        lambda: {
+            "kind": "cube",
+            "piece": "",
+            "prompt": "조각 자리를 확실히 못 읽었어요. 이어서 드릴까요?",
+        },
+    )
+    b2.tick()
+    prompt = "큐브에 놓은 자리는 건너뛰고 다음 조각을 드릴까요?"
+    assert said == [prompt]
+    assert b2.question["prompt"] == prompt
+
+
+def test_recovered_reading_clears_the_pending_assembly_question(b2, two, clock):
+    a = b2.assembly
+    a.start()
+    a.cube_held = "unsure"
+    prompt = "큐브에 놓은 자리는 건너뛰고 다음 조각을 드릴까요?"
+    a.ask = {"kind": "cube", "piece": "", "prompt": prompt}
+    a.take_ask()
+    b2.question = b2._new_q("assembly", prompt, piece="")
+
+    b2.eyes([], t=clock.t)
+    b2.tick()
+
+    assert a.cube_held is None and b2.question is None and a.asking is None
+    assert wait_until(lambda: bool(b2.skills.calls))
 
 
 def test_start_assembly_refused_without_hand_detection(b2, clock, said):

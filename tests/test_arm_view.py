@@ -6,7 +6,7 @@
 
 import copy
 
-from test_assembly import STORAGE, Skills, flow, two, ws
+from test_assembly import STORAGE, Skills, flow, settle, two, ws
 from test_brain_v2 import hub
 
 from app.core import assembly as asm
@@ -71,6 +71,7 @@ def test_the_other_arm_picks_while_one_arm_moves(two):
     a.start()
     now = side_ws(("soma_l", "S4"), ("soma_p", "S1"), trusted=["follower_2"])  # 팔 1 이 움직이는 중
     a.tick(True, set())
+    settle(a, two)
     assert [c[:3] for c in sk.calls] == [("pick", "follower_2", "soma_l")]
 
 

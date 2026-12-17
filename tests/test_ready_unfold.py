@@ -236,7 +236,7 @@ def test_unknown_table_height_does_not_unfold(tmp_path, clock):
         connect(b)
         hear(b, clock, GIVE)
         finish(b, hub)
-        assert "작업대 높이를 몰라" in said[-1]
+        assert said[-1] == "잠시 뒤 다시 요청해 주세요."
         assert hub.arms["follower_a"].read_joints() == FOLDED_1
     finally:
         hub.close()
@@ -320,7 +320,7 @@ def test_no_fresh_table_after_unfolding_stops_without_doing_the_job(tmp_path, cl
         connect(b)
         hear(b, clock, GIVE)
         finish(b, hub)
-        assert len(world.calls) == 1 and "다시 보지 못했어요" in said[-1]
+        assert len(world.calls) == 1 and said[-1] == "잠시 뒤 다시 요청해 주세요."
     finally:
         hub.close()
 

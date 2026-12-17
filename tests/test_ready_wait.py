@@ -79,14 +79,13 @@ def test_command_before_first_frame_waits_then_runs(setup):
     b, hub, world, clock, said = setup
     say(b, ROBOT, clock)
     assert b.waiting is not None and b.waiting["what"] == "작업대 보기"
-    assert said[-1] == b.WAIT_WORDS
+    assert not said
     assert world.run_calls == []  # 기다리는 동안 팔은 안 움직임
     world.ws = dict(WS)  # 첫 작업대 결과가 옴
     assert wait_until(lambda: world.run_calls == [PLAN["steps"]])
     done(b, hub)
     assert said[-1] == "다 했어요."
     assert not any("몰라요" in s for s in said)  # 준비 거절 없음 (I8)
-    assert said.count(b.WAIT_WORDS) == 1  # 기다린다는 말은 한 번
 
 
 def test_hand_detection_warming_up_waits_then_runs(setup):
@@ -107,8 +106,8 @@ def test_wait_times_out_with_reason_and_no_motion(setup):
     b.WAIT_S = 0.2
     say(b, ROBOT, clock)
     assert wait_until(lambda: b.waiting is None)
-    assert wait_until(lambda: "기다렸지만" in said[-1])
-    assert "작업대 칸 상태를 아직 몰라요" in said[-1]
+    assert wait_until(lambda: bool(said))
+    assert said == ["잠시 뒤 다시 요청해 주세요."]
     assert world.run_calls == [] and not hub.busy()
 
 
@@ -137,7 +136,7 @@ def test_new_words_while_waiting_replace_the_command(setup):
     ["no_world_part", "world_off", "no_camera", "model_missing"],
 )
 def test_real_failure_is_not_waited(setup, case):
-    """진짜 고장이면 기다리지 않고 지금처럼 이유를 말한다."""
+    """카메라 결과가 올 수 없으면 기다리지 않고 다시 요청하라고 말한다."""
     b, hub, world, clock, said = setup
     if case == "no_world_part":
         b.world_loop = None
@@ -149,7 +148,7 @@ def test_real_failure_is_not_waited(setup, case):
         b.world_loop = Loop(on=True, reason="작업대 인식 모델이 없어요")
     say(b, ROBOT, clock)
     assert b.waiting is None
-    assert "작업대 칸 상태를 아직 몰라요" in said[-1] and "기다렸지만" not in said[-1]
+    assert said == ["잠시 뒤 다시 요청해 주세요."]
 
 
 def test_estop_is_refused_without_waiting(setup):
@@ -184,10 +183,11 @@ def test_assembly_start_before_first_frame_waits_then_starts(setup):
     assert not any("시작하지 않았어요" in s for s in said)
 
 
-def test_assembly_start_times_out_with_reason(setup):
+def test_assembly_start_times_out_with_retry_prompt(setup):
     b, hub, world, clock, said = setup
     b.assembly = Assembly()
     b.WAIT_S = 0.2
     say(b, "조립 시작", clock)
-    assert wait_until(lambda: "기다렸지만" in said[-1])
-    assert "조립을 시작하지 않았어요" in said[-1] and b.assembly.started == 0
+    assert wait_until(lambda: bool(said))
+    assert said == ["잠시 뒤 ‘조립 시작’이라고 다시 말해 주세요."]
+    assert b.assembly.started == 0

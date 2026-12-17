@@ -458,7 +458,7 @@ def test_brain_holds_when_world_loop_has_no_result(hub, clock, said):
     if b.question is not None:
         voice(b, "응", clock)
     assert hub.motion is None
-    assert "작업대 칸 상태를 아직 몰라요" in said[-1], said
+    assert said[-1] == "잠시 뒤 다시 요청해 주세요."
 
 
 def test_camera_numpy_is_not_kept():

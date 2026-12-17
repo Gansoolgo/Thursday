@@ -283,7 +283,8 @@ def test_a_just_used_slot_stays_full_until_the_camera_sees_it_filled_and_emptied
     clock.t += asm.DROP_WAIT_S
     said = a.tick(True, set())  # 카메라는 아직 H1 이 빈 것으로 봄 (늦음) → 놓지 않는다
     assert [c[0] for c in sk.calls].count("drop") == 1
-    assert any("카메라가 아직 못 봤어요" in w for w in said)  # Codex P2-3: 확인 방법도 알림
+    assert any("이미 가져가셨으면 조립 시작" in w for w in said)
+    assert all("카메라" not in w for w in said)
     a.seen["ws"] = wsh(h1="soma_p_0")  # 카메라가 P 를 봄
     a.tick(True, set())
     assert a.slot_wait == {"H1": "seen"} and [c[0] for c in sk.calls].count("drop") == 1

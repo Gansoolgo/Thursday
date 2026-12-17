@@ -227,12 +227,12 @@ def test_p2_1_the_last_drop_waits_for_the_arm_to_come_back_before_finishing(two)
     a.held_t = {"follower_1": clock.t - 10}
     a.tick(True, set())
     said = settle(a, two)
-    assert a.active and a.astray == {"follower_1"} and "조립 끝" not in " ".join(said)
+    assert a.active and a.astray == {"follower_1"} and "조각을 다 건넸어요." not in said
     two.release_arm("follower_1")
     a.tick(True, set())
     assert sk.calls[-1] == ("back", "follower_1")
     said = settle(a, two)
-    assert said[-1] == "조각을 다 건넸어요. 조립 끝!" and not a.active
+    assert said[-1] == "조각을 다 건넸어요." and not a.active
 
 
 # ---------------- P2-2 열기 명령을 보냈는지 · 열렸는지 모름 ----------------

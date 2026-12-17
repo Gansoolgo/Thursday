@@ -105,9 +105,6 @@ CUBE_ASK_AGAIN_S = 60.0  # 대답이 없거나 "아니" 면 이만큼 뒤에 다
 # 조립 흐름이 집어 들고 기다린다는 안내 (시작 · 사람 첫 조각 뒤)
 HOLD_WORDS = "띠 위에 손을 펴면 드릴게요."  # 핵심만 (12/14)
 TRIES = 2  # 한 조각을 집어 보는 횟수 (실패 1번은 다시 해 본다)
-WS_UNKNOWN = "작업대 칸 상태를 몰라 다음 조각을 집지 못해요."
-# 작업대를 모른다는 말을 다시 하기까지 (팔이 움직이면 화면이 잠깐 없다 — 그때마다 말하지 않게, I7)
-WS_UNKNOWN_AGAIN_S = 20.0
 # 계획에서 거절된 조각을 다시 집어 볼 만큼 옮겼나 (비전 흔들림보다 크게)
 MOVED_MM, MOVED_DEG = 5.0, 5.0
 LOOK_MORE = 3  # 방향을 모르는 조각은 사진을 이만큼 더 본 뒤에 못 집는다고 한다 (결정 10)
@@ -396,7 +393,6 @@ class Assembly(EndFlow):
         # 팔 → 놓을 손을 고를 때 잰 손 중심 → 손바닥 부분 중심 (mm, 손바닥 모델이 돌 때, #38)
         self.palm_shift: dict[str, tuple[float, float]] = {}
         self.waiting: str | None = None  # 마지막으로 말한 기다리는 이유 (같은 말 되풀이 안 함)
-        self.ws_unknown_t = float("-inf")  # 작업대를 모른다고 마지막으로 말한 시각
         self.speech_checks: dict[str, Callable[[], bool]] = {}  # tick 안내의 재생 조건
         self._delivery_notice: Job | None = None
         self.stop_seq = self._seq()  # 시작할 때의 ■ 정지 횟수 — 그 뒤 정지가 있었으면 멈춘다
@@ -576,7 +572,7 @@ class Assembly(EndFlow):
             self.active = False
             self.done_count += 1
             handed = len(set(self.placed) - self.aside) >= len(self.pieces)
-            words = f"조각을 다 {'건넸' if handed else '썼'}어요. 조립 끝!"
+            words = "조각을 다 건넸어요." if handed else "조각을 다 썼어요. 조립 끝!"
             seq, count = self.stop_seq, self.done_count
             self.speech_checks[words] = lambda: (
                 not self.active and self._seq() == seq and self.done_count == count
@@ -607,7 +603,6 @@ class Assembly(EndFlow):
                 and float(side[arm].get("timestamp") or 0.0)
                 > self.unfolded_at.get(arm, float("-inf"))
             ):
-                say += self._wait(WS_UNKNOWN)  # 선 동안 사람이 조각을 옮겼을 수 있다 — 새 화면까지
                 continue
             self._start_back(arm, side[arm])
         for arm in sorted(self.cut):  # 펴다가 손으로 선 팔 (B5) — 풀린 뒤 움직이기 전에 매번 본다
@@ -682,8 +677,7 @@ class Assembly(EndFlow):
             say += self._start_give(arm, piece, hand)
             giving = True
         stuck = due is None and bool(self.holding) and not self._picking()
-        # 작업대를 모르면 _pick_next 가 "작업대 칸 상태를 몰라" 하나만 말한다 (Codex F4-5 재검토).
-        # tick 이 본 화면과 _pick_next 가 다시 읽은 화면 중 하나라도 모르면 막힘 말을 하지 않는다
+        # 어느 쪽 화면이든 비어 있으면 장면을 다시 볼 때까지 막힘 판단을 미룬다.
         stuck = stuck and not self._table_unknown(ws)
         away = danger | stopped | self.astray | set(self.cut)
         picked = self._pick_next(danger | stopped | self.astray)
@@ -984,7 +978,9 @@ class Assembly(EndFlow):
 
     def why_waiting(self) -> str:
         """조립 중인데 지금 무엇을 기다리나 ("이어서 줘" 의 대답). 움직이는 중 · 모르면 빈 글."""
-        if any(not j.m["done"] for j in self.jobs.values()):
+        if any(not j.m["done"] for j in self.jobs.values()) or (
+            self.table_unknown and not self.holding
+        ):
             return ""
         if self.holding:
             return HOLD_WORDS
@@ -1361,8 +1357,7 @@ class Assembly(EndFlow):
                 return False, []
             if full == "놓은 조각을 카메라가 아직 못 봄":
                 return False, self._wait(
-                    f"{where}에 놓은 조각을 카메라가 아직 못 봤어요. {name}을 들고 있을게요. "
-                    "이미 가져가셨으면 조립 시작이라고 다시 말해 주세요."
+                    f"{name}을 들고 있을게요. 이미 가져가셨으면 조립 시작이라고 다시 말해 주세요."
                 )
             return False, self._wait(
                 f"{where}에 앞 조각이 아직 있어서 {name}을 들고 있을게요. "
@@ -1997,13 +1992,13 @@ class Assembly(EndFlow):
             ws = next((w for w in side.values() if _valid(w)), ws)
         if ws is None:
             self.table_unknown = True
-            return self._wait(WS_UNKNOWN)
+            return []
         if self.unfolded_at:
             # 팔을 편 뒤에는 편 것이 끝난 뒤 찍힌 화면으로만 고른다 — 움직이는 중 화면은 계획에
-            # 쓰지 않는다 (interfaces 1장, Codex R3-F3 재검토). 말은 이미 한 WS_UNKNOWN 그대로
+            # 쓰지 않는다 (interfaces 1장, Codex R3-F3 재검토).
             if float(ws.get("timestamp") or 0.0) <= max(self.unfolded_at.values()):
                 self.table_unknown = True
-                return self._wait(WS_UNKNOWN)
+                return []
             self.unfolded_at = {}
         for arm in resume:
             # 펴다가 손으로 섰다가 사람이 "응" 한 팔 (B5) — 집기 후보가 없어도 대기 자세까지 마저
@@ -2051,7 +2046,6 @@ class Assembly(EndFlow):
             return say
         self.cube_ask_t = None
         preferred = None
-        announcements = []
         arms = (self.settings.left_arm, self.settings.right_arm)
         if self.advisor is not None:
             free = set(arms) - blocked - set(self.jobs) - set(self.holding) - set(self.cut)
@@ -2165,19 +2159,11 @@ class Assembly(EndFlow):
                             self.last_opening = self.opening = p
                         self.advisor.reset()
                         preferred = None
-                        announcements.append(piece_name(p))
                     seq = (*seq, p)
                     cand = candidates(seq)
                 break
         if started:
             self.waiting = None
-            if len(announcements) == 2:
-                first, second = announcements
-                return [f"{first}부터 드릴게요. 그다음 {second}도 미리 준비할게요."]
-            if announcements:
-                if len(busy) > 1:
-                    return [f"그다음 {announcements[0]}도 미리 준비할게요."]
-                return [f"다음은 {announcements[0]}입니다. 준비할게요."]
             return []
         if asked:
             return []  # 질문이 곧 나간다 (두뇌 take_ask) · 사진을 더 본다 — 기다리는 말은 안 한다
@@ -2313,14 +2299,6 @@ class Assembly(EndFlow):
     def _wait(self, why: str) -> list[str]:
         if why == self.waiting:
             return []
-        if why == WS_UNKNOWN:
-            # 팔이 움직이는 동안 · 막 움직인 뒤에는 작업대 화면이 잠깐 없는 것이 보통이다. 움직이는
-            # 중에는 말하지 않고, 말한 뒤 WS_UNKNOWN_AGAIN_S 안에는 다시 말하지 않는다 (1.7 I7)
-            # 말하지 않은 때는 waiting 을 적지 않는다 — 움직임이 끝난 뒤에도 모르면 그때 말하게
-            now = self.clock()
-            if self.jobs or now - self.ws_unknown_t < WS_UNKNOWN_AGAIN_S:
-                return []
-            self.ws_unknown_t = now
         self.waiting = why
         return [f"기다릴게요. {why}"]
 
@@ -2507,13 +2485,12 @@ class Assembly(EndFlow):
                 if obs.get("unfolded"):
                     # 폈다. 팔이 막 움직여 작업대 결과가 잠깐 없다 — 그 기다리는 말은 하지 않고
                     # 편 뒤 찍힌 작업대로 다시 골라 집는다 (_pick_next, 위에서 시각을 적음)
-                    self.waiting = WS_UNKNOWN
                     return []
                 if latched:
                     return self._halt(f"{arm_name(arm)}을 펴다가 멈췄어요 ({why}).")
                 if r is not None and r.failure_code == "STATE_INVALID":
                     # 작업대 높이를 잠깐 모름 (팔 안 움직임) — 다시 보면 다음 tick 에 다시 해 본다
-                    return self._wait(f"작업대를 다시 보면 {arm_name(arm)}을 펴서 집을게요.")
+                    return []
                 self.unfold_failed[arm] = why  # 길이 안 섬 (팔 안 움직임) — 다시 시작까지 안 씀
                 what = f"{name}을 집지 않았어요" if j.piece else "그 자리에 둘게요"
                 return [
@@ -2781,7 +2758,6 @@ class Assembly(EndFlow):
             # 팔이 움직였다 — 그 뒤 찍힌 화면으로만 다음 조각을 고른다 (되돌린 조각이 칸에 보이고
             # 옛 화면으로 집지 않게, 편 뒤와 같은 규칙). 기다리는 말은 하지 않는다
             self.unfolded_at[arm] = r.finished_at
-            self.waiting = WS_UNKNOWN
             slot = obs.get("slot")
             if slot is not None and slot != home:
                 return [f"{name}을 빈 {slot} 칸에 놓았어요."]

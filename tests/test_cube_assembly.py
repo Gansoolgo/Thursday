@@ -549,7 +549,7 @@ def _plan(oid):
     )
 
 
-def test_ai_reads_cells_and_announces_only_selected_piece(two):
+def test_ai_reads_cells_and_announces_only_after_picking(two):
     a, sk = _flow(two, {"ws": ws(("soma_v", "S1"), ("soma_z", "S2"))}, rep=_lt())
     requests = []
 
@@ -565,8 +565,8 @@ def test_ai_reads_cells_and_announces_only_selected_piece(two):
         words += a.tick(True, set())
     assert requests[0]["cells"] == _lt()["pieces"]
     assert "soma_v" in requests[0]["candidates"]
-    assert asm.piece_name("soma_v") in " ".join(words)
-    settle(a, two)
+    assert words == []
+    assert "V 조각 들고 있어요" in " ".join(settle(a, two))
     assert sk.calls[0][2] == "soma_v"
 
 
@@ -597,7 +597,7 @@ def test_ai_prefetch_in_order(two, monkeypatch):
         assert two.busy_arms() == {"follower_1", "follower_2"}
         assert a.order == ["soma_l", "soma_t"]
         assert not requests
-        assert all(asm.piece_name(p) in " ".join(words) for p in a.order)
+        assert words == []
         a.tick(True, set())
         a.advisor.future.result(timeout=2)
         assert len(requests) == 1
@@ -634,9 +634,9 @@ def test_ai_unknown_target_falls_back(two):
     a.advisor.future.result(timeout=2)
     if not a.jobs:
         words += a.tick(True, set())
-    settle(a, two)
+    held = settle(a, two)
     assert sk.calls[0][2] == "soma_z"
-    assert asm.piece_name("soma_z") in " ".join(words)
+    assert words == [] and "Z 조각 들고 있어요" in " ".join(held)
 
 
 def test_ai_cannot_override_gate(two):
@@ -648,10 +648,9 @@ def test_ai_cannot_override_gate(two):
     a.advisor.future.result(timeout=2)
     if not a.jobs:
         words += a.tick(True, set())
-    settle(a, two)
+    held = settle(a, two)
     assert [call[2] for call in sk.calls] == ["soma_z"]
-    assert asm.piece_name("soma_z") in " ".join(words)
-    assert asm.piece_name("soma_v") not in " ".join(words)
+    assert words == [] and "Z 조각 들고 있어요" in " ".join(held)
 
 
 def test_ai_timeout_uses_existing_choice(two):
@@ -659,9 +658,9 @@ def test_ai_timeout_uses_existing_choice(two):
     a.advisor = CubeAdvisor(lambda *_: _plan("soma_v_0"), timeout=0)
     a.start()
     words = a.tick(True, set())
-    settle(a, two)
+    held = settle(a, two)
     assert sk.calls[0][2] == "soma_z"
-    assert asm.piece_name("soma_z") in " ".join(words)
+    assert words == [] and "Z 조각 들고 있어요" in " ".join(held)
 
 
 def test_opening_weights_and_ties(monkeypatch):

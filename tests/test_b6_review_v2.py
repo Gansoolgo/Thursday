@@ -216,7 +216,8 @@ def test_a_plan_is_not_confirmed_when_the_table_state_is_unknown(b, hub, world, 
     """F13: 칸 상태를 모르면 '괜찮으세요?' 로 묻지 않고 바로 보류를 알린다."""
     world.ws = None
     voice(b, ROBOT, clock)
-    assert b.question is None and "칸 상태" in said[-1]
+    assert b.question is None
+    assert said[-1] == "잠시 뒤 다시 요청해 주세요."
 
 
 def test_a_discarded_plan_does_not_overwrite_the_current_state(hub, world, clock, said):
