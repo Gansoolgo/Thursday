@@ -47,7 +47,13 @@ from app.core import hand_zone as hz
 from app.core import workbench as wb
 from app.core.arm_view import arm_view
 from app.core.assembly_end import EndFlow
+from app.core.safety_gate import MESSAGES as GATE_MESSAGES
 from app.core.types import SkillResult
+
+# 가드레일이 World State 를 못 믿거나 쓸 팔이 없어 거절한 말 (STATE_INVALID). 팔이 막 움직인 뒤 ·
+# 작업대 계산이 늦을 때 몇 초씩 나와 되풀이 말이 되므로, 조립 흐름은 말하지 않고 기다린다
+# (12/17 사용자). 검사는 그대로 — 통과할 때까지 집지 않는다. 기록(step)에는 계속 남는다
+GATE_STATE_WAIT = GATE_MESSAGES["STATE_INVALID"]
 
 
 def _opening_piece(counts: dict[str, int], previous: str | None) -> str | None:
@@ -285,6 +291,7 @@ class Assembly(EndFlow):
         # config/cube_live.yaml reader_led 로 끼운다. 있으면 다음 조각 · 건넬 차례 · 되돌리기를
         # 판독기 계획만 따른다 (해답 수 · LLM 으로 고르지 않음)
         self.plan = None
+        self.plan_arm: dict[str, str | None] = {}  # 계획 조각 → 집을 팔 (마지막으로 본 자리)
         # 모든 팔을 세우고 조립을 멈추는 대신 (_halt) 그 팔만 세웠다가 (자동 풀림) 대기 자리로 돌려
         # 이어 간다. 못 집은 조각은 다른 조각 뒤로 미룬다. runtime 이 config/grasp.yaml keep_going
         # 으로 켠다 (12/16 사용자: 정지는 Pico 가 맡음).
@@ -802,10 +809,21 @@ class Assembly(EndFlow):
         return next((p for p in line if p in busy), None)
 
     def _plan_strays(self) -> list[str]:
-        """판독기 계획에 없는 쥔 조각을 든 팔 (일하지 않는 팔만, 되돌릴 팔)."""
+        """되돌릴 쥔 조각을 든 팔 (일하지 않는 팔만).
+
+        - 판독기 계획에 없는 조각 (못 집어 계획이 바뀜)
+        - 다음 조각인데, 아직 아무도 안 집은 지금 조각이 그 팔 쪽에 있다 — 그대로 두면 그 팔은
+          지금 조각을 못 집고 다음 조각은 지금 조각이 놓이기 전에는 못 건네 서로 기다린다 (12/17)
+        """
         want = set(self.plan.wanted())
+        first = self.plan.current()
+        need = None
+        if first and first not in self._busy() and first not in self.placed:
+            need = self.plan_arm.get(first)  # 지금 조각을 집을 팔 (마지막으로 본 자리)
         return sorted(
-            a for a, (p, _) in self.holding.items() if p not in want and a not in self.jobs
+            a
+            for a, (p, _) in self.holding.items()
+            if a not in self.jobs and (p not in want or (a == need and p != first))
         )
 
     def _due_words(self, due: str | None) -> str:
@@ -2183,7 +2201,10 @@ class Assembly(EndFlow):
                     continue
                 bad = self._gate_one(here[p], side[arm])
                 if bad:
-                    notes.append(f"{piece_name(p)}: {bad}")
+                    if bad == GATE_STATE_WAIT:
+                        asked = True  # 작업대 · 팔 상태를 잠깐 못 믿음 — 말없이 기다린다 (12/17)
+                    else:
+                        notes.append(f"{piece_name(p)}: {bad}")
                     continue
                 if self._start_pick(arm, p, here[p], side[arm]):
                     started = True
@@ -2223,7 +2244,14 @@ class Assembly(EndFlow):
         """
         given = set(self.placed)
         avail = {p for p in here if p not in given and p not in self.excluded} | (busy - given)
-        self.plan.ensure(avail, fresh=not given and not busy)
+        self.plan.ensure(avail, fresh=not given and not busy, queue=False)
+        # 조각 → 집을 (쥔) 팔. 다음 조각은 지금 조각과 다른 팔 쪽에서 먼저 고른다 (두 팔이 같이)
+        self.plan_arm = {p: self._pick_arm(o) for p, o in here.items()}
+        self.plan_arm.update({p: a for a, (p, _) in self.holding.items()})
+        self.plan_arm.update({j.piece: a for a, j in self.jobs.items() if j.piece})
+        first = self.plan.current()
+        other = {p for p in avail if self.plan_arm.get(p) not in (None, self.plan_arm.get(first))}
+        self.plan.ensure(avail, prefer=other)
         if self.plan.done():
             return []
         want = [p for p in self.plan.wanted() if p not in busy and p not in given]
@@ -2233,6 +2261,10 @@ class Assembly(EndFlow):
         started, asked, notes = False, False, []
         for arm in (self.settings.left_arm, self.settings.right_arm):
             mine = [p for p in want if p in here and self._pick_arm(here[p]) == arm]
+            if first in mine:
+                # 지금 조각이 이 팔 쪽에 있으면 그것만 — 지금 조각을 못 집는 동안 다음 조각을 먼저
+                # 쥐면 서로 기다리게 된다 (12/17 실물: Z 를 쥐고 A 를 못 집음)
+                mine = [first]
             if arm in holds:
                 notes += self._cannot_use(arm, mine)
                 continue
@@ -2260,7 +2292,10 @@ class Assembly(EndFlow):
                     continue
                 bad = self._gate_one(here[p], side[arm])
                 if bad:
-                    notes.append(f"{piece_name(p)}: {bad}")
+                    if bad == GATE_STATE_WAIT:
+                        asked = True  # 작업대 · 팔 상태를 잠깐 못 믿음 — 말없이 기다린다 (12/17)
+                    else:
+                        notes.append(f"{piece_name(p)}: {bad}")
                     continue
                 if self._start_pick(arm, p, here[p], side[arm]):
                     started = True

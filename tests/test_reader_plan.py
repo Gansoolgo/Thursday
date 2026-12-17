@@ -78,16 +78,75 @@ def test_observe_moves_on_only_after_the_piece_was_handed():
     assert plan.queued is not None and plan.queued.piece not in (s.piece, q.piece)
 
 
-def test_display_follows_the_reader_offset():
+def test_the_plan_takes_the_read_cells_and_the_next_dotted_piece_fits_them():
+    """첫 조각을 다른 방향 · 자리에 놓아도 (사람이 맞출 기준이 없음) 판독한 칸으로 이어 간다."""
     plan = rp.ReaderPlan(random.Random(1))
-    (p, c), (p2, c2) = build()[:2]
-    plan.shown, plan.queued = rp.Step(p, c), rp.Step(p2, c2)
-    dx = -min(x for x, _, _ in c)  # 판독기는 놓인 조각을 x 0 부터 읽었다고 하자
-    plan.observe({p: [[x + dx, y, z] for x, y, z in c]}, given={p})
-    shown = plan.display()
-    assert shown[0]["piece"] == p2[5:].upper()
-    assert shown[0]["cells"] == sorted([x + dx, y, z] for x, y, z in c2)
-    assert shown[0]["ways"] >= 1
+    plan.ensure()
+    s = plan.shown
+    other = next(c for c in rp.placements({})[s.piece] if c != s.cells)
+    read = frozenset((x - 1, y, z) for x, y, z in other)  # 판독 좌표는 옮겨져 있을 수 있다
+    plan.observe({}, given=set())
+    plan.observe({s.piece: sorted(map(list, read))}, given={s.piece})
+    assert plan.placed == {s.piece: read}
+    n = plan.shown
+    assert n is not None and soma.supported(n.cells, read)
+    assert rp.ids({s.piece: read, n.piece: n.cells})  # 다음 점선이 놓인 모습과 이어진다
+    assert plan.display()[0]["cells"] == sorted(map(list, n.cells))
+    both = read | n.cells  # 둘이 합쳐 3×3 안에 든다 (큐브 밖으로 뜨지 않음)
+    assert max(x for x, _, _ in both) - min(x for x, _, _ in both) <= 2
+    assert max(y for _, y, _ in both) - min(y for _, y, _ in both) <= 2
+
+
+def test_read_cells_that_fit_no_solution_keep_the_planned_cells():
+    plan = rp.ReaderPlan(random.Random(1))
+    plan.ensure()
+    s = plan.shown
+    floating = frozenset((x, y, z + 1) for x, y, z in s.cells)  # 받침 없이 뜬 칸 = 잘못 읽음
+    plan.observe({}, given=set())
+    plan.observe({s.piece: sorted(map(list, floating))}, given={s.piece})
+    assert plan.placed == {s.piece: s.cells}
+
+
+def test_handing_the_dotted_piece_moves_the_dots_on_before_the_reader_sees_it():
+    """(가) 12/17: 건네면 바로 다음 점선 — 판독기가 늦게 알아봐도 화면이 팔과 같이 간다."""
+    plan = rp.ReaderPlan(random.Random(5))
+    plan.ensure()
+    s, q = plan.shown, plan.queued
+    plan.observe({}, given=set())
+    assert plan.observe({}, given={s.piece})  # 큐브엔 아직 안 보임
+    assert plan.placed == {s.piece: s.cells} and plan.current() == q.piece
+
+
+def test_a_piece_already_handed_before_does_not_move_the_dots():
+    """다시 시작한 계획: 예전에 건넨 기록이 남은 조각은 새로 건넨 것이 아니다."""
+    plan = rp.ReaderPlan(random.Random(5))
+    plan.ensure()
+    s = plan.shown
+    assert not plan.observe({}, given={s.piece})  # 처음 본 건넴 목록 = 예전 기록
+    assert not plan.observe({}, given={s.piece})
+    assert plan.current() == s.piece and not plan.placed
+    plan.observe({}, given=set())  # 수납칸에 돌아와 쓴 조각에서 빠짐
+    assert plan.observe({}, given={s.piece})  # 다시 건넴
+    assert s.piece in plan.placed
+
+
+def test_the_reader_later_corrects_a_handed_piece_and_the_dots_follow():
+    plan = rp.ReaderPlan(random.Random(1))
+    plan.ensure()
+    s = plan.shown
+    plan.observe({}, given=set())
+    plan.observe({}, given={s.piece})  # 건넴 → 계획 칸으로 놓인 것으로
+    assert plan.placed == {s.piece: s.cells}
+    other = next(c for c in rp.placements({})[s.piece] if c != s.cells)
+    read = {s.piece: sorted(map(list, other))}
+    for _ in range(rp.READ_AGREE - 1):
+        assert not plan.observe(read, given={s.piece})  # 한두 번 다르게 읽은 것은 기다림
+    assert plan.placed == {s.piece: s.cells}
+    assert plan.observe(read, given={s.piece})
+    assert plan.placed == {s.piece: other}
+    n = plan.shown
+    assert n is not None and rp.ids({s.piece: other, n.piece: n.cells})
+    assert soma.supported(n.cells, other)
 
 
 def test_a_failed_shown_piece_promotes_the_queued_piece_that_still_fits():
@@ -189,6 +248,28 @@ def test_cube_loop_moves_the_plan_on_when_the_handed_piece_is_read():
     assert loop.plan.placed == {s.piece: s.cells}
 
 
+def test_cube_loop_starts_the_plan_over_after_the_cube_stays_empty():
+    now = [100.0]
+    loop = cb.CubeLoop(
+        frames=lambda: (None, None, None, None), make_live=lambda: None, wall=lambda: now[0]
+    )
+    loop.plan = rp.ReaderPlan(random.Random(0))
+    loop.plan.ensure()
+    s = loop.plan.shown
+    loop.given_order = lambda: ()
+    empty = cl.CubeReport({}, [], None, None, 0, "reading")
+    loop._plan_step(empty)
+    loop.given_order = lambda: (s.piece,)
+    loop._plan_step(empty)  # 건넴 → 놓인 것으로 (아직 큐브엔 안 보임)
+    assert s.piece in loop.plan.placed
+    now[0] += cb.EMPTY_RESET_S - 1
+    loop._plan_step(empty)
+    assert s.piece in loop.plan.placed  # 사람이 들고 있는 동안은 지우지 않음
+    now[0] += 2
+    loop._plan_step(empty)  # 오래 빈 판 = 조각을 돌려놓고 다시 시작
+    assert not loop.plan.placed and loop.plan.shown is not None
+
+
 def test_load_config_reader_led_is_off_unless_true(tmp_path):
     p = tmp_path / "c.yaml"
     p.write_text("reader_led: yes-please\n", encoding="utf-8")
@@ -286,3 +367,71 @@ def test_without_a_plan_nothing_changes(two):
     a.tick(True, set())
     settle(a, two)
     assert calls(sk, "pick")[0][2] in {"soma_a", "soma_b", "soma_l"}  # 팔 1 쪽 (S1~S3)
+
+
+# ---------------- 보정 상태 거절은 말하지 않음 (12/17 사용자) ----------------
+def test_a_state_invalid_gate_waits_silently_and_picks_nothing(two):
+    from app.core import assembly as asm
+
+    for plan in (None, rp.ReaderPlan(random.Random(0))):
+        sk = BackSkills()
+        a = flow(two, sk, all_pieces(), Clock())
+        a.plan = plan
+        a.gate = lambda oid, ws: asm.GATE_STATE_WAIT
+        a.start()
+        said = a.tick(True, set()) + a.tick(True, set())
+        assert not calls(sk, "pick")  # 검사는 그대로 — 통과 전에는 집지 않는다
+        assert all("보정" not in w and "집을 수 없어요" not in w for w in said)
+        a.gate = lambda oid, ws: "다른 거절 이유예요."
+        assert any("다른 거절 이유예요." in w for w in a.tick(True, set()))  # 다른 거절은 말함
+
+
+# ---------------- 두 팔 · 막힘 (12/17 실물: 팔 2 가 Z 를 쥔 채 A 를 못 집음) ----------------
+# all_pieces 칸: S1 A · S2 B · S3 L (팔 1) / S4 P · S5 T · S6 V · S7 Z (팔 2)
+def test_the_next_piece_comes_from_the_other_arm_when_it_can(two):
+    for seed in range(10):
+        sk = BackSkills()
+        a = flow(two, sk, all_pieces(), Clock())
+        a.plan = rp.ReaderPlan(random.Random(seed))
+        a.start()
+        a.tick(True, set())
+        s, q = a.plan.shown, a.plan.queued
+        side = a.plan_arm
+        after = {s.piece: s.cells}
+        other = [p for p in rp.placements(after) if side.get(p) != side[s.piece]]
+        if other:
+            assert side[q.piece] != side[s.piece], seed
+        settle(a, two)
+
+
+def test_an_arm_does_not_take_the_next_piece_while_the_current_one_on_its_side_waits(two):
+    sk = BackSkills()
+    a = flow(two, sk, all_pieces(), Clock())
+    a.plan = rp.ReaderPlan(random.Random(0))
+    a.start()
+    a.plan.shown = rp.Step("soma_p", frozenset(SOL["soma_p"]))  # S4 · 팔 2
+    a.plan.queued = rp.Step("soma_z", frozenset(SOL["soma_z"]))  # S7 · 팔 2
+    a.gate = lambda oid, ws: "P 는 잠깐 못 집어요." if oid.startswith("soma_p") else None
+    a.tick(True, set())
+    a.tick(True, set())
+    assert [c[2] for c in calls(sk, "pick")] == []  # Z 를 먼저 쥐지 않는다
+
+
+def test_a_held_next_piece_blocking_the_current_one_is_put_back(two):
+    sk = BackSkills(ok_arms=("follower_2",))
+    a = flow(two, sk, all_pieces(), Clock())
+    a.plan = rp.ReaderPlan(random.Random(0))
+    a.start()
+    a.plan.shown = rp.Step("soma_z", frozenset(SOL["soma_z"]))
+    a.plan._hold_queue = True
+    a.tick(True, set())
+    settle(a, two)
+    assert a.holding == {"follower_2": ("soma_z", "soma_z_0")}
+    # 계획: 지금 조각 P (팔 2 쪽) · 다음 조각 Z (팔 2 가 쥠) — 이대로면 서로 기다린다
+    a.plan.shown = rp.Step("soma_p", frozenset(SOL["soma_p"]))
+    a.plan.queued = rp.Step("soma_z", frozenset(SOL["soma_z"]))
+    a.seen["ws"] = all_pieces(ts=2.0, without=("soma_z",))
+    fresh_in_worker(a)
+    a.tick(True, set())
+    assert wait_until(lambda: calls(sk, "putback"))
+    assert calls(sk, "putback")[0][1] == "follower_2"

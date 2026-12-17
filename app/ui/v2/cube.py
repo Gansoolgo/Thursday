@@ -33,6 +33,9 @@ ROOT = Path(__file__).resolve().parents[3]
 CONFIG_PATH = ROOT / "config" / "cube_live.yaml"
 # period_s: 12/16 판독을 빠르게 해서 (한 번 읽기가 0.5 초보다 훨씬 짧음) 1.0 → 0.5 초
 # reader_led: 판독기 주도 조립 (docs/intent/reader-led-assembly.md, 시험용 — 기본은 꺼짐)
+# 판독기 계획: 놓은 조각이 있는데 큐브가 이만큼 빈 판으로 읽히면 계획을 새로 시작 (초).
+# 건넨 조각을 사람이 들고 있는 동안 (손이 안 보여도) 지우지 않게 넉넉히.
+EMPTY_RESET_S = 15.0
 DEFAULTS = {"session": "", "colors": "", "period_s": 0.5, "max_age_s": 3.0, "reader_led": False}
 LOG_KEEP = 8  # 화면에 보낼 최근 판단 수
 NEXT_KEEP = 3  # 화면에 보낼 다음 후보 수
@@ -200,6 +203,7 @@ class CubeLoop:
         self.read_at: float | None = None  # 마지막으로 읽은 화면 시각
         self.size: tuple[int, int] | None = None  # 마지막으로 읽은 위 카메라 화면 (너비, 높이)
         self._given_base = 0  # 빈 판으로 읽힌 때까지 가져다준 조각 수 (그 뒤부터 순서를 셈)
+        self._empty_since: float | None = None  # 판독기 계획: 빈 큐브로 읽히기 시작한 때
         self.running = False
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -336,14 +340,19 @@ class CubeLoop:
     def _plan_step(self, rep) -> None:
         """새 판독을 계획에 넣는다. 점선 조각이 건넨 뒤 큐브에 보이면 다음 조각으로 넘어간다.
 
-        다 놓은 큐브를 치워 빈 판으로 읽히면 계획을 새로 시작한다. 빈 큐브이고 아직 아무것도
-        정하지 않았으면 첫 조각을 미리 띄운다 (집을 수 있는지는 조립 흐름이 시작할 때 다시 본다).
+        다 놓은 큐브를 치워 빈 판으로 읽히면 계획을 새로 시작한다. 다 놓기 전이어도 EMPTY_RESET_S
+        넘게 빈 판이면 (조각을 수납칸에 돌려놓고 다시 시작, 12/17 실물) 새로 시작한다. 빈 큐브이고
+        아직 아무것도 정하지 않았으면 첫 조각을 미리 띄운다 (집을 수 있는지는 조립 흐름이 본다).
         """
         given = set(self._given()) if self.given_order is not None else None
         self.plan.observe(rep.pieces, given)
         if rep.pieces or rep.status == "hand":
+            self._empty_since = None
             return
-        if self.plan.done():
+        now = self.wall()
+        if self._empty_since is None:
+            self._empty_since = now
+        if self.plan.done() or (self.plan.placed and now - self._empty_since >= EMPTY_RESET_S):
             self.plan.reset()
         if not self.plan.placed:
             self.plan.ensure(None, queue=False)

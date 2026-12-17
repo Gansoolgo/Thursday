@@ -48,8 +48,10 @@
   }
 
   /* ---------- 3D 면 (뒤 → 앞) ----------
-     칸 (x, y, z): x 는 오른쪽 아래, y 는 왼쪽 아래, z 는 위. x + y 가 클수록 보는 사람 쪽.
-     보이는 면은 윗면(top) · +x 면(right) · +y 면(left). */
+     칸 (x, y, z): x 는 왼쪽 아래, y 는 오른쪽 아래, z 는 위. x + y 가 클수록 보는 사람 쪽.
+     작업대 좌표는 오른손 좌표계라 (+x, +y, +z) 쪽 위에서 보면 x 가 왼쪽 아래로 보인다
+     (12/17: 예전에는 x 를 오른쪽 아래로 그려 거울상이었다 — 사람이 그림대로 놓으면 좌우가 뒤바뀜).
+     보이는 면은 윗면(top) · +x 면(왼쪽, "left") · +y 면(오른쪽, "right"). */
   function faces(pieces, next) {
     const cubes = [];
     for (const [p, cells] of Object.entries(pieces || {})) {
@@ -71,8 +73,8 @@
       const [x, y, z] = q.cell;
       const f = (face, pts, c) =>
         out.push({ piece: q.piece, cell: q.cell, face, next: q.next, color: c, edge: q.next ? base : EDGE, pts });
-      f("left", [[x, y + 1, z], [x + 1, y + 1, z], [x + 1, y + 1, z + 1], [x, y + 1, z + 1]], mix(base, "#000000", 0.4));
-      f("right", [[x + 1, y, z], [x + 1, y + 1, z], [x + 1, y + 1, z + 1], [x + 1, y, z + 1]], mix(base, "#000000", 0.25));
+      f("right", [[x, y + 1, z], [x + 1, y + 1, z], [x + 1, y + 1, z + 1], [x, y + 1, z + 1]], mix(base, "#000000", 0.25));
+      f("left", [[x + 1, y, z], [x + 1, y + 1, z], [x + 1, y + 1, z + 1], [x + 1, y, z + 1]], mix(base, "#000000", 0.4));
       f("top", [[x, y, z + 1], [x + 1, y, z + 1], [x + 1, y + 1, z + 1], [x, y + 1, z + 1]], base);
     }
     return out;
@@ -104,7 +106,7 @@
     const b = u * 0.5;
     const ox = w / 2;
     const oy = (h - 6 * b - 3 * u) / 2 + 3 * u;
-    const at = ([x, y, z]) => [ox + (x - y) * a, oy + (x + y) * b - z * u];
+    const at = ([x, y, z]) => [ox + (y - x) * a, oy + (x + y) * b - z * u];
     // 바닥 3×3 테두리 (빈 큐브에서도 자리가 보이게)
     ctx.strokeStyle = "#263142";
     ctx.lineWidth = 1;
