@@ -464,11 +464,20 @@ def test_hand_over_full_or_missing_handover():
 def test_default_setups_use_only_checked_values():
     assert pk.DEFAULT_SETUPS["follower_1"].area == motion.CHECKED_AREA["follower_1"]
     assert pk.DEFAULT_SETUPS["follower_1"].slot_grips is None
-    assert pk.DEFAULT_SETUPS["follower_1"].grasp_lower_mm == 0.0
+    # 12/14 실물: 회색 집게가 T 를 놓쳐 깊이 문다 (손끝 12.5 → 5mm) · 세게 쥔다
+    assert pk.DEFAULT_SETUPS["follower_1"].grasp_lower_mm == 7.5
+    assert pk.DEFAULT_SETUPS["follower_1"].squeeze_pct == 10.0
     s = pk.DEFAULT_SETUPS["follower_2"]  # 12/09 전달 칸 시험 값 (S7 · S4 → H2)
-    assert s.area == ((380.0, 480.0), (280.0, 375.0))
-    assert (s.open_pct, s.close_pct, s.squeeze_pct) == (90.0, 5.0, 5.0)
-    assert s.mat_bias == (-21.0, 14.0) and s.grasp_shift == (0.0, -2.0) and s.min_grasp_z is None
+    assert s.area == motion.CHECKED_AREA["follower_2"]  # 12/14 넓힘
+    assert all(pk.DEFAULT_SETUPS[a].tip_fix is motion.TIP_FIX[a] for a in motion.TIP_FIX)
+    # 12/16: 사용자가 손으로 맞춘 연 값 (팔 1 21.3 · 팔 2 22.7)
+    assert pk.DEFAULT_SETUPS["follower_1"].open_pct == 21.3
+    assert (s.open_pct, s.close_pct, s.squeeze_pct) == (22.7, 5.0, 5.0)
+    assert s.mat_bias == (-9.0, 3.0) and s.grasp_shift == (0.0, -13.0) and s.min_grasp_z is None
+    # 12/16: mat_bias 는 위치별 보정 기준 자리의 팔 어긋남과 같다 (방향 따라 달라지는 값 X)
+    for arm_id, fix in motion.TIP_FIX.items():
+        err = fix.err(*fix.ref)
+        assert np.hypot(*(err - np.asarray(pk.DEFAULT_SETUPS[arm_id].mat_bias))) < 0.5, arm_id
     assert s.grasp_lower_mm == 3.0
     assert s.slot_grips is None  # 12/09 부터 팔 1 처럼 확인 범위 안 아무 방향
     # 시험 도구의 재기 · 칸 사이 옮기기 (아무 자리 · 높이) 는 그대로 막는다
@@ -491,7 +500,10 @@ def test_grasp_lower_lowers_only_setups_without_slot_grips():
     a = motion.Spot(430.0, 330.0, 0.0)
     lowered = replace(pk.DEFAULT_SETUPS["follower_1"], grasp_lower_mm=3.0)
     assert pk._measured(lowered, slots, a, 12.5, "집는 곳")[0] == pytest.approx(9.5)
-    assert pk._measured(pk.DEFAULT_SETUPS["follower_1"], slots, a, 12.5, "집는 곳")[0] == 12.5
+    unlowered = replace(pk.DEFAULT_SETUPS["follower_1"], grasp_lower_mm=0.0)
+    assert pk._measured(unlowered, slots, a, 12.5, "집는 곳")[0] == 12.5
+    # 12/14 팔 1 기본값은 7.5 낮춤 → 5mm
+    assert pk._measured(pk.DEFAULT_SETUPS["follower_1"], slots, a, 12.5, "집는 곳")[0] == 5.0
     # 칸별 값이 있으면 그 칸 값 (grasp_lower 를 또 빼지 않음)
     gz, _ = pk._measured(ARM2_SLOT_SETUP, slots, motion.Spot(390.0, 370.0, 90.0), 12.5, "집는 곳")
     assert gz == 9.0
@@ -505,11 +517,12 @@ def test_grasp_lower_is_checked_against_min_grasp_z_after_lowering():
     assert pk._measured(s, {}, motion.Spot(430.0, 330.0, 0.0), 25.0, "집는 곳")[0] == 22.0
 
 
-@pytest.mark.parametrize("bad", [-0.5, 3.6, float("nan"), float("inf")])
+@pytest.mark.parametrize("bad", [-0.5, 7.6, float("nan"), float("inf")])
 def test_grasp_lower_must_stay_within_measured_height(bad):
     with pytest.raises(ValueError, match="grasp_lower_mm"):
         replace(pk.DEFAULT_SETUPS["follower_2"], grasp_lower_mm=bad)
-    assert pk.GRASP_LOWER_MAX_MM == 3.5  # 실물로 잡아 본 가장 낮은 높이 9mm = 12.5 - 3.5
+    # 12/14 3.5 → 7.5: 손끝 5mm = motion.height_problem 하한 (사용자 결정 "매트 긁어도 됨")
+    assert pk.GRASP_LOWER_MAX_MM == 7.5
 
 
 @pytest.mark.parametrize(
@@ -547,8 +560,10 @@ CUBE_ONLY = lambda o: [(0, 0, 0)]  # noqa: E731 — 한 칸: 두 방향 모두 �
 # 칸별 확인 값으로만 잡는 팔 2 (12/04 값, 12/08 까지의 기본 설정). slot_grips 동작 시험용.
 ARM2_SLOT_SETUP = replace(
     pk.DEFAULT_SETUPS["follower_2"],
+    open_pct=90.0,  # 12/04 값 (12/14 기본은 45)
     grasp_shift=(0.0, 0.0),
     mat_bias=(0.0, 0.0),
+    tip_fix=None,  # 칸별 값 시험은 12/14 위치별 보정 없이 (보정 0 · 손끝 = 쥐는 점 − 칸별 보정)
     grasp_lower_mm=0.0,
     slot_grips=pk.FOLLOWER_2_GRIPS,
 )
@@ -632,7 +647,8 @@ def test_arm2_real_ik_plans_between_measured_slots(src, dst, close_yaw, fixed):
         ((465.0, 295.0), "S5", {}, "집는 곳 S7: 이 팔로 집어 본 적 없음 (실물 확인 필요"),
         ((465.0, 365.0), "S7", {}, "놓는 곳 S7: 이 팔로 집어 본 적 없음 (실물 확인 필요"),
         ((425.0, 330.0), "S5", {}, "집는 곳 (425, 330) 는 칸 밖"),  # 칸 사이
-        ((365.0, 365.0), "S5", {}, "확인한 범위 밖"),  # S4 칸 안이지만 범위 밖
+        # 12/14 확인 범위를 x 320 까지 넓혀 S4 칸은 모두 범위 안 — "칸 안이지만 범위 밖" 경우 없음
+        # (범위 밖 거절은 test_out_of_area_is_out_of_reach_before_ik 가 본다)
         ((465.0, 365.0), "S4", {"yaw": 45.0}, "닫는 방향"),
         ((465.0, 365.0), "S4", {"yaw": 12.0}, "닫는 방향"),
         # 2층 칸은 잡는 높이를 확인한 적이 없다
@@ -1345,7 +1361,7 @@ def test_limit_goal_is_per_arm():
 
     q = [0.0, 0.0, 0.0, 0.0, -100.0, 5.0]
     assert th.limit_goal("follower_1", q)[4] == -70.0
-    assert th.limit_goal("follower_2", q)[4] == -100.0
+    assert th.limit_goal("follower_2", q)[4] == -80.0  # 12/16 -84.5° 에서 걸림
     assert th.limit_goal("follower_1", q)[5] == 5.0  # 집게는 그대로
 
 
@@ -1564,11 +1580,12 @@ def test_shut_step_waits_for_the_tip_not_only_the_joints(monkeypatch):
         return np.array([20.0 * float(j[0]), 0.0, 100.0])
 
     plan = motion.Plan([motion.shut_step("대기 자리 — 빈 집게 닫기", q, CLOSE, tip=tip)])
-    off = MockJointArm([1.0, *q[1:], OPEN], piece_grip=None)  # 관절은 1° 만 차이
+    # 12/14 기준 15 → 30mm (motion.SHUT_ARRIVE_MM, 팔 1 처짐): 2° = 40mm 는 밖, 1° = 20mm 는 안
+    off = MockJointArm([2.0, *q[1:], OPEN], piece_grip=None)  # 관절은 2° 만 차이
     r = motion.execute(off, plan, 10.0, CLOSE, OPEN, settle_s=0.0)
-    assert r.status == "FAILED" and "손끝 20mm" in r.message and off.stopped
+    assert r.status == "FAILED" and "손끝 40mm" in r.message and off.stopped
     assert off.sent == []  # 닫기 명령은 안 나감
-    on = MockJointArm([0.5, *q[1:], OPEN], piece_grip=None)  # 10mm — 기준 안
+    on = MockJointArm([1.0, *q[1:], OPEN], piece_grip=None)  # 20mm — 기준 안
     assert motion.execute(on, plan, 10.0, CLOSE, OPEN, settle_s=0.0).status == "DONE"
 
 
@@ -1925,6 +1942,7 @@ def test_ik_pick_place_to_slot_uses_arm_defaults(monkeypatch):
 
     def fake_run(args):
         seen.update(shift=args.grasp_shift, bias=args.mat_bias, lower=args.grasp_lower)
+        seen["fix"] = args.fix
 
     monkeypatch.setattr(ipp, "run_to_slot", fake_run)
     base = [
@@ -1932,16 +1950,19 @@ def test_ik_pick_place_to_slot_uses_arm_defaults(monkeypatch):
         *("--open", "90", "--close", "5", "--plan-only"),
     ]
     ipp.main(["--arm", "follower_2", *base])
-    assert seen == {"shift": [0.0, -2.0], "bias": [-21.0, 14.0], "lower": 3.0}
+    # 위치별 손끝 보정도 앱 값을 따른다 (Codex 12/14 F4)
+    assert seen.pop("fix") is pk.DEFAULT_SETUPS["follower_2"].tip_fix is not None
+    assert seen == {"shift": [0.0, -13.0], "bias": [-9.0, 3.0], "lower": 3.0}
     ipp.main(["--arm", "follower_1", *base])
+    assert seen.pop("fix") is pk.DEFAULT_SETUPS["follower_1"].tip_fix
     assert seen == {
         "shift": list(motion.GRASP_SHIFT_MM),
         "bias": list(motion.MAT_BIAS_MM),
-        "lower": 0.0,
+        "lower": pk.DEFAULT_SETUPS["follower_1"].grasp_lower_mm,  # 12/14 7.5
     }
     ipp.main(["--arm", "follower_2", *base, "--mat-bias", "-20", "12", "--grasp-lower", "1"])
     assert seen["bias"] == [-20.0, 12.0] and seen["lower"] == 1.0
-    for bad in ("4", "-1", "nan"):
+    for bad in ("8", "-1", "nan"):  # 12/14 상한 7.5 (GRASP_LOWER_MAX_MM)
         with pytest.raises(SystemExit, match="--grasp-lower"):
             ipp.main(["--arm", "follower_2", *base, "--grasp-lower", bad])
     # 칸 사이 옮기기 (--to-slot 없음) 는 팔 2 라도 예전 도구 기본값 (Codex 12/09 재검토 NEW)
@@ -1950,8 +1971,8 @@ def test_ik_pick_place_to_slot_uses_arm_defaults(monkeypatch):
     class Stop(Exception):
         pass
 
-    def fake_aim(_solve, _axes, _spot, _above, _seed, shift, bias):
-        got.update(shift=list(shift), bias=list(bias))
+    def fake_aim(_solve, _axes, _spot, _above, _seed, shift, bias, fix=None):
+        got.update(shift=list(shift), bias=list(bias), fix=fix)
         raise Stop
 
     monkeypatch.setattr(ipp, "aim_grasp", fake_aim)
@@ -1960,7 +1981,12 @@ def test_ik_pick_place_to_slot_uses_arm_defaults(monkeypatch):
             "--arm follower_2 --from 430 320 0 --to 470 320 0 --open 90 --close 5 "
             "--grasp-z 30 --above 70 --plan-only".split()
         )
-    assert got == {"shift": list(motion.GRASP_SHIFT_MM), "bias": list(motion.MAT_BIAS_MM)}
+    # 칸 사이 옮기기는 --tip-fix 를 줄 때만 위치별 보정 (Codex 12/14 F5)
+    assert got == {
+        "shift": list(motion.GRASP_SHIFT_MM),
+        "bias": list(motion.MAT_BIAS_MM),
+        "fix": None,
+    }
     with pytest.raises(SystemExit, match="--grasp-lower"):  # 칸 사이 옮기기에는 안 씀
         ipp.main(
             "--arm follower_1 --from 150 330 0 --to 200 330 0 --open 40 --close 5 "
@@ -2121,3 +2147,18 @@ def test_hand_near_the_handover_slot_is_sixty_mm(d, near):
 
     w = world(hands=[HandInfo((60.0 + d, 130.0, 0.0), True, "human")])
     assert pk.HandOverSkill._hand_near(w, w.slots["H1"]) is near
+
+
+def test_tip_fix_moves_only_the_tip_targets():
+    """위치별 손끝 보정 (12/14): 집는 · 놓는 손끝 목표만 keep_ref 만큼 옮기고 나머지는 같다."""
+    fix = motion.TipFix(m=((0.05, 0.0), (0.0, 0.05)), c=(0.0, 0.0), ref=(150.0, 330.0))
+    base = skill()
+    assert base.execute(PICK, world()).status == "SUCCESS"
+    fixed = skill(setups={a: setup(tip_fix=fix) for a in ("follower_1", "follower_2")})
+    assert fixed.execute(PICK, world()).status == "SUCCESS"
+    old, new = base.arms["follower_1"].sent, fixed.arms["follower_1"].sent
+    assert len(old) == len(new)
+    for i in (1, 5):  # A 로 내려감 · B 로 내려감 (가짜 계산: 관절 = 매트 손끝)
+        assert new[i][:2] == pytest.approx(fix.keep_ref(old[i][0], old[i][1]))
+        assert new[i][2:] == pytest.approx(old[i][2:])
+    assert np.hypot(new[5][0] - old[5][0], new[5][1] - old[5][1]) > 1.0  # ref 에서 먼 B 는 옮겨짐

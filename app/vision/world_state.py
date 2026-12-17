@@ -64,8 +64,22 @@ SAME_HOLD = 0.05
 # 떼어 조각 종류로 읽는데 (used_watch), 이 값은 떼면 빈 글이라 어떤 조각으로도 세지 않는다.
 UNKNOWN_OBJECT = "_0"
 FIT_IOU_MIN = 0.5  # 실루엣이 이보다 안 맞으면 각도를 모른다고 둔다 (yaw_deg=None → 집지 않음)
-# 12/03 작업대 좌표의 마커 중심 (PR #141 config/camera_calibration.yaml, D-16)
-D16_MARKERS = {0: (555.0, 395.0), 1: (25.0, 395.0), 2: (25.0, 25.0), 3: (555.0, 25.0)}
+# 12/03 작업대 좌표 (D-16): 마커 0~3 바깥 모서리가 닿는 격자 모서리. 격자 580 x 420
+D16_GRID = {0: (580.0, 420.0), 1: (0.0, 420.0), 2: (0.0, 0.0), 3: (580.0, 0.0)}
+MARKER_MM = 80.0  # 마커 한 변 (12/16 50 → 80, 측면 카메라에서 1 · 2번이 작게 보여서)
+OLD_MARKER_MM = 50.0  # 12/16 전에 저장한 이 PC 보정은 크기를 안 적었다 — 그때 한 변
+
+
+def d16_centers(size_mm: float = MARKER_MM) -> dict[int, tuple[float, float]]:
+    """바깥 모서리를 격자 모서리에 맞춰 붙인 마커 중심 = 모서리에서 안쪽으로 한 변의 절반."""
+    h = float(size_mm) / 2
+    return {
+        i: (x + (h if x == 0 else -h), y + (h if y == 0 else -h)) for i, (x, y) in D16_GRID.items()
+    }
+
+
+# 지금 마커 중심: 0 (540, 380) · 1 (40, 380) · 2 (40, 40) · 3 (540, 40)
+D16_MARKERS = d16_centers()
 TOP_CAM_KEY = "front"  # 보정 파일에서 위 카메라 이름 (table_calib.CAM_KEY["top"])
 
 Detection = tuple[str, float, np.ndarray]  # (조각 ID 'soma_z_0', 점수, 마스크 bool (높이, 너비))
@@ -84,7 +98,8 @@ def calibration_problem(cfg: Mapping | None, cam_key: str = TOP_CAM_KEY) -> str 
     if not cam or "H" not in cam:
         return f"보정 파일에 정면 카메라({cam_key}) H 없음"
     if cam.get("source") == "이 PC" and not (
-        _d16_markers(cam.get("markers_mm")) and cam.get("image_size")
+        _d16_markers(cam.get("markers_mm"), cam.get("marker_size_mm", OLD_MARKER_MM))
+        and cam.get("image_size")
     ):
         # 팀 파일이 12/03 좌표여도 그 전에 저장한 옛 좌표 H 일 수 있다. 어느 마커 좌표 ·
         # 화면 크기로 맞췄는지 적혀 있고 12/03 좌표인 값만 받는다.
@@ -92,8 +107,9 @@ def calibration_problem(cfg: Mapping | None, cam_key: str = TOP_CAM_KEY) -> str 
             "정면 카메라 보정이 '이 PC' 값이라 어느 좌표로 맞췄는지 확인할 수 없음 "
             "→ 설정 탭 [다시 맞추기] 또는 table_calib.reset_local('top') 으로 지우고 팀 값 사용"
         )
-    centers = (cfg.get("markers") or {}).get("centers_mm") or {}
-    for i, want in D16_MARKERS.items():
+    markers = cfg.get("markers") or {}
+    centers = markers.get("centers_mm") or {}
+    for i, want in d16_centers(markers.get("size_mm", OLD_MARKER_MM)).items():
         got = centers.get(i, centers.get(str(i)))
         if got is None or np.hypot(got[0] - want[0], got[1] - want[1]) > 1.0:
             return (
@@ -103,9 +119,9 @@ def calibration_problem(cfg: Mapping | None, cam_key: str = TOP_CAM_KEY) -> str 
     return None
 
 
-def _d16_markers(centers: Mapping | None) -> bool:
-    """보정에 쓴 마커 좌표 4개가 12/03 작업대 좌표와 같은가 (1mm 안)."""
-    for i, want in D16_MARKERS.items():
+def _d16_markers(centers: Mapping | None, size_mm: float = MARKER_MM) -> bool:
+    """보정에 쓴 마커 좌표 4개가 12/03 작업대 좌표와 같은가 (1mm 안). size_mm = 그때 마커 한 변."""
+    for i, want in d16_centers(size_mm).items():
         got = (centers or {}).get(i, (centers or {}).get(str(i)))
         if got is None or not np.hypot(got[0] - want[0], got[1] - want[1]) <= 1.0:
             return False
@@ -232,6 +248,7 @@ class SlotFilter:
         # 바뀌는 것을 세다가 끊긴 칸. 측면을 못 쓰는 화면에서 비어 보여도 빈칸이라고 하지 않는다
         self.waiting: set[str] = set()
         self.pairs: dict[str, str] = {}  # 둘로 보이는 종류 → 지난 판단 "one" · "ask" (narrow_same)
+        self.sights: dict[str, Sighting] = {}  # 종류 → 잘 보인 때의 자세 (look)
 
     def forget(self, sids: Iterable[str]) -> None:
         """못 본 칸의 연속 횟수를 버린다 (확정한 상태는 남긴다)."""
@@ -504,6 +521,70 @@ def _unsure_in_slots(
     return out
 
 
+# ---------------- 가림 ----------------
+# 팔 · 손이 조각 일부를 가리면, 남은 모양에 맞춘 각도 · 위치는 엉뚱할 수 있다 (12/16 실물: 팔 2 가
+# T 의 한 칸을 가려 -4° 를 -141° 로 읽고 비스듬히 집으려 함). 값은 그날 위 카메라 화면 14장에서
+# 정함: 잘 보인 조각은 보인 비율 0.89 · 안 비율 0.82 이상, 틀리게 읽은 것은 보인 0.84 이하이거나
+# 안 0.70 이하.
+CLEAR_COVER = 0.87  # 맞춘 자세의 모양 중 마스크에 보인 비율
+CLEAR_CONTAIN = 0.76  # 마스크 중 맞춘 모양 안에 든 비율
+SPOT_CONTAIN = 0.90  # 가린 화면: 마스크가 기억한 모양 안에 이만큼 들면 안 움직인 것
+SPOT_SEEN = 0.30  # 그때 기억한 모양 중 적어도 이만큼은 보여야 한다 (부스러기 · 헛것)
+SPOT_GROW_PX = 2  # 마스크 테두리 흔들림
+
+
+@dataclass(frozen=True)
+class Sighting:
+    """잘 보인 때의 자세와 그때 사진에 보여야 할 모양."""
+
+    fit: sp.PieceFit
+    shape: np.ndarray  # bool 마스크 (사진 크기)
+
+
+def _share(mask: np.ndarray, other: np.ndarray) -> float:
+    """other 중 mask 와 겹친 비율."""
+    n = int(other.sum())
+    return float((mask & other).sum()) / n if n else 0.0
+
+
+def _grow(mask: np.ndarray, px: int) -> np.ndarray:
+    out = mask.copy()
+    for _ in range(px):
+        wider = out.copy()
+        wider[1:] |= out[:-1]
+        wider[:-1] |= out[1:]
+        wider[:, 1:] |= out[:, :-1]
+        wider[:, :-1] |= out[:, 1:]
+        out = wider
+    return out
+
+
+def flat_layers(cls: str) -> int:
+    """기본 자세의 층수."""
+    return sp.resting_postures(sp.SHAPES[cls])[canonical_index(cls)].layers
+
+
+def look(
+    mask, fit: sp.PieceFit, cam: sp.CameraModel, cube: float, seen: Sighting | None
+) -> tuple[sp.PieceFit | None, Sighting | None, str]:
+    """이 화면의 맞춤을 믿을지. → (쓸 자세 | None 각도 모름, 새로 기억할 것, 메모).
+
+    - 잘 보임: 이 화면의 자세를 쓰고 기억한다.
+    - 가렸지만 보이는 부분이 기억한 모양 안: 안 움직인 것 → 기억한 자세를 쓴다.
+    - 둘 다 아니면 모른다 (가린 채 옮겼거나, 처음부터 가려 있었다).
+    """
+    mask = np.asarray(mask, bool)
+    now = sp.render_mask(cam, fit.cells, fit.yaw_deg, fit.pose_mm[:2], cube, mask.shape)
+    cover, contain = _share(mask, now), _share(now, mask)
+    if cover >= CLEAR_COVER and contain >= CLEAR_CONTAIN:
+        return fit, Sighting(fit, now), ""
+    if seen is not None and seen.shape.shape == mask.shape:
+        inside = _share(_grow(seen.shape, SPOT_GROW_PX), mask)
+        if inside >= SPOT_CONTAIN and _share(mask, seen.shape) >= SPOT_SEEN:
+            return seen.fit, None, f"가려짐 (보인 {cover:.2f}) → 앞서 잘 보인 값"
+    return None, None, f"가려짐 (보인 {cover:.2f} · 안 {contain:.2f}), 기억한 값 없음 → 각도 모름"
+
+
 def _camera(H, size: tuple[int, int]) -> tuple[sp.CameraModel | None, str | None]:
     """H → 카메라 모델. 못 쓰는 H(모양 · 값 이상, 특이 행렬, 초점 못 구함)면 (None, 이유)."""
     try:
@@ -537,6 +618,7 @@ def build_world_state(
     step_deg: float = 6.0,
     shapes: Mapping | None = None,
     pairs: dict[str, str] | None = None,
+    sights: dict[str, Sighting] | None = None,
     sides: ArmSides | None = None,
     moving_arms: Iterable[str] = (),
     side_off: bool = False,
@@ -560,6 +642,7 @@ def build_world_state(
         안 넘기면 사진 한 장만 본 결과다 (새 필터의 첫 프레임과 같음).
     pairs: 같은 조각이 둘로 보일 때의 지난 판단. 안 주면 slot_filter 의 것 (slot_filter 를 따로 쓰는
         측면 도움만 넘긴다).
+    sights: 조각 종류마다 잘 보인 때의 자세 (look). 안 주면 slot_filter 의 것. 여기에 갱신한다.
     sides: 넘기면 trusted_arms · unsettled_slots 도 낸다 (결정 1-3 · 1-4 · 2-1). valid 의 뜻은 같다.
     moving_arms: 찍을 때 움직이던 팔 (sides 와 함께). 그 팔 쪽만 못 믿는다: 3프레임 규칙을 세지
         않고, 반대쪽에 같은 종류가 있으면 이쪽 것은 objects 에서 뺀다 (unsure 로 센다).
@@ -568,6 +651,8 @@ def build_world_state(
     """
     if pairs is None and slot_filter is not None:
         pairs = slot_filter.pairs
+    if sights is None and slot_filter is not None:
+        sights = slot_filter.sights
     if trust_flat is None:
         trust_flat = grasp_config.load().trust_flat
     trust_flat = trust_flat and shapes is None  # 기본 자세는 팀 조각 모양에만 있다
@@ -714,9 +799,29 @@ def build_world_state(
             masks[oid] = p["det"][2]
             yaw = fit.yaw_deg
             high = lifted.get((id(p["det"][2]), p["cls"]))
+            occluded = False
+            # 깊이로 재서 서 있는 자세를 고른 것은 그대로 둔다 (집기는 높이로 거절). 깊이 없이
+            # 윤곽만으로 고른 서 있는 자세는 가려서 잘못 맞춘 것일 수 있어 본다
+            stood = depth_mm is not None and fit.layers != flat_layers(p["cls"])
+            stood = stood and trust_flat
+            if high is None and not stood:  # 가린 화면이면 기억한 자세로 · 없으면 모름
+                before = None if sights is None else sights.get(p["cls"])
+                used, keep, why = look(p["det"][2], fit, cam, cube_mm, before)
+                if why:
+                    notes.append(f"{oid}: {why}")
+                if used is None:
+                    occluded = True
+                else:
+                    fit, yaw = used, used.yaw_deg
+                    # 믿는 화면에서 본 것만 기억 (움직이는 팔 쪽의 공중 조각을 남기지 않게)
+                    trust = valid or (bool(trusted) and sides.of(fit.pose_mm[0]) in trusted)
+                    if keep is not None and sights is not None and trust:
+                        sights[p["cls"]] = keep
             if high is not None:  # 매트 위에 놓인 자세가 아니다 — 높이도 자리도 못 믿는다
                 yaw = None
                 notes.append(f"{oid}: 잰 높이 {high:.0f}mm 가 어느 자세보다도 높음 → 각도 모름")
+            elif occluded:
+                yaw = None
             elif fit.iou < FIT_IOU_MIN:
                 yaw = None
                 notes.append(f"{oid}: 실루엣 겹침 {fit.iou:.2f} < {FIT_IOU_MIN} → 각도 모름")

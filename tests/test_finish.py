@@ -367,7 +367,7 @@ def test_an_arm_holding_something_unknown_is_not_folded(make, clock, said):
 
 def test_a_half_closed_gripper_with_no_record_is_left_for_the_person(make, clock, said):
     """앱을 새로 켜 쥐었는지 적힌 것이 없는데 집게가 반쯤 닫혀 있으면 접지 않는다."""
-    q = [*standby_q("follower_1")[:5], 30.0]
+    q = [*standby_q("follower_1")[:5], 14.0]  # 25mm 조각을 쥐면 12.5~14%
     b, hub, _ = make(both(q, standby_q("follower_2")), start_fold=False)
     connect(b)
     see(b, clock)
@@ -519,3 +519,22 @@ def test_closing_while_setting_down_marks_the_job(two):
     f = SimpleNamespace(b=SimpleNamespace(assembly=a), on=True, _off=lambda *_a, **_k: None)
     fi.Finish.close(f)
     assert job.m["quit"] and job.m["cancel"]
+
+
+def test_put_back_does_not_recheck_a_neighbour_whose_angle_was_only_unknown_before():
+    """12/16 S4: 집을 때 방향 모름 (넉넉하게 봄) → 지금 방향이 읽혀도 같은 자리면 그대로 본다."""
+    from types import SimpleNamespace as NS
+
+    from app.core.assembly import Assembly
+
+    before = [NS(cls="soma_b", pose_mm=(391.5, 298.1, 25.0), yaw_deg=None)]
+    now = NS(cls="soma_b", pose_mm=(391.8, 296.1, 25.0), yaw_deg=-177.5)
+    assert Assembly._changed([now], before) == []
+    # 거꾸로 (전엔 방향을 알았는데 지금 모름) · 움직임 · 돌아감은 다시 본다
+    lost = NS(cls="soma_b", pose_mm=(391.8, 296.1, 25.0), yaw_deg=None)
+    known = [NS(cls="soma_b", pose_mm=(391.5, 298.1, 25.0), yaw_deg=0.0)]
+    assert Assembly._changed([lost], known) == [lost]
+    moved = NS(cls="soma_b", pose_mm=(410.0, 298.1, 25.0), yaw_deg=-177.5)
+    assert Assembly._changed([moved], before) == [moved]
+    turned = NS(cls="soma_b", pose_mm=(391.5, 298.1, 25.0), yaw_deg=30.0)
+    assert Assembly._changed([turned], known) == [turned]

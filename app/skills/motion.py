@@ -28,19 +28,148 @@ from app.skills.sag import SagStuck
 # follower_2 는 12/04 에 조각 가운데 (390, 370) · (470, 370) · (390, 290) 사이를 옮긴 범위 ± 10mm
 # (docs/records/experiments/2026-12-03_4_ik-pick-place.md 12/04 절). 12/09 부터 Skill 은 팔 1 처럼
 # 이 네모 안이면 방향과 상관없이 잡는다 (pick_place.DEFAULT_SETUPS, 12/09 실물 시험).
+# 12/14 넓힘 (사용자 결정, 자리 넓히기 실측): 위치별 손끝 보정 (TIP_FIX) 을 켠 채 보정에 안 쓴
+# 8자리를 찍어 모두 3mm 안 (docs/records/experiments/2026-12-14_real-test.md). 이 범위는 조각
+# 자리라 손끝 목표 (조각 − 집게 축 보정 − mat_bias − 위치별 몫) 가 그날 찍은 손끝 네모
+# (TIP_FIX box) 안에 들게 줄였다 (Codex 12/14 F3): 팔 2 는 mat_bias 로 손끝이 조각보다 x 약 +21 ·
+# y 약 −14 라 x 끝 530 (손끝 약 558). 끝 약 10mm 의 조각은 손끝이 경로 검사 (530 + 20) 를 넘어
+# 계획에서 거절된다 (멈추는 쪽, 예전 끝 480 도 손끝 501 로 같았음). 팔 1 은 집게 축 보정
+# (8.5, −4) 이 방향 따라 약 10mm 라 x 30 · y 405. 예전 확인 범위 (실제로 집어 본 곳) 는 그대로
+# 품는다. 팔 1 의 x 30~95 · y 260~290
+# 모서리는 손끝으로 찍지 않았다 — 그 근처는 IK 가 못 푼다 ((40, 250) 못 풂, (30, 300) 은 됨).
+# 조각을 쥐고 옮긴 것은 팔 2 (370↔490, 385) 4/4 · 팔 1 (110↔230, 390) 1/2 뿐 — 팔 1 (230, 390)
+# 은 집을 때 로봇 쪽으로 1cm 밀려 빈 집게. 팔 1 은 앞으로 뻗을수록 손끝이 낮다 (처짐, 보정 안 됨).
+# config/safety.yaml checked_area_mm 과 같아야 한다 (tests/test_safety_gate.py).
 CHECKED_AREA = {
-    "follower_1": ((95.0, 255.0), (260.0, 375.0)),
-    "follower_2": ((380.0, 480.0), (280.0, 375.0)),
+    "follower_1": ((30.0, 255.0), (260.0, 405.0)),
+    "follower_2": ((320.0, 530.0), (280.0, 415.0)),
 }
+# 12/14 이전 확인 범위의 가운데 = 고정 보정 (ArmSetup.mat_bias) 을 실물로 맞춘 자리 (TipFix.ref).
+# 범위를 넓혀도 이 자리는 그대로 둔다 — 옮기면 mat_bias 와 위치별 보정이 어긋난다.
+MAT_BIAS_REF = {"follower_1": (175.0, 317.5), "follower_2": (430.0, 327.5)}
+# 위치별 보정 손끝 목표가 그날 찍은 손끝 네모 (TipFix.box) 에서 이만큼까지는 확인한 것으로 본다
+# (점 찍기 눈금 · 1차식 오차, 한 점씩 빼고 예측한 어긋남 최대 6.7mm)
+TIP_BOX_MARGIN_MM = 10.0
 # 재기(--probe · --probe-grasp)만 해도 되는 범위. follower_2 는 12/03 경윤 님이 IK 명령으로 보낸
-# 10점의 범위 (PR 158) 로, 집어 옮기기 확인 범위보다 넓다.
-PROBE_AREA = {**CHECKED_AREA, "follower_2": ((345.0, 525.0), (235.0, 375.0))}
+# 10점의 범위 (PR 158) 에 12/14 넓힌 확인 범위를 합친 것 (y 235 쪽은 12/03 값 그대로).
+PROBE_AREA = {**CHECKED_AREA, "follower_2": ((320.0, 560.0), (235.0, 415.0))}  # 손끝 기준
+
+
+@dataclass(frozen=True)
+class TipFix:
+    """위치별 손끝 보정. 보정 없이 손끝을 매트 p 로 보내면 실제로는 p + err(p) 에 닿는다.
+
+    err 는 매트 위치의 1차식 err(p) = m · p + c (spikes/tip_fit.py 로 점 찍기 기록에서 맞춘다).
+    ref 는 고정 보정 (ArmSetup.mat_bias) 을 실물로 맞춘 자리 (확인 범위 가운데). aim 에서는
+    ref 에서의 어긋남은 mat_bias 가 이미 맡고 있으므로 남기고, 자리마다 달라지는 몫만 뺀다
+    (keep_ref) — ref 에서는 보정 전과 똑같은 자리로 보낸다.
+    """
+
+    m: tuple[tuple[float, float], tuple[float, float]]
+    c: tuple[float, float]
+    ref: tuple[float, float]
+    # 맞출 때 쓴 손끝 자리를 품는 네모. held_shift 는 이 밖을 네모 끝 값으로 본다
+    # (1차식을 밖으로 늘이지 않음)
+    box: tuple[tuple[float, float], tuple[float, float]] | None = None
+    # 12/14 이전에 실제로 집어 본 조각 범위 (예전 확인 범위). 조각이 이 안이면 손끝이 box 밖이어도
+    # 된다 (그 자리는 집어 봤다). 그 밖이면 손끝 목표가 box ± TIP_BOX_MARGIN_MM 안이어야 한다
+    old: tuple[tuple[float, float], tuple[float, float]] | None = None
+
+    def unchecked(self, piece_x: float, piece_y: float, tip_x: float, tip_y: float) -> str:
+        """조각 (piece) 을 손끝 (tip) 으로 집는 것이 확인 안 한 자리면 그 설명, 아니면 ""."""
+        if self.box is None:
+            return ""
+        if self.old is not None and inside(self.old, piece_x, piece_y):
+            return ""
+        if inside(self.box, tip_x, tip_y, TIP_BOX_MARGIN_MM):
+            return ""
+        return (
+            f"({piece_x:.0f}, {piece_y:.0f}) 를 집는 손끝 ({tip_x:.0f}, {tip_y:.0f}) 이 확인한 손끝"
+            " 자리 밖입니다"
+        )
+
+    def err(self, x: float, y: float) -> np.ndarray:
+        """손끝을 (x, y) 로 보내면 실제로 닿는 자리 − (x, y)."""
+        return np.asarray(self.m, float) @ np.array([x, y], float) + np.asarray(self.c, float)
+
+    def command(self, x: float, y: float) -> tuple[float, float]:
+        """실제로 (x, y) 에 닿게 하려면 보낼 자리: p + err(p) = (x, y) 를 푼 p."""
+        a = np.eye(2) + np.asarray(self.m, float)
+        p = np.linalg.solve(a, np.array([x, y], float) - np.asarray(self.c, float))
+        return float(p[0]), float(p[1])
+
+    def keep_ref(self, x: float, y: float) -> tuple[float, float]:
+        """보정 전 목표 (x, y) → ref 에서와 같은 어긋남으로 닿게 보낼 자리."""
+        e = self.err(*self.ref)
+        return self.command(x + float(e[0]), y + float(e[1]))
+
+    def bias_at(self, x: float, y: float) -> np.ndarray:
+        """keep_ref 로 (x, y) 에 보냈을 때 고정 보정에 더해지는 몫 (= 보정 전 목표 − 보낸 자리)."""
+        return self.err(x, y) - self.err(*self.ref)
+
+    def held_shift(self, x: float, y: float) -> np.ndarray:
+        """계산 손끝 (x, y) 에서 실제 손끝이 ref 때보다 더 어긋나는 몫 (쥔 조각 위치 계산용).
+
+        box 밖 (건넴 띠 · 손 위 등) 은 맞춘 자리가 아니라 1차식을 늘이지 않고 box 끝 값으로 본다.
+        """
+        if self.box is not None:
+            (x0, x1), (y0, y1) = self.box
+            x, y = min(max(x, x0), x1), min(max(y, y0), y1)
+        return self.bias_at(x, y)
+
+
+def real_tip(tip: Callable[[Sequence[float]], np.ndarray], fix: TipFix | None) -> Callable:
+    """쥔 조각 위치 계산용 손끝: 계산 손끝 + 그 자세의 위치별 어긋남 (Codex 12/14 F2).
+
+    쥔 조각은 실제 손끝을 따라간다. 고정 보정 (mat_bias) 은 자세마다 같아 쥔 조각의 옮겨진 양에서
+    빠지지만, 위치별 몫은 집는 자리와 다른 자세에서 달라 그 차이를 더한다. fix 가 없으면 tip 그대로.
+    """
+    if fix is None:
+        return tip
+
+    def f(q: Sequence[float]) -> np.ndarray:
+        p = np.asarray(tip(q), float).copy()
+        d = fix.held_shift(float(p[0]), float(p[1]))
+        p[0] += float(d[0])
+        p[1] += float(d[1])
+        return p
+
+    return f
+
+
+# 12/14 실물 점 찍기 (조각 없이 손끝만, --probe --no-down-bias --grasp-z 30) 로 맞춘 값.
+# 팔 1 10점 · 팔 2 11점 (x 600 은 뺌: 두 번 재도 x +5 로 옆 x 540~560 의 −10 과 달라 1차식으로 못
+# 맞춤). 한 점씩 빼고 예측한 어긋남 최대 팔 1 5.3mm · 팔 2 6.7mm (보정 없이 11.4 · 15.0).
+# spikes/tip_fit.py --day 20261214 --exclude follower_2:600,350,
+# docs/records/experiments/2026-12-14_real-test.md 자리 넓히기 절. 높이 (팔 1 처짐) 는 보지 않는다.
+# 같은 날 보정에 안 쓴 8자리를 --tip-fix 로 찍어 모두 3mm 안 → Skill 기본값에 켬 (사용자 결정).
+TIP_FIX = {
+    "follower_1": TipFix(
+        m=((-0.0392, -0.0782), (0.0155, -0.0413)),
+        c=(30.79, 7.83),
+        ref=MAT_BIAS_REF["follower_1"],
+        box=((20.0, 230.0), (290.0, 415.0)),  # 그날 찍은 손끝 자리 (맞춤 · 확인)
+        old=((95.0, 255.0), (260.0, 375.0)),  # 12/14 이전 확인 범위 (Codex 12/14 F1)
+    ),
+    "follower_2": TipFix(
+        m=((-0.0183, 0.0420), (-0.0354, -0.0091)),
+        c=(-15.00, 21.26),
+        ref=MAT_BIAS_REF["follower_2"],
+        box=((320.0, 560.0), (270.0, 415.0)),
+        old=((380.0, 480.0), (280.0, 375.0)),
+    ),
+}
 # 시험 도구의 재기 · 칸 사이 옮기기에서 매트 가까이 내려가려면 (--grasp-z) --allow-outside 가 있어야
 # 하는 팔과 그 높이. 이 두 모드는 아무 자리 (재기는 확인 범위보다 넓은 PROBE_AREA) · 높이 · 보정이나
 # 받으므로 그대로 막는다. 전달 칸 모드 (--to-slot) 는 Skill 기본값 (pick_place.DEFAULT_SETUPS) 을
 # 따르고, 팔 2 도 12/09 부터 확인 범위 안이면 낮게 잡는다.
 LOW_Z_UNCHECKED_MM = {"follower_2": 30.0}
 SPEED_PCT, SPEED_MAX = 10.0, 20.0
+# 빈 집게 (다 닫혀 확인된 집게, 쥔 것 없음) 로 가는 이동 걸음의 속도 · 이어 보내기
+# (12/15 사용자 결정 "빈 집게는 15%, 툭툭 끊기지 않게"). 쥔 동작 · 집게를 움직이는 걸음은
+# SPEED_PCT 그대로
+EMPTY_SPEED_PCT = 15.0
+HELD_SETTLE_S = 0.3  # 이어 가다 길 검사에 걸려 멈춘 뒤, 한 걸음씩 다시 보기 전에 기다리는 시간
 GRASP_Z_MM = 12.5  # 손가락 끝 사이 점 높이 = 바닥에 놓인 25mm 칸의 가운데
 ABOVE_MM = 50.0  # 내려가기 전 · 든 뒤 높이
 # 놓는 높이 = 잡는 높이 + 이만큼. 위에서 내려올 때 팔이 계획보다 0~5mm 낮게 도착해 (12/03 쥐어 보기
@@ -428,25 +557,45 @@ def aim_grasp(
     seed: Sequence[float] | None,
     shift: Sequence[float] = GRASP_SHIFT_MM,
     bias: Sequence[float] = (0.0, 0.0),
+    fix: TipFix | None = None,
 ) -> GraspAim:
     """조각 가운데 · 실제 닫히는 방향 → IK 손끝 목표.
 
     위 자세를 한 번 풀어 집게 축이 매트에서 어디를 보는지 (고정 손가락이 어느 쪽인지) 알아낸 뒤
-    그 축으로 shift 만큼 뺀 점을 손끝 목표로 한다.
+    그 축으로 shift 만큼 뺀 점을 손끝 목표로 한다. fix 가 있으면 자리마다 다른 어긋남도 뺀다.
     """
     yaw_ik = s.yaw - IK_YAW_OFFSET_DEG
     q = solve(s.x, s.y, above, yaw_ik, None if seed is None else list(seed[:5]), False)
     if q is None:
         raise ValueError(f"({s.x:.0f}, {s.y:.0f}) 위를 집게 수직으로 풀 수 없습니다")
-    return _aim_from(axes, q, s, shift, bias)
+    return _aim_from(axes, q, s, shift, bias, fix)
 
 
-def _aim_from(axes: Axes, q: Sequence[float], s: Spot, shift, bias) -> GraspAim:
+def _aim_from(
+    axes: Axes, q: Sequence[float], s: Spot, shift, bias, fix: TipFix | None = None
+) -> GraspAim:
     """손목이 관절 q 쪽일 때 조각 가운데 s 를 쥐는 손끝 목표."""
     gx, gy = axes(q)
     off = shift[0] * np.asarray(gx) + shift[1] * np.asarray(gy) + np.asarray(bias, dtype=float)
-    tip = Spot(float(s.x - off[0]), float(s.y - off[1]), s.yaw - IK_YAW_OFFSET_DEG)
+    x, y = float(s.x - off[0]), float(s.y - off[1])
+    if fix is not None:
+        x, y = fix.keep_ref(x, y)
+        # 넓힌 범위 중 손끝으로도 · 집기로도 확인 안 한 자리는 계획하지 않는다 (Codex 12/14 F1)
+        bad = fix.unchecked(s.x, s.y, x, y)
+        if bad:
+            raise ValueError(bad)
+    tip = Spot(x, y, s.yaw - IK_YAW_OFFSET_DEG)
     return GraspAim(tip, (float(gy[0]), float(gy[1])), tuple(float(v) for v in q))
+
+
+def fixed_bias(bias: Sequence[float], fix: TipFix | None, at: Spot) -> tuple[float, float]:
+    """손끝 목표 at 으로 보낼 때 실제 손끝 − 보낸 목표 (held_turning 용).
+
+    fix 가 없으면 bias 그대로."""
+    if fix is None:
+        return float(bias[0]), float(bias[1])
+    d = fix.bias_at(at.x, at.y)
+    return float(bias[0]) + float(d[0]), float(bias[1]) + float(d[1])
 
 
 def side_word(v: Sequence[float]) -> str:
@@ -475,6 +624,7 @@ def plan_grasp(
     s: Spot,
     shift: Sequence[float],
     bias: Sequence[float] = (0.0, 0.0),
+    fix: TipFix | None = None,
 ) -> Plan:
     """make(aim) 로 계획한다. 내려간 자세의 손목이 aim 과 반대쪽이면 그쪽 기준으로 밀림을 다시
     계산해 한 번 더 계획한다 (결정 15, grasp.yaml wrist_again). 그래도 어긋나면 ValueError.
@@ -489,7 +639,7 @@ def plan_grasp(
         return plan
     if not grasp_config.load().wrist_again:
         raise ValueError(bad)
-    aim = _aim_from(axes, plan.steps[i].joints[:5], s, shift, bias)
+    aim = _aim_from(axes, plan.steps[i].joints[:5], s, shift, bias, fix)
     plan = make(aim)
     i = next(n for n, st in enumerate(plan.steps) if st.name == "A 로 내려감")
     for st in plan.steps[max(0, i - 1) : i + 1]:
@@ -958,6 +1108,7 @@ def held_turning(
     aim: Spot,
     bias: Sequence[float],
     corners: Sequence[Sequence[float]],
+    fix: TipFix | None = None,
 ) -> tuple[Callable, Callable]:
     """조각을 돌려 놓을 때의 (held_low, held_shapes) — 집는 자세를 받아 쥔 조각 함수를 준다.
 
@@ -966,9 +1117,10 @@ def held_turning(
     집는 쪽 · 놓는 쪽이 같아 드러나지 않는다.
     """
     off = np.array([float(bias[0]), float(bias[1]), 0.0])
+    shifted = real_tip(tip, fix)  # 위치별 몫은 자세마다 다시 계산 (Codex 12/14 F2)
 
     def real(q: Sequence[float]) -> np.ndarray:
-        return np.asarray(tip(q), float) + off
+        return np.asarray(shifted(q), float) + off
 
     def moved(q_grasp: Sequence[float]) -> list[np.ndarray]:
         t = np.asarray(tip(q_grasp), float)
@@ -1224,7 +1376,9 @@ def grip_state(arm) -> str | None:
 
 SHUT_ARRIVE_DEG = 8.0  # 빈 집게 닫기 전 그 자리에 왔다: 관절 5개 모두 이만큼 안 (처짐 포함)
 SHUT_ARRIVE_S = 3.0  # 그만큼 기다려도 안 오면 닫지 않고 세운다
-SHUT_ARRIVE_MM = 15.0  # 손끝 기준 (tip 을 줄 때): 그 걸음 자세의 손끝에서 이만큼 안
+# 손끝 기준 (tip 을 줄 때): 그 걸음 자세의 손끝에서 이만큼 안. 12/14 실물: 조각을 놓고 기다리는
+# 자리로 돌아온 팔이 21 · 26mm 로 4번 서서 [종료] 가 중단됨 → 15 → 30 (사용자 결정)
+SHUT_ARRIVE_MM = 30.0
 
 
 def shut_step(
@@ -1407,6 +1561,24 @@ def plan_pick_taught(
 
     lift_guard = {"guard_area": area, "guard_floor_mm": float(tip(up)[2]) - 5.0}
 
+    # 낮은 곳 (놓친 자리 등) 에서 출발하면 먼저 그 자리에서 A 위 높이까지 수직으로 든다
+    # (band_handover.plan_pick_hold 와 같음). 12/14 팔 1 깊게 잡기 뒤 놓친 자리가 손끝 10mm 라
+    # "출발→A 위" 바닥 기준 (MIN_PATH_Z_MM) 에 걸려 다시 집기가 거절됐다 (12/15, a8)
+    s0 = None if start is None else tuple(float(v) for v in start[:5])
+    rise, first, rise_note = None, [], ""
+    if s0 is not None:
+        t0 = np.asarray(tip(s0), float)
+        if float(t0[2]) < MIN_PATH_Z_MM:
+            rise = lift_pose(tip, s0, above - float(t0[2]), limits)
+            pts = path_tips(tip, s0, rise)
+            _start_area_problem("출발→그 자리에서 들기", pts, area)
+            bad = step_guard(tip, area)(s0, rise, (float(t0[0]), float(t0[1])))
+            if bad:
+                raise ValueError(f"출발→그 자리에서 들기: {bad}")
+            grip0 = float(start[GRIPPER]) if len(start) > GRIPPER else open_pct
+            first = [Step("그 자리에서 들기", (*rise, grip0), spot_xy=(t0[0], t0[1]))]
+            rise_note = f"출발 손끝 {float(t0[2]):.0f}mm → 그 자리에서 먼저 듦"
+
     near_by = tuple(obstacles or ())
     shape = shape_at(dn) if near_by and shape_at is not None else None
 
@@ -1452,7 +1624,8 @@ def plan_pick_taught(
             f"가르친 칸 위 손끝 {tip_up[2]:.0f}mm (조각 최저 {low_up:.0f}mm) · "
             f"놓는 자세 손끝 {tip_rel[2]:.0f}mm (조각 최저 {low_rel:.0f}mm)"
             + (f" · 손목 {droll:+.0f}° 돌려 놓음" if droll else "")
-            + _raised_note(raised)
+            + _raised_note(raised),
+            *([rise_note] if rise_note else []),
         ]
         pts = path_tips(tip, up, dn)
         bad = area_problem(pts, area)
@@ -1503,8 +1676,8 @@ def plan_pick_taught(
             ("놓는 자세→전달 칸 위 (빈 집게)", t_rel, t_up, leave),
             ("전달 칸 위→돌아오기", t_up, rest, rest_guard),
         ]
-        if start is not None:
-            paths.insert(0, ("출발→A 위", tuple(start[:5]), up, out))
+        if s0 is not None:
+            paths.insert(0, ("출발→A 위", s0 if rise is None else rise, up, out))
         for name, q0, q1, g in paths:
             pts = path_tips(g.get("guard_tip") or tip, q0, q1)
             if name.startswith("출발"):
@@ -1518,6 +1691,7 @@ def plan_pick_taught(
             return (*q, float(grip))
 
         steps = [
+            *first,
             Step("A 위 (집게 열기)", j(up, open_pct)),
             Step("A 로 내려감", j(dn, open_pct), spot_xy=(a.x, a.y)),
             Step("집게 닫기", j(dn, close_pct), "close", spot_xy=(a.x, a.y)),
@@ -1973,7 +2147,24 @@ def execute(
         why["msg"] = danger()
         return bool(why["msg"])
 
-    def send(st: Step, target: list[float]) -> tuple[list[float] | None, RunResult | None]:
+    def step_bad(st: Step, cur: Sequence[float], target: Sequence[float]) -> str:
+        """그 걸음 길 검사 (step_guard) — cur 에서 target 까지. 문제면 이유, 없으면 ""."""
+        if guard is None:
+            return ""
+        if st.guard_area is None and st.guard_floor_mm is None:
+            # 옆 물체 검사가 있는 걸음만 clear 를 넘긴다 (예전 모양의 guard 도 그대로 받게)
+            extra = {} if st.guard_clear is None else {"clear": st.guard_clear}
+            return guard(cur, target, st.spot_xy, **extra)
+        extra = {"floor_rel": True} if st.guard_floor_rel else {}
+        if st.guard_clear is not None:
+            extra["clear"] = st.guard_clear
+        return guard(
+            cur, target, st.spot_xy, st.guard_area, st.guard_floor_mm, st.guard_tip, **extra
+        )
+
+    def send(
+        st: Step, target: list[float], spd: float | None = None
+    ) -> tuple[list[float] | None, RunResult | None]:
         """검사 → 한 걸음 보내기. → (출발 때 읽은 관절, 문제면 끝낸 결과)."""
         msg = check()
         if msg:
@@ -1981,30 +2172,74 @@ def execute(
         cur = arm.read_joints()
         if cur is None:
             return None, halt("FAILED", st.name, "관절 읽기 실패")
-        if guard is not None:
-            if st.guard_area is None and st.guard_floor_mm is None:
-                # 옆 물체 검사가 있는 걸음만 clear 를 넘긴다 (예전 모양의 guard 도 그대로 받게)
-                extra = {} if st.guard_clear is None else {"clear": st.guard_clear}
-                bad = guard(cur, target, st.spot_xy, **extra)
-            else:
-                extra = {"floor_rel": True} if st.guard_floor_rel else {}
-                if st.guard_clear is not None:
-                    extra["clear"] = st.guard_clear
-                bad = guard(
-                    cur, target, st.spot_xy, st.guard_area, st.guard_floor_mm, st.guard_tip, **extra
-                )
-            if bad:
-                return cur, halt("ESTOP", st.name, bad)
+        bad = step_bad(st, cur, target)
+        if bad:
+            return cur, halt("ESTOP", st.name, bad)
         if st.kind == "shut":
             # 닫기 명령 직전에 읽은 자세로 다시 본다 — arrived 뒤에 다시 띠 안 · 자리 밖이면 안 닫음
             off = off_spot(st, cur, target)
             if off:
                 return cur, halt("FAILED", st.name, f"자리에서 벗어남 — {off} — 집게 안 닫음")
-        res = arm.move_joints(target, speed, should_stop)
+        res = arm.move_joints(target, speed if spd is None else spd, should_stop)
         if res != "SUCCESS":
             msg = why["msg"] or getattr(arm, "error", "")
             return cur, halt("ESTOP" if res == "ESTOP" else "FAILED", st.name, msg)
         return cur, None
+
+    # 빈 집게 이어 움직이기 (12/15): 빈 집게 (shut 으로 다 닫혀 확인됨 · 쥔 것 없음) 로 가는 이동
+    # 걸음은 EMPTY_SPEED_PCT 로, 이어지는 것은 서지 않고 한 번에 (arm.move_path) 보낸다.
+    # 연 것만으로는 빈 집게로 보지 않는다 (끼인 조각, Codex 4차 F3)
+    # → 놓은 직후 물러나는 길은 예전대로.
+    fast = max(speed, EMPTY_SPEED_PCT) if speed >= SPEED_PCT else speed
+    path = getattr(arm, "move_path", None)
+
+    def empty_move(st: Step) -> bool:
+        if st.kind != "move" or hold is not None or (sag is not None and st.sag):
+            return False
+        return grip_state(arm) == GRIP_EMPTY
+
+    def joinable(st: Step) -> bool:
+        # 집기 · 놓기 자리 수직 걸음은 잇지 않는다 — 모서리를 둥글게 돌면 옆에서 쓸고 들어간다
+        return empty_move(st) and st.spot_xy is None
+
+    def run_path(i: int, j: int) -> tuple[RunResult | None, int]:
+        """걸음 i..j 를 서지 않고 이어 보낸다. → (문제면 끝낸 결과, 다음에 볼 걸음 번호).
+
+        출발 전: 첫 걸음은 지금 읽은 자세로, 나머지는 계획 자세로 길 검사 — 하나라도 안 되면
+        이어 보내지 않는다 (-1 → 한 걸음씩). 움직이는 동안: 다음 걸음으로 넘어가기 바로 전에 그때
+        읽은 자세로 그 걸음 길 검사 (move_path leg_ok) — 걸리면 지난 목표에서 멈추고 (HELD) 잠깐
+        기다린 뒤 그 걸음부터 예전처럼 한 걸음씩 다시 본다.
+        """
+        group = plan.steps[i : j + 1]
+        targets = [list(s.joints) for s in group]
+        msg = check()
+        if msg:
+            return halt("ESTOP", group[0].name, msg), i
+        cur = arm.read_joints()
+        if cur is None:
+            return halt("FAILED", group[0].name, "관절 읽기 실패"), i
+        bad = step_bad(group[0], cur, targets[0])
+        if bad:
+            return halt("ESTOP", group[0].name, bad), i
+        legs = zip(group[1:], targets[:-1], targets[1:], strict=True)
+        if any(step_bad(s, a, b) for s, a, b in legs):
+            return None, -1
+
+        def leg_ok(k: int, now: Sequence[float]) -> str:
+            return step_bad(group[k], now, targets[k])
+
+        res, n_done = path(targets, fast, should_stop, leg_ok)
+        if res == "SUCCESS":
+            return None, j + 1
+        if res == "HELD" and 0 < n_done <= len(group):
+            msg = wait(HELD_SETTLE_S)  # 처진 팔이 지난 목표에 닿을 때까지 — 위험은 계속 본다
+            if msg:
+                return halt("ESTOP", group[n_done - 1].name, msg), i
+            notes.append(f"이어 가다 '{group[n_done].name}' 앞에서 멈춰 다시 봄")
+            return None, i + n_done
+        msg = why["msg"] or getattr(arm, "error", "")
+        at = group[min(n_done, len(group) - 1)].name
+        return halt("ESTOP" if res == "ESTOP" else "FAILED", at, msg), i
 
     def correct(st: Step, target: list[float]) -> RunResult | None:
         """도착한 관절을 읽어 처진 만큼 다시 명령한다 (상한 · 걸림 검사는 sag)."""
@@ -2035,7 +2270,24 @@ def execute(
         return None
 
     hold: float | None = None  # 쥔 뒤 집게 명령
-    for st in plan.steps:
+    i, alone = 0, -1  # alone: 이 번호까지는 잇지 않고 한 걸음씩 (이어 가기 검사에 걸린 뒤)
+    while i < len(plan.steps):
+        st = plan.steps[i]
+        if path is not None and i > alone and joinable(st):
+            j = i
+            while j + 1 < len(plan.steps) and joinable(plan.steps[j + 1]):
+                j += 1
+            if j > i:
+                done, nxt = run_path(i, j)
+                if done is not None:
+                    return done
+                if nxt < 0:  # 계획 자세로 본 길이 안 됨 — 이 묶음은 예전처럼 한 걸음씩
+                    alone = j
+                    continue
+                alone = nxt if nxt <= j else alone  # 멈춘 걸음은 한 걸음씩 다시 본다
+                i = nxt
+                continue
+        i += 1
         target = list(st.joints)
         if sag is not None and st.sag:
             target = sag.command(target)
@@ -2047,7 +2299,7 @@ def execute(
                 return done
         if st.kind != "move":
             note_grip(arm, None)  # 집게를 움직인다 — 확인할 때까지 쥔 것을 모름
-        cur, done = send(st, target)
+        cur, done = send(st, target, fast if empty_move(st) else speed)
         if done is not None:
             return done
         if sag is not None and st.sag == "measure" and st.kind == "move":

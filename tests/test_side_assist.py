@@ -57,7 +57,10 @@ RGB = np.zeros((*SHAPE, 3), np.uint8)
 
 def cfg_of(side=SIDE, top=TOP, source="팀", **side_extra):
     return {
-        "markers": {"size_mm": 50.0, "centers_mm": {k: list(v) for k, v in vw.D16_MARKERS.items()}},
+        "markers": {
+            "size_mm": vw.MARKER_MM,
+            "centers_mm": {k: list(v) for k, v in vw.D16_MARKERS.items()},
+        },
         "cameras": {
             "front": {"H": homography(top).tolist(), "image_size": list(SIZE), "source": "팀"},
             "side": {
@@ -299,6 +302,37 @@ def test_builder_without_side_frame_still_blocks_other_postures(posture, picks):
     assert (res.posture(o) is not None) is picks
 
 
+@pytest.mark.parametrize("posture, picks", [(1, False), (0, True)])
+def test_builder_blocks_other_postures_of_pieces_it_does_not_check(posture, picks):
+    """곧 집을 조각만 측면으로 볼 때 (12/16) 안 본 조각에도 기본 자세 약속은 그대로.
+
+    soma_l 0번은 기본 자세, 1번은 위에서 헷갈리지 않는 다른 자세 (측면으로 안 본다).
+    """
+    assert wr.canonical_index("soma_l") == 0
+    t, _ = pair("soma_l", posture, 0.0, (135.0, 365.0), top_cam=OVERHEAD)
+    seen = []
+
+    def segment(rgb):  # 위에서만 보이고 측면에서는 안 보인다
+        seen.append(rgb)
+        return [t] if len(seen) == 1 else []
+
+    build = sa.SideBuilder(
+        lambda: (RGB, T0), load_camera=lambda side_rgb: SIDE_CAM, targets=lambda: []
+    )
+    res = build(
+        RGB,
+        H=homography(OVERHEAD),
+        slots=SLOTS,
+        image_size=SIZE,
+        segment=segment,
+        slot_filter=None,
+        timestamp=T0,
+    )
+    o = next(o for o in res.world["objects"] if o["id"] == "soma_l_0")
+    assert (o["yaw_deg"] is not None) is picks
+    assert not picks or not any("헷갈림" in n for n in res.notes)
+
+
 def test_apply_conflict_blocks_pick_and_alerts():
     t, s = pair("soma_t", 0, 10.0, (135.0, 365.0), side_xy=(135.0, 305.0))
     _, out, _ = run([t], [s], always=True)
@@ -318,6 +352,29 @@ def test_apply_skips_clear_pieces_unless_always():
     assert [a.decision.status for a in out.assists] == ["ok"]
     _, out, _ = run([t], [s], always=True, targets={"S2"})
     assert out.assists == []
+
+
+def test_apply_always_for_checks_only_those_pieces():
+    t, s = pair("soma_t", 0, 10.0, (135.0, 365.0))
+    _, out, _ = run([t], [s], always_for={"soma_z"})
+    assert out.assists == []
+    for key in ("soma_t", "soma_t_0"):
+        _, out, _ = run([t], [s], always_for={key})
+        assert [a.decision.status for a in out.assists] == ["ok"]
+
+
+def test_apply_only_for_leaves_other_unsure_pieces_unknown_without_side():
+    """곧 집을 조각만 측면으로 본다: 위에서 헷갈리는 다른 조각은 측면 계산 없이 방향 모름."""
+    t, s = pair("soma_a", A_HOME, 0.0, (135.0, 365.0), top_cam=OVERHEAD)
+    _, out, _ = run([t], [s], top_cam=OVERHEAD)
+    assert out.assists, "이 자세는 위에서 헷갈려 측면으로 본다 (시험 전제)"
+    _, out, _ = run([t], [s], top_cam=OVERHEAD, always_for={"soma_z"}, only_for=True)
+    o = one(out, "soma_a_0")
+    assert out.assists == [] and o["yaw_deg"] is None and out.result.posture(o) is None
+    assert any("곧 집을 차례에 측면으로 확인" in n for n in out.result.notes)
+    assert not out.alerts  # 사람에게 조각을 확인하라고 하지 않는다
+    _, out, _ = run([t], [s], top_cam=OVERHEAD, always_for={"soma_a"}, only_for=True)
+    assert [a.decision.source for a in out.assists] == ["top+side"]
 
 
 def test_apply_finds_piece_hidden_from_top():

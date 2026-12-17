@@ -49,7 +49,6 @@ from app.vision import world_state as vw
 
 SIDE_CAM_KEY = tc.CAM_KEY["side"]
 FACE_PIECES = ("soma_p", "soma_a", "soma_b")  # 위에서 본 모양이 비슷해 눕는 면이 헷갈리는 조각
-MARKER_HALF_MM = 25.0  # 마커 중심 → 매트 격자 끝
 SAME_MASK_IOU = 0.92  # 마스크가 이만큼 겹치면 '안 바뀐 장면' (cache 를 다시 씀)
 
 
@@ -462,12 +461,9 @@ def _pair(objects, dets, H, cam) -> dict[str, int]:
 
 
 def _on_mat(xy) -> bool:
-    xs = [c[0] for c in vw.D16_MARKERS.values()]
-    ys = [c[1] for c in vw.D16_MARKERS.values()]
-    return (
-        min(xs) - MARKER_HALF_MM <= xy[0] <= max(xs) + MARKER_HALF_MM
-        and min(ys) - MARKER_HALF_MM <= xy[1] <= max(ys) + MARKER_HALF_MM
-    )
+    xs = [c[0] for c in vw.D16_GRID.values()]
+    ys = [c[1] for c in vw.D16_GRID.values()]
+    return min(xs) <= xy[0] <= max(xs) and min(ys) <= xy[1] <= max(ys)
 
 
 def _same(a, b) -> bool:
@@ -538,6 +534,8 @@ def apply(
     side_time: float | None = None,
     targets: Iterable[str] | None = None,
     always: bool = False,
+    always_for: Iterable[str] = (),
+    only_for: bool = False,
     find_hidden: bool = True,
     depth_mm: np.ndarray | None = None,
     empty_depth_mm: np.ndarray | None = None,
@@ -555,6 +553,9 @@ def apply(
     side_time: 측면 화면을 받은 시각. 위 화면(world timestamp)과 max_skew_s 넘게 다르면 안 씀.
     targets: 볼 물건 ID · 칸 ID. 안 주면 모든 물건 (조각마다 위 다시 맞추기 0.5~1.5초가 든다).
     always: 헷갈리지 않아도 측면으로 위치 · 칸 · 방향을 확인한다 (집기 직전).
+    always_for: always 가 아니어도 헷갈리지 않을 때까지 확인할 조각 종류 · 물건 ID (곧 집을 조각).
+    only_for: True 면 always_for 밖의 조각은 측면으로 보지 않는다. 위에서 헷갈리면 측면 계산 없이
+        각도를 모름(집지 않음)으로 두고, 곧 집을 차례가 되면 그때 측면으로 본다 (12/16).
     find_hidden: 위에 없는 조각을 측면에서 찾아 더한다.
     cache: 연속 프레임에 같은 dict 를 넘기면 마스크가 안 바뀐 조각은 다시 맞추지 않는다.
         카메라를 다시 맞추거나 cfg 를 바꾸면 새 dict 를 넘긴다.
@@ -612,6 +613,7 @@ def apply(
 
     top_pair = _pair(objects, good, top_H, top_cam) if good else {}
     wanted = None if targets is None else set(targets)
+    check = set(always_for)
     side_pair: dict[str, int] | None = None
 
     for o in objects:
@@ -633,7 +635,13 @@ def apply(
         if not top_fits:
             continue
         why = need_side(top_fits, cfg)
-        if why is None and not always:
+        mine = bool(check & {oid, piece})
+        if why is None and not always and not mine:
+            continue
+        if only_for and not mine:  # 위에서 헷갈림 — 곧 집을 차례에 측면으로 본다
+            o["yaw_deg"] = None
+            fits.pop(oid, None)
+            notes.append(f"{oid}: {why} · 곧 집을 차례에 측면으로 확인")
             continue
         side_mask = None
         found = look_side()
@@ -753,8 +761,13 @@ class SideBuilder:
         *,
         cfg: SideConfig = SideConfig(),
         load_camera: Callable[..., SideCamera] = load_side_camera,
+        targets: Callable[[], Iterable[str] | None] | None = None,
     ):
         self.side_frame, self.cfg, self.load_camera = side_frame, cfg, load_camera
+        # () → 곧 집을 조각 (None 이면 모든 조각). 조립 중에는 이 조각만 측면으로 다시 맞추고,
+        # 나머지는 위에서 헷갈리면 집지 않음으로 둔다 — 모두 맞추면 한 장에 4초 넘게 걸린다
+        # (12/16 실측 4.3초, 작업대 7개 중 5개가 위에서 헷갈림)
+        self.targets = targets
         self.reset()
 
     def reset(self) -> None:
@@ -798,7 +811,8 @@ class SideBuilder:
         rec = RecordingSegmenter(segment)
         pairs = slot_filter.pairs if slot_filter is not None else None
         # 3프레임 규칙은 apply 에서
-        res = vw.build_world_state(rgb, segment=rec, pairs=pairs, **top)
+        sights = slot_filter.sights if slot_filter is not None else None
+        res = vw.build_world_state(rgb, segment=rec, pairs=pairs, sights=sights, **top)
         try:
             side = self.load_camera(side_rgb=side_rgb)
         except Exception as e:  # 측면 보정 파일이 망가져도 위 카메라로는 계속 본다
@@ -807,7 +821,11 @@ class SideBuilder:
             if self._H is not None and not np.allclose(self._H, side.H):
                 self.cache = {}  # 다른 보정으로 맞춘 결과는 쓰지 않는다
             self._H = np.array(side.H, float)
-        return apply(
+        try:
+            want = None if self.targets is None else self.targets()
+        except Exception:  # 고를 조각을 몰라도 계산은 한다 — 모든 조각을 본다
+            want = None
+        out = apply(
             res,
             top_dets=rec.last,
             top_H=H,
@@ -817,6 +835,12 @@ class SideBuilder:
             side_time=side_time,
             slot_filter=slot_filter,
             cache=self.cache,
-            always=True,  # 칸 · 방향까지 늘 다시 확인 (헷갈릴 때만 보면 놓치는 경우가 있었다)
+            # 칸 · 방향까지 늘 다시 확인 (헷갈릴 때만 보면 놓치는 경우가 있었다). 곧 집을 조각을
+            # 알면 그 조각만 늘 확인하고, 나머지는 위에서 헷갈릴 때만 본다 (12/16)
+            always=want is None,
+            always_for=() if want is None else want,
+            only_for=want is not None,
             cfg=self.cfg,
         ).result
+        # 측면으로 안 본 조각에도 기본 자세 약속을 건다 (본 조각은 apply 가 이미 걸었다)
+        return _top_canonical_only(out, self.cfg)

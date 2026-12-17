@@ -45,6 +45,13 @@ MAX_OPEN_MM = CUBE + 5  # 집게 최대 벌림 (soma_codex.top_layer_grasp 와 �
 BOX_GROW = 0.5
 # 조각 밖 살색이 사진의 이만큼 넘으면 손이 있다고 본다 (12/07 실물 10장: 손 4.8~13%, 없음 0~0.6%).
 HAND_MAX = 0.02
+# 살색에서 뺄 색상 구간 (도, 0~360): 이 구간은 피부가 아니다. 노란 조각은 36~52° 라 YCrCb 살색
+# 범위에 들어가 손으로 오인됐다 (12/16 팔 2 L 를 집는 사진에서 왼쪽 노란 조각이 살색 8.9% → 정지).
+# 화면 가장자리에 잘린 빨간 조각 (340~360°) 도 같다 (12/16 12:08 팔 2 Z, 3.0% → 정지). 그래서 34°
+# 위는 모두 뺀다: 손은 0~34° 만 (재석 님 손 6장 5~95% 구간 4~34°). 붉은 기가 센 피부 (340° 이상)
+# 는 못 잡을 수 있다 — 실물 손 한 사람만 재 봤다. 주황 조각은 색상이 피부와 겹쳐 색으로는 못 가리고
+# 조각 마스크로 뺀다.
+HAND_NOT_SKIN_HUE = (34.0, 360.0)
 # 보는 자세: 12/07 팔 1 · L 정답 촬영의 집게 끝 ↔ 조각 관계를 모든 조각에 그대로 쓴다.
 # (wrist_ruler_ui: 모서리 (100, 265) · 집게 끝 (137.5, 292.5) · 방향 90°)
 # 값 = 보는 방향(solve 에 넘기는 yaw)을 x 축으로 한 좌표에서 "조각 칸 무게중심 − 손끝" (mm).
@@ -568,12 +575,18 @@ def wrist_mask(
 
 # ---------------- 손목 사진 속 손 ----------------
 def hand_fraction(rgb: np.ndarray, mask: np.ndarray | None) -> float:
-    """조각(조금 넓힌 자리) 밖에서 살색 비율 (YCrCb). 손이 조각을 잡고 있을 때 쓰지 않게."""
+    """조각(조금 넓힌 자리) 밖에서 살색 비율 (YCrCb + 색상 구간).
+
+    손이 조각을 잡고 있을 때 쓰지 않게 조각 자리는 뺀다."""
     import cv2
 
     ycc = cv2.cvtColor(rgb, cv2.COLOR_RGB2YCrCb).astype(int)
     y, cr, cb = ycc[..., 0], ycc[..., 1], ycc[..., 2]
     skin = (cr >= 135) & (cr <= 170) & (cb >= 85) & (cb <= 128) & (y > 60)
+    hue = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)[..., 0].astype(float) * 2  # 0~360°
+    lo, hi = HAND_NOT_SKIN_HUE
+    # 노란 · 초록 · 파랑 · 자주 · 340° 이상 빨강은 피부가 아니다
+    skin &= ~((hue > lo) & (hue < hi))
     if mask is not None:
         skin &= ~(cv2.dilate(mask.astype(np.uint8), np.ones((25, 25), np.uint8)) > 0)
     skin = cv2.morphologyEx(skin.astype(np.uint8), cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))

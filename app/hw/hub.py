@@ -50,6 +50,8 @@ CAM_SLOTS = {
 PAIRS = {"a": ("leader_a", "follower_a"), "b": ("leader_b", "follower_b")}
 # v1 HP60C 번호 규칙 (#37: 0 = 위, 1 = 측면). config 가 none 이면 이 값으로 연결해 본다.
 HP60C_RULE = {"top": "hp60c:0", "side": "hp60c:1"}
+WRIST_SLOTS = ("left", "right")  # 손목 카메라 자리: 모두 연결 뒤 새 화면이 오는지 본다
+FRESH_WAIT_S = 3.0
 
 LOGS = Path(__file__).resolve().parents[2] / "logs" / "hanbang"
 NAMES_PATH = LOGS / "names.yaml"  # v1 0-7 에서 바꾼 이름 (이 PC 에만)
@@ -57,6 +59,7 @@ CAM_PAIRS_PATH = LOGS / "cam_pairs.yaml"  # v1 0-7 짝 맞추기 (이 PC 에만)
 
 JOB_HEARTBEAT_S = 3.0
 LOST_STOP_WAIT_S = 10.0  # 소식이 끊겨 보내는 정지를 작업 끝 표시가 기다리는 최대 시간
+NOTE_LOCK_WAIT_S = 0.1  # 작업 끝에 선 팔을 적을 때 정지 잠금을 기다리는 최대 시간 (12/15)
 TEMP_PERIOD_S = 2.0
 
 
@@ -330,6 +333,8 @@ class JobArm:
         object.__setattr__(self, "_quitting", quitting or (lambda: False))
 
     def __getattr__(self, name):
+        if name == "move_path":  # 감싸지 않고 넘기면 '명령 중인 팔' 표시 · 앱 끄기를 건너뛴다
+            return self._wrapped_move_path()
         return getattr(self._arm, name)
 
     def __setattr__(self, name, value):
@@ -349,6 +354,22 @@ class JobArm:
     def send_joints(self, *args, **kw):
         self._mark()
         return self._arm.send_joints(*args, **kw)
+
+    def _wrapped_move_path(self):
+        """move_path (빈 집게 이어 움직이기, 12/15): move_joints 와 같이 적고 앱 끄기를 본다.
+
+        원래 팔에 move_path 가 없으면 AttributeError — motion.execute 는 한 걸음씩 간다.
+        """
+        path = self._arm.move_path
+
+        def move_path(targets, speed_pct=20, should_stop=None, leg_ok=None):
+            def stop() -> bool:
+                return self._quitting() or bool(should_stop and should_stop())
+
+            self._mark()
+            return path(targets, speed_pct, stop, leg_ok)
+
+        return move_path
 
 
 # ---------------- 장치 모음 ----------------
@@ -393,6 +414,8 @@ class Hub:
     motion: dict | None = None  # 마지막으로 시작한 작업 (화면 · 기록이 보는 것)
     jobs: list = field(default_factory=list)  # 시작한 작업들 (끝난 것은 다음 시작 때 치움)
     arm_stops: dict = field(default_factory=dict)  # 팔 하나만 세운 팔로워 {보정 id: 이유} (D-20)
+    # 작업이 스스로 세운 채 끝난 팔 {보정 id: 이유} — 화면 · 기록용, 다음 작업 때 풂 (12/15, 25번)
+    left_stopped: dict = field(default_factory=dict)
     # 그중 사람이 화면에서 풀어야 하는 팔 {보정 id: 이유} (모터 부하 · 온도, 결정 19)
     arm_holds: dict = field(default_factory=dict)
     # 작업이 팔에 움직이라는 명령을 보내기 직전 (작업 스레드) 부른다: 그 팔 가까이 이미 위험한
@@ -572,6 +595,56 @@ class Hub:
             except Exception:
                 return False
 
+    def _note_left_stopped(self, picked, out, label: str) -> None:
+        """작업이 끝났는데 팔 쪽 정지 표시 (stopped) 가 남은 팔을 left_stopped 에 적는다 (12/15).
+
+        Skill 이 길 검사 · 모터 위험 등으로 팔을 직접 세우면 (motion.execute halt → arm.stop())
+        팔에는 stopped 가 남지만 hub 는 몰랐다 → 아무도 풀지 않아 그 뒤 모든 명령이 ESTOP 이 됐다
+        (12/14 18:31 접기). arm_stops 에는 적지 않는다 — 조립 · 두뇌는 작업이 끝난 뒤 '그 팔이
+        arm_stops 에 있으면 hub 가 세운 것 (손 · 정지)' 으로 보고 조용히 기다리므로, 집기 실패 세기
+        같은 제 처리가 틀어진다. 화면 · 기록용 (status) 이고, 다음 작업을 시작할 때 푼다
+        (_free_left_stopped). ■ 정지 중이거나 이미 arm_stops 에 있는 팔은 건드리지 않는다.
+        """
+        if not isinstance(picked, dict) or self.estop:
+            return
+        why = {}
+        for r in out if isinstance(out, list) else [out]:
+            obs = getattr(r, "observations", None)
+            if isinstance(obs, dict) and obs.get("arm"):
+                msg = obs.get("run_message") or obs.get("reason") or getattr(r, "failure_code", "")
+                why[str(obs["arm"])] = str(msg or "")
+        for arm_id, a in picked.items():
+            if a is None or arm_id in self.arm_stops or not getattr(a, "stopped", False):
+                continue
+            detail = why.get(arm_id, "")
+            self.left_stopped[arm_id] = f"{label} 중 섬" + (f" — {detail}" if detail else "")
+
+    def _free_left_stopped(self, want: frozenset | None) -> None:
+        """새 작업 시작 바로 전 (self.lock 안): 앞 작업이 세운 채 남은 팔을 푼다 (12/15, 25번).
+
+        hub 기록 (arm_stops · ■ 정지) 없이 팔에만 stopped 가 남은 팔 = Skill 이 스스로 세운 팔이다.
+        그 처리를 맡은 쪽 (조립 집기 실패 등) 은 이미 arm_stops 에 올렸으니 여기서 풀지 않는다.
+        새 명령은 사람 · 두뇌가 새로 시킨 것이고, 시작 직전 손 검사 (guard) 와 Skill 의 길 검사는
+        그대로 한다. 하던 일은 되살리지 않는다. 정지 명령을 보내는 중이면 풀지 않는다.
+        """
+        for slot, a in self.arms.items():
+            if ARM_SLOTS.get(slot, ("", ""))[1] != "follower" or a is None:
+                continue
+            arm_id = getattr(a, "arm_id", None)
+            if want is not None and arm_id not in want:
+                continue
+            if arm_id in self.arm_stops or not getattr(a, "stopped", False):
+                continue
+            if not self.estop_lock.acquire(timeout=NOTE_LOCK_WAIT_S):
+                continue
+            try:
+                if not self.estop and arm_id not in self.arm_stops:
+                    with contextlib.suppress(Exception):
+                        a.release_stop()
+                    self.left_stopped.pop(arm_id, None)
+            finally:
+                self.estop_lock.release()
+
     def hold_arm(self, arm_id: str, why: str) -> bool:
         """stop_arm 과 같지만 사람이 '정지 풀기' 를 누를 때까지 손이 비켜도 풀리지 않는다."""
         with self.estop_lock:
@@ -604,6 +677,7 @@ class Hub:
                     with contextlib.suppress(Exception):
                         a.release_stop()
                 self.arm_stops.pop(arm_id, None)
+                self.left_stopped.pop(arm_id, None)  # 팔이 풀렸다 — 남은 기록도 지운다 (R1215-F13)
             finally:
                 self.estop_lock.release()
         return Done(True, ARM_RELEASED)
@@ -714,6 +788,7 @@ class Hub:
                 self.stop_failed = {}
                 self.arm_holds.clear()
                 self.arm_stops.clear()  # 사람이 모두 풀었다 — 팔 하나 정지도 함께 풀림
+                self.left_stopped.clear()
             finally:
                 self.estop_lock.release()
         return Done(True, "정지 풀림 — 하던 일은 다시 물어봅니다")
@@ -899,6 +974,9 @@ class Hub:
                 self.motion = prev
                 self.jobs = [x for x in self.jobs if x is not m]
                 return "BLOCKED", None
+            # 시작이 확정된 뒤에만 앞 작업이 세운 채 남은 팔을 푼다 — 거절된 작업이 풀면 안 된다
+            # (Codex R1215-F8: guard · start_block 거절 뒤에도 풀려 원격조작 막기가 사라졌음)
+            self._free_left_stopped(want)
             picked = pick() if pick is not None else None
             if isinstance(picked, dict):
 
@@ -937,6 +1015,9 @@ class Hub:
                     except Exception as e:  # 정지가 깨져도 작업은 끝내고 실패로 남긴다
                         m["stop_failed"] = {"?": f"{type(e).__name__}: {e}"}
                     m["res"] = "ESTOP"
+                else:
+                    with contextlib.suppress(Exception):  # 적기가 깨져도 작업은 끝낸다
+                        self._note_left_stopped(picked, out, label)
                 m["ms"] = int((time.time() - m["t0"]) * 1000)
                 deadline = time.time() + LOST_STOP_WAIT_S
                 while True:  # 감시 스레드가 정지를 보내는 중이면 끝날 때까지 기다린다
@@ -1098,8 +1179,15 @@ class Hub:
                 from app.hw import camera as cm
                 from app.hw import usb_location as ul
 
-                usb_found = list((self.usb_cameras or cm.list_usb_cameras)())
                 locs = list((self.usb_locations or ul.list_cameras)())
+                # 위치 목록이 있으면 그 번호를 그대로 쓴다. 번호마다 열어 보면 (list_usb_cameras)
+                # bridge 가 쓰는 HP60C 의 USB 영상 (ASJ) 까지 건드려, 손목 자리에 위 카메라가
+                # 열리고 손목 화면이 1장 뒤 멈췄다 (12/15 세 번). 목록이 비면 예전처럼 열어 본다.
+                usb_found = (
+                    [c.index for c in locs]
+                    if locs
+                    else list((self.usb_cameras or cm.list_usb_cameras)())
+                )
             except Exception:
                 usb_found, locs = [], []
         for slot, default in want.items():
@@ -1119,8 +1207,31 @@ class Hub:
                 out.append({"slot": slot, "name": name, "ok": False, "msg": msg, "skip": skip})
                 continue
             r = self.connect_cam(slot, src)
+            if r.ok and slot in WRIST_SLOTS and not self._streaming(slot):
+                r = self.connect_cam(slot, src)  # 한 번 더 열어 본다
+                if r.ok and not self._streaming(slot):
+                    self._drop_cam_locked(slot)
+                    r = Done(False, f"화면이 {FRESH_WAIT_S:.0f}초 동안 새로 오지 않음 (멈춤)")
             out.append({"slot": slot, "name": name, "ok": r.ok, "msg": f"{src} · {r.msg}"})
         return out
+
+    def _streaming(self, slot: str, wait_s: float | None = None) -> bool:
+        """연결한 카메라가 새 화면을 계속 보내나 (시각이 두 번 바뀜). 손목 맞추기는 멈춘 뒤 찍힌
+        새 사진이 있어야 해서, 1장 뒤 멈춘 카메라를 연결됨으로 두면 집기 전에 멈춘다 (12/15)."""
+        end = time.monotonic() + (FRESH_WAIT_S if wait_s is None else wait_s)
+        last, seen = self.frame_time(slot), 0
+        while time.monotonic() < end:
+            t = self.frame_time(slot)
+            if t and t != last:
+                seen, last = seen + 1, t
+                if seen >= 2:
+                    return True
+            time.sleep(0.05)
+        return False
+
+    def _drop_cam_locked(self, slot: str) -> None:
+        with self.lock:
+            self._drop_cam(slot)
 
     def disconnect_all(self) -> list[dict]:
         """모든 팔 · 카메라 연결을 끊는다.
@@ -1200,6 +1311,7 @@ class Hub:
             "busy": self.busy(),
             "busy_arms": sorted(self.busy_arms()),
             "arm_stops": dict(self.arm_stops),
+            "left_stopped": dict(self.left_stopped),
             "arm_holds": dict(self.arm_holds),
             "estop": self.estop,
         }

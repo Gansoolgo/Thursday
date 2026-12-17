@@ -1109,6 +1109,30 @@ def test_d20_robot_zone_hand_stops_only_its_near_arm_and_releases_it(b, hub, wor
     finish(b, hub)
 
 
+def test_keep_going_robot_zone_hand_stops_nothing(b, hub, world, clock, said):
+    """12/16 사용자 (정지는 Pico): hand_stops 를 끄면 로봇 구역 손에도 팔을 세우지 않는다."""
+    b.hand_stops = False
+    _zones(b, _view("robot", "follower_1"), moving=("follower_1",))
+    _running_job(b, hub, world, clock)
+    b.eyes([HAND], t=clock.t)
+    assert not hub.estop and not hub.arm_stops and not hub.arms["follower_a"].stopped
+    assert b._assembly_guard("follower_1") is None
+    b.stop()
+    finish(b, hub)
+
+
+def test_keep_going_stale_hand_detection_stops_nothing(b, hub, world, clock, said):
+    b.hand_stops = False
+    world.wait_cancel = True
+    voice(b, ROBOT, clock)
+    voice(b, "응", clock)
+    clock.t += 4.5  # 실행 중 손 감지가 안 돎
+    b.tick()
+    assert not hub.estop and not hub.arms["follower_a"].stopped
+    b.stop()
+    finish(b, hub)
+
+
 # ---------------- 손 정지가 풀리면 이어 가기 (12/08 사용자 결정: 묻지 않고) ----------------
 def _fresh(world, clock):
     """손이 비킨 뒤 찍은 작업대 화면 (이어 가기는 이 화면을 기다린다, F11)."""

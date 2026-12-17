@@ -162,12 +162,30 @@ class CubeRays:
                 idx = x * 9 + y * 3 + z
                 owner[idx] = p
                 occupied[idx] = True
-        full = occupied[self.cells]
-        row = np.arange(len(full))
-        first = np.argmax(full, axis=1)
-        hit = full[row, first]
+        idx, heights = self.first_hit(occupied)
+        return owner[idx], heights
+
+    def first_hit(self, occupied: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """찬 칸 표시(28칸, 마지막은 '없음') → 픽셀마다 처음 만나는 찬 칸 번호(-1 = 없음) · 높이.
+
+        속도 (12/16): 픽셀은 수천 개지만 '지나는 칸 순서'는 수백 가지뿐이라, 같은 순서끼리 묶어
+        한 번만 따진다 (np.unique). 묶음은 처음 한 번만 만들어 둔다. 결과는 픽셀마다 따질 때와 같다.
+        """
+        idx, heights = self.first_hit_many(np.asarray(occupied)[None])
+        return idx[0], heights[0]
+
+    def first_hit_many(self, occupied: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """first_hit 을 조립 여러 개에 한꺼번에: occupied (조립 수, 28) → (조립 수, 픽셀 수) 둘."""
+        if getattr(self, "_groups", None) is None:
+            uniq, inv = np.unique(self.cells, axis=0, return_inverse=True)
+            self._groups = (uniq, inv.reshape(-1), np.arange(len(self.cells)))
+        uniq, inv, row = self._groups
+        full = occupied[:, uniq]  # (조립 수, 순서 가짓수, 7)
+        first_u = np.argmax(full, axis=2)
+        hit_u = np.take_along_axis(full, first_u[..., None], axis=2)[..., 0]
+        first, hit = first_u[:, inv], hit_u[:, inv]
         idx = np.where(hit, self.cells[row, first], -1)
-        return owner[idx], np.where(hit, self.heights[row, first], 0.0)
+        return idx, np.where(hit, self.heights[row, first], 0.0)
 
     def mismatch(self, asm: dict[str, frozenset], observed: np.ndarray) -> tuple[int, int]:
         """(색이 다른 픽셀 수, 비교한 픽셀 수). 비교 = 조각이 보여야 하고 픽셀 색도 읽힌 곳."""
@@ -237,8 +255,19 @@ def image_yaw(
     ok = (uv[:, 0] >= 0) & (uv[:, 0] < w) & (uv[:, 1] >= 0) & (uv[:, 1] < h)
     if ok.sum() < 3:
         return None
-    roi = np.zeros((h, w), np.uint8)
-    cv2.fillConvexPoly(roi, cv2.convexHull(uv[ok].astype(np.int32)), 1)
+    hull = cv2.convexHull(uv[ok].astype(np.int32))
+    # 사진 전체 대신 덩어리 둘레만 잘라서 계산한다 (속도, 12/16 — 결과는 같음).
+    # 볼 곳(roi)은 덩어리 상자 + 10 픽셀(21×21 넓히기)까지라, 3 픽셀 더 여유를 두면
+    # 모서리 세기(3×3) · 조각 옆(5×5) 계산이 사진 전체로 할 때와 똑같은 값이 나온다.
+    bx, by, bw, bh = cv2.boundingRect(hull)
+    pad = 10 + 3
+    x0, y0 = max(0, bx - pad), max(0, by - pad)
+    x1, y1 = min(w, bx + bw + pad), min(h, by + bh + pad)
+    if x1 <= x0 or y1 <= y0:
+        return None
+    rgb = np.ascontiguousarray(rgb[y0:y1, x0:x1])
+    roi = np.zeros(rgb.shape[:2], np.uint8)
+    cv2.fillConvexPoly(roi, hull - np.array([x0, y0], np.int32), 1)
     roi = cv2.dilate(roi, np.ones((21, 21), np.uint8)) > 0
     lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
     gx = np.stack([cv2.Sobel(lab[:, :, k], cv2.CV_32F, 1, 0, ksize=3) for k in range(3)])
@@ -259,7 +288,7 @@ def image_yaw(
         return None
     g = np.c_[gx[vs, us], gy[vs, us]]
     t = np.c_[-g[:, 1], g[:, 0]] / np.linalg.norm(g, axis=1, keepdims=True)  # 모서리 방향
-    p1 = np.c_[us, vs].astype(float)
+    p1 = np.c_[us + x0, vs + y0].astype(float)  # 잘라낸 조각 → 원래 사진 픽셀 자리
     a = _to_floor(cam, p1)
     b = _to_floor(cam, p1 + 3.0 * t)
     d = b - a

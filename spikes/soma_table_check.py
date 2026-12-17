@@ -217,7 +217,7 @@ def summarize(rows: list[dict]) -> None:
             print(f"  {names[k]:<18} 중간값 {np.median(v):5.1f}  최대 {v.max():5.1f}  ({len(v)}곳)")
 
 
-MARKERS_MM = {0: (555.0, 395.0), 1: (25.0, 395.0), 2: (25.0, 25.0), 3: (555.0, 25.0)}  # #141 · D-16
+MARKERS_MM = {0: (540.0, 380.0), 1: (40.0, 380.0), 2: (40.0, 40.0), 3: (540.0, 40.0)}  # D-16, 12/16 80mm
 HP60C_UVC_NAMES = ("ASJ ZNX_NVT",)  # spikes/detect.py 와 같은 이름 (컬러만, SDK 없이)
 
 

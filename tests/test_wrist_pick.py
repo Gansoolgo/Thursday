@@ -156,12 +156,16 @@ def test_corrected_spot_is_grasped_and_carried_with_the_squeeze_value():
     assert r.observations["held"]["corners"] and arm.stops == 0
 
 
-def test_missed_grasp_does_not_stop_the_arm_or_lift():
+def test_missed_grasp_lifts_back_to_wait_without_stopping():
+    """12/16: 못 쥐면 낮은 자리에 남지 않고 곧장 올라가 대기 자리로 (다시 보고 다시 잡게)."""
     fake = Fake()
     arm = MockJointArm(START, piece_grip=None)
-    run_with(fake, arm)
+    r, _ = run_with(fake, arm)
     assert fake.grasp_run.status == "MISSED" and arm.stops == 0
-    assert arm.sent[-1][5] == CLOSE and arm.sent[-1][2] == pytest.approx(12.5)
+    closed = next(i for i, t in enumerate(arm.sent) if t[5] == CLOSE)
+    assert arm.sent[closed][2] == pytest.approx(12.5)  # 닫은 곳은 그대로
+    assert arm.sent[-1][:3] == pytest.approx([150.0, 235.0, 150.0], abs=1.0)
+    assert r.observations.get("back_from_miss") or r.observations.get("grip_empty")
 
 
 @pytest.mark.parametrize(
@@ -275,7 +279,9 @@ def render_for(arm, err):
     return render
 
 
-def make_factory(tmp_path, arm, *, held=True, arms_on=("follower_1",), render=None, err=(4, -3)):
+def make_factory(
+    tmp_path, arm, *, held=True, arms_on=("follower_1",), render=None, err=(4, -3), app=False
+):
     held_path = tmp_path / "wrist_held.yaml"
     if held:
         held_path.write_text(
@@ -289,7 +295,7 @@ def make_factory(tmp_path, arm, *, held=True, arms_on=("follower_1",), render=No
         held_path=held_path,
         load_segment=lambda: lambda rgb, _piece: rgb,
         hand_fraction=lambda rgb, mask: 0.0,
-        config=wg.AlignConfig(gripper_settle_s=0.0),
+        config=None if app else wg.AlignConfig(gripper_settle_s=0.0),
         clock=clock,
         sleep=clock.sleep,
     )
@@ -307,13 +313,69 @@ def test_end_to_end_finds_the_shifted_piece_and_picks_it(tmp_path):
     assert carried == held and arm.stops == 0
 
 
-def test_without_held_box_it_aligns_then_holds_before_grasping(tmp_path):
+def test_app_first_picks_where_the_top_camera_saw_it_without_the_wrist(tmp_path):
+    """12/16 사용자: 첫 집기는 손목 카메라 없이 위 · 측면 값으로 바로. 부하가 있으면 그대로 끝."""
+    save_ref_set(tmp_path)
+    arm = MockJointArm(START)
+    r = skill(arm, make_factory(tmp_path, arm, app=True)).pick_hold("follower_1", piece())
+    assert r.status == "SUCCESS", r.observations
+    assert r.observations["wrist_aligned"] is False and r.observations["attempts"] == 1
+    assert not [s for s in r.observations["wrist_steps"] if "status" in s]  # 손목 비교 없음
+    spot, held = spots(baseline())
+    closed, carried = spots(arm.sent)
+    assert closed == pytest.approx(spot, abs=0.5) and carried == held and arm.stops == 0
+
+
+def test_app_corrects_with_the_wrist_only_after_an_empty_gripper(tmp_path):
+    """첫 집기에서 집게 부하가 없으면 (못 잡음) 그때 손목으로 고쳐 다시 집는다."""
+    save_ref_set(tmp_path)
+    arm = MockJointArm(START)
+    real = arm.read_motors
+    lifts = []
+
+    def motors():
+        closed = [t for t in arm.sent if t[5] == CLOSE]
+        if len(closed) <= 1:  # 첫 집기: 부하를 못 봄 (안 잡힘)
+            lifts.append(1)
+            return []
+        return real()
+
+    arm.read_motors = motors
+    r = skill(arm, make_factory(tmp_path, arm, app=True)).pick_hold("follower_1", piece())
+    assert r.status == "SUCCESS", r.observations
+    assert lifts and r.observations["attempts"] == 2
+    assert r.observations["wrist_aligned"] is True
+    spot, _ = spots(baseline())
+    shut = [np.array(t[:2]) for t in arm.sent if t[5] == CLOSE]
+    assert shut[0] == pytest.approx(spot, abs=0.5)  # 첫 시도는 위 카메라 자리
+    assert shut[-1] == pytest.approx(spot + (4.0, -3.0), abs=1.0)  # 손목으로 고친 자리
+
+
+def test_fixed_finger_stays_further_from_the_face(monkeypatch):
+    """12/16 사용자: 집으러 내려갈 때 고정 손가락을 면에서 FIXED_GAP_EXTRA_MM 더 띄운다."""
+    monkeypatch.setattr(bh, "FIXED_GAP_EXTRA_MM", 0.0)
+    before, _ = spots(baseline())
+    monkeypatch.setattr(bh, "FIXED_GAP_EXTRA_MM", 5.0)
+    after, _ = spots(baseline())
+    assert float(np.hypot(*(after - before))) == pytest.approx(5.0, abs=0.5)
+
+
+def test_without_held_box_the_app_still_picks_judging_by_the_gripper(tmp_path):
+    """12/15 사용자 결정: 앱은 잡힘을 집게 위치 + 부하로 본다 → 잡힘 네모가 없어도 집는다."""
     save_ref_set(tmp_path)
     arm = MockJointArm(START)
     r = skill(arm, make_factory(tmp_path, arm, held=False)).pick_hold("follower_1", piece())
-    assert (r.status, r.failure_code) == ("HOLD", "STATE_INVALID")
-    assert "잡힘 네모" in r.observations["reason"]
-    assert arm.stopped and all(t[5] == OPEN for t in arm.sent)  # 닫은 적 없음
+    assert r.status == "SUCCESS", r.observations
+    assert wrist_pick.HELD_BY == "grip"
+
+
+def test_gripper_without_load_is_not_held(tmp_path):
+    """집게가 덜 닫혔어도 부하가 없으면 (조각이 아닌 것에 걸림 등) 잡힘으로 보지 않는다."""
+    save_ref_set(tmp_path)
+    arm = MockJointArm(START)
+    arm.read_motors = lambda: []  # 부하를 못 봄
+    r = skill(arm, make_factory(tmp_path, arm)).pick_hold("follower_1", piece())
+    assert r.status != "SUCCESS"
 
 
 def test_piece_gone_after_a_miss_stops_without_looking_again_from_above(tmp_path):
@@ -405,3 +467,36 @@ def test_app_gives_no_aligner_unless_an_arm_is_turned_on():
     cfg = config_v2.load()
     assert cfg.wrist_align_arms == ()  # 저장소 기본값은 꺼짐
     assert runtime.wrist_aligner(cfg, None) is None
+
+
+def test_hand_check_skips_every_visible_piece_when_asked(tmp_path):
+    """12/15: 옆 칸 빨간 V 가 살색으로 잡혀 손 없이 '손이 보임' → 보이는 모든 조각 자리를 뺀다."""
+    save_ref_set(tmp_path)
+    arm = MockJointArm(START)
+    held_path = tmp_path / "wrist_held.yaml"
+    held_path.write_text(
+        "follower_1: {held_box_px: [0, 0, 20, 20], held_min_frac: 0.5}\n", encoding="utf-8"
+    )
+    clock = Clock()
+    seen = []
+    other = np.zeros((400, 400), bool)
+    other[380:, 380:] = True  # 사진 구석의 다른 조각
+
+    def hand(rgb, mask):
+        seen.append(bool(mask[390, 390]))
+        return 0.0
+
+    make = wrist_pick.factory(
+        ("follower_1",),
+        MockWristCameras(render_for(arm, (4, -3)), clock),
+        ref_dir=tmp_path,
+        held_path=held_path,
+        load_segment=lambda: lambda rgb, _piece: rgb,
+        load_pieces=lambda: lambda rgb: other,
+        hand_fraction=hand,
+        config=wg.AlignConfig(gripper_settle_s=0.0),
+        clock=clock,
+        sleep=clock.sleep,
+    )
+    skill(arm, make).pick_hold("follower_1", piece())
+    assert seen and all(seen)

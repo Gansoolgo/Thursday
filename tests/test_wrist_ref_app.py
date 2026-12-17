@@ -354,6 +354,33 @@ def test_seg_model_from_config(tmp_path):
         wr.seg_model(cfg)
 
 
+def test_red_piece_cut_by_the_edge_is_not_taken_for_a_hand():
+    """12/16 12:08 팔 2 Z: 가장자리에 잘린 빨간 조각 (340~360°) 이 살색 3.0% 로 잡혀 멈췄다."""
+    rgb = np.full((480, 640, 3), 120, np.uint8)
+    rgb[300:, :150] = (170, 105, 125)  # 색상 341°, YCrCb 로는 살색 범위
+    assert wr.hand_fraction(rgb, None) < 0.001
+    assert not wr.hand_visible(rgb, None)
+    rgb[380:, 200:500] = (215, 160, 130)  # 손
+    assert wr.hand_visible(rgb, None)
+
+
+def test_yellow_piece_is_not_taken_for_a_hand():
+    """12/16: 옆 칸 노란 조각 (실물 색 192 · 182 · 124, 색상 52°) 이 살색 8.9% 로 잡혀 멈췄다.
+
+    색상이 피부 (10~30°) 와 다르면 살색에서 뺀다. 진짜 손은 그대로 잡는다.
+    """
+    rgb = np.full((480, 640, 3), 120, np.uint8)
+    rgb[:300, :150] = (192, 182, 124)  # 노란 조각이 화면 왼쪽을 채움
+    assert wr.hand_fraction(rgb, None) < 0.001
+    assert not wr.hand_visible(rgb, None)
+    rgb[380:, 200:500] = (215, 160, 130)  # 손 (살색)
+    assert wr.hand_visible(rgb, None)
+    for tan in ((198, 150, 110), (224, 172, 150), (141, 85, 60)):  # 황갈 · 보통 · 어두운 피부
+        hand = np.full((480, 640, 3), 120, np.uint8)
+        hand[380:, 200:500] = tan
+        assert wr.hand_visible(hand, None), tan
+
+
 def test_hand_same():
     """손목 사진 속 손 (살색): spike 와 같은 비율, 같은 문턱."""
     m = render(CELLS, TARGET, 0, 0, 0)

@@ -106,7 +106,9 @@ def _choose(piece, yaw, src, dst, posture=pk.canonical_posture, zone="storage", 
 
 
 # 세워서는 안 되고 기울이면 되는 경우 · 세워도 되는 경우 (계산으로 찾음)
-ONLY_TILTED = ("soma_b", 135.0, "S6", "S4")
+# 12/15 A · B 모양을 실물에 맞게 맞바꿔 이 파일의 A · B 이름도 맞바꿈 (같은 모양 그대로).
+# 12/14 확인 범위를 넓히고 위치별 보정을 켜 예전 예 (soma_a 135° S6 → S4) 는 세워서 됨 → 다시 찾음
+ONLY_TILTED = ("soma_a", 180.0, "S6", "S7")
 UPRIGHT = ("soma_v", 90.0, "S5", "S4")
 
 
@@ -131,7 +133,10 @@ def test_upright_plan_is_unchanged(monkeypatch):
 
 # ---------------- 부딪힘 ----------------
 def _spot(lean_deg, toward):
-    """(0, 1) 칸이 2층인 조각 (B) 의 (1, 0) 칸을 잡을 때. toward: 집게 윗부분이 기우는 방향."""
+    """(0, 1) 칸이 2층인 조각 (A, 12/14 이름 바꿈 전에는 B) 의 (1, 0) 칸을 잡을 때.
+
+    toward: 집게 윗부분이 기우는 방향.
+    """
     obj = ObjectInfo("P", "soma_b", 0.9, (200.0, 300.0, 25.0), 0.0, None)
     cells = grasp.SHAPES["soma_b"]
     g = next(
@@ -218,16 +223,21 @@ def test_no_tilt_when_something_unsure_was_seen():
     assert _choose(*ONLY_TILTED, sees=False)[0] is None
 
 
-@pytest.mark.parametrize(("piece", "yaw"), [("soma_t", 270.0), ("soma_z", 135.0)])
+# 12/14 넓힌 범위에서 soma_t 270° 는 세워서 됨 → soma_z 315° 로 바꿈
+@pytest.mark.parametrize(("piece", "yaw"), [("soma_z", 315.0), ("soma_z", 135.0)])
 def test_hand_over_slot_pick_can_tilt_too(monkeypatch, piece, yaw):
     """전달 칸 (가르친 자세) 으로 옮길 때는 집는 쪽만 기울인다."""
 
     def choose():
         x, y = ARMS["follower_2"]
         q = ik.mat_to_joints("follower_2", x, y, motion.ABOVE_MM, 0.0)
+        # 기울임 시험은 이 자리에서 수직이 안 되는 손끝 값이 필요하다 — 12/16 보정 전 값으로 고정
+        setup = replace(
+            pk.DEFAULT_SETUPS["follower_2"], grasp_shift=(0.0, -2.0), mat_bias=(-21.0, 14.0)
+        )
         sk = pk.HandOverSkill(
             {"follower_2": MockJointArm([*q.q_deg, OPEN])},
-            {"follower_2": pk.DEFAULT_SETUPS["follower_2"]},
+            {"follower_2": setup},
             posture=pk.canonical_posture,
             sees_all=lambda: True,
         )
@@ -258,7 +268,8 @@ def _hold(slot, piece, yaw, others=(), start="standby", **kw):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize(("slot", "piece", "yaw"), [("S2", "soma_v", 0.0), ("S6", "soma_l", 0.0)])
+# 12/14 넓힌 범위에서 S2 soma_v 0° 는 세워서 됨 → S2 soma_b 300° (계산으로 다시 찾음)
+@pytest.mark.parametrize(("slot", "piece", "yaw"), [("S2", "soma_b", 300.0), ("S6", "soma_l", 0.0)])
 def test_pick_hold_tilts_only_when_upright_fails(monkeypatch, slot, piece, yaw):
     r, _sk, a, got = _hold(slot, piece, yaw)
     assert got.status == "SUCCESS", got.observations
@@ -276,7 +287,7 @@ def test_pick_hold_does_not_tilt_when_neighbours_are_unknown(monkeypatch):
     tried = []
     real = pk.tilt_kin
     monkeypatch.setattr(pk, "tilt_kin", lambda k, t: tried.append(t) or real(k, t))
-    assert _hold("S2", "soma_v", 0.0, others=None)[3].failure_code == "OUT_OF_REACH"
+    assert _hold("S2", "soma_b", 300.0, others=None)[3].failure_code == "OUT_OF_REACH"
     assert tried and set(tried) == {0.0}  # 기울인 계산은 시작도 하지 않는다
 
 
@@ -290,7 +301,7 @@ def test_pick_hold_does_not_tilt_when_something_unsure_was_seen(monkeypatch):
         return sk
 
     monkeypatch.setattr(rg.Rig, "handover", unsure)
-    assert _hold("S2", "soma_v", 0.0)[3].failure_code == "OUT_OF_REACH"
+    assert _hold("S2", "soma_b", 300.0)[3].failure_code == "OUT_OF_REACH"
 
 
 @pytest.mark.slow
@@ -298,7 +309,7 @@ def test_pick_hold_refuses_a_tilt_that_touches(monkeypatch):
     seen = []
     monkeypatch.setattr(pk, "tilt_problem", lambda *a: seen.append(a) or "닿음")
     near = [rg.storage_piece("S1", "soma_t")]
-    assert _hold("S2", "soma_v", 0.0, others=near)[3].failure_code == "OUT_OF_REACH"
+    assert _hold("S2", "soma_b", 300.0, others=near)[3].failure_code == "OUT_OF_REACH"
     assert seen and all(ob.name == near[0].id for ob in seen[0][5])  # 칸 안의 옆 조각도 본다
     assert motion.lean_of(seen[0][6]) != (0.0, 0.0)
 
@@ -385,9 +396,11 @@ def _center(slot):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize(("home", "piece", "to"), [("S2", "soma_v", "S1"), ("S6", "soma_l", "S7")])
-def test_tilted_piece_goes_flat_into_another_slot(home, piece, to):
-    r, sk, a, got = _hold(home, piece, 0.0)
+@pytest.mark.parametrize(
+    ("home", "piece", "yaw", "to"), [("S2", "soma_b", 300.0, "S1"), ("S6", "soma_l", 0.0, "S7")]
+)
+def test_tilted_piece_goes_flat_into_another_slot(home, piece, yaw, to):
+    r, sk, a, got = _hold(home, piece, yaw)
     held = got.observations["held"]
     assert held["tilt_deg"] == 5.0
     n = len(r.log.moves)
@@ -396,8 +409,9 @@ def test_tilted_piece_goes_flat_into_another_slot(home, piece, to):
     s = pk.DEFAULT_SETUPS[a]
     put = next(m.q for m in r.log.moves[n:] if math.isclose(m.q[motion.GRIPPER], s.open_pct))[:5]
     kin = pk.real_kinematics(a)
+    tip = motion.real_tip(kin.tip, s.tip_fix)  # 쥔 조각은 실제 손끝을 따라감 (12/14 위치별 보정)
     pts = np.asarray(
-        motion.held_points(kin.tip, kin.frame, held["q_grasp"], held["corners"])(put), float
+        motion.held_points(tip, kin.frame, held["q_grasp"], held["corners"])(put), float
     )
     assert math.dist(np.mean(pts, axis=0)[:2], _center(to)) <= bh.SHIFT_TOL_MM
     assert pts[:, 2].min() >= 0.0  # 기운 채 매트를 누르지 않는다
@@ -435,6 +449,6 @@ def test_release_fingers_are_checked_where_they_really_are(monkeypatch, tilt):
 @pytest.mark.slow
 def test_leaning_fingers_look_at_neighbours_when_putting_back(monkeypatch):
     """기울여 놓을 때는 칸 안에 든 옆 조각도 손가락이 닿는지 본다."""
-    near = [replace(rg.storage_piece("S5", "soma_b"), slot_id="S5")]
+    near = [replace(rg.storage_piece("S5", "soma_a"), slot_id="S5")]
     _seen, _want, res = _shift_fingers(monkeypatch, True, near, hit=True)
     assert res.status == "FAILED" and "손가락" in res.observations["reason"]

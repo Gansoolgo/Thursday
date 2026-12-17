@@ -199,7 +199,10 @@ def upper_grasps(cells, xy, yaw_deg: float, max_open_mm: float) -> list[grasp.Gr
 
 def _low(kin, setup, a: motion.Spot, gz: float):
     above = gz + LOW_ABOVE_MM
-    aim = motion.aim_grasp(kin.solve, kin.axes, a, above, None, setup.grasp_shift, setup.mat_bias)
+    fix = getattr(setup, "tip_fix", None)
+    aim = motion.aim_grasp(
+        kin.solve, kin.axes, a, above, None, setup.grasp_shift, setup.mat_bias, fix
+    )
     up = kin.solve(aim.tip.x, aim.tip.y, above, aim.tip.yaw, list(aim.seed), False)
     dn = None if up is None else kin.solve(aim.tip.x, aim.tip.y, gz, aim.tip.yaw, list(up), True)
     if up is None or dn is None:
@@ -218,6 +221,12 @@ def _tilt(kin, arm_id: str, setup, a: motion.Spot, gz: float):
     off = setup.grasp_shift[0] * np.asarray(gx) + setup.grasp_shift[1] * np.asarray(gy)
     off = off + np.asarray(setup.mat_bias, float)
     x, y = a.x - float(off[0]), a.y - float(off[1])
+    fix = getattr(setup, "tip_fix", None)
+    if fix is not None:  # 자리마다 다른 어긋남 (motion.TipFix, aim_grasp 와 같은 계산)
+        x, y = fix.keep_ref(x, y)
+        bad = fix.unchecked(a.x, a.y, x, y)  # 확인 안 한 손끝 자리 (Codex 12/14 재검토 F1)
+        if bad:
+            raise ValueError(bad)
     dn = tilted_ik(arm_id, x, y, gz, a.yaw, TILT_DEG, seed=first[0], down=True)
     up = None
     if dn is not None:

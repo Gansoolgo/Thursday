@@ -16,10 +16,24 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 
 from app.vision.cube_reader import CUBE_MM, CubePose, TopView
+
+
+@lru_cache(maxsize=4)
+def _pixel_rays(h: int, w: int, fx: float, fy: float, cx: float, cy: float):
+    """픽셀마다 ((u - cx) / fx, (v - cy) / fy) — 사진 크기 · 렌즈가 같으면 늘 같아서 한 번만 만든다.
+
+    lru_cache = 같은 값으로 다시 부르면 앞에서 만든 결과를 돌려주는 기억장소. 함께 쓰는 배열이라
+    고치지 못하게 읽기 전용으로 둔다."""
+    v, u = np.mgrid[0:h, 0:w].astype(float)
+    au, av = (u - cx) / fx, (v - cy) / fy
+    au.setflags(write=False)
+    av.setflags(write=False)
+    return au, av
 
 
 @dataclass(frozen=True)
@@ -104,12 +118,18 @@ class CameraModel:
     def table_points(self, depth_mm: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """깊이 사진 → 작업대 (x, y, z) 배열 (깊이 0 = NaN)."""
         h, w = depth_mm.shape
-        v, u = np.mgrid[0:h, 0:w].astype(float)
         Z = depth_mm.astype(float)
         Z[Z <= 0] = np.nan
         fx, fy, cx, cy = self.K[0, 0], self.K[1, 1], self.K[0, 2], self.K[1, 2]
-        P = np.stack([(u - cx) / fx * Z, (v - cy) / fy * Z, Z], axis=-1)
-        T = self.scale * (P @ self.R.T) + self.c
+        au, av = _pixel_rays(h, w, float(fx), float(fy), float(cx), float(cy))
+        # 속도 (12/16): 사진 전체를 한 번에 하면 큰 임시 배열 때문에 느려서 32 줄씩 나눠 계산한다.
+        # 줄마다 하는 계산(같은 식 · 같은 행렬 곱)은 그대로라 값은 한 번에 할 때와 똑같다
+        # (녹화 깊이 202 장으로 소수점 끝자리까지 같음을 확인).
+        T = np.empty((h, w, 3))
+        for r0 in range(0, h, 32):
+            z = Z[r0 : r0 + 32]
+            P = np.stack([au[r0 : r0 + 32] * z, av[r0 : r0 + 32] * z, z], axis=-1)
+            T[r0 : r0 + 32] = self.scale * (P @ self.R.T) + self.c
         return T[..., 0], T[..., 1], T[..., 2]
 
     def project(self, X: np.ndarray) -> np.ndarray:
@@ -190,13 +210,16 @@ def make_topview(
     margin_mm: float = 30.0,
     mm_per_px: float = 2.0,
     labels: np.ndarray | None = None,
+    points: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> TopView:
     """깊이 사진 → 큐브 둘레의 높이 지도 (작업대 좌표, 못 잰 칸 NaN).
 
     labels: 사진 픽셀마다 조각 이름 ('soma_z', 없으면 '') — 팀 분할 모델 결과.
     주면 지도 색에 넣는다.
+    points: 이미 구한 model.table_points(depth_mm) 결과 (X, Y, Z) — 주면 다시 계산하지 않는다
+    (깊이 → 작업대 점 바꾸기가 무거워서, 같은 깊이로 두 번 하지 않게, 12/16).
     """
-    X, Y, Z = model.table_points(depth_mm)
+    X, Y, Z = points if points is not None else model.table_points(depth_mm)
     if plane is not None:
         Z = Z - plane.z(X, Y)
     Z = Z / scale

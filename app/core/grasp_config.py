@@ -25,6 +25,10 @@ class GraspConfig:
     resume_auto: bool = True  # 손 정지가 풀리면 묻지 않고 이어 감 (결정 3-2)
     back_any_slot: bool = True  # 집은 칸이 찼으면 가까운 빈 수납칸에 되돌림 (A3)
     stop_one_arm: bool = True  # 부하 · 온도 정지는 그 팔만 (결정 19)
+    # 소프트웨어 정지 없이 이어 감 (12/16 사용자: 정지는 Pico 가 맡음).
+    # 손 정지 · 손 감지 멈춤 정지를 끄고, 모두 정지 대신 그 팔만 잠깐 세웠다 풀어 대기 자리로.
+    # 못 집은 조각은 뒤로 미룬다
+    keep_going: bool = False
     taken_after_s: float = 5.0  # 놓은 조각을 못 본 채 칸이 비면 이 뒤 가져간 것 (결정 23). 0 = 끔
     hand_clear_mm: float = 60.0  # 전달 칸 가운데에서 손이 이 안이면 기다림 (결정 24)
     ask_same: bool = True  # 조립 중 같은 조각이 둘로 보이면 어느 것인지 묻기 (결정 7)
@@ -32,10 +36,20 @@ class GraspConfig:
     tilt_max_deg: float = 10.0  # 수직으로 못 잡으면 이만큼까지 기울여 잡기 (결정 14). 0 = 끔
     trust_flat: bool = True  # 조각이 기본 자세라고 믿기 · 방향을 모르면 사진 더 보기 (결정 10)
     place_turn: bool = True  # 수납칸에 놓을 때 다음에 집기 쉬운 방향으로 돌림 (결정 29)
+    # 이 칸 조각은 옆을 다 봤다고 (sees_all) 못 해도 50 → 40 → 30mm 덜 들기를 해 본다 (결정 13 넓힘,
+    # 12/15). 받침 앞 칸은 50mm 를 다 들면 관절 범위 밖이라 거의 못 집었다. () = 예전 (다 봤을 때만)
+    lower_lift_slots: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.ik not in IK_KINDS:
             raise ValueError(f"grasp.yaml ik: {self.ik!r} — {' | '.join(IK_KINDS)} 중 하나")
+        slots = self.lower_lift_slots
+        if isinstance(slots, list):
+            object.__setattr__(self, "lower_lift_slots", slots := tuple(slots))
+        if not isinstance(slots, tuple) or not all(isinstance(s, str) and s for s in slots):
+            raise ValueError(
+                f"grasp.yaml lower_lift_slots: {slots!r} — 칸 이름 목록 (예: [S5, S6])"
+            )
         m = self.slot_margin_mm
         if isinstance(m, bool) or not isinstance(m, int | float) or not 0 <= m <= 15:
             raise ValueError(f"grasp.yaml slot_margin_mm: {m!r} — 0 ~ 15")
@@ -55,6 +69,7 @@ class GraspConfig:
             "resume_auto",
             "back_any_slot",
             "stop_one_arm",
+            "keep_going",
             "ask_same",
             "trust_flat",
             "place_turn",

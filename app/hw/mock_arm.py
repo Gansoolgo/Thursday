@@ -145,6 +145,25 @@ class MockSO101Arm:
             self.torque_on = on
         return True
 
+    def free_gripper(self) -> bool:
+        """집게 모터 토크만 끄기 (robot.SO101Arm 과 같은 모양)."""
+        self.calls.append(("free_gripper",))
+        if self._should_fail("free_gripper") or not self.ok or self.role != "follower":
+            return False
+        self.grip_state = None
+        self.torque_motors = [*[int(bool(self.torque_on))] * (len(JOINTS) - 1), 0]
+        return True
+
+    def hold_gripper(self) -> float | None:
+        """지금 집게 자리를 유지하며 토크 다시 켜기. 그 자리(%) 또는 None."""
+        self.calls.append(("hold_gripper",))
+        if self._should_fail("hold_gripper") or not self.ok or self.role != "follower":
+            return None
+        with self.lock:
+            self.torque_motors = [1] * len(JOINTS)
+            self.torque_on = True
+            return round(float(self._joints[-1]), 1)
+
     # ---------- 움직이기 (팔로워만) ----------
     def move_joints(
         self,
@@ -183,6 +202,29 @@ class MockSO101Arm:
             if self.step_s > 0:
                 time.sleep(self.step_s)
         return "SUCCESS"
+
+    def move_path(
+        self,
+        targets: list[list[float]],
+        speed_pct: float = 20,
+        should_stop: Callable[[], bool] | None = None,
+        leg_ok: Callable[[int, list[float]], str] | None = None,
+    ) -> tuple[str, int]:
+        """목표 여러 개를 차례로 (SO101Arm.move_path 모양, 12/15). 가짜라 목표마다 move_joints.
+
+        leg_ok(k, 지금 관절) 가 이유를 주면 목표 k − 1 에서 멈추고 ("HELD", k).
+        """
+        self.calls.append(("move_path",))
+        for k, t in enumerate(targets):
+            if k and leg_ok is not None:
+                why = leg_ok(k, self.read_joints() or [])
+                if why:
+                    self.error = f"이어 가기 멈춤 (목표 {k}): {why}"
+                    return "HELD", k
+            res = self.move_joints(t, speed_pct, should_stop)
+            if res != "SUCCESS":
+                return res, k
+        return "SUCCESS", len(targets)
 
     def _grip_event(self, g: float, p: float) -> float | None:
         """release_on_open: 집게 명령 g 로 상태를 바꾸고, 이번 명령에 막힐 조각 값 (없으면 None)."""

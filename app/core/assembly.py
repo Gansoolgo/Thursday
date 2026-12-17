@@ -97,10 +97,6 @@ _FOLD_LAST = re.compile(
 NO_WAY = "이 조각으로는 완성할 수 있는 경우가 없어요. 원래 자리로 돌려 주세요."
 # 손바닥 전달 중 손을 뺌 (#234 E6)
 KEEP_ASK = "계속 받으시겠습니까?"
-# 판독이 확실하지 않아 새 조각을 못 고른 채 이만큼 가만히 있으면 판독 없이 이어 갈지 묻는다
-CUBE_ASK_S = 10.0
-CUBE_ASK_AGAIN_S = 60.0  # 대답이 없거나 "아니" 면 이만큼 뒤에 다시 묻는다
-
 # 조립 흐름이 집어 들고 기다린다는 안내 (시작 · 사람 첫 조각 뒤)
 HOLD_WORDS = "띠 위에 손을 펴면 드릴게요."  # 핵심만 (12/14)
 TRIES = 2  # 한 조각을 집어 보는 횟수 (실패 1번은 다시 해 본다)
@@ -283,6 +279,13 @@ class Assembly(EndFlow):
         self.cube_ask_t: float | None = None  # 이 시각까지 그대로면 묻는다
         self.cube_skip = False  # 사람이 판독 없이 이어 가라고 했다 (확실한 판독이 오면 풀린다)
         self.screen_rank = None  # 실시간 판독 화면과 같은 자리별 해답 수 순서
+        # 빈 큐브의 첫 조각을 판독 화면에서 받는다 (집을 수 있는 조각들 → 화면 추첨 조각, 12/16)
+        self.screen_opening: Callable[[set], str | None] | None = None
+        # 모든 팔을 세우고 조립을 멈추는 대신 (_halt) 그 팔만 세웠다가 (자동 풀림) 대기 자리로 돌려
+        # 이어 간다. 못 집은 조각은 다른 조각 뒤로 미룬다. runtime 이 config/grasp.yaml keep_going
+        # 으로 켠다 (12/16 사용자: 정지는 Pico 가 맡음).
+        # 정지 명령 자체가 실패하면 예전처럼 모두 세움
+        self.keep_going = False
         self.screen_skip = set()
         self.last_opening: str | None = None
         self.opening: str | None = None
@@ -611,7 +614,7 @@ class Assembly(EndFlow):
             why = self._cut_moved(arm, pushed=pushed)
             if why:
                 what = "을 펴다가" if unfolding else "이"
-                return say + self._halt(f"{arm_name(arm)}{what} 멈춘 뒤 {why}.")
+                return say + self._halt(f"{arm_name(arm)}{what} 멈춘 뒤 {why}.", arm)
             if not entry["clear"]:
                 # 손이 빠진 뒤 찍힌 작업대 화면으로만 고른다 — 선 동안 사람이 조각을 옮겼을 수 있다
                 entry["clear"] = True
@@ -959,8 +962,8 @@ class Assembly(EndFlow):
     def go_without_cube(self) -> str | None:
         """판독을 기다리느라 멈춰 있으면 조각 종류만으로 이어 간다. 할 말 (안 멈췄으면 None).
 
-        사람이 "이어서 줘" · "응" 이라고 했을 때만. 손 · 가드레일 · 팔 검사는 그대로다.
-        확실하고 맞는 판독이 오면 저절로 판독을 다시 쓴다 (_pick_next).
+        12/16 부터 조립은 판독을 기다리지 않으므로 (애매하면 조각 종류만으로 고름) cube_held 가
+        서지 않아 늘 None 이다. 두뇌의 "이어서 줘" 길이 부르므로 남겨 둔다.
         """
         if self.cube_held is None or self.cube_skip:
             return None
@@ -975,45 +978,6 @@ class Assembly(EndFlow):
         if self.holding:
             return HOLD_WORDS
         return self.waiting or ""
-
-    def _cube_words(self) -> str:
-        """판독이 왜 안 되는지 사람이 알아들을 말."""
-        try:
-            why = self.cube_why() if self.cube_why is not None else None
-        except Exception:  # 이유를 못 읽어도 조립은 그대로
-            why = None
-        if why:
-            return f"{why}."
-        if self.cube_held == "no_way":
-            return "큐브를 읽은 모습에 맞는 조각이 없어요."
-        rep = self.cube_rep if isinstance(self.cube_rep, dict) else {}
-        if self._cube_waiting(rep):
-            return "큐브 앞에 손이 보여서 아직 못 읽었어요."
-        names = [
-            f"{str(n).lstrip('-').rstrip('?~')} 조각"
-            for n in rep.get("order") or []
-            if str(n)[-1:] in ("?", "~")
-        ]
-        what = " · ".join(dict.fromkeys(names)) or "큐브에 놓은 조각"
-        return f"{what} 자리를 확실히 못 읽었어요."
-
-    def _cube_wait(self, held: str, say: list[str]) -> list[str]:
-        """판독 때문에 새 집기를 미룬다. 팔이 쉬는 채로 오래가면 판독 없이 이어 갈지 묻는다."""
-        self.cube_held = held
-        if self.jobs or self.holding:
-            self.cube_ask_t = None  # 건네는 중이다 — 가만히 있는 게 아니다
-            return say
-        now = self.clock()
-        if self.cube_ask_t is None:
-            self.cube_ask_t = now + CUBE_ASK_S
-        elif now >= self.cube_ask_t and self.ask is None and self.asking is None:
-            self.cube_ask_t = now + CUBE_ASK_AGAIN_S
-            self.ask = {
-                "kind": "cube",
-                "piece": "",
-                "prompt": f"{self._cube_words()} 놓은 자리는 보지 않고 이어서 드릴까요?",
-            }
-        return say
 
     def _same_answer(self, q: dict, yes: bool) -> str:
         piece, at = q["piece"], tuple(q["at"])
@@ -1032,7 +996,7 @@ class Assembly(EndFlow):
             return " ".join(self._halt(f"알겠어요. {arm_name(arm)} 펴기를 이어 가지 않을게요."))
         why = self._cut_moved(arm)  # 묻는 사이 팔이 밀렸을 수 있다 — 대답 뒤에 다시 본다
         if why:
-            return " ".join(self._halt(f"{arm_name(arm)}을 펴다가 멈춘 뒤 {why}."))
+            return " ".join(self._halt(f"{arm_name(arm)}을 펴다가 멈춘 뒤 {why}.", arm))
         entry["state"] = "go"
         # 대답 뒤 찍힌 화면으로만 이어 편다 (묻는 동안 손 · 조각이 움직였을 수 있다)
         self.unfolded_at[arm] = self.clock()
@@ -1558,8 +1522,22 @@ class Assembly(EndFlow):
                 moved = any(self._side(p[0]) in (arm, None) for p in hands_away(views))
                 if not moved and self._still_from_side(arm, target):
                     return ""  # 위에서 가려졌지만 측면에서 그대로 있다 (결정 22)
-                return f"받을 손바닥이 놓을 곳에서 {a.hold_s:.0f}초 넘게 안 보임"
+                gone_words = f"받을 손바닥이 놓을 곳에서 {a.hold_s:.0f}초 넘게 안 보임"
+                return f"{gone_words} · {seen_words(look)}"
             return ""
+
+        def seen_words(look: PalmLook) -> str:
+            """멈출 때 기록용: 놓을 곳과, 지금 보이는 손바닥 · 도착 중 가장 가까운 것의 거리."""
+
+            def nearest(points) -> str:
+                d = [math.dist(p, target) for p in points]
+                return f"{min(d):.0f}mm" if d else "없음"
+
+            age = f"{max(0.0, time.time() - look.t):.1f}초" if look.t > 0 else "결과 없음"
+            return (
+                f"놓을 곳 ({target[0]:.0f}, {target[1]:.0f}), 손바닥 {nearest(look.palms)}"
+                f" · 도착 {nearest(look.grips)} · 손바닥 화면 나이 {age}"
+            )
 
         def arrived() -> str:
             t0 = there.setdefault("t", time.time())
@@ -1821,8 +1799,13 @@ class Assembly(EndFlow):
                 return False
             if math.dist(o.pose_mm[:3], b.pose_mm[:3]) > SAME_MM:
                 return False
-            if o.yaw_deg is None or b.yaw_deg is None:
-                return o.yaw_deg is None and b.yaw_deg is None
+            if b.yaw_deg is None:
+                # 집을 때 방향을 몰랐으면 Skill 은 그 물건을 넉넉한 네모 (자세 모름) 로 보고 길을
+                # 세웠다 → 지금 방향이 보여도 같은 자리면 그때 이미 더 넓게 본 것이다 (12/16 S4:
+                # 서 있는 soma_b 가 2mm 그대로인데 방향만 새로 읽혀 되돌려 놓기가 거절됨)
+                return True
+            if o.yaw_deg is None:
+                return False
             d = abs(float(o.yaw_deg) - float(b.yaw_deg)) % 360.0
             return min(d, 360.0 - d) <= SAME_DEG
 
@@ -1986,14 +1969,6 @@ class Assembly(EndFlow):
                 self._start_unfold(arm, side[arm])
         if self._all_given():
             return []
-        if self.screen_rank and self.cube_unsure and not self.cube_skip:
-            # 중단 복구와 이미 쥔 조각 전달은 유지하고, 새 집기만 확정 판독까지 보류한다.
-            self.table_unknown = True
-            if self.advisor is not None:
-                self.advisor.reset()
-            return self._cube_wait(
-                "unsure", self._wait("조각 위치가 불확실해요. 다시 읽고 다음 조각을 고를게요.")
-            )
         if self.world_by_arm is None:
             here = self._in_reach(ws)
         else:  # 팔마다 그 팔 화면에서 그 팔이 집을 것만
@@ -2011,17 +1986,21 @@ class Assembly(EndFlow):
         strict = self.advisor is not None and bool(getattr(self.bench, "seen", None))
         if self.cube_skip and not self.cube_unsure and (not strict or self.bench.strict(seq)):
             self.cube_skip = False  # 확실하고 맞는 판독이 왔다 — 다시 판독에 맞춰 고른다
-        candidates = self.bench.strict if strict and not self.cube_skip else self._cand
+        # 판독이 애매하거나 (손 · 팔에 가림 포함) 판독과 맞는 해답이 없으면 기다리지 않고 조각
+        # 종류만으로 고른다. 판독은 계속 읽어 고치므로 확실해지면 다음 고르기부터 다시 쓴다 (12/16)
+        use_seen = strict and not self.cube_skip and not self.cube_unsure
+        candidates = self.bench.strict if use_seen else self._cand
         cand = candidates(seq)
         if not cand and not busy and set(self.pieces) <= set(seq):
             return []  # 판독으로는 큐브가 다 찼다 — 끝은 건넨 · 쓴 조각으로만 정한다 (R1-F1)
+        if not cand and not busy and use_seen and self._cand(seq):
+            candidates = self._cand  # 판독이 틀렸을 수 있다 — 종류만으로 이어 간다
+            cand = candidates(seq)
         if not cand and not busy:
             # 경우의 수 0 (#234 A4): 멈추지 않고 한 번 말한 뒤 기다린다. 사람이 조각을 수납칸에
             # 돌려놓으면(E3, 두뇌가 returned() 로 알림) 다시 계산해 이어 간다
             say = [] if self.waiting == NO_WAY else [NO_WAY]
             self.waiting = NO_WAY
-            if strict and not self.cube_skip and self._cand(seq):
-                return self._cube_wait("no_way", say)  # 판독이 틀렸을 수 있다
             return say
         self.cube_ask_t = None
         preferred = None
@@ -2047,9 +2026,21 @@ class Assembly(EndFlow):
                 and self._pick_arm(here[p]) in planning
                 and not self._still_unpickable(p, here[p])
             }
+            # 방향을 아는 조각부터 (측면 도움은 곧 집을 조각만 맞춰서 나머지는 방향을 모를 수 있다,
+            # 12/16). 모두 모르면 예전처럼 집어 보고 못 집으면 옮겨 달라고 한다
+            known = {p: v for p, v in options.items() if here[p].get("yaw_deg") is not None}
+            options = known or options
+            if self.keep_going and options:
+                # 못 집은 조각은 다른 조각 뒤로 미룬다 (12/16)
+                low = min(self.fails.get(p, 0) for p in options)
+                options = {p: v for p, v in options.items() if self.fails.get(p, 0) == low}
             if not seq and not busy and not self.placed and options:
-                # 같은 조립에서 화면이 갱신될 때마다 다시 추첨하지 않는다.
-                if self.opening not in options:
+                if self.screen_opening is not None:
+                    # 판독 화면이 처음부터 보여 준 조각 (화면 가중치 추첨). 팔이 못 집으면 집을
+                    # 수 있는 조각 안에서 화면이 다시 뽑고 화면도 그 조각으로 바뀐다 (12/16)
+                    self.opening = self.screen_opening(set(options)) or self.opening
+                elif self.opening not in options:
+                    # 같은 조립에서 화면이 갱신될 때마다 다시 추첨하지 않는다.
                     self.opening = _opening_piece({p: cand[p] for p in options}, self.last_opening)
                 preferred = self.opening
             elif (
@@ -2105,7 +2096,15 @@ class Assembly(EndFlow):
                 continue
             pick = [
                 p
-                for p in sorted(cand, key=lambda p: (p != preferred, -cand[p], p))
+                for p in sorted(
+                    cand,
+                    key=lambda p: (
+                        self.fails.get(p, 0) if self.keep_going else 0,
+                        p != preferred,
+                        -cand[p],
+                        p,
+                    ),
+                )
                 if cand[p] > 0
                 and p in here
                 and p not in busy
@@ -2315,11 +2314,18 @@ class Assembly(EndFlow):
         why = _why(r)
         said = []
         if load:
-            if not self.hub.hold_arm(arm, why):
+            # keep_going: 사람이 풀 때까지 두지 않고 그 팔만 잠깐 세웠다가 두뇌가 풂 (12/16)
+            hold = self.hub.stop_arm if self.keep_going else self.hub.hold_arm
+            if not hold(arm, why):
                 return self._halt(f"{arm_name(arm)}이 무리해서 멈췄는데 그 팔만 세우지 못했어요.")
+            then = (
+                "잠깐 쉬었다가 이어 갈게요."
+                if self.keep_going
+                else "팔을 확인한 뒤 화면에서 정지를 풀어 주세요."
+            )
             said = [
                 f"{arm_name(arm)}이 무리해서 그 팔만 멈췄어요 ({obs.get('run_message') or why}). "
-                "다른 팔은 계속할게요. 팔을 확인한 뒤 화면에서 정지를 풀어 주세요."
+                f"다른 팔은 계속할게요. {then}"
             ]
         name, at = piece_name(j.piece) if j.piece else "", obs.get("run_at")
         if j.kind == "putback" and obs.get("release_unknown"):
@@ -2327,7 +2333,9 @@ class Assembly(EndFlow):
         # 하던 일은 정지가 풀린 뒤 tick 이 잇는다 (펴기와 같은 자리에 적어 밀림을 본다)
         held = j.kind == "pick" and at in HELD_STEPS and isinstance(obs.get("held"), dict)
         if j.kind == "pick" and at in HELD_STEPS and not held:
-            return said + self._halt(f"{name}을 쥔 채 {arm_name(arm)}이 멈췄어요 (쥔 자세를 모름).")
+            return said + self._halt(
+                f"{name}을 쥔 채 {arm_name(arm)}이 멈췄어요 (쥔 자세를 모름).", arm
+            )
         back = j.kind == "putback" and obs.get("stage") == "run"
         if back and obs.get("hand_gone") and not self.hub.stop_arm(arm, str(obs["hand_gone"])):
             return self._halt(f"손이 보였는데 {arm_name(arm)} 하나만 세우지 못했어요.")
@@ -2451,7 +2459,9 @@ class Assembly(EndFlow):
                 # 선 자리 관절을 적어 둔다. 손이 빠지면 토크 · 관절을 보고 이어 펼지 묻는다
                 q = obs.get("stop_joints")
                 if not isinstance(q, list) or not q:
-                    return self._halt(f"{arm_name(arm)}을 펴다가 멈췄어요 (선 자리 관절을 모름).")
+                    return self._halt(
+                        f"{arm_name(arm)}을 펴다가 멈췄어요 (선 자리 관절을 모름).", arm
+                    )
                 self.cut[arm] = {"q": [float(v) for v in q], "state": "stopped", "clear": False}
                 # 팔이 움직였다 — 그 뒤 찍힌 화면으로만 고른다 (편 것과 같은 규칙)
                 self.unfolded_at[arm] = r.finished_at if r is not None else time.time()
@@ -2461,7 +2471,7 @@ class Assembly(EndFlow):
             if unfold and not obs.get("unfolded") and ("run_status" in obs or "error" in obs):
                 # 펴다가 팔이 움직인 뒤 멈춤 · 도착 확인 실패 — 팔 자리를 모른다. 팔 하나 정지가
                 # 같이 걸렸어도 먼저 본다 (Codex R3-F5 재검토)
-                return self._halt(f"{arm_name(arm)}을 펴다가 멈췄어요 ({why}).")
+                return self._halt(f"{arm_name(arm)}을 펴다가 멈췄어요 ({why}).", arm)
             if stopped:
                 return []  # 정지는 두뇌가 말한다. 조각 실패로 세지 않는다
             if unfold:  # 펴기 결과 — 조각 탓이 아니므로 조각 실패로 세지 않는다
@@ -2471,7 +2481,7 @@ class Assembly(EndFlow):
                     self.waiting = WS_UNKNOWN
                     return []
                 if latched:
-                    return self._halt(f"{arm_name(arm)}을 펴다가 멈췄어요 ({why}).")
+                    return self._halt(f"{arm_name(arm)}을 펴다가 멈췄어요 ({why}).", arm)
                 if r is not None and r.failure_code == "STATE_INVALID":
                     # 작업대 높이를 잠깐 모름 (팔 안 움직임) — 다시 보면 다음 tick 에 다시 해 본다
                     return self._wait(f"작업대를 다시 보면 {arm_name(arm)}을 펴서 집을게요.")
@@ -2497,7 +2507,10 @@ class Assembly(EndFlow):
                     "조각을 옮기거나 돌려 주세요."
                 ]
             if latched and obs.get("run_status") != "MISSED":
-                return self._halt(f"{name}을 집다가 {arm_name(arm)}이 멈췄어요 ({why}).")
+                if not self.keep_going:
+                    return self._halt(f"{name}을 집다가 {arm_name(arm)}이 멈췄어요 ({why}).")
+                # 그 팔만 세우고 (아래) 풀리면 대기 자리로 먼저 돌아온다. 조각은 실패로 세어 미룬다
+                self.astray.add(arm)
             # 못 쥠: 빈 집게로 그 자리에 섰다 → 팔 하나 정지로 hub 에 알린다. 가까이 로봇 구역
             # 손이 없으면 두뇌가 풀고 (자동 풀림), 그다음 tick 에서 다시 집는다
             if latched and not self.hub.stop_arm(arm, "집기 실패 — 다시 집기 전"):
@@ -2506,7 +2519,8 @@ class Assembly(EndFlow):
                 self._note_miss(arm, j.piece, r, obs)
             tried = obs.get("attempts")
             if (
-                r is not None
+                not self.keep_going
+                and r is not None
                 and r.failure_code == "GRASP_FAILED"
                 and obs.get("wrist_aligned")
                 and isinstance(tried, int)
@@ -2536,18 +2550,24 @@ class Assembly(EndFlow):
             if ok or stopped:
                 return said
             if obs.get("hand_gone"):  # 집게를 여는 중에 손이 빠졌다 — 떨어졌을 수 있다
-                said = [f"{name}을 놓았어요. 여는 중에 손이 빠졌으니 조각을 확인해 주세요."]
+                said = [
+                    f"{name}을 놓았어요. 여는 중에 손이 빠졌으니 조각을 확인해 주세요."
+                    f" ({obs['hand_gone']})"  # 정확한 이유도 기록에 (Codex 12/14 F8)
+                ]
                 if self.hub.stop_arm(arm, str(obs["hand_gone"])):
                     return said
                 return said + self._halt(f"{arm_name(arm)} 하나만 세우지 못했어요.")
-            return said + self._halt(f"물러나다가 {arm_name(arm)}이 멈췄어요 ({why}).")
+            return said + self._halt(f"물러나다가 {arm_name(arm)}이 멈췄어요 ({why}).", arm)
         if stopped:
             return []  # 정지는 두뇌가 말한다. 풀린 뒤 띠에 멈춘 손이 있으면 다시 건넨다
         if obs.get("hand_gone"):
             # Skill 이 그 자리에 세운 팔을 hub 에 알린다 → 가까이 로봇 구역 손이 없으면 두뇌가 푼다
             if not self.hub.stop_arm(arm, str(obs["hand_gone"])):
                 return self._halt(f"손이 벗어났는데 {arm_name(arm)} 하나만 세우지 못했어요.")
-            stopped_words = f"손이 놓을 곳에서 벗어나서 {arm_name(arm)}을 세웠어요."
+            # 정확한 이유를 괄호로 붙인다 — 기록에 남겨 원인을 가르려고 (12/14 7판: 손을 그대로
+            # 뒀는데 4번 섬, 이유 글자가 기록에 없었음)
+            why_gone = f" ({obs['hand_gone']})"
+            stopped_words = f"손이 놓을 곳에서 벗어나서 {arm_name(arm)}을 세웠어요.{why_gone}"
             if obs.get("no_arrival"):
                 # 손은 그대로일 수 있다 — 같은 손에 바로 다시 가서 또 서지 않게 빠지길 기다린다
                 self.wait_clear.add(arm)
@@ -2555,7 +2575,7 @@ class Assembly(EndFlow):
                 self.no_arrival[arm] = ((float(x), float(y)), None)
                 stopped_words = (
                     f"손바닥 위에 온 것이 안 보여서 놓지 않고 {arm_name(arm)}을 세웠어요. "
-                    "손을 뺐다가 다시 내밀어 주세요."
+                    f"손을 뺐다가 다시 내밀어 주세요.{why_gone}"
                 )
             if self.ask is None and self.asking is None:  # 질문은 하나씩
                 # #234 E6: "계속 받으시겠습니까?" — 대답 전에는 전달 칸에 놓지 않는다
@@ -2565,8 +2585,8 @@ class Assembly(EndFlow):
             return [f"{stopped_words} 다시 손을 멈추면 놓아 드려요."]
         if latched:
             if r is not None and r.failure_code == "PLACE_MISMATCH":
-                return self._halt(f"{arm_name(arm)} 집게가 열리지 않았어요.")
-            return self._halt(f"{name}을 건네다가 {arm_name(arm)}이 멈췄어요 ({why}).")
+                return self._halt(f"{arm_name(arm)} 집게가 열리지 않았어요.", arm)
+            return self._halt(f"{name}을 건네다가 {arm_name(arm)}이 멈췄어요 ({why}).", arm)
         self.wait_clear.add(arm)  # 같은 손에 바로 다시 가지 않는다 (손이 한 번 빠진 뒤 다시)
         if "쥔 조각 없음" in str(obs.get("reason", "")):
             self._let_go(arm, j.piece)
@@ -2606,7 +2626,7 @@ class Assembly(EndFlow):
             self.astray.add(arm)
             self.slot_wait[slot] = "placed"
             return self._halt(
-                f"{name}을 {where}에 놓았는지 몰라요 ({why}). 팔과 전달 칸을 확인해 주세요."
+                f"{name}을 {where}에 놓았는지 몰라요 ({why}). 팔과 전달 칸을 확인해 주세요.", arm
             )
         if ok or obs.get("released"):
             self._gave(arm, j.piece, slot)
@@ -2621,7 +2641,9 @@ class Assembly(EndFlow):
                 if self.hub.stop_arm(arm, str(obs["hand_gone"])):
                     return said + [f"손이 보여서 {arm_name(arm)}을 세웠어요. 손을 빼면 돌아갈게요."]
                 return said + self._halt(f"{arm_name(arm)} 하나만 세우지 못했어요.")
-            return said + self._halt(f"{where}에서 돌아오다가 {arm_name(arm)}이 멈췄어요 ({why}).")
+            return said + self._halt(
+                f"{where}에서 돌아오다가 {arm_name(arm)}이 멈췄어요 ({why}).", arm
+            )
         if moved:
             self.astray.add(arm)  # 쥔 채 전달 칸 쪽에서 섰다
         if stopped:
@@ -2635,8 +2657,8 @@ class Assembly(EndFlow):
             return self._halt(f"손이 보였는데 {arm_name(arm)} 하나만 세우지 못했어요.")
         if latched or moved:
             if r is not None and r.failure_code == "PLACE_MISMATCH":
-                return self._halt(f"{arm_name(arm)} 집게가 열리지 않았어요.")
-            return self._halt(f"{name}을 {where}에 놓다가 {arm_name(arm)}이 멈췄어요 ({why}).")
+                return self._halt(f"{arm_name(arm)} 집게가 열리지 않았어요.", arm)
+            return self._halt(f"{name}을 {where}에 놓다가 {arm_name(arm)}이 멈췄어요 ({why}).", arm)
         if "쥔 조각 없음" in str(obs.get("reason", "")):
             self._let_go(arm, j.piece)
             return [f"{name}을 놓친 것 같아요. 수납칸에 다시 놓아 주세요."]
@@ -2668,7 +2690,7 @@ class Assembly(EndFlow):
                 return [f"손이 보여서 {arm_name(arm)}을 세웠어요. 손을 빼면 돌아갈게요."]
             return self._halt(f"손이 보였는데 {arm_name(arm)} 하나만 세우지 못했어요.")
         if latched or obs.get("stage") == "run":
-            return self._halt(f"{arm_name(arm)}이 기다리는 자리로 돌아가다 멈췄어요 ({why}).")
+            return self._halt(f"{arm_name(arm)}이 기다리는 자리로 돌아가다 멈췄어요 ({why}).", arm)
         if self.ending:
             self.end_noback.add(arm)  # 선 자리에서 바로 놓을 길을 본다
             return []
@@ -2702,15 +2724,15 @@ class Assembly(EndFlow):
             return [f"{name}을 집은 자리에 되돌려 놓았어요."]
         if obs.get("release_unknown"):
             return self._halt(
-                f"{name}을 집은 자리에 놓았는지 몰라요 ({why}). 팔과 수납칸을 확인해 주세요."
+                f"{name}을 집은 자리에 놓았는지 몰라요 ({why}). 팔과 수납칸을 확인해 주세요.", arm
             )
         if obs.get("released"):
             self._let_go(arm, j.piece)  # 조각은 수납칸에 놓았다
-            return self._halt(f"{name}을 놓고 돌아오다가 {arm_name(arm)}이 멈췄어요 ({why}).")
+            return self._halt(f"{name}을 놓고 돌아오다가 {arm_name(arm)}이 멈췄어요 ({why}).", arm)
         if obs.get("stage") == "run":
             # 쥔 채 대기 자리 밖에 섰다 — 손 · 정지 때문이어도 자리를 모르니 모두 세운다
             return self._halt(
-                f"{name}을 집은 자리에 되돌리다가 {arm_name(arm)}이 멈췄어요 ({why})."
+                f"{name}을 집은 자리에 되돌리다가 {arm_name(arm)}이 멈췄어요 ({why}).", arm
             )
         if stopped:
             return []  # 움직이기 전 정지 — 정지는 두뇌가 말한다. 풀린 뒤 다시 본다
@@ -2790,12 +2812,18 @@ class Assembly(EndFlow):
             return f"팔이 움직였어요 (관절 {i} {d:.1f}도)"
         return ""
 
-    def _halt(self, what: str) -> list[str]:
+    def _halt(self, what: str, arm: str | None = None) -> list[str]:
         """Skill 이 손 · 정지 때문이 아닌 까닭(모터 · 범위 · 통신 · 집게)으로 팔을 세웠다.
 
         팔 · 조각 상태를 모르므로 모두 세우고 조립을 멈춘다. 사람이 확인한 뒤 화면에서 정지를
         풀면 두뇌가 "이어서 할까요?" 를 묻는다 ("응" 이면 이어 감, 12/15 사용자 결정).
+        keep_going 이고 arm 을 주면 그 팔만 세우고 (두뇌가 자동으로 풂) 대기 자리로 돌려 이어 간다.
         """
+        if arm is not None and self.keep_going:
+            if self.hub.stop_arm(arm, what):
+                self.astray.add(arm)  # 풀리면 먼저 대기 자리로 돌아온 뒤 다른 일
+                return [f"{what} {arm_name(arm)}을 대기 자리로 돌리고 이어 갈게요."]
+            what = f"{what} {arm_name(arm)} 하나만 세우지 못했어요."
         failed = self.hub.stop_all()
         self._pause()
         self.active = False

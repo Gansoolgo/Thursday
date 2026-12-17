@@ -211,7 +211,37 @@
     }
   }
 
+  // 팔마다 한 줄 (12/16 사용자: 조립 중 팔 1 · 팔 2 가 따로 무엇을 하는지 실시간으로).
+  // 조립 중이거나 조립이 쥔 · 움직이는 팔이 있을 때만 줄을 낸다. 없으면 빈 목록
+  const ARMS = ["follower_1", "follower_2"];
+  function armRows(s) {
+    const a = s.assembly || {};
+    const jobs = a.jobs || {};
+    const holding = a.holding || {};
+    if (!a.active && !Object.keys(jobs).length && !Object.keys(holding).length) return [];
+    const stops = s.arm_stops || {};
+    const holds = s.arm_holds || {};
+    const astray = new Set(a.astray || []);
+    const arms = [...new Set([...ARMS, ...Object.keys(jobs), ...Object.keys(holding)])].sort();
+    return arms.map((arm) => {
+      const row = (state, words) => ({ arm, name: armName(arm), state, text: words });
+      if (s.estop) return row("stop", "정지");
+      if (arm in holds) return row("stop", "멈춤 — 확인한 뒤 화면에서 풀어 주세요");
+      if (arm in stops) return row("stop", "잠깐 멈춤 — 곧 저절로 풀려요");
+      const job = jobs[arm];
+      if (job) {
+        const [kind, piece] = String(job).split(":");
+        const words = ASSEMBLY[kind];
+        return row("work", words ? words(pieceName(piece) || "조각") : "움직이고 있어요");
+      }
+      if (holding[arm]) return row("hold", `${pieceName(holding[arm]) || "조각"}을 들고 기다려요`);
+      if (astray.has(arm)) return row("hold", "기다리는 자리로 돌아갈 차례예요");
+      return row("idle", "쉬는 중");
+    });
+  }
+
   HB.plainDoing = plainDoing;
+  HB.armRows = armRows;
   HB.working = working;
   HB.moving = moving;
 })();

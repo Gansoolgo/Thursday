@@ -104,6 +104,7 @@ def _restart_chain(f: SlotFilter) -> SlotFilter:
     g = SlotFilter(f.frames)
     g.stable = dict(f.stable)
     g.waiting = f.waiting | set(f._cand)
+    g.sights = dict(f.sights)  # 팔이 움직인 뒤 가려 보여도 앞서 본 자세를 쓴다
     return g
 
 

@@ -111,7 +111,9 @@ class _PlanArm:
 class _PlanOnly(bh.BandHandover):
     """실행 대신 계획 끝 자세만 기억한다."""
 
-    def _run(self, arm_id, plan, obs, t0, box, hand_ok=None, sent=None) -> SkillResult:
+    def _run(
+        self, arm_id, plan, obs, t0, box, hand_ok=None, sent=None, back_from=None
+    ) -> SkillResult:
         q = [float(v) for v in plan.steps[-1].joints]
         # 집기 (obs 에 object) 는 닫기 값으로 끝나지만 실제 팔은 조각에 막혀 덜 닫힌다.
         # 닫기 값을 그대로 돌려주면 place_held 가 늘 "쥔 조각 없음" 으로 거절한다.

@@ -1039,6 +1039,9 @@ class Brain:
         # 멈춘 손 (HandInfo.still) · 팔 하나 정지 자동 풀림 (D-20). runtime 이 설정값으로 바꾼다.
         self.still = hz.StillTracker()
         self.release_frames = 3
+        # 손 때문에 팔을 세우는 소프트웨어 정지 (로봇 구역 손 · 손 감지 멈춤 · 시작 전 손 확인).
+        # runtime 이 config/grasp.yaml keep_going 이 켜져 있으면 끈다 (12/16 사용자: 정지는 Pico)
+        self.hand_stops = True
         self.arm_clear: dict[str, int] = {}  # 팔 하나만 세운 팔 → 위험한 손이 안 보인 연속 횟수
         self.hand_stopped: set[str] = set()  # 두뇌가 손 때문에 세운다고 말한 팔 (풀 때도 말함)
         # 손 때문에 팔 하나가 멈춰 못 끝낸 명령 — 손이 비키면 남은 단계를 이어 감 (_try_resume)
@@ -1786,6 +1789,8 @@ class Brain:
         움직이는 팔 = 관절값으로 본 팔 ∪ 작업이 움직이라고 명령한 팔(hub.commanded_arms) ∪
         막 시작한 작업이 잡은 팔. 조립 작업 팔은 전달 칸 손 표시를 보지 않는다 (_robot_arms).
         """
+        if not self.hand_stops:
+            return None, None
         if views is None:
             return "손 위치를 몰라 모든 팔", None
         if _odd_zone(views):
@@ -3628,7 +3633,7 @@ class Brain:
             if a not in stops:
                 del self.arm_clear[a]  # 사람이 화면에서 모두 풀었다
         self.hand_stopped &= stops
-        danger = _robot_arms(views)
+        danger = _robot_arms(views) if self.hand_stops else set()  # 손을 안 보면 바로 셈
         freed = []
         for a in sorted(stops):
             if None in danger or a in danger:
@@ -3677,13 +3682,18 @@ class Brain:
                 stops = set(self.hub.arm_stops)
                 self.far_arms = {a: s for a, s in self.far_arms.items() if a in stops}
             self._say_calib_block()
-            if any(self.hub.teleop.values()) and not self._hand_fresh():
+            if self.hand_stops and any(self.hub.teleop.values()) and not self._hand_fresh():
                 failed = self.hub.stop_all()  # 원격조작 중 손 감지가 멈춤 (안전 4)
                 self._note_stop()
                 self._step("act", "ESTOP", "손 감지가 멈춰 원격조작 팔 정지 (확인 후 '정지 풀기')")
                 self._talk(self._stopped_words("손 감지가 멈춰서 팔을 세웠어요.", failed))
             job = self.job
-            if self.hub.busy() and not self.hub.estop and not self._hand_fresh():
+            if (
+                self.hand_stops
+                and self.hub.busy()
+                and not self.hub.estop
+                and not self._hand_fresh()
+            ):
                 failed = self.hub.stop_all()  # 실행 중 손 감지가 멈춤 (안전 4, 조립 작업도)
                 self._note_stop()
                 if job is not None and not job["m"]["done"]:
@@ -3993,6 +4003,17 @@ class Brain:
             names = ", ".join(_arm_name(a) for a in busy)
             self._hold(p, asked, f"{names}을 지금 쓸 수 없어요 (다른 동작 · 정지 · 조각 쥠).")
             return
+        # 말로 시킨 건네기가 정지로 끝나 쥔 채 남은 팔은 조립 목록에 없다 → 집게로 본다 (12/15)
+        held = self._holding(arm_ids, unsure=False) if kind == "fold" else []
+        if held:
+            names = ", ".join(_arm_name(a) for a in held)
+            self._hold(
+                p,
+                asked,
+                f"{names}이 조각을 쥐고 있는 것 같아 접지 않을게요. "
+                "[종료] 를 누르면 내려놓고 접어요.",
+            )
+            return
         # 길 바닥 = 매트 위 가장 높은 물체 위 — 작업대를 모르면 움직이지 않는다 (R-standby F3).
         # 모든 팔이 같이 출발하므로 출발 전 한 번 본 작업대로 모두 계획한다 (움직인 팔이 없음).
         # 결과가 낡아 지금 모르면 작업 스레드에서 POSE_WORLD_WAIT_S 까지 새 결과를 기다린다 (12/08)
@@ -4221,6 +4242,44 @@ class Brain:
         return ""
 
     # ---------- 접힌 자세 (config fold, 12/08) ----------
+    def _holding(self, arm_ids, unsure: bool = True) -> list[str]:
+        """쥔 것이 있거나 있어 보이는 팔 (접으면 쥔 조각이 끼이거나 떨어진다).
+
+        집게 상태가 '쥠' 으로 적힌 팔과 조립이 쥔 팔. unsure 면 적힌 것이 없는데 집게가 반쯤 닫힌
+        팔도 ([종료] 와 같은 기준, Finish._maybe_held). 사람이 시킨 접기는 unsure=False — 놓다가
+        손이 빠져 빈 집게가 반쯤 열린 채 남은 팔 (12/14 18) 은 "팔 접어줘" 로만 접을 수 있다.
+        관절을 못 읽으면 넣지 않는다 (접기가 다시 읽는다).
+        """
+        from app.core.finish import Finish
+        from app.skills import motion
+
+        arms = self.hub.skill_arms()
+        asm = self.assembly.holding_arms() if self.assembly is not None else set()
+        out = []
+        for a in arm_ids:
+            arm = arms.get(a)
+            if a in asm:
+                out.append(a)
+            elif arm is None:
+                continue
+            elif (st := motion.grip_state(arm)) == motion.GRIP_HELD or (
+                unsure and st is None and Finish._maybe_held(a, arm)
+            ):
+                out.append(a)
+        return out
+
+    def _say_holding(self, held: set) -> None:
+        """저절로 접지 않은 까닭을 팔마다 한 번만 말한다 (다시 비면 다음에 또 말함)."""
+        said = getattr(self, "_held_said", set())
+        new = held - said
+        self._held_said = set(held)
+        if new:
+            names = ", ".join(_arm_name(a) for a in sorted(new))
+            self._talk(
+                f"{names}이 조각을 쥐고 있는 것 같아 접지 않았어요. "
+                "[종료] 를 누르면 내려놓고 접어요."
+            )
+
     def _fold_arms(self) -> list[str]:
         """접을 팔: 접힌 자세가 있고 · 쓸 수 있고 (연결 · 정지 아님) · 아직 안 접힌 팔."""
         from app.skills import motion
@@ -4414,6 +4473,10 @@ class Brain:
         arms = self._fold_arms()
         if only is not None:
             arms = [a for a in arms if a in only]
+        # 쥔 것이 있거나 있어 보이는 팔은 저절로 접지 않는다 (12/14 17 · 12/15 쥔 채 접음)
+        held = set(self._holding(arms))
+        self._say_holding(held)
+        arms = [a for a in arms if a not in held]
         if not arms:
             return "cancel", []  # 이미 접힘 · 쓸 팔 없음
         if self._calib_block() is not None:
@@ -4995,6 +5058,8 @@ class Brain:
         """조립 작업 시작 직전(hub 잠금 안) 막는 이유: 손 감지 안 돎 · 그 팔 가까이 로봇 구역 손."""
         if self.closing:
             return "앱을 끄는 중이에요."
+        if not self.hand_stops:
+            return None
         if not self._hand_fresh():
             return "손 감지가 안 돌아요."
         danger = _robot_arms(self.hand_seen[1])

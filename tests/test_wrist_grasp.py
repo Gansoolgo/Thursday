@@ -125,6 +125,7 @@ class Scene:
         self.shape: np.ndarray | None = None  # 정답과 다른 모양을 보임
         self.empty = False
         self.held_none = False  # 들어 올린 뒤 사진이 안 옴
+        self.rot_d: tuple[float, float] | None = None  # 손목 회전 중심 어긋남 d (실물 팔 2)
 
     def center(self) -> np.ndarray:
         return wg.rot(self.theta) @ np.array(P_REF) + self.t
@@ -154,6 +155,9 @@ class Scene:
             d, a = self.fixed
         else:
             g = np.array(q[:2], float)
+            if self.rot_d is not None:  # 카메라는 팔이 돌린 만큼 (R(θ) − I) d 옆으로 밀려 본다
+                cam = q[3] - VIEW_YAW
+                g = g - (wg.rot(cam) - np.eye(2)) @ np.asarray(self.rot_d, float)
             d = wg.rot(-self.theta) @ (g - self.t) - np.array(G_REF)
             a = (q[3] - self.theta) - VIEW_YAW
         if math.hypot(*d) > 25.0:  # 화면 밖
@@ -255,6 +259,60 @@ def near(obj: ObjectInfo, xy, tol: float) -> bool:
 
 
 # ---------------- 맞추기 ----------------
+def _roll_pick(view_roll):
+    base = pick_ref_for()
+
+    def pick(arm_id, obj):
+        return replace(base(arm_id, obj), view_roll=view_roll)
+
+    return pick
+
+
+def test_view_pose_seeds_wrist_roll_at_ref_plus_theta():
+    """12/15: IK 는 집게 방향을 180° 같게 봐서 90° 돌린 조각에서 카메라가 반대로 도는 해를 골랐다
+    → 보는 자세는 손목 돌림 씨앗을 (정답 때 돌림 + θ) 로 준다."""
+    seeds = []
+
+    def spy(x, y, z, yaw, seed, down):
+        seeds.append(list(seed))
+        return (x, y, z, yaw, 12.0)  # 손목 돌림 12° 해
+
+    sc = Scene()
+    al, *_ = make(sc, solve=spy, pick_ref=_roll_pick(2.0))
+    al.run(piece(150.0, 330.0, yaw=10.0))
+    assert seeds and seeds[0][4] == pytest.approx(12.0)  # 2 + θ 10
+
+
+def test_view_pose_adds_rotation_center_offset_for_turned_piece():
+    """12/15 팔 2: 돌린 조각을 보면 (R(θ) − I) d 만큼 어긋났다 → 보는 자리에 미리 더한다."""
+    got = {}
+
+    def run(offset, yaw):
+        pts = []
+
+        def spy(x, y, z, yaw_, seed, down):
+            pts.append((x, y))
+            return (x, y, z, yaw_, 0.0)
+
+        sc = Scene()
+        al, *_ = make(sc, solve=spy, cfg=config(rot_offset_mm=offset))
+        al.run(piece(150.0, 330.0, yaw=yaw))
+        return np.array(pts[0])
+
+    d = (-13.0, 12.6)
+    got["off"] = run(d, 90.0) - run((0.0, 0.0), 90.0)
+    assert got["off"] == pytest.approx((wg.rot(90.0) - np.eye(2)) @ np.array(d), abs=1e-6)
+    assert run(d, 0.0) == pytest.approx(run((0.0, 0.0), 0.0))  # 안 돌렸으면 그대로
+
+
+def test_view_pose_refuses_a_wrist_solution_turned_the_other_way():
+    sc = Scene()
+    al, arm, _, _ = make(sc, pick_ref=_roll_pick(100.0))  # 가짜 IK 는 늘 돌림 0° 해
+    r = al.run(piece(150.0, 330.0), grasp=lambda o: pytest.fail("집으면 안 됨"))
+    assert r.status == "SKIPPED" and "못 돎" in r.reason
+    assert arm.calls == 0  # 움직이기 전에 멈춤
+
+
 def test_8mm_offset_converges_within_four_fixes():
     sc = Scene()
     al, arm, _, _ = make(sc)
@@ -266,6 +324,37 @@ def test_8mm_offset_converges_within_four_fixes():
     assert near(r.obj_corrected, sc.center(), 1.0)
     assert abs(r.obj_corrected.yaw_deg) <= 1.0
     assert arm.inner.joints[2] == pytest.approx(VIEW_Z)  # 보는 자세에서 끝남 (집지 않음)
+
+
+ROT_D = (-13.0, 12.6)  # 12/15 팔 2 에서 잰 손목 회전 중심 어긋남 (wrist_pick.VIEW_ROT_OFFSET_MM)
+
+
+def _turned_scene(yaw):
+    """진짜 조각 가운데는 (150, 330), 방향 yaw. 팔은 손목 회전 중심이 어긋나 있다."""
+    sc = Scene(theta=yaw)
+    sc.t = np.array(P_REF, float) - wg.rot(yaw) @ np.array(P_REF)
+    sc.rot_d = ROT_D
+    return sc
+
+
+def test_rotation_center_offset_does_not_pile_up_while_fixing():
+    """12/16 팔 2 T: 고칠 때마다 (R(θ) − I) d 를 한 번 더 더해 남은 거리가 그만큼에서 멈췄다."""
+    sc = _turned_scene(-22.0)
+    al, arm, _, _ = make(sc, cfg=config(rot_offset_mm=ROT_D))
+    r = al.run(piece(158.0, 330.0, yaw=-22.0))  # 위 카메라가 8mm 틀림
+    assert r.status == "SUCCESS" and r.code is None, (r.status, r.code, r.reason)
+    assert photos(r)[-1]["done"] and max(p["fix"] for p in photos(r)) <= 4
+    assert near(r.obj_corrected, sc.center(), 1.0)
+
+
+def test_exact_top_pose_with_big_turn_is_not_stopped_by_total_limit():
+    """12/16 팔 2 V −88°: 맞았는데도 보정 합에 (R − I) d (25mm) 가 들어가 20mm 를 넘었다."""
+    sc = _turned_scene(-88.0)
+    al, arm, _, _ = make(sc, cfg=config(rot_offset_mm=ROT_D))
+    r = al.run(piece(150.0, 330.0, yaw=-88.0))  # 위 카메라가 정확
+    assert r.status == "SUCCESS", (r.status, r.code, r.reason)
+    assert near(r.obj_corrected, sc.center(), 1.0)
+    assert photos(r)[-1]["total_mm"] < 5.0  # 보정 합은 실제로 고친 양만
 
 
 def test_sag_uses_actual_joints_and_still_converges():
@@ -416,6 +505,151 @@ def test_stop_conditions_send_no_more_moves(setup, code, status, moves):
     assert (r.status, r.code) == (status, code)
     assert arm.calls == moves
     assert r.obj_corrected is None
+
+
+@pytest.mark.parametrize("setup", [_too_far, _not_found, _low_iou, _singular, _sum_over_20])
+def test_keep_going_ends_as_a_failed_piece_without_stopping_the_arm(setup):
+    """12/16 사용자 (정지는 Pico): 맞추기가 막혀도 팔을 세우지 않고 그 조각 실패로 끝낸다."""
+    sc = Scene()
+    kw: dict = {}
+    obj = setup(sc, kw)
+    al, arm, _, _ = make(sc, cfg=config(keep_going=True), **kw)
+    r = al.run(obj, grasp=lambda o: pytest.fail("집으면 안 됨"))
+    assert (r.status, r.code) == ("FAILED", "GRASP_FAILED")
+    assert "STATE_INVALID" in r.reason
+    assert not arm.inner.stopped and arm.inner.stops == 0
+
+
+def test_keep_going_still_ends_on_the_stop_button():
+    sc = Scene()
+    al, arm, _, _ = make(sc, cfg=config(keep_going=True))
+    sc.hooks.append(arm.inner.stop)
+    r = al.run(piece(158.0, 330.0))
+    assert (r.status, r.code) == ("HOLD", "ESTOP")
+
+
+def test_no_time_limit_and_a_hand_is_only_recorded():
+    """timeout_s · hand_max 가 None 이면 오래 걸려도 · 손목 사진에 손이 보여도 이어 간다."""
+    sc = Scene()
+    al, arm, _, clock = make(
+        sc, cfg=config(timeout_s=None, hand_max=None), hand_frac=lambda img: 0.3
+    )
+    sc.hooks.append(lambda: clock.sleep(31.0))
+    g = Grasper(arm, sc, ["LIFTED"])
+    sc.held = [True]
+    r = al.run(piece(158.0, 330.0), grasp=g)
+    assert r.status == "SUCCESS", r.reason
+    assert any(s.get("hand_frac") == 0.3 for s in r.steps)
+
+
+def test_plain_first_grasps_where_the_top_camera_saw_it():
+    """12/16 사용자: 첫 집기는 손목 사진 없이 위 카메라 값 그대로."""
+    sc = Scene(t=(4.0, -3.0))
+    al, arm, _, _ = make(sc, cfg=config(plain_first=True))
+    g = Grasper(arm, sc, ["LIFTED"])
+    sc.held = [True]
+    obj = piece(158.0, 330.0)
+    r = al.run(obj, grasp=g)
+    assert r.status == "SUCCESS" and r.attempts == 1 and not r.wrist_aligned
+    assert g.got == [obj] and photos(r) == []
+
+
+def test_plain_first_miss_then_the_wrist_corrects():
+    """첫 집기가 빈 집게면 집게를 열고 올라가 손목으로 고친 자리로 다시 집는다."""
+    sc = Scene(t=(4.0, -3.0))
+    al, arm, _, _ = make(sc, cfg=config(plain_first=True))
+    g = Grasper(arm, sc, ["MISSED", "LIFTED"])
+    sc.held = [True]
+    obj = piece(158.0, 330.0)
+    r = al.run(obj, grasp=g)
+    assert r.status == "SUCCESS" and r.attempts == 2 and r.wrist_aligned
+    assert g.got[0] == obj and photos(r)
+    assert near(g.got[1], sc.center(), 1.0)
+    assert "손목 안 봄" in r.failures[0]
+
+
+def test_plain_first_counts_toward_the_tries():
+    sc = Scene(t=(4.0, -3.0))
+    al, arm, _, _ = make(sc, cfg=config(plain_first=True))
+    g = Grasper(arm, sc, ["MISSED", "MISSED", "MISSED"])
+    r = al.run(piece(158.0, 330.0), grasp=g)
+    assert (r.status, r.code) == ("FAILED", "GRASP_FAILED") and len(g.got) == 3
+
+
+def test_stop_keeps_last_wrist_photo_and_reason(tmp_path):
+    """12/15: IoU 0.72 로 멈췄는데 사진이 없어 원인을 못 봄 → photo_dir 을 주면 남긴다."""
+    import json
+
+    sc = Scene()
+    kw: dict = {}
+    obj = _low_iou(sc, kw)
+    al, _, _, _ = make(sc, photo_dir=tmp_path, **kw)
+    r = al.run(obj, grasp=lambda o: pytest.fail("집으면 안 됨"))
+    assert r.code == "STATE_INVALID"
+    pngs = sorted(p.name for p in tmp_path.glob("*.png"))
+    assert len(pngs) == 2 and any(n.endswith("_mask.png") for n in pngs)
+    (info,) = [json.loads(p.read_text(encoding="utf-8")) for p in tmp_path.glob("*.json")]
+    assert info["reason"] == r.reason and info["piece"] == obj.cls
+    assert info["steps"] and "iou" in info["steps"][-1]
+
+
+def test_unexpected_error_keeps_photo_and_traceback_then_reraises(tmp_path):
+    """12/15 팔 2 L: 맞추기 중 예외 → STATE_INVALID 로만 보여 이유를 못 봄.
+
+    사진 · Traceback 을 남기고 예외는 그대로 던진다."""
+    import json
+
+    def boom(img):
+        raise RuntimeError("시험용 예외")
+
+    sc = Scene()
+    al, _, _, _ = make(sc, photo_dir=tmp_path, hand_frac=boom)
+    with pytest.raises(RuntimeError, match="시험용 예외"):
+        al.run(piece(158.0, 330.0))
+    assert len(list(tmp_path.glob("*_ERROR.png"))) == 1
+    (info,) = [json.loads(p.read_text(encoding="utf-8")) for p in tmp_path.glob("*.json")]
+    assert info["code"] == "ERROR" and "RuntimeError: 시험용 예외" in info["reason"]
+    assert "Traceback" in info["steps"][-1]["traceback"]
+
+
+def test_no_photo_dir_keeps_nothing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    sc = Scene()
+    kw: dict = {}
+    obj = _low_iou(sc, kw)
+    al, _, _, _ = make(sc, **kw)
+    al.run(obj, grasp=lambda o: pytest.fail("집으면 안 됨"))
+    assert not list(tmp_path.rglob("*.png"))
+
+
+def test_settle_waits_out_a_slow_creep_with_a_longer_window():
+    """12/15: 서보 I 항을 넣으면 작은 이동 뒤 약 1초 동안 1°/s 로 천천히 더 간다.
+
+    0.1초 간격 비교 (예전) 는 이걸 멈춤으로 보고, 0.4초 간격 · 0.15° (앱 wrist_pick.SETTLE) 는
+    끝까지 기다린다."""
+    from dataclasses import replace
+
+    from app.skills import wrist_pick as wp
+
+    def creeping(al, clock):
+        t_end = clock.t + 1.5  # 이 시각까지 1°/s 로 움직임
+
+        def read():
+            left = max(0.0, t_end - clock.t)
+            return [10.0 - left, 0.0, 0.0, 0.0, 0.0, 40.0]
+
+        al._read = read
+        return t_end
+
+    sc = Scene()
+    al, _, _, clock = make(sc)
+    t_end = creeping(al, clock)
+    q, t = al._settle()
+    assert t < t_end - 0.5  # 예전 설정: 아직 움직이는 중에 멈췄다고 봄
+    al, _, _, clock = make(sc, cfg=replace(config(), **wp.SETTLE))
+    t_end = creeping(al, clock)
+    q, t = al._settle()
+    assert t >= t_end and q[0] == pytest.approx(10.0)  # 다 간 뒤의 값
 
 
 def test_timeout_stops_arm():
@@ -931,6 +1165,52 @@ def test_attempt_ended_by_hand_is_not_counted_as_retry():
     r = al.run(piece(158.0, 330.0), grasp=g)
     assert (r.status, r.code) == ("FAILED", "ARM_CONFLICT")
     assert r.attempts == 2 and r.retries == 0
+
+
+def test_hand_fraction_is_recorded_for_every_photo_even_without_a_hand():
+    """손이 없어도 살색 비율이 단계 기록에 남는다 (12/16: 문턱 여유를 실제 값으로 보려고)."""
+    sc = Scene()
+    al, arm, _, _ = make(sc, hand_frac=lambda img: 0.004)
+    sc.held = [True]
+    r = al.run(piece(158.0, 330.0), grasp=Grasper(arm, sc, ["LIFTED"]))
+    assert r.status == "SUCCESS"
+    hands = [s for s in r.steps if "hand_frac" in s]
+    assert hands and all(h["hand_frac"] == pytest.approx(0.004) for h in hands)
+    assert {h["hand_where"] for h in hands} <= {"view", "held"}
+    assert "view" in {h["hand_where"] for h in hands}
+
+
+def test_hand_fraction_goes_to_a_daily_file_even_on_success(tmp_path):
+    import json
+
+    sc = Scene()
+    al, arm, _, _ = make(sc, hand_frac=lambda img: 0.004, photo_dir=tmp_path)
+    sc.held = [True]
+    r = al.run(piece(158.0, 330.0), grasp=Grasper(arm, sc, ["LIFTED"]))
+    assert r.status == "SUCCESS"
+    files = list(tmp_path.glob("hand_frac-*.jsonl"))
+    assert len(files) == 1
+    rows = [json.loads(x) for x in files[0].read_text(encoding="utf-8").splitlines()]
+    assert rows and all(x["frac"] == pytest.approx(0.004) and x["limit"] == 0.02 for x in rows)
+    assert {x["arm"] for x in rows} == {al.arm_id} and {x["piece"] for x in rows} == {"soma_l"}
+
+
+def test_hand_fraction_file_failure_does_not_change_the_result(tmp_path):
+    blocked = tmp_path / "file"
+    blocked.write_text("폴더가 아님", encoding="utf-8")  # 폴더를 못 만드는 자리
+    sc = Scene()
+    al, arm, _, _ = make(sc, hand_frac=lambda img: 0.004, photo_dir=blocked)
+    sc.held = [True]
+    r = al.run(piece(158.0, 330.0), grasp=Grasper(arm, sc, ["LIFTED"]))
+    assert r.status == "SUCCESS"
+
+
+def test_hand_fraction_is_recorded_when_it_halts():
+    sc = Scene()
+    al, arm, _, _ = make(sc, hand_frac=lambda img: 0.05)
+    r = al.run(piece(158.0, 330.0), grasp=Grasper(arm, sc, ["LIFTED"]))
+    assert (r.status, r.code) == ("FAILED", "ARM_CONFLICT")
+    assert [s["hand_frac"] for s in r.steps if "hand_frac" in s] == [pytest.approx(0.05)]
 
 
 def test_arm2_wrist_picture_is_turned_by_config():

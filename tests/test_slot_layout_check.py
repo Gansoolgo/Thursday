@@ -33,8 +33,11 @@ def test_place_is_planned_after_pick(arm_id, slot_id):
 
 @pytest.mark.slow
 def test_only_upright_picks_are_counted():
-    """방향 표 (config/place_yaw.yaml) 는 세워서 집히는 방향만이다 — 여기는 5° 기울여야 집힌다."""
-    assert not lay.check_case(("now", "follower_1", "S2", "soma_v", 0.0))["pick"]
+    """방향 표 (config/place_yaw.yaml) 는 세워서 집히는 방향만이다 — 여기는 5° 기울여야 집힌다.
+
+    12/14 확인 범위를 넓혀 예전 예 (S2 soma_v 0°) 는 세워서 됨 → S2 soma_b 300°.
+    """
+    assert not lay.check_case(("now", "follower_1", "S2", "soma_b", 300.0))["pick"]
 
 
 def test_layout_needs_a_different_piece_in_every_slot():

@@ -189,7 +189,15 @@ def test_turn_that_cannot_be_planned_falls_back_to_the_old_plan(table, monkeypat
 def test_wrong_real_turn_is_refused(table, monkeypatch):
     """손목이 반대쪽 해로 풀려 조각이 180° 어긋나면 그 계획은 쓰지 않는다."""
     table({("D", "soma_v"): tuple(i in (2, 3, 4) for i in range(N))})
-    monkeypatch.setattr(motion, "turned_by", lambda *_: 135.0)
+    # 돌리는 계획만 반대쪽 해로 풀린 척한다. 돌리지 않는 옮기기도 실제로 돈 만큼 검사하므로
+    # (12/16) 0° 계획까지 틀리게 만들면 고를 계획이 없다
+    real = motion.turned_by
+
+    def flipped(*a):
+        r = real(*a)
+        return r if abs(r) <= pk.TURN_TOL_DEG else 135.0
+
+    monkeypatch.setattr(motion, "turned_by", flipped)
     choice, why = _choose(_world(90.0))
     assert choice is not None, why
     assert choice.turn_deg == 0.0

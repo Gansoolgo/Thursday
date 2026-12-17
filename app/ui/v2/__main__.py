@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 
 from app.core import config_v2
+from app.skills import pick_place
 from app.ui.v2 import calib, runtime, server
 from app.vision import table_calib as tc
 
@@ -51,6 +52,14 @@ def main(argv: list[str] | None = None) -> int:
         if not args.mock:
             print("--mock-hand 는 --mock 과 같이 써야 합니다", file=sys.stderr)
             return 2
+    if not args.mock:  # 손으로 맞춘 집게 연 값 (spikes/pick_compare.py --grip)
+        try:
+            opened = pick_place.apply_openings()
+        except ValueError as e:
+            print(f"설정 오류: {e}", file=sys.stderr)
+            return 2
+        if opened:
+            print(f"집게 연 값 (손으로 맞춘 값): {opened}", flush=True)
     hub = runtime.build_hub(cfg, mock=args.mock)
     # 가짜 장비로 돌 때는 사건 기록을 파일에 쓰지 않는다 (메모리에만)
     # 녹화 · 사진도 가짜 장비일 때는 임시 폴더에 둔다 (진짜 녹화와 섞이지 않게)

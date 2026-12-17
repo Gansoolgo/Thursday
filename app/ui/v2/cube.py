@@ -31,7 +31,8 @@ from app.vision import cube_reader as cr
 
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG_PATH = ROOT / "config" / "cube_live.yaml"
-DEFAULTS = {"session": "", "colors": "", "period_s": 1.0, "max_age_s": 3.0}
+# period_s: 12/16 판독을 빠르게 해서 (한 번 읽기가 0.5 초보다 훨씬 짧음) 1.0 → 0.5 초
+DEFAULTS = {"session": "", "colors": "", "period_s": 0.5, "max_age_s": 3.0}
 LOG_KEEP = 8  # 화면에 보낼 최근 판단 수
 NEXT_KEEP = 3  # 화면에 보낼 다음 후보 수
 
@@ -172,8 +173,11 @@ class CubeLoop:
 
     frames     () → (위 색, 위 깊이, 옆 색, 받은 시각(time.time()) | None)
     make_live  () → CubeLive (처음 읽을 때 한 번). 보정 · 색표가 없으면 예외 → 꺼진 채 이유만
-    moving     () → 팔이 움직이는 중인가 (그동안은 읽지 않음 — 팔을 조각 · 손으로 잘못 봄)
     period_s   읽는 주기, max_age_s 이보다 낡은 화면은 읽지 않음
+
+    팔이 움직이는 동안에도 계속 읽는다 (12/16 사용자). 큐브 위에 팔 · 손이 보이면 판독기
+    (CubeLive) 가 손으로 보고 앞 판독을 그대로 두므로, 팔이 지나간 뒤 다시 읽어 고친다.
+    빈 큐브의 첫 조각은 화면 가중치로 뽑아 두고 (opening) 조립 흐름도 그 조각부터 건넨다.
     """
 
     def __init__(
@@ -181,12 +185,11 @@ class CubeLoop:
         *,
         frames: Callable[[], tuple],
         make_live: Callable[[], object],
-        moving: Callable[[], bool] = lambda: False,
-        period_s: float = 1.0,
+        period_s: float = 0.5,
         max_age_s: float = 3.0,
         wall: Callable[[], float] = time.time,
     ):
-        self.frames, self.make_live, self.moving = frames, make_live, moving
+        self.frames, self.make_live = frames, make_live
         self.period_s, self.max_age_s, self.wall = period_s, max_age_s, wall
         self.live = None
         self.off: str | None = None  # 판독기를 못 만든 이유 (있으면 꺼짐)
@@ -199,6 +202,11 @@ class CubeLoop:
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._opening: str | None = None  # 빈 큐브에 보여 줄 첫 조각 ("soma_x")
+        self._last_opening: str | None = None  # 지난 큐브의 첫 조각 (같은 조각이 덜 뽑히게)
+        # 판독 상태가 바뀔 때마다 한 줄 (사건 기록 {"type": "cube", ...}). 화면 동작은 그대로
+        self.on_note: Callable[[dict], None] | None = None
+        self._noted: dict | None = None
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -222,7 +230,50 @@ class CubeLoop:
                 break
 
     def step_once(self) -> None:
-        """한 번 보기. 예외는 이유로 남기고 계속 돈다."""
+        """한 번 보기. 예외는 이유로 남기고 계속 돈다. 상태가 바뀌었으면 기록에 한 줄."""
+        self._step()
+        if self.on_note is not None:
+            try:
+                self._note()
+            except Exception:  # 기록이 안 돼도 판독은 계속
+                pass
+
+    def snapshot(self) -> dict:
+        """기록할 판독 상태: 무엇을 읽었고 화면에 무엇을 (왜 안) 보이나."""
+        with self._lock:
+            rep, read_at = self.report, self.read_at
+        adv = self._advice(rep, read_at)
+        d = rep.to_dict() if rep is not None else {}
+        nxt = [m["piece"] for m in adv["next"][:3]]
+        if self.off or rep is None:
+            shown = "꺼짐 · 아직 못 읽음"
+        elif adv["uncertain"]:
+            shown = "불확실 (자리 안 보임)"
+        elif d.get("status") != "reading":
+            shown = f"판독 상태 {d.get('status')} (자리 안 보임)"
+        elif not nxt:
+            shown = "놓을 해답 없음 (빈칸)"
+        else:
+            shown = "자리 보임"
+        return {
+            "shown": shown,
+            "status": d.get("status"),
+            "order": d.get("order"),
+            "ambiguous": [a.get("kind") for a in d.get("ambiguous") or []],
+            "new": d.get("new"),
+            "ways_left": d.get("ways_left"),
+            "target": adv["target"],
+            "next": nxt,
+            "reason": self.off or self.reason,
+        }
+
+    def _note(self) -> None:
+        snap = self.snapshot()
+        if snap != self._noted:
+            self._noted = snap
+            self.on_note(snap)
+
+    def _step(self) -> None:
         if self.live is None and self.off is None:
             try:
                 self.live = self.make_live()
@@ -231,9 +282,6 @@ class CubeLoop:
         if self.live is None:
             return
         try:
-            if self.moving():
-                self.reason = "팔이 움직이는 중이라 기다려요"
-                return
             top, depth, side, t = self.frames()
             if top is None or depth is None or not t:
                 self.reason = "위 카메라 화면(색 · 깊이)이 아직 안 와요"
@@ -247,6 +295,10 @@ class CubeLoop:
             size = (int(top.shape[1]), int(top.shape[0]))
             with self._lock:
                 self.report, self.read_at, self.reason, self.size = rep, t, None, size
+                if rep.pieces and rep.status != "hand" and self._opening is not None:
+                    # 첫 조각이 놓였다 — 다음 빈 큐브에서 새로 뽑는다
+                    first = next(iter(rep.pieces))
+                    self._last_opening, self._opening = first, None
             if not rep.pieces:  # 큐브가 비었다 → 놓은 순서를 처음부터 (12/16 사용자)
                 self._given_base = len(self._given())
         except Exception as e:  # 한 번 실패해도 다음 화면에서 다시
@@ -291,9 +343,30 @@ class CubeLoop:
             if target:
                 # 3순위 밖이어도 실제 전달할 조각만 표시한다. 놓을 곳이 없으면 빈칸이다.
                 moves = next_moves(pieces, queue=pending)
+            elif not pieces and self.opening():
+                # 빈 큐브: 뽑아 둔 첫 조각 하나만 보인다. 조립 흐름도 이 조각부터 건넨다
+                moves = next_moves({}, queue=(self.opening(),))
             else:
                 moves = next_moves(pieces)
         return {"target": target, "uncertain": uncertain, "next": moves}
+
+    def opening(self, options: set[str] | None = None) -> str | None:
+        """빈 큐브의 첫 조각 ("soma_x"). 화면 가중치로 한 번 뽑아 두고 그대로 쓴다.
+
+        가중치 = 조각마다 가장 좋은 한 자리의 해답 수 (빈 큐브 화면 순위 next_moves 와 같음).
+        상위 세 조각에서 그 수에 비례해 뽑는다 (assembly._opening_piece, 지난 첫 조각은 1/4).
+        options: 팔이 지금 집을 수 있는 조각. 뽑아 둔 것이 그 안에 없으면 그 안에서 다시 뽑는다
+        (화면도 그 조각으로 바뀐다). 집을 수 있는 것이 없으면 None.
+        """
+        from app.core.assembly import _opening_piece
+
+        with self._lock:
+            if self._opening is None or (options is not None and self._opening not in options):
+                ways = {"soma_" + m["piece"].lower(): m["ways"] for m in next_moves({}, keep=7)}
+                if options is not None:
+                    ways = {p: n for p, n in ways.items() if p in options}
+                self._opening = _opening_piece(ways, self._last_opening)
+            return self._opening
 
     def status(self) -> dict:
         with self._lock:

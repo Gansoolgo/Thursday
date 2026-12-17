@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -27,6 +28,27 @@ from app.vision import wrist_ref as wr
 # 팔 → 손목 카메라 자리 (config/devices.yaml cameras: left = 팔 1, right = 팔 2)
 CAMERA_SLOT = {"follower_1": "left", "follower_2": "right"}
 HELD_PATH = wr.ROOT / "config" / "calibration" / "wrist_held.yaml"
+PHOTO_DIR = wr.ROOT / "logs" / "wrist_align"  # 맞추기가 멈춘 시도의 손목 사진 (12/15)
+# 팔마다 손목 회전 중심 어긋남 d (매트 mm, AlignConfig.rot_offset_mm). 12/15 팔 2 V 를 정답 자리에
+# 0 · 45 · 90 · −90° 로 놓고 잼 (spikes/wrist_view_error.py): 어긋남 = (R(θ) − I) d + c,
+# d = (−13.0, 12.6), c = (−1.2, −0.7), 네 점 모두 1.0mm 안. 팔 1 은 아직 안 잼 → (0, 0).
+HELD_BY = "grip"  # 앱의 잡힘 판정: 집게 위치 + 부하 (12/15 사용자 결정, wrist_grasp.AlignConfig)
+# 앱의 멈춤 확인: 0.4초 떨어진 두 관절 값이 0.15° 안 (최대 2.5초). 서보 I 항 (devices.yaml pid
+# [32, 2, 32]) 으로 작은 이동 뒤 1초쯤 천천히 더 가는 것을 끝까지 기다린다 (12/15 측정 최대 1°/s
+# → 0.4초면 0.4° 로 걸림). 사진이 움직이는 중에 찍히면 고칠 양이 틀어진다
+SETTLE = {"settle_window_s": 0.4, "settle_tol_deg": 0.15, "settle_max_s": 2.5}
+# 앱의 맞추기 값 (12/16 사용자): 첫 시도는 손목 없이 위 · 측면 값으로 바로 집고, 집게 부하가 없으면
+# 그때 손목으로 고친다. 3mm 안이면 더 고치지 않고 내려간다 (1mm 는 다 맞았는데도 자꾸 고쳤다).
+# 시간 상한 · 손목 사진 손 정지는 없고, 맞추기가 막히면 팔을 세우지 않고 그 조각 실패로 끝낸다
+# (조립이 그 조각을 미루고 계속). 정지는 Pico 가 맡는다
+APP_ALIGN = {
+    "stop_mm": 3.0,
+    "plain_first": True,
+    "timeout_s": None,
+    "hand_max": None,
+    "keep_going": True,
+}
+VIEW_ROT_OFFSET_MM: dict[str, tuple[float, float]] = {"follower_2": (-13.0, 12.6)}
 
 
 def load_held(
@@ -93,6 +115,19 @@ def _model_segment() -> Callable:
     return lambda rgb, piece: wr.wrist_mask(rgb, piece, model)
 
 
+def _model_pieces() -> Callable:
+    """손목 사진 → 보이는 모든 조각 마스크를 합친 것 (손 검사에서 뺄 자리)."""
+    model = wr.seg_model()
+
+    def pieces(rgb):
+        out = None
+        for _, _, m in wr.all_masks(rgb, model):
+            out = m if out is None else (out | m)
+        return out
+
+    return pieces
+
+
 def factory(
     arms_on: Sequence[str],
     cams,
@@ -100,10 +135,14 @@ def factory(
     ref_dir: Path = wr.REF_DIR,
     held_path: Path = HELD_PATH,
     load_segment: Callable[[], Callable] = _model_segment,
+    # 손 검사에서 뺄 조각 자리: () → (rgb → 모든 조각 마스크). None 이면 집을 조각만 뺀다 (예전).
+    # 12/15: 옆 칸 빨간 V · 노란 T 가 살색으로 잡혀 손 없이 "손이 보임 2.7%" → 모든 조각을 빼면 0.9%
+    load_pieces: Callable[[], Callable] | None = None,
     hand_fraction: Callable = wr.hand_fraction,
     config: wg.AlignConfig | None = None,
     clock: Callable[[], float] = time.time,
     sleep: Callable[[float], None] = time.sleep,
+    photo_dir: Path | None = None,
 ) -> Callable:
     """arms_on: 맞추기를 켠 "팔" 또는 "팔:조각" (config_v2.wrist_align_arms).
 
@@ -132,6 +171,8 @@ def factory(
             held = load_held(arm_id, held_path, obj.cls)
             if "segment" not in loaded:
                 loaded["segment"] = load_segment()
+            if load_pieces is not None and "pieces" not in loaded:
+                loaded["pieces"] = load_pieces()
         except Exception as e:  # 파일이 깨짐 · 값이 틀림 · 모델 없음
             return f"손목 맞추기 준비 실패: {type(e).__name__}: {e}"
         if cams.snapshot(cam)[0] is None:
@@ -143,6 +184,17 @@ def factory(
             if last[0] is not rgb:
                 last[0], last[1] = rgb, run(rgb, obj.cls)
             return last[1]
+
+        def hand_skip(rgb):
+            """손 검사에서 뺄 자리: 집을 조각 + (켜져 있으면) 보이는 다른 조각들."""
+            m = segment(rgb)
+            others = loaded.get("pieces")
+            if others is None:
+                return m
+            o = others(rgb)
+            if o is None:
+                return m
+            return o if m is None else (np.asarray(m, bool) | np.asarray(o, bool))
 
         def pick_ref(_arm_id, o):
             foot = wr.cell_centers(cells, o.yaw_deg, o.pose_mm[:2])
@@ -157,14 +209,20 @@ def factory(
             cams=cams,
             cam_name=cam,
             segment=segment,
-            hand_frac=lambda rgb: hand_fraction(rgb, segment(rgb)),
+            hand_frac=lambda rgb: hand_fraction(rgb, hand_skip(rgb)),
             pick_ref=pick_ref,
             held_calib=held,
             danger=danger,
             cancelled=cancelled,
-            config=config,
+            config=replace(
+                config or wg.AlignConfig(**APP_ALIGN),  # 시험이 config 를 주면 그 값 그대로
+                rot_offset_mm=VIEW_ROT_OFFSET_MM.get(arm_id, (0.0, 0.0)),
+                held_by=HELD_BY,
+                **SETTLE,
+            ),
             clock=clock,
             sleep=sleep,
+            photo_dir=photo_dir,
         )
 
     return make

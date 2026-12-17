@@ -4,6 +4,7 @@
 """
 
 import math
+from dataclasses import replace
 
 import pytest
 
@@ -207,8 +208,12 @@ def test_b13_place_back_does_not_open_when_the_wrist_roll_is_off():
     assert all(m.q[motion.GRIPPER] < s.open_pct for m in r.log.moves[n:])
 
 
-def test_b13_a_half_open_gripper_is_not_recorded_as_released():
+def test_b13_a_half_open_gripper_is_not_recorded_as_released(monkeypatch):
     """F4 재검토 2 (새 지적): 덜 열린 집게 (NOT_RELEASED) 는 놓았다고 적지 않고 모름으로."""
+    # 12/16 실물 연 값 (팔 1 21.3) 은 쥔 값 (15) 과 가까워 '열기 전보다 열렸지만 열기값엔 먼'
+    # 집게를 만들 수 없다 — 판정 자체를 보려고 예전 연 값 40 으로 둔다
+    a0 = rg.storage_arm("S1")
+    monkeypatch.setitem(pk.DEFAULT_SETUPS, a0, replace(pk.DEFAULT_SETUPS[a0], open_pct=40.0))
     r, sk, a, held = _held()
     s = pk.DEFAULT_SETUPS[a]
     grip = float(sk.arms[a].read_joints()[motion.GRIPPER])

@@ -198,7 +198,9 @@ def test_a_tall_piece_elsewhere_on_the_mat_does_not_force_unfolding():
 def test_stopped_mid_way_outside_the_start_area_goes_the_same_way_again(kin):
     """Codex 12/13 F3: 높이 지나다 손 때문에 선 자리 (출발 범위 밖, 접힌 자리도 아님) 에서도
     그 자리에서 들기 → 높이 지나기 → 내려오기로 다시 출발한다. 출발 범위 안이면 예전 그대로."""
-    area = pk.DEFAULT_SETUPS[ARM].area
+    # 12/14 확인 범위를 넓혀 높이 지나는 길 가운데가 범위 안이 됨 → 예전 (12/13) 범위로 '범위 밖에서
+    # 선 팔' 을 만든다 (fold_approach 는 넘겨받은 범위만 본다)
+    area = ((95.0, 255.0), (260.0, 375.0))
     ap = sb.fold_approach(kin.tip, FOLD_Q, ARM, 25.0, kin.limits, frame=kin.frame)
     out = motion.join_approach(kin.tip, _plan_to(_above()), ap)
     hi = out.steps[1].joints[:5]

@@ -585,9 +585,7 @@ def _dropped_unseen(two, world, clock, said):
     return b, a, look
 
 
-def test_a_piece_taken_before_the_camera_saw_it_counts_after_five_seconds(
-    two, world, clock, said
-):
+def test_a_piece_taken_before_the_camera_saw_it_counts_after_five_seconds(two, world, clock, said):
     """놓고 5초 안에 한 번도 못 보고 칸이 비면 가져간 것으로 본다 (결정 23)."""
     b, a, look = _dropped_unseen(two, world, clock, said)
     for _ in range(br.USED_MISSES + 1):
@@ -704,4 +702,5 @@ def test_park_pose_accepts_standby_beside_the_slots():
     q = motion.park_pose(tip, seed, q_from, (497.3, 305.7, 82.6), area, guard, None)
     assert np.allclose(tip(q), (497.3, 305.7, 82.6), atol=1.0)
     with pytest.raises(ValueError, match="확인 범위 밖"):
-        motion.park_pose(tip, seed, q_from, (505.0, 305.7, 82.6), area, guard, None)
+        # 12/14 확인 범위를 x 530 까지 넓힘 → 여유 20mm 밖 (585)
+        motion.park_pose(tip, seed, q_from, (585.0, 305.7, 82.6), area, guard, None)

@@ -384,6 +384,83 @@ def test_stop_arm_stops_only_that_arm_and_its_job(hub):
     assert wait_until(lambda: m2["done"])
 
 
+def _stops_itself(arm_id, msg):
+    """motion.execute halt 처럼 팔을 스스로 세우고 끝나는 작업."""
+    from app.core.types import SkillResult
+
+    def work(_cancelled, arms):
+        arms[arm_id].stop()
+        obs = {"arm": arm_id, "run_message": msg}
+        return [SkillResult("HOLD", "ESTOP", obs, 0.0, 0.0)]
+
+    return work
+
+
+def test_arm_left_stopped_by_its_job_is_freed_by_the_next_job(hub):
+    """작업이 팔을 스스로 세우고 끝나면 (길 검사 · 모터 위험) 다음 작업 때 푼다 (12/15, 25번).
+
+    예전에는 팔에만 stopped 가 남고 아무도 풀지 않아 다음 명령이 모두 ESTOP.
+    arm_stops 에는 적지 않는다 — 조립 · 두뇌는 그것을 '손 · 정지로 hub 가 세움' 으로 본다.
+    """
+    _, f1 = connect_pair(hub, "a")
+    _, f2 = connect_pair(hub, "b")
+    work = _stops_itself("follower_1", "지나는 길에서 손가락 끝이 76.5mm 까지")
+    _, m = hub.start_job("팔 접기", work, pick=hub.skill_arms, heartbeat_s=None)
+    assert wait_until(lambda: m["done"])
+    assert f1.stopped and not f2.stopped and not hub.estop and hub.arm_stops == {}
+    assert hub.status()["left_stopped"] == {
+        "follower_1": "팔 접기 중 섬 — 지나는 길에서 손가락 끝이 76.5mm 까지"
+    }
+    seen = []
+    _, m = hub.start_job(
+        "준비 자세",
+        lambda _c, arms: seen.append(arms["follower_1"].stopped) or [],
+        pick=hub.skill_arms,
+        arms={"follower_1"},
+        heartbeat_s=None,
+    )
+    assert wait_until(lambda: m["done"])
+    assert seen == [False] and hub.left_stopped == {}  # 다음 작업이 풀린 팔로 시작
+
+
+@pytest.mark.parametrize("by", ["guard", "start_block"])
+def test_left_stop_is_kept_when_the_next_job_is_refused(hub, by):
+    """시작이 거절된 작업 (손 · 보정) 은 남은 정지를 풀지 않는다 (Codex R1215-F8)."""
+    _, f1 = connect_pair(hub, "a")
+    _, m = hub.start_job(
+        "팔1", _stops_itself("follower_1", "길"), pick=hub.skill_arms, heartbeat_s=None
+    )
+    assert wait_until(lambda: m["done"])
+    kw = {"guard": lambda: "손"} if by == "guard" else {}
+    if by == "start_block":
+        hub.start_block = lambda: "보정 틀어짐"
+    res = hub.start_job("팔1", lambda _c, _a: [], arms={"follower_1"}, heartbeat_s=None, **kw)
+    assert res[0] == "BLOCKED"
+    assert f1.stopped and "follower_1" in hub.left_stopped
+
+
+def test_left_stop_is_not_freed_during_estop_or_by_other_arms_job(hub):
+    """■ 정지 중 · 손 정지 (arm_stops) 팔은 풀지 않고, 다른 팔만 잡는 작업도 그 팔을 안 푼다."""
+    _, f1 = connect_pair(hub, "a")
+    _, f2 = connect_pair(hub, "b")
+    _, m = hub.start_job(
+        "팔1", _stops_itself("follower_1", "길"), pick=hub.skill_arms, heartbeat_s=None
+    )
+    assert wait_until(lambda: m["done"])
+    _, m = hub.start_job("팔2", lambda _c, _a: [], arms={"follower_2"}, heartbeat_s=None)
+    assert wait_until(lambda: m["done"])
+    assert f1.stopped and "follower_1" in hub.left_stopped  # 팔 2 작업은 팔 1 을 안 푼다
+    assert hub.stop_arm("follower_1", "로봇 구역 손")
+    assert hub.start_job("팔1", lambda _c, _a: [], arms={"follower_1"})[0] == "ARM_STOPPED"
+    assert f1.stopped  # 손 정지는 hub 기록대로 (release_arm)
+    assert hub.release_arm("follower_1").ok and not f1.stopped
+    assert "follower_1" not in hub.left_stopped  # 풀린 팔 기록은 남지 않는다 (R1215-F13)
+    hub.stop_all()
+    assert hub.start_job("팔1", lambda _c, _a: [], arms={"follower_1"})[0] == "ESTOP"
+    assert f1.stopped and f2.stopped
+    assert hub.release_all().ok and hub.left_stopped == {}
+
+
 def test_stop_arm_turns_off_its_teleop_only(hub):
     connect_pair(hub, "a")
     connect_pair(hub, "b")
@@ -495,6 +572,55 @@ def test_connect_all_resolves_usb_hole(hub, tmp_path):
     hub.cam_factory = lambda src: asked.append(src) or MockCamera()
     rows = {r["slot"]: r for r in hub.connect_all()}
     assert rows["left"]["ok"] and "usb:3" in asked
+
+
+def test_connect_all_uses_location_list_without_opening_every_camera(hub):
+    """12/15: 번호마다 열어 보면 bridge 가 쓰는 HP60C USB 영상까지 건드려 손목 자리에 위 카메라가
+    열리고 화면이 멈췄다 → 위치 목록이 있으면 그 번호를 쓰고 열어 보지 않는다."""
+    from app.hw import usb_location as ul
+
+    hub.devices = {
+        "robots": {},
+        "cameras": {"left": "usb@4.4", "right": "none", "side": "none", "top": "none"},
+    }
+    probed = []
+    hub.usb_cameras = lambda: probed.append(1) or [3]
+    hub.usb_locations = lambda: [ul.CameraLoc(index=3, name="cam", device_id="x", ports=(1, 4, 4))]
+    hub.cam_factory = lambda src: MockCamera()
+    rows = {r["slot"]: r for r in hub.connect_all()}
+    assert rows["left"]["ok"] and probed == []
+
+
+class _StuckCamera(MockCamera):
+    """처음 한 장만 주고 멈추는 카메라 (12/15 손목 카메라)."""
+
+    def __init__(self):
+        super().__init__()
+        self.n = 0
+
+    def read(self):
+        self.n += 1
+        return super().read() if self.n <= 1 else (None, None)
+
+
+def test_connect_all_drops_a_wrist_camera_that_stops_after_one_frame(hub, monkeypatch):
+    monkeypatch.setattr(hb, "FRESH_WAIT_S", 0.3)
+    hub.devices = {
+        "robots": {},
+        "cameras": {"left": "usb:1", "right": "usb:2", "side": "none", "top": "none"},
+    }
+    opened = []
+
+    def factory(src):
+        opened.append(src)
+        return _StuckCamera() if src == "usb:2" else MockCamera()
+
+    hub.cam_factory = factory
+    rows = {r["slot"]: r for r in hub.connect_all()}
+    assert rows["left"]["ok"]
+    assert not rows["right"]["ok"] and "멈춤" in rows["right"]["msg"]
+    assert opened.count("usb:2") == 2  # 한 번 더 열어 본 뒤 포기
+    assert hub.cam("right") is None and hub.cam("left") is not None
 
 
 def test_disconnect_all_keeps_torque(hub):

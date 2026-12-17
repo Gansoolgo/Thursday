@@ -381,6 +381,7 @@ def test_hand_leaving_the_band_stops_that_arm_and_it_retries_after_release(two):
     a.tick(True, set())
     said = settle(a, two)
     assert "손이 놓을 곳에서 벗어나서 팔 1을 세웠어요" in said[0]
+    assert "(받을 손이 빠짐)" in said[0]  # 정확한 이유도 기록에 남긴다 (12/14 7판)
     assert "follower_1" in two.arm_stops and a.holding  # 쥔 채
     a.tick(True, set())
     assert sk.calls[-1][0] == "give" and len(sk.calls) == 2  # 세운 팔로는 안 감
@@ -499,6 +500,74 @@ def test_a_pick_the_skill_stopped_for_another_reason_stops_everything(two, obs):
     a.start()
     assert not a.paused
     assert a.fails == {} and len(sk.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "obs", [{"run_status": "ESTOP"}, {"run_status": "FAILED"}, {"error": "통신"}]
+)
+def test_keep_going_a_stopped_pick_stops_only_that_arm_and_goes_on(two, obs):
+    """12/16 사용자 (정지는 Pico): 그 팔만 세운다 → 풀리면 대기 자리로, 조각은 실패 1번."""
+    sk = Skills(ok_arms=("follower_1",))
+    sk.pick = lambda arm, obj: ("HOLD", "ESTOP", dict(obs, reason="과부하"))
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.keep_going = True
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    assert not two.estop and a.active and not a.paused
+    assert "follower_1" in two.arm_stops and "follower_1" in a.astray
+    assert a.fails == {"soma_p": 1} and "모든 팔" not in " ".join(said)
+
+
+def test_keep_going_a_stopped_give_stops_only_that_arm(two):
+    sk = Skills(ok_arms=("follower_1",))
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.keep_going = True
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    sk.give = lambda arm, hand, hand_ok: ("HOLD", "ESTOP", {"run_status": "ESTOP"})
+    a.seen["views"] = [dict(LEFT_HAND)]
+    a.tick(True, set())
+    said = settle(a, two)
+    assert not two.estop and a.active and "follower_1" in two.arm_stops, said
+    assert "follower_1" in a.astray and "대기 자리로 돌리고 이어 갈게요" in said[0]
+
+
+def test_keep_going_a_failed_single_arm_stop_still_stops_everything(two, monkeypatch):
+    """정지 명령 자체가 실패 (통신) 하면 예전처럼 모두 세운다."""
+    sk = Skills(ok_arms=("follower_1",))
+    sk.pick = lambda arm, obj: ("HOLD", "ESTOP", {"run_status": "ESTOP"})
+    a = flow(two, sk, lambda: ws(("soma_p", "S1")))
+    a.keep_going = True
+    a.start()
+    a.tick(True, set())
+    assert wait_until(lambda: not two.busy())
+    monkeypatch.setattr(two, "stop_arm", lambda arm, why="": False)
+    said = a.tick(True, set())
+    assert two.estop and not a.active and "모든 팔을 세우고" in said[0]
+
+
+@pytest.mark.parametrize("keep_going", [False, True])
+def test_keep_going_tries_another_piece_before_the_missed_one(two, keep_going):
+    """12/16 사용자: 못 집은 조각은 뒤로 미루고 다른 조각부터."""
+    sk = Skills(ok_arms=("follower_1",))
+    n = {"i": 0}
+
+    def pick(arm, obj):
+        n["i"] += 1
+        return ("FAILED", "GRASP_FAILED", {"run_status": "MISSED"}) if n["i"] == 1 else "SUCCESS"
+
+    sk.pick = pick
+    a = flow(two, sk, lambda: ws(("soma_p", "S1"), ("soma_t", "S2")))
+    a.keep_going = keep_going
+    a.start()
+    a.tick(True, set())
+    settle(a, two)
+    assert two.release_arm("follower_1").ok
+    a.tick(True, set())
+    first, again = sk.calls[0][2], sk.calls[1][2]
+    assert first == "soma_p" and again == ("soma_t" if keep_going else "soma_p")
 
 
 def test_a_released_piece_counts_even_if_backing_off_stops(two):
@@ -643,6 +712,7 @@ def test_released_while_the_hand_left_counts_and_parks_only_that_arm(two):
     a.tick(True, set())
     said = settle(a, two)
     assert a.placed == ["soma_p"] and "조각을 확인해 주세요" in said[0]
+    assert "(받을 손이 빠짐)" in said[0]  # 여는 중 멈춤도 정확한 이유를 남긴다 (Codex 12/14 F8)
     assert "follower_1" in two.arm_stops and not two.estop
 
 

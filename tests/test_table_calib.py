@@ -159,3 +159,12 @@ def test_detect_uses_subpixel(monkeypatch):
     monkeypatch.setattr(cv2.aruco, "ArucoDetector", spy)
     tc.detect(np.zeros((48, 64, 3), np.uint8))
     assert seen["method"] == cv2.aruco.CORNER_REFINE_SUBPIX
+
+
+def test_marker_detector_settings_match_the_spike():
+    """앱 검출과 spikes/calibration.py 검출이 같은 설정 (12/16 창 53 · 칸 8)."""
+    from spikes import calibration as cal
+
+    for name in ("ARUCO_WIN_MAX", "ARUCO_WIN_STEP", "ARUCO_PX_PER_CELL"):
+        assert getattr(tc, name) == getattr(cal, name)
+    assert (tc.ARUCO_WIN_MAX, tc.ARUCO_PX_PER_CELL) == (53, 8)
