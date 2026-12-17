@@ -6,12 +6,13 @@
 
 - shown   지금 점선으로 보이는 조각과 자리. 한 번 정하면 바꾸지 않는다 (못 집었을 때만 예외).
 - queued  그다음 조각과 자리. 정해 두기만 하고 화면에는 안 보인다 (다른 팔이 미리 집는다).
-- placed  판독기가 놓였다고 확인한 조각 → 칸. 판독한 칸이 해답과 맞으면 판독한 칸을 쓰고 (첫 조각은
-          사람이 방향을 맞출 기준이 없다 — 12/17 실물), 안 맞으면 계획한 칸을 쓴다.
+- placed  놓인 조각 → 점선으로 보인 칸 그대로 (사람은 점선대로 놓는다). 판독기가 다르게 읽어도
+          바꾸지 않는다 — 화면은 이 계획대로 쌓인다 (12/17 사용자: 판독 오류로 흔들리지 않게).
+- placing 건넸지만 판독기가 아직 큐브에서 못 본 조각. 사람이 놓는 동안 화면 점선은 이 조각.
 - delayed 못 집은 조각. 다른 조각이 있으면 뒤로 미룬다 (A 없이도 다음 조각이 남는 쪽만 뽑음).
 
-칸은 판독 좌표 (판독 보고와 같음). 판독 좌표는 해답 좌표 (soma.solutions 의 3×3×3, 0~2) 를
-x · y 로 옮긴 것일 수 있어, 해답과 맞춰 볼 때는 옮겨 보며 찾는다 (cube.next_moves 와 같은 방법).
+칸은 해답 좌표 (soma.solutions 의 3×3×3, 0~2). 판독기는 "그 조각이 큐브에 보이나" 로만 쓴다
+(다음 점선으로 넘어갈 때).
 """
 
 from __future__ import annotations
@@ -61,27 +62,16 @@ def _exact(state: dict[str, frozenset]) -> frozenset[int]:
     return frozenset(range(len(sols))) if out is None else out
 
 
-def _frames(state: dict[str, frozenset]):
-    """판독 좌표 state 를 3×3×3 안으로 옮기는 (dx, dy, 옮긴 state) 들. 빈 state 는 (0, 0) 하나."""
-    if not state:
-        yield 0, 0, {}
-        return
-    for dx in range(-2, 3):
-        for dy in range(-2, 3):
-            moved = {p: frozenset((x + dx, y + dy, z) for x, y, z in c) for p, c in state.items()}
-            if all(
-                0 <= x <= 2 and 0 <= y <= 2 and 0 <= z <= 2 for c in moved.values() for x, y, z in c
-            ):
-                yield dx, dy, moved
-
-
 def ids(state: dict[str, frozenset]) -> frozenset[tuple[int, int, int]]:
-    """state (판독 좌표) 와 맞는 해답 (dx, dy, 해답 번호). 개수 = 이어지는 해답 수."""
-    return frozenset((dx, dy, i) for dx, dy, moved in _frames(state) for i in _exact(moved))
+    """state (해답 좌표) 와 맞는 해답 (0, 0, 해답 번호). 개수 = 이어지는 해답 수.
+
+    (0, 0) 은 예전 판독 좌표로 옮겨 보던 자리 (12/17 아침) — 지금은 옮기지 않는다.
+    """
+    return frozenset((0, 0, i) for i in _exact(state))
 
 
 def placements(state: dict[str, frozenset]) -> dict[str, list[frozenset]]:
-    """state 다음에 놓을 수 있는 조각 → 자리들 (판독 좌표, 이어지는 해답 · 받침이 있는 것)."""
+    """state 다음에 놓을 수 있는 조각 → 자리들 (해답 좌표, 이어지는 해답 · 받침이 있는 것)."""
     sols = _sols()
     filled = frozenset().union(*state.values()) if state else frozenset()
     out: dict[str, set[frozenset]] = {}
@@ -93,10 +83,6 @@ def placements(state: dict[str, frozenset]) -> dict[str, list[frozenset]]:
             if soma.supported(cells, filled):
                 out.setdefault(p, set()).add(cells)
     return {p: sorted(cs, key=sorted) for p, cs in sorted(out.items())}
-
-
-# 놓인 조각을 다른 칸으로 몇 번 연달아 읽어야 바로잡나 (판독 0.5 초마다 → 약 2 초)
-READ_AGREE = 4
 
 
 class ReaderPlan:
@@ -118,9 +104,9 @@ class ReaderPlan:
             self._hold_queue = False  # 미룬 조각을 미리 집다 또 못 집음 — 지금 조각이 놓일 때까지
             self._last_given: set[str] | None = None  # 지난 판독 때 건넨 조각들
             self._fresh: set[str] = set()  # 그 뒤 새로 건넨 조각 (점선을 넘길 근거)
-            self._seen: dict[
-                str, tuple[frozenset, int]
-            ] = {}  # 놓인 조각을 다르게 읽은 칸 · 연속 횟수
+            # 건넸지만 판독기가 아직 큐브에서 못 본 조각. 사람이 놓는 동안 화면 점선은 이 조각 —
+            # 판독기가 보거나 팔이 다음 조각을 건네기 시작하면 다음 점선으로 (12/17 실물)
+            self.placing: Step | None = None
 
     def restart(self) -> None:
         """조립을 (새로) 시작한다. 아무것도 놓기 전이면 화면에 띄운 첫 조각은 그대로 둔다."""
@@ -129,6 +115,12 @@ class ReaderPlan:
                 self.reset()
                 return
             self.queued, self.delayed, self._hold_queue = None, set(), False
+
+    def unstick(self) -> None:
+        """막힌 조각을 멈추지 않고 다시 집어 본다 (12/17 사용자: 대기 자리에서 다시 보고 집기).
+        점선 · 미룸은 그대로 — 또 못 집으면 다시 "stuck" 이다."""
+        with self._lock:
+            self.stuck = None
 
     def resume(self) -> None:
         """멈춘 조립을 이어 간다 (사람이 "조립 시작"). 놓은 것 · 점선은 두고 막힘 · 미룸만 푼다."""
@@ -248,11 +240,12 @@ class ReaderPlan:
     def observe(self, pieces: dict, given: set | None = None) -> bool:
         """새 판독 (조각 → 칸, 판독 좌표) 과 건넨 조각으로 계획을 넘긴다. 바뀌었으면 True.
 
-        given (조립 흐름이 있을 때, 팔이 사람에게 건넨 조각): 지금 점선 조각을 새로 건네면 바로
-        놓인 것으로 보고 다음 점선으로 넘어간다 (사람은 점선대로 놓는다 — 판독기가 늦게 알아봐도
-        화면이 팔과 같이 간다, 12/17 사용자). 놓인 조각을 판독기가 다른 칸으로 READ_AGREE 번
-        연달아 읽고 그 칸이 해답과 맞으면 판독 칸으로 바로잡는다.
+        given (조립 흐름이 있을 때, 팔이 사람에게 건넨 조각): 지금 점선 조각을 새로 건네면 점선 칸
+        그대로 놓인 것으로 보고, 팔은 다음 조각으로 넘어간다 (판독기가 늦게 알아봐도). 화면 점선은
+        사람이 놓는 동안 그 조각 (placing) — 판독기가 큐브에서 보거나 팔이 다음 조각을 건네기
+        시작하면 (presenting) 다음 조각 점선으로.
         given 이 None (조립 흐름 없음): 지금 점선 조각이 큐브에 보이면 놓인 것으로 본다.
+        판독한 칸은 쓰지 않는다 — 놓인 칸은 늘 점선 칸 (12/17 사용자).
         """
         with self._lock:
             got = {p: frozenset(tuple(int(v) for v in c) for c in cs) for p, cs in pieces.items()}
@@ -266,29 +259,23 @@ class ReaderPlan:
                 while self.shown is not None and self.shown.piece in self._fresh:
                     piece = self.shown.piece
                     self._fresh.discard(piece)
-                    read = got.get(piece)
-                    self._advance(read if read is not None and self._fits(piece, read) else None)
+                    self._advance()
+                    self.placing = Step(piece, self.placed[piece])
                     moved = True
-                return self._correct(got) or moved
+                if self.placing is not None and self.placing.piece in got:
+                    self.placing = None  # 판독기가 놓인 것을 봤다 — 다음 점선으로
+                    moved = True
+                return moved
             while self.shown is not None and self.shown.piece in got:
-                read = got[self.shown.piece]
-                self._advance(read if self._fits(self.shown.piece, read) else None)
+                self._advance()
                 moved = True
             return moved
 
-    def _fits(self, piece: str, read: frozenset) -> bool:
-        """판독 칸이 다른 놓인 조각들과 이어지는 해답이 있고 받침이 있는가 (첫 조각은 판독 좌표
-        어디여도 된다 — ids 가 x · y 로 옮겨 본다)."""
-        others = {p: c for p, c in self.placed.items() if p != piece}
-        filled = frozenset().union(*others.values()) if others else frozenset()
-        return soma.supported(read, filled) and bool(ids({**others, piece: read}))
-
-    def _advance(self, read: frozenset | None) -> None:
-        """지금 점선 조각을 놓인 것으로 (read 가 있으면 그 칸, 없으면 계획 칸) 두고 다음으로."""
+    def _advance(self) -> None:
+        """지금 점선 조각을 점선 칸 그대로 놓인 것으로 두고 다음으로."""
         piece = self.shown.piece
-        self.placed[piece] = read if read is not None else self.shown.cells
+        self.placed[piece] = self.shown.cells
         self.delayed.discard(piece)
-        self._seen.pop(piece, None)
         nxt, self.shown, self.queued, self._hold_queue = self.queued, None, None, False
         if nxt is not None:
             self.shown = self._refit(nxt)
@@ -301,32 +288,38 @@ class ReaderPlan:
             return step
         return Step(step.piece, self.rng.choice(opts), step.forced) if opts else None
 
-    def _correct(self, got: dict) -> bool:
-        """놓인 조각을 판독기가 계속 다른 칸으로 읽으면 판독 칸으로 바로잡고 점선을 다시 맞춘다."""
-        changed = False
-        for piece in list(self.placed):
-            read = got.get(piece)
-            if read is None or read == self.placed[piece]:
-                self._seen.pop(piece, None)
-                continue
-            last, n = self._seen.get(piece, (None, 0))
-            n = n + 1 if last == read else 1
-            self._seen[piece] = (read, n)
-            if n < READ_AGREE or not self._fits(piece, read):
-                continue
-            self.placed[piece] = read
-            self._seen.pop(piece, None)
-            changed = True
-        if changed:
-            if self.shown is not None:
-                self.shown = self._refit(self.shown)
-            if self.queued is not None:
-                self.queued = self._refit(self.queued)
-        return changed
+    def placed_view(self) -> dict[str, list[list[int]]]:
+        """화면에 고정해 그릴 놓인 조각 {"soma_z": [[x, y, z], ...]} (점선이 아닌 것)."""
+        with self._lock:
+            skip = self.placing.piece if self.placing is not None else None
+            return {
+                p: sorted([x, y, z] for x, y, z in c) for p, c in self.placed.items() if p != skip
+            }
+
+    def ways(self) -> int:
+        """놓인 조각으로 남은 해답 수."""
+        with self._lock:
+            return len(ids(self.placed))
+
+    def presenting(self, piece: str) -> None:
+        """팔이 piece 를 건네기 (손 · 전달 칸) 시작했다. 놓는 중인 다른 조각 점선은 거둔다."""
+        with self._lock:
+            if self.placing is not None and self.placing.piece != piece:
+                self.placing = None
+
+    def on_screen(self) -> str | None:
+        """화면 점선 조각: 놓는 중인 조각, 없으면 다음에 건넬 조각."""
+        with self._lock:
+            step = self.placing or self.shown
+            return step.piece if step else None
 
     def display(self) -> list[dict]:
         """화면 점선 [{"piece": "P", "cells": [[x, y, z], ...] (판독 좌표), "ways": n}] 또는 []."""
         with self._lock:
+            if self.placing is not None:
+                p = self.placing.piece
+                cells = sorted([x, y, z] for x, y, z in self.placed.get(p, self.placing.cells))
+                return [{"piece": p[5:].upper(), "cells": cells, "ways": len(ids(self.placed))}]
             if self.shown is None:
                 return []
             cells = sorted([x, y, z] for x, y, z in self.shown.cells)

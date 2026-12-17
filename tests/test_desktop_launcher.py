@@ -118,6 +118,10 @@ def test_start_and_close_order_with_fake_electron():
     assert got["askedBeforeLineEnd"] == []  # 잘린 번호를 포트로 보지 않는다
     assert got["askedAfterLineEnd"] == [18502]
     assert got["closeWasHandled"] is True and got["quitAfterSpawnFailure"] == 1
+    # Pico 초록 버튼 (종료 코드 75) → 서버만 다시 켬, 1분에 3번 넘으면 멈춤
+    assert got["spawnedAfterRelaunch"] == 2 and "다시 켜는 중" in got["relaunchSplash"]
+    assert got["spawnedAfterTooMany"] == 4 and "너무 자주" in got["tooManySplash"]
+    assert got["spawnedAfterCrash"] == 1  # 다른 코드는 다시 켜지 않는다
 
 
 @needs_node

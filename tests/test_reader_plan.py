@@ -78,33 +78,21 @@ def test_observe_moves_on_only_after_the_piece_was_handed():
     assert plan.queued is not None and plan.queued.piece not in (s.piece, q.piece)
 
 
-def test_the_plan_takes_the_read_cells_and_the_next_dotted_piece_fits_them():
-    """첫 조각을 다른 방향 · 자리에 놓아도 (사람이 맞출 기준이 없음) 판독한 칸으로 이어 간다."""
+def test_placed_pieces_keep_the_dotted_cells_whatever_the_reader_reads():
+    """12/17 사용자: 사람은 점선대로 놓는다 — 판독기가 다른 칸 · 헛조각으로 읽어도 계획은 그대로."""
     plan = rp.ReaderPlan(random.Random(1))
     plan.ensure()
     s = plan.shown
     other = next(c for c in rp.placements({})[s.piece] if c != s.cells)
-    read = frozenset((x - 1, y, z) for x, y, z in other)  # 판독 좌표는 옮겨져 있을 수 있다
+    read = {s.piece: sorted(map(list, other)), "soma_p": [[2, 2, 0]]}
     plan.observe({}, given=set())
-    plan.observe({s.piece: sorted(map(list, read))}, given={s.piece})
-    assert plan.placed == {s.piece: read}
-    n = plan.shown
-    assert n is not None and soma.supported(n.cells, read)
-    assert rp.ids({s.piece: read, n.piece: n.cells})  # 다음 점선이 놓인 모습과 이어진다
-    assert plan.display()[0]["cells"] == sorted(map(list, n.cells))
-    both = read | n.cells  # 둘이 합쳐 3×3 안에 든다 (큐브 밖으로 뜨지 않음)
-    assert max(x for x, _, _ in both) - min(x for x, _, _ in both) <= 2
-    assert max(y for _, y, _ in both) - min(y for _, y, _ in both) <= 2
-
-
-def test_read_cells_that_fit_no_solution_keep_the_planned_cells():
-    plan = rp.ReaderPlan(random.Random(1))
-    plan.ensure()
-    s = plan.shown
-    floating = frozenset((x, y, z + 1) for x, y, z in s.cells)  # 받침 없이 뜬 칸 = 잘못 읽음
-    plan.observe({}, given=set())
-    plan.observe({s.piece: sorted(map(list, floating))}, given={s.piece})
+    plan.observe(read, given={s.piece})
+    for _ in range(6):
+        plan.observe(read, given={s.piece})
     assert plan.placed == {s.piece: s.cells}
+    n = plan.shown
+    assert n is not None and rp.ids({s.piece: s.cells, n.piece: n.cells})
+    assert all(0 <= v <= 2 for c in n.cells for v in c)  # 늘 3×3×3 안
 
 
 def test_handing_the_dotted_piece_moves_the_dots_on_before_the_reader_sees_it():
@@ -115,6 +103,31 @@ def test_handing_the_dotted_piece_moves_the_dots_on_before_the_reader_sees_it():
     plan.observe({}, given=set())
     assert plan.observe({}, given={s.piece})  # 큐브엔 아직 안 보임
     assert plan.placed == {s.piece: s.cells} and plan.current() == q.piece
+
+
+def test_the_handed_piece_stays_dotted_until_it_is_seen_or_the_next_is_handed():
+    """12/17 실물: 건넨 조각을 사람이 놓는 동안 화면은 그 조각 점선 그대로. 판독기가 보거나 팔이
+    다음 조각을 건네기 시작하면 다음 점선으로 (그사이 팔은 다음 조각을 집으러 간다)."""
+    plan = rp.ReaderPlan(random.Random(5))
+    plan.ensure()
+    s, q = plan.shown, plan.queued
+    plan.observe({}, given=set())
+    plan.observe({}, given={s.piece})
+    assert plan.current() == q.piece  # 팔이 집을 조각은 다음 조각
+    assert plan.on_screen() == s.piece  # 화면은 놓는 중인 조각
+    assert plan.display()[0]["piece"] == s.piece[5:].upper()
+    assert plan.display()[0]["cells"] == sorted(map(list, s.cells))
+    plan.observe({s.piece: sorted(map(list, s.cells))}, given={s.piece})  # 판독기가 봄
+    assert plan.on_screen() == q.piece and plan.display()[0]["piece"] == q.piece[5:].upper()
+    # 다시: 이번엔 판독기가 못 보고, 팔이 다음 조각을 건네기 시작
+    plan.ensure()
+    q2 = plan.queued
+    plan.observe({}, given={s.piece, q.piece})
+    assert plan.on_screen() == q.piece
+    plan.presenting(q.piece)  # 같은 조각이면 그대로
+    assert plan.on_screen() == q.piece
+    plan.presenting(q2.piece)
+    assert plan.on_screen() == q2.piece
 
 
 def test_a_piece_already_handed_before_does_not_move_the_dots():
@@ -128,25 +141,6 @@ def test_a_piece_already_handed_before_does_not_move_the_dots():
     plan.observe({}, given=set())  # 수납칸에 돌아와 쓴 조각에서 빠짐
     assert plan.observe({}, given={s.piece})  # 다시 건넴
     assert s.piece in plan.placed
-
-
-def test_the_reader_later_corrects_a_handed_piece_and_the_dots_follow():
-    plan = rp.ReaderPlan(random.Random(1))
-    plan.ensure()
-    s = plan.shown
-    plan.observe({}, given=set())
-    plan.observe({}, given={s.piece})  # 건넴 → 계획 칸으로 놓인 것으로
-    assert plan.placed == {s.piece: s.cells}
-    other = next(c for c in rp.placements({})[s.piece] if c != s.cells)
-    read = {s.piece: sorted(map(list, other))}
-    for _ in range(rp.READ_AGREE - 1):
-        assert not plan.observe(read, given={s.piece})  # 한두 번 다르게 읽은 것은 기다림
-    assert plan.placed == {s.piece: s.cells}
-    assert plan.observe(read, given={s.piece})
-    assert plan.placed == {s.piece: other}
-    n = plan.shown
-    assert n is not None and rp.ids({s.piece: other, n.piece: n.cells})
-    assert soma.supported(n.cells, other)
 
 
 def test_a_failed_shown_piece_promotes_the_queued_piece_that_still_fits():
@@ -248,7 +242,9 @@ def test_cube_loop_moves_the_plan_on_when_the_handed_piece_is_read():
     assert loop.plan.placed == {s.piece: s.cells}
 
 
-def test_cube_loop_starts_the_plan_over_after_the_cube_stays_empty():
+def test_cube_loop_keeps_the_plan_while_the_cube_reads_empty_until_all_seven_are_placed():
+    """12/17 실물: 판독기가 큐브를 못 봐 빈 판으로 읽어도 계획 (화면) 을 지우지 않는다.
+    7개를 다 놓은 뒤에 치워 DONE_RESET_S 넘게 빈 판이면 새 판."""
     now = [100.0]
     loop = cb.CubeLoop(
         frames=lambda: (None, None, None, None), make_live=lambda: None, wall=lambda: now[0]
@@ -260,14 +256,34 @@ def test_cube_loop_starts_the_plan_over_after_the_cube_stays_empty():
     empty = cl.CubeReport({}, [], None, None, 0, "reading")
     loop._plan_step(empty)
     loop.given_order = lambda: (s.piece,)
-    loop._plan_step(empty)  # 건넴 → 놓인 것으로 (아직 큐브엔 안 보임)
-    assert s.piece in loop.plan.placed
-    now[0] += cb.EMPTY_RESET_S - 1
     loop._plan_step(empty)
-    assert s.piece in loop.plan.placed  # 사람이 들고 있는 동안은 지우지 않음
+    now[0] += 600
+    loop._plan_step(empty)
+    assert s.piece in loop.plan.placed  # 10분 빈 판이어도 그대로
+    adv = loop._advice(empty, None)
+    assert adv["placed"] == {} and adv["next"][0]["piece"] == s.piece[5:].upper()  # 놓는 중
+    loop.plan.placed = {p: c for p, c in build()}
+    loop.plan.shown = loop.plan.queued = loop.plan.placing = None
+    loop._plan_step(empty)
+    now[0] += cb.DONE_RESET_S - 1
+    loop._plan_step(empty)
+    assert len(loop.plan.placed) == 7
     now[0] += 2
-    loop._plan_step(empty)  # 오래 빈 판 = 조각을 돌려놓고 다시 시작
+    loop._plan_step(empty)
     assert not loop.plan.placed and loop.plan.shown is not None
+
+
+def test_the_card_draws_the_plan_not_the_reader():
+    loop = cb.CubeLoop(frames=lambda: (None, None, None, None), make_live=lambda: None)
+    loop.plan = rp.ReaderPlan(random.Random(0))
+    (p1, c1), (p2, c2) = build()[:2]
+    loop.plan.placed = {p1: c1}
+    loop.plan.shown = rp.Step(p2, c2)
+    rep = cl.CubeReport({"soma_v": [[0, 0, 0]]}, ["V?"], None, None, 1, "reading")  # 헛조각
+    adv = loop._advice(rep, None)
+    assert adv["placed"] == {p1: sorted(map(list, c1))}
+    assert adv["ways"] == len(rp.ids({p1: c1}))
+    assert adv["next"][0]["piece"] == p2[5:].upper()
 
 
 def test_load_config_reader_led_is_off_unless_true(tmp_path):
@@ -435,3 +451,41 @@ def test_a_held_next_piece_blocking_the_current_one_is_put_back(two):
     a.tick(True, set())
     assert wait_until(lambda: calls(sk, "putback"))
     assert calls(sk, "putback")[0][1] == "follower_2"
+
+
+def test_the_assembly_ends_when_the_plan_has_placed_all_seven(two):
+    """12/17 실물: 예전 판 조각이 수납칸에 돌아와 쓴 조각에서 빠져도, 계획대로 7개를 다 놓았으면
+    조립을 끝낸다 (그래야 끝난 뒤 접기가 돈다)."""
+    sk = BackSkills()
+    a = flow(two, sk, all_pieces(), Clock())
+    a.plan = rp.ReaderPlan(random.Random(0))
+    a.start()
+    a.plan.placed = {p: c for p, c in build()}
+    a.plan.shown = a.plan.queued = None
+    said = a.tick(True, set())
+    assert not a.active and a.done_count == 1
+    assert any("다 썼어요" in w or "다 건넸어요" in w for w in said)
+    assert calls(sk, "pick") == []
+
+
+def test_a_stuck_last_piece_is_tried_again_instead_of_stopping_when_keep_going(two):
+    """12/17 사용자: 남은 조각을 또 못 집어도 멈추지 않는다 — 대기 자리에서 위 카메라로 다시 보고
+    (손목 맞추기까지) 집힐 때까지 다시 집는다. 점선은 그대로."""
+    sk = BackSkills()
+    a = flow(two, sk, all_pieces(), Clock())
+    a.plan = rp.ReaderPlan(random.Random(0))
+    a.start()
+    order = build()
+    a.plan.placed = dict(order[:6])
+    last = order[6][0]
+    a.plan.delayed = {last}
+    a.plan.ensure()
+    a.keep_going = True
+    said = a._plan_miss(last, "한 번에 15mm 넘게 어긋남")
+    assert a.active and a.plan.stuck is None and a.plan.current() == last
+    assert len(said) == 1 and "다시 보고 집을게요" in said[0]
+    assert a._plan_miss(last, "또") == []  # 같은 말은 되풀이하지 않는다
+    assert a.active and a.plan.shown.forced  # 또 못 집어도 계속 (점선 그대로)
+    a.keep_going = False  # 예전: 멈추고 알림
+    said = a._plan_miss(last, "또")
+    assert not a.active and "조립을 멈출게요" in said[0]

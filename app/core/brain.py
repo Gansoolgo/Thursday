@@ -1091,6 +1091,9 @@ class Brain:
         self.rest_wait_once: float | None = None  # 이번 끝난 뒤 접기만 쓰는 기다림 (초)
         self.fin = Finish(self)  # [종료] 버튼 (app/core/finish.py)
         self.fold_seen: set[str] = set()  # 앱을 켠 뒤 한 번 연결된 팔 (켤 때 접기는 팔마다 한 번)
+        # Pico 초록 버튼으로 다시 켠 앱인가 (__main__ 이 정함). 그러면 켤 때 접기는 집게가 반쯤
+        # 닫혀 있어도 접는다 — 정지한 자리의 집게가 그대로라서 (12/17 재석 결정)
+        self.pico_restarted = False
         self.rest_next = float("-inf")  # 접는다는 말을 다시 해도 되는 시각 (손이 들락거릴 때)
         # 사람 구역 · 건넴 띠에 나가 있다가 돌아오는 팔 {팔: 출발 손끝 xy} — 그동안은 그 팔 가까이
         # 있는 사람 구역 손도 로봇 구역 손처럼 본다 (_with_far)
@@ -1891,6 +1894,12 @@ class Brain:
                 self._last_reply = (self.said[-1], self.gen, self._stop_seq(), self.said[-1]["t"])
                 self._event(text, "ANSWER", r["lat"])
                 return
+            if "give_held" in r and self.assembly is not None:  # 조립이 쥔 조각을 달라고 함
+                said = self.assembly.ask_give(r["give_held"])
+                self._step("act", "EXECUTE", f"조립이 쥔 조각 건네기: {said}")
+                self._talk(said)
+                self._event(text, "OK", r["lat"])
+                return
             if "hold" in r:  # 자동 정리가 옮기던 조각을 놓지 못함
                 self._hold({"text": text, "lat": r["lat"]}, 0, r["hold"])
                 return
@@ -1947,6 +1956,21 @@ class Brain:
                         f"{name}{eun} 조립에 쓰려고 {_arm_name(arm)}로 쥐고 있어요. "
                         "조립에서 건넬 때까지 기다려 주세요."
                     )
+        return None
+
+    def _give_held(self, checked) -> str | None:
+        """계획이 조립이 쥔 조각 하나를 건네 달라는 것뿐이면 그 물건 id ("B 조각 줘", 12/17).
+
+        쥔 채 못 내리는 조각은 사람이 달라고 하면 순서와 상관없이 건넨다 (12/17 사용자)."""
+        if self.assembly is None or not isinstance(checked, dict):
+            return None
+        steps = checked.get("steps") or []
+        held = set(self.assembly.held_ids().values())
+        if len(steps) != 1 or steps[0].get("skill") != "hand_over":
+            return None
+        oid = (steps[0].get("args") or {}).get("object_id") or steps[0].get("object_id")
+        if oid and any(oid == h or oid == _piece(h) for h in held):
+            return str(oid)
         return None
 
     def _tidy_put_down(self, job: dict, my: int, seq0: int | None) -> str | None:
@@ -2011,6 +2035,10 @@ class Brain:
         else:
             g = self._gate(text, plan, True, ws, ctx)
             held = self._held_by_assembly(g.get("checked"))
+            give = self._give_held(g.get("checked")) if g["v"] == "OK" and held else None
+            if give:
+                # 조립이 쥔 그 조각을 달라고 함 → 거절하지 않고 그 팔이 건넨다 (12/17 사용자)
+                return {"give_held": give, "lat": {"asr": asr_ms, "plan": plan_ms, "gate": None}}
             if g["v"] == "OK" and held:  # 시나리오 A3 — 말하기 · 확인 묻기 전에 거절
                 g = {"v": "REJECT", "at": 4, "code": "HELD_BY_ASSEMBLY", "msg": held}
         guess_ok = guess_why = None
@@ -4400,6 +4428,7 @@ class Brain:
         rest: bool = False,
         seq: int | None = None,
         todo: int | None = None,
+        grip_ok: bool = False,
     ) -> bool:
         """묻지 않고 대기 자세 · 접힌 자세로 (사람이 시킨 일, D-18). 두뇌 잠금 안에서 부른다.
 
@@ -4407,11 +4436,14 @@ class Brain:
         말한다. rest: 끝난 뒤 쉬는 자세로 접기 (로봇이 먼저 함, R5).
         seq: 이 정지 번호 뒤로 정지가 있었으면 시작하지 않는다 (없으면 지금 번호).
         todo: 켤 때 접기 · 손 때문에 멈춘 접기 이어 가기 (fold_todo) 의 번째 (0 부터).
+        grip_ok: Pico 로 다시 켠 뒤 켤 때 접기 — 손이 비켜 이어 접을 때도 반쯤 닫힌 집게를 접는다.
         """
         lat = {"asr": None, "plan": None, "gate": None}
         extra = {kind: tuple(arm_ids), "rest": True} if rest else {kind: tuple(arm_ids)}
         if todo is not None:
             extra.update(todo=True, tries=todo)
+        if grip_ok:
+            extra["grip_ok"] = True
         q = self._new_q("plan", "", text=text, plan=None, lat=lat, **extra)
         if seq is not None:
             q["stop_seq"] = seq  # 시작 검사 · hub 잠금 안 guard 가 이 번호와 지금 번호를 본다
@@ -4501,12 +4533,14 @@ class Brain:
         bad = {arm for _, arm in self._known_danger()}
         return set(arm_ids) if None in bad else set(arm_ids) & bad
 
-    def _rest_check(self, seq: int | None, only=None) -> tuple[str, list[str]]:
+    def _rest_check(self, seq: int | None, only=None, grip_ok=False) -> tuple[str, list[str]]:
         """쉬는 자세로 접어도 되는지 — ("go", 접을 팔) · ("wait", []) · ("cancel", []) ·
         ("stopped", []) (정지 · 끄는 중). 두뇌 잠금 안에서 부른다.
 
         only: 켤 때 접기 · 이어 접기 (fold_todo) 에서 접을 팔. 이때는 손이 보여도 그 팔 가까이만
         아니면 간다 (12/11 결정) — 가까운 팔은 빼고, 손이 비킨 뒤에 접는다.
+        grip_ok: Pico 로 다시 켠 뒤 켤 때 접기 — 집게가 반쯤 닫힌 팔도 접는다 (12/17 결정).
+        집게가 '쥠' 으로 적힌 팔 · 조립이 쥔 팔은 그래도 접지 않는다.
         """
         from app.skills import standby as sb
 
@@ -4538,7 +4572,7 @@ class Brain:
         if only is not None:
             arms = [a for a in arms if a in only]
         # 쥔 것이 있거나 있어 보이는 팔은 저절로 접지 않는다 (12/14 17 · 12/15 쥔 채 접음)
-        held = set(self._holding(arms))
+        held = set(self._holding(arms, unsure=not grip_ok))
         self._say_holding(held)
         arms = [a for a in arms if a not in held]
         if not arms:
@@ -4658,7 +4692,11 @@ class Brain:
             self._note("접는다는 말을 소리로 내지 못해 팔을 접지 않았어요.")
             self.fold_todo = None
             return
-        state, arms = self._rest_check(pend["seq"], None if todo is None else todo["arms"])
+        state, arms = self._rest_check(
+            pend["seq"],
+            None if todo is None else todo["arms"],
+            grip_ok=todo is not None and bool(todo.get("grip_ok")),
+        )
         if state == "stopped":
             return  # 정지 · 끄기 — 정지가 따로 말한다
         if todo is not None and state == "go" and set(pend["arms"]) <= set(arms):
@@ -4683,6 +4721,7 @@ class Brain:
             rest=True,
             seq=pend["seq"],
             todo=None if todo is None else todo["tries"],
+            grip_ok=todo is not None and bool(todo.get("grip_ok")),
         )
         if todo is None:
             return
@@ -4708,6 +4747,8 @@ class Brain:
             # 정지 전에 적은 것은 이어받지 않는다 (■ 로 그만둔 접기를 되살리지 않게)
             keep = old["arms"] if old is not None and old["seq"] == seq else set()
             self.fold_todo = {"arms": keep | new, "seq": seq, "tries": 0}
+            if self.pico_restarted:
+                self.fold_todo["grip_ok"] = True  # 반쯤 닫힌 집게도 접기 (12/17 결정)
         return new
 
     def _keep_fold(self, job: dict, statuses: list[str]) -> bool:
@@ -4728,6 +4769,8 @@ class Brain:
         old = self.fold_todo
         more = old["arms"] if old is not None and old["seq"] == job["seq"] else set()
         self.fold_todo = {"arms": left | more, "seq": job["seq"], "tries": n + 1}
+        if p.get("grip_ok") or (old is not None and old.get("grip_ok") and more):
+            self.fold_todo["grip_ok"] = True
         return True
 
     def _maybe_todo_fold(self) -> None:
@@ -4744,7 +4787,7 @@ class Brain:
             return
         if self.clock() < self.rest_next:
             return
-        state, arms = self._rest_check(todo["seq"], todo["arms"])
+        state, arms = self._rest_check(todo["seq"], todo["arms"], grip_ok=bool(todo.get("grip_ok")))
         if state in ("cancel", "stopped"):
             self.fold_todo = None  # 이미 접혀 있음 · 토크를 끔 · 정지
             return
@@ -4981,6 +5024,7 @@ class Brain:
             used=self._assembly_used,
             handover_slot=handover_slot,
             unfold=self._assembly_unfold,
+            fold=self._assembly_fold,
             palm_look=lambda: None if self.palm_look is None else self.palm_look(),
             loose_above_y=loose_above_y,
             retry_other=retry_other,
@@ -5006,6 +5050,51 @@ class Brain:
             return False
         bad = self._unfold(targets, arms, ws, cancelled)
         return True if bad is None else bad
+
+    def _assembly_fold(self, arm_id: str, arms, ws, cancelled) -> str | None:
+        """조립 집기가 빈 집게로 놓친 뒤 그 팔을 접힌 자세로 (작업 스레드, 12/17 사용자).
+
+        접었으면 None, 못 접었으면 까닭. 빈 집게를 확인한 팔만 접는다 (쥐었을 수 있으면 접지 않음).
+        길 · 속도 · 정지 검사는 사람이 시킨 접기 (_start_pose) 와 같은 standby.go_fold 를 쓴다.
+        """
+        from app.skills import motion
+        from app.skills import standby as sb
+
+        arm = (arms or {}).get(arm_id)
+        fold_q = self.cfg.fold_joints(arm_id)
+        if arm is None or fold_q is None or _fold_tip_only(self.cfg.fold):
+            return "접힌 자세 설정 없음"
+        if motion.grip_state(arm) != motion.GRIP_EMPTY:
+            return "빈 집게를 확인하지 못함"
+        top = sb.obstacle_top(ws)
+        if top is None:
+            return "작업대 높이를 모름"
+        anywhere = self.cfg.fold_anywhere
+        kw = {
+            "kinematics": self._standby_kin,
+            "obstacle_top_mm": top,
+            "roll": self.cfg.roll_deg(arm_id),
+            "close_pct": sb.empty_close_pct(arm_id),
+            "anywhere": anywhere,
+        }
+        try:
+            sb.plan_for("fold", arm, arm_id, fold_q, **kw)  # 움직이기 전에 길을 본다
+        except ValueError as e:
+            return str(e)
+        mine = {arm_id}
+        r = sb.go_fold(
+            arm,
+            arm_id,
+            fold_q,
+            cancelled=cancelled,
+            path_ok=(lambda q, plan: self._way_problem(arm_id, q, plan, mine))
+            if anywhere
+            else None,
+            **kw,
+        )
+        if r.status == "SUCCESS":
+            return None
+        return str((r.observations or {}).get("reason") or r.failure_code or r.status)
 
     def _assembly_used(self) -> list[str] | None:
         """사람이 쓴 조각 순서 — 조립 흐름에 넘기는 얇은 층 (next-piece-flow.md 3-1).

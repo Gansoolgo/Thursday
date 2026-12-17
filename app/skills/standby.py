@@ -19,7 +19,7 @@
   끝까지 못 가면 정지 명령을 한 번 더 보내 실패를 observations["stop_failed"] 에 남긴다
   (motion.execute 는 정지 결과를 버린다 — 부르는 쪽이 모두 정지로 올린다, F2).
   끝나면 관절을 다시 읽어 손끝이 대기 자세 ARRIVE_TOL_MM 안인지 본다 (F4).
-- 속도: STANDBY_SPEED_PCT (motion.SPEED_PCT, 저속).
+- 속도: STANDBY_SPEED_PCT (motion.SPEED_PCT). 안 쥔 이동 걸음은 motion.FREE_SPEED_PCT (12/17).
 - 손목 돌림 (config wrist_roll, 12/08): 값이 있으면 목표 관절 5 를 그 값으로 두고 손끝을 맞춘다
   (with_roll). 놓을 때 돌린 손목(pick_place.RELEASE_ROLLS)이 대기 · 접힌 자세에 남지 않게.
   돌리는 걸음도 같은 길 검사를 거치고, 도착 때 관절 5 도 FOLD_JOINT_TOL_DEG 안인지 본다.
@@ -46,7 +46,8 @@ from app.core.types import SkillResult
 from app.skills import ik, motion
 from app.skills import pick_place as pk
 
-STANDBY_SPEED_PCT = motion.SPEED_PCT  # 저속 (Skill 기본과 같은 10%)
+STANDBY_SPEED_PCT = motion.SPEED_PCT  # 기본 10%. 조각을 안 쥔 이동 걸음은 execute 가
+# motion.FREE_SPEED_PCT (20%) 로 보낸다 (12/17)
 FLOOR_MM = motion.CARRY_CLEAR_MM  # 27.5mm: 빈 집게라도 바닥 조각(25mm) 위로만 지난다
 STANDING_TOP_MM = 50.0  # 높이를 모르는 물체는 세운 조각(두 칸)으로 본다
 # 접힌 자세에서 바로 집으러 갈 때 높이 지나는 길의 바닥 (결정 4, 12/12): 가장 높은 조각 = 세운 L

@@ -29,6 +29,11 @@ class GraspConfig:
     # 손 정지 · 손 감지 멈춤 정지를 끄고, 모두 정지 대신 그 팔만 잠깐 세웠다 풀어 대기 자리로.
     # 못 집은 조각은 뒤로 미룬다
     keep_going: bool = False
+    # 건넬 때 처음 본 손바닥 자리에 고정해 놓는다 (12/17 사용자: 받는 손은 움직이지 않음). 가는 중 ·
+    # 놓기 전 손바닥 · 그리퍼 도착 확인을 하지 않는다 — 팔이 위 카메라에서 손을 가려 자꾸 섰다
+    palm_fixed: bool = False
+    # 못 집으면 (빈 집게로 놓침) 접힌 자세로 갔다가 위 카메라로 자리를 다시 보고 집기 (12/17 사용자)
+    fold_after_miss: bool = False
     taken_after_s: float = 5.0  # 놓은 조각을 못 본 채 칸이 비면 이 뒤 가져간 것 (결정 23). 0 = 끔
     hand_clear_mm: float = 60.0  # 전달 칸 가운데에서 손이 이 안이면 기다림 (결정 24)
     ask_same: bool = True  # 조립 중 같은 조각이 둘로 보이면 어느 것인지 묻기 (결정 7)
@@ -70,6 +75,8 @@ class GraspConfig:
             "back_any_slot",
             "stop_one_arm",
             "keep_going",
+            "palm_fixed",
+            "fold_after_miss",
             "ask_same",
             "trust_flat",
             "place_turn",

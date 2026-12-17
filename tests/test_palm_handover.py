@@ -931,6 +931,73 @@ def test_v3_passes_the_arrival_check_to_the_skill_and_says_why_it_stopped(two):
     assert a.no_arrival["follower_1"][0] == pytest.approx(TARGET)
 
 
+def test_palm_fixed_gives_onto_the_first_palm_spot_without_watching_the_hand(two):
+    """palm_fixed (12/17 사용자): 처음 본 손바닥 자리에 놓고 손 · 그리퍼 도착을 다시 보지 않는다."""
+    a, sk = holding_p(two)
+    a.palm_fixed = True
+    a.palm_look = lambda: PalmLook()  # 도착 모델이 있어도 쓰지 않는다
+    got = {}
+
+    class Fake:
+        def hand_over(self, arm, hand, hand_ok=None, arrived=None, held=None, *, on_release=None):
+            got.update(hand=tuple(hand), hand_ok=hand_ok, arrived=arrived)
+            t = time.time()
+            return SkillResult("SUCCESS", None, {"released": True}, t, t)
+
+    a.make_skill = lambda arms: Fake()
+    a.seen["views"] = [dict(LEFT_HAND, palm_mm=TARGET)]
+    a.tick(True, set())
+    settle(a, two)
+    assert got == {"hand": tuple(TARGET), "hand_ok": None, "arrived": None}
+    assert not a.holding and "follower_1" not in two.arm_stops
+
+
+def test_a_held_piece_the_person_asks_for_is_given_even_while_the_assembly_is_stopped(two):
+    """12/17 사용자: 쥔 채 못 내리는 조각은 사람이 달라고 하면 무조건 건넨다 (조립이 멈췄어도)."""
+    a, sk = holding_p(two)
+    a.active = False  # 조립이 멈춤 (다른 조각을 못 집어 막힘 등)
+    a.seen["views"] = [dict(LEFT_HAND, palm_mm=TARGET)]
+    n = len(sk.calls)
+    a.tick(True, set())
+    assert len(sk.calls) == n  # 달라고 하기 전에는 건네지 않는다
+    assert "드릴게요" in a.ask_give("soma_p_0")
+    a.tick(True, set())
+    assert sk.calls[-1] == ("give", "follower_1", TARGET, ["follower_1"])
+    settle(a, two)
+    assert not a.holding and not a.give_asked
+    assert "쥐고 있지 않아요" in a.ask_give("soma_p")
+
+
+def test_a_held_piece_the_person_asks_for_skips_the_order(two):
+    """순서가 아닌 쥔 조각도 사람이 달라고 하면 건넨다."""
+    a, sk = holding_p(two)
+    a._due = lambda: "soma_t"  # 지금 놓을 차례는 다른 조각
+    a.seen["views"] = [dict(LEFT_HAND, palm_mm=TARGET)]
+    n = len(sk.calls)
+    a.tick(True, set())
+    assert len(sk.calls) == n
+    a.ask_give("soma_p")
+    a.tick(True, set())
+    assert sk.calls[-1] == ("give", "follower_1", TARGET, ["follower_1"])
+
+
+def test_brain_turns_a_request_for_the_held_piece_into_a_give_not_a_rejection():
+    """'B 조각 줘' 가 조립이 쥔 조각이면 HELD_BY_ASSEMBLY 로 거절하지 않고 건넨다 (12/17)."""
+    from types import SimpleNamespace
+
+    from app.core.brain import Brain
+
+    me = SimpleNamespace(assembly=SimpleNamespace(held_ids=lambda: {"follower_2": "soma_b_0"}))
+
+    def step(skill, oid, **more):
+        return {"steps": [{"skill": skill, "args": {"object_id": oid, **more}}]}
+
+    assert Brain._give_held(me, step("hand_over", "soma_b_0")) == "soma_b_0"
+    assert Brain._give_held(me, step("hand_over", "soma_b")) == "soma_b"
+    assert Brain._give_held(me, step("hand_over", "soma_t_0")) is None  # 쥔 조각이 아님
+    assert Brain._give_held(me, step("pick_place", "soma_b_0", slot_id="H2")) is None
+
+
 def look_with(monkeypatch, hub, arrival, hands=None):
     """build_eyes 의 진짜 palm_look 을 가짜 손바닥 모델 · 가짜 판단기에 붙인다."""
     hands = palm.PalmHands(PALM_UP_HAND if hands is None else hands)

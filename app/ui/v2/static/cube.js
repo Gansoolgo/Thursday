@@ -2,7 +2,9 @@
    상태 소식 snapshot.cube (app/ui/v2/cube.py) 를 받아 보인다:
      상태 · 놓은 순서 · 남은 해답 수 · 다음 조각 후보 · 물을 것 · 최근 판단 · 3D 큐브 그림.
    - 그림은 canvas 2D. 놓인 조각은 불투명 (뒤 칸부터 앞 칸 순서로 칠해 앞 칸이 덮는다).
-     다음 조각 자리는 놓인 조각과 다르게: 비치는 조각 색 + 조각 색 점선 테두리 (12/15).
+     다음 조각 자리는 놓인 조각과 다르게: 어두운 조각 색으로 꽉 채우고 조각 색 점선 테두리
+     (12/17: 예전에는 비치게 칠해 뒤 조각 색이 섞여 모양을 잘못 읽었다 — 세운 T 가 B 처럼 보임).
+   - 옆 「다음 조각」 칸: 다음 조각만 같은 방향 · 바닥 3×3 격자 위에 진하게 그리고 이름 · 색을 글로 (12/17).
    - 조각 색 = 실물 색 (config/worlds/soma.yaml): V 빨강 · L 주황 · T 노랑 · Z 파랑 · A 초록 · B 갈색 · P 보라
    - 글자는 모두 textContent 로만 넣는다. 대답 버튼은 없다 (말 · 글자 칸으로 대답, 3단계에서). */
 (() => {
@@ -19,7 +21,9 @@
   };
   const OTHER = "#94a3b8";
   const EDGE = "#0b0f14";
-  const NEXT_ALPHA = 0.35; // 다음 조각 자리 비침 정도 (0 = 안 보임, 1 = 놓인 조각과 같음)
+  const COLOR_NAME = { V: "빨강", L: "주황", T: "노랑", Z: "파랑", A: "초록", B: "갈색", P: "보라" };
+  const NEXT_DARK = 0.65; // 다음 조각 자리 채움: 조각 색을 어둡게 (0 = 조각 색 그대로, 1 = 배경색)
+  const GRID = "#263142";
   const STATUS = {
     hand: "손이 빠지길 기다리는 중",
     reading: "읽는 중",
@@ -97,7 +101,7 @@
     return { ctx, w, h };
   }
 
-  function draw(canvas, list) {
+  function draw(canvas, list, grid) {
     const got = prepare(canvas);
     if (!got || !list) return;
     const { ctx, w, h } = got;
@@ -107,8 +111,8 @@
     const ox = w / 2;
     const oy = (h - 6 * b - 3 * u) / 2 + 3 * u;
     const at = ([x, y, z]) => [ox + (y - x) * a, oy + (x + y) * b - z * u];
-    // 바닥 3×3 테두리 (빈 큐브에서도 자리가 보이게)
-    ctx.strokeStyle = "#263142";
+    // 바닥 3×3 테두리 (빈 큐브에서도 자리가 보이게). grid 면 안쪽 칸 선도 (다음 조각 칸)
+    ctx.strokeStyle = GRID;
     ctx.lineWidth = 1;
     ctx.beginPath();
     [[0, 0, 0], [3, 0, 0], [3, 3, 0], [0, 3, 0]].forEach((p, i) => {
@@ -117,6 +121,14 @@
       else ctx.moveTo(sx, sy);
     });
     ctx.closePath();
+    if (grid) {
+      for (const i of [1, 2]) {
+        for (const [p, q] of [[[i, 0, 0], [i, 3, 0]], [[0, i, 0], [3, i, 0]]]) {
+          ctx.moveTo(...at(p));
+          ctx.lineTo(...at(q));
+        }
+      }
+    }
     ctx.stroke();
     ctx.strokeStyle = EDGE;
     for (const f of list) {
@@ -127,24 +139,40 @@
         else ctx.moveTo(sx, sy);
       });
       ctx.closePath();
-      ctx.fillStyle = f.color;
       if (f.next) {
-        // 다음 조각 자리: 비치게 칠하고 조각 색 점선 테두리 (놓인 조각과 헷갈리지 않게)
-        ctx.globalAlpha = NEXT_ALPHA;
+        // 다음 조각 자리: 어두운 조각 색으로 꽉 채워 뒤 조각이 비치지 않게 + 조각 색 점선 테두리
+        ctx.fillStyle = mix(f.color, EDGE, NEXT_DARK);
         ctx.fill();
-        ctx.globalAlpha = 1;
-        ctx.setLineDash([4, 3]);
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = f.edge;
+        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = mix(f.edge, "#ffffff", 0.2); // 어두운 조각(B · P)도 점선이 보이게
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.lineWidth = 1;
         ctx.strokeStyle = EDGE;
       } else {
+        ctx.fillStyle = f.color;
         ctx.fill();
         ctx.stroke();
       }
     }
+  }
+
+  /* 옆 「다음 조각」 칸: 다음 조각만 큰 그림과 같은 방향 · 같은 칸에 진하게 + 이름 · 색 */
+  function drawPiece(m) {
+    const box = $("cube-piece");
+    if (!box) return;
+    box.hidden = !m;
+    if (!m) return;
+    const letter = letterOf(m.piece);
+    const c = color(letter);
+    box.style.borderColor = c;
+    const name = $("cube-piece-name");
+    if (name) {
+      name.textContent = `${letter} (${COLOR_NAME[letter] || "?"})`;
+      name.style.color = c;
+    }
+    draw($("cube-piece-view"), faces({ [letter]: m.cells || [] }, null), true);
   }
 
   /* ---------- 글 ---------- */
@@ -178,6 +206,7 @@
     setText("cube-reason", reason || "");
     setHidden("cube-reason", !reason);
     prepare($("cube-view"));
+    drawPiece(null);
   }
 
   function render(c) {
@@ -191,7 +220,8 @@
     // 놓은 순서: 조립 중이면 팔이 가져다준 순서 (빈 판이면 처음부터), 아니면 판독 순서
     const order = Array.isArray(c.given) ? c.given : r.order;
     setText("cube-order", order.length ? `놓은 순서: ${order.join(" → ")}` : "놓은 조각 없음");
-    setText("cube-ways", `남은 해답 ${r.ways_left}가지`);
+    // fixed (판독기 주도 조립): 해답 수 · 색칠 조각도 계획대로 — 판독 오류로 흔들리지 않게 (12/17)
+    setText("cube-ways", `남은 해답 ${c.fixed ? c.ways : r.ways_left}가지`);
     const uncertain = c.uncertain || r.status === "hand" || r.ambiguous?.length || c.age_s > 5;
     const target = c.target && letterOf(c.target);
     // fixed: 판독기 주도 조립 — 계획의 점선은 손 · 애매함과 상관없이 그대로 그린다
@@ -215,7 +245,8 @@
     setText("cube-reason", reason);
     setHidden("cube-reason", !reason);
 
-    draw($("cube-view"), faces(r.pieces, next[0] || null));
+    draw($("cube-view"), faces(c.fixed ? c.placed : r.pieces, next[0] || null));
+    drawPiece(next[0] || null);
   }
 
   /* ---------- 위 카메라 화면 겹침 (#235 PR-C) ----------

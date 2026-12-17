@@ -82,7 +82,8 @@ def test_vertical_spot_steps_are_not_joined():
     r = motion.execute(arm, plan, motion.SPEED_PCT, CLOSE, OPEN, settle_s=0.0)
     assert r.status == "DONE"
     assert arm.paths == [([list(q(10.0)), list(q(20.0, OPEN))], motion.EMPTY_SPEED_PCT)]
-    assert arm.singles == [(list(q(25.0, OPEN)), motion.EMPTY_SPEED_PCT)]  # 혼자, 빠르기는 같음
+    # 혼자, 조각 위 수직 걸음은 저속 (12/17 사용자 결정 — 조각을 치지 않게)
+    assert arm.singles == [(list(q(25.0, OPEN)), motion.SPEED_PCT)]
 
 
 def test_a_leg_refused_on_the_way_is_checked_again_step_by_step():
@@ -135,3 +136,32 @@ def test_arm_without_move_path_still_moves_step_by_step_but_faster():
     arm.move_joints = lambda t, s=20, st=None: speeds.append(s) or move(t, s, st)
     r = motion.execute(arm, plan3(), motion.SPEED_PCT, CLOSE, OPEN, settle_s=0.0)
     assert r.status == "DONE" and speeds == [motion.EMPTY_SPEED_PCT] * 3
+
+
+def test_free_moves_with_an_open_gripper_go_fast_one_by_one():
+    """12/17: 쥔 것을 모르지만 집게가 열려 있으면 (집으러 가는 길) 빠르게, 잇지는 않는다."""
+    arm = PathArm([*q(0.0, OPEN)], piece_grip=None)
+    plan = motion.Plan([motion.Step("A 쪽으로", q(10.0, OPEN)), motion.Step("A 위", q(20.0, OPEN))])
+    r = motion.execute(arm, plan, motion.SPEED_PCT, CLOSE, OPEN, settle_s=0.0)
+    assert r.status == "DONE" and arm.paths == []
+    assert [s for _, s in arm.singles] == [motion.FREE_SPEED_PCT] * 2
+
+
+def test_the_first_step_after_letting_go_stays_slow():
+    """놓은 직후 (손바닥 · 칸에서) 물러나는 첫 걸음은 저속, 그 뒤 돌아가는 길은 빠르게."""
+    arm = PathArm([*q(0.0, CLOSE)], piece_grip=12.0)
+    plan = motion.Plan(
+        [
+            motion.Step("집게 닫기", q(0.0, CLOSE), "close"),
+            motion.Step("손 위로 (쥔 채)", q(10.0)),
+            motion.Step("집게 열기", q(10.0, OPEN), "open"),
+            motion.Step("대기 자리로 물러나기", q(20.0, OPEN)),
+            motion.Step("집으러 가기", q(30.0, OPEN)),
+        ]
+    )
+    arm.joints = [*q(0.0, OPEN)]
+    r = motion.execute(arm, plan, motion.SPEED_PCT, CLOSE, OPEN, settle_s=0.0)
+    assert r.status == "DONE", r.message
+    speeds = [s for _, s in arm.singles]
+    # 닫기 · 쥔 채 · 열기 · 물러나기 첫 걸음 = 저속, 그다음 = 빠르게
+    assert speeds == [motion.SPEED_PCT] * 4 + [motion.FREE_SPEED_PCT]

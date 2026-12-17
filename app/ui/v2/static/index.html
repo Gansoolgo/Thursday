@@ -147,7 +147,16 @@
               <h2>소마 큐브</h2>
               <p id="cube-status" class="cube-status">대기 중</p>
             </div>
-            <canvas id="cube-view" class="cube-view" aria-label="쌓인 소마 큐브 그림 (다음 조각 자리는 옅은 색)"></canvas>
+            <div class="cube-views">
+              <canvas id="cube-view" class="cube-view" aria-label="쌓인 소마 큐브 그림 (다음 조각 자리는 점선)"></canvas>
+              <!-- 다음 조각만 같은 방향으로 (cube.js drawPiece) -->
+              <div id="cube-piece" class="cube-piece" hidden>
+                <h3>다음 조각</h3>
+                <p id="cube-piece-name" class="cube-piece-name"></p>
+                <canvas id="cube-piece-view" class="cube-piece-view" aria-label="다음 조각 모양 (큰 그림과 같은 방향, 바닥 3×3 격자)"></canvas>
+                <p class="cube-piece-hint">같은 방향에서 본 모양<br>격자 = 큐브 바닥 3×3<br>점선 자리에 이대로 놓기</p>
+              </div>
+            </div>
             <p id="cube-ways" class="cube-line cube-ways"></p>
             <div id="cube-picks" hidden>
               <h3 id="cube-picks-title">배치 후보</h3>

@@ -108,5 +108,30 @@ const out = {};
   out.closeWasHandled = prevented;
 }
 
+// 4) 서버가 75 (Pico 초록 버튼) 로 끝나면 다시 켠다. 1분에 3번 넘으면 멈추고 알린다.
+{
+  const t = load();
+  await tick(150);
+  t.child().emit("exit", 75);
+  await tick(150);
+  out.spawnedAfterRelaunch = t.seen.spawned;
+  out.relaunchSplash = t.seen.splashes.at(-1);
+  for (let i = 0; i < 3; i += 1) {
+    t.child().emit("exit", 75);
+    await tick(150);
+  }
+  out.spawnedAfterTooMany = t.seen.spawned;
+  out.tooManySplash = t.seen.splashes.at(-1);
+}
+
+// 5) 다른 종료 코드는 다시 켜지 않는다
+{
+  const t = load();
+  await tick(150);
+  t.child().emit("exit", 1);
+  await tick(150);
+  out.spawnedAfterCrash = t.seen.spawned;
+}
+
 console.log(JSON.stringify(out));
 process.exit(0);

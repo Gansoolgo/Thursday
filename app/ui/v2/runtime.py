@@ -26,6 +26,9 @@ from app.hw.mock_camera import MockCamera
 from app.hw.pico import MockPico, PicoMonitor
 
 LOG_DIR = Path(__file__).resolve().parents[3] / "logs" / "hanbang2"  # .gitignore 의 logs/ 안
+# Pico 초록 버튼으로 앱을 끝낼 때 남기는 표시. 다시 켠 앱이 읽고 지운다 (12/17)
+PICO_RESTART_MARK = LOG_DIR.parent / "pico_restart.mark"
+PICO_RESTART_MAX_S = 180.0  # 이보다 오래된 표시는 다시 켠 것으로 보지 않는다 (런처가 바로 켬)
 MOCK_CAMERAS = {"left": "usb:1", "right": "usb:2", "side": "usb:3", "top": "usb:4"}
 # --mock 팔로워의 시작 자세 (관절 6개, 마지막은 집게 %). 관절이 모두 0° 이면 손끝이 매트 (16, 153)
 # 높이 256mm 로 확인한 범위(app/skills/motion.CHECKED_AREA) 밖이라 Skill 이 OUT_OF_REACH 로 멈춘다.
@@ -118,6 +121,28 @@ def build_mock_hub(cfg: V2Config) -> hb.Hub:
         names_path=scratch / "names.yaml",
         pairs_path=scratch / "cam_pairs.yaml",
     )
+
+
+def mark_pico_restart(path: Path = PICO_RESTART_MARK) -> None:
+    """Pico 초록 버튼으로 끝낸다고 적어 둔다 (못 적어도 앱 끄기는 그대로)."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{time.time():.3f}", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def took_pico_restart(path: Path = PICO_RESTART_MARK, max_s: float = PICO_RESTART_MAX_S) -> bool:
+    """방금 Pico 초록 버튼으로 다시 켠 앱인가. 표시는 읽은 뒤 지운다 (한 번만 참)."""
+    try:
+        t = float(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        t = None
+    try:
+        path.unlink()
+    except OSError:
+        pass
+    return t is not None and 0 <= time.time() - t <= max_s
 
 
 def build_hub(cfg: V2Config, *, mock: bool) -> hb.Hub:
@@ -264,12 +289,15 @@ def keep_going(brain, on: bool | None = None) -> None:
     """config/grasp.yaml keep_going: 소프트웨어 정지 없이 이어 감 (12/16 사용자, 정지는 Pico)."""
     from app.core import grasp_config
 
+    rules = grasp_config.load()
     if on is None:
-        on = grasp_config.load().keep_going
+        on = rules.keep_going
     brain.hand_stops = not on
     a = getattr(brain, "assembly", None)
     if a is not None:
         a.keep_going = on
+        a.palm_fixed = rules.palm_fixed  # 처음 본 손바닥 자리에 고정해 놓기 (12/17)
+        a.fold_after_miss = rules.fold_after_miss  # 못 집으면 접었다가 다시 보고 집기 (12/17)
 
 
 SIDE_TARGETS = 3  # 조립 중 측면으로 늘 다시 맞출 조각 수 (곧 집을 조각, 화면 순위 위에서부터)
