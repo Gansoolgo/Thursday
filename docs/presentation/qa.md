@@ -1,11 +1,12 @@
-# 발표 예상 질문과 답변 91개
+# 발표 예상 질문과 답변 92개
 
 **12/18 질의응답 때 볼 자료다.** 답은 12/17 main(dd4b7b3)과 PR #298~#301의 기록에 맞췄다.
 
-- 화면용: [qa.pptx](qa.pptx) (103장). 표와 그래프는 여기에만 있다. 질문 찾기 장에서 질문을 누르면 그 장으로 간다.
+- 화면용: [qa.pptx](qa.pptx) (111장). 표와 그래프는 여기에만 있다. 질문 찾기 장에서 질문을 누르면 그 장으로 간다.
+- 모르는 말은 맨 아래 [단어집](#단어집)에 있다. 개발할 때 쓰는 말은 [팀 용어집](../guide/glossary.md)을 본다.
 - 답은 실제로 말하는 말투로 썼다. 그대로 읽어도 된다.
 - 답하는 순서: 바로 답 → 근거 하나 → 한계 하나.
-- 먼저 연습할 질문: Q87, Q11, Q79, Q80, Q12, Q58, Q81, Q44, Q45, Q84, Q71, Q88.
+- 먼저 연습할 질문: Q87, Q11, Q79, Q80, Q12, Q58, Q81, Q44, Q45, Q92, Q71, Q88.
 
 ## 발표 전에 팀이 정할 것
 
@@ -136,12 +137,11 @@
   - **막지 못한 적은요?** 있어요. 11/30 시험에서 규칙이 2건을 잘못 통과시켰어요. 고친 뒤에는 같은 문장에서 0건이 됐고요.
 - 근거: [2026-11-30_6_conclusions-summary.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/docs/records/experiments/2026-11-30_6_conclusions-summary.md), [2026-12-11_29_phi-lora.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/docs/records/experiments/2026-12-11_29_phi-lora.md)
 
-
 ## 인텔 노트북
 
 ### Q13. OpenVINO 미사용과 성능 비교했나요?
 
-**OpenVINO 안에서 장치끼리만 비교했어요.** 같은 모델을 CPU, GPU, NPU에서 돌려 보니 GPU가 6.2ms로 제일 빨랐어요. OpenVINO를 안 쓴 경우랑은 비교 못 했고요.
+**OpenVINO는 썼고요, 안 쓴 경우랑은 비교 못 했어요.** AI 모델을 OpenVINO로 돌려요. 같은 조각 찾기 모델을 장치만 바꿔 보니 CPU는 22.8ms, GPU는 6.2ms였어요.
 
 - 조건과 한계: 모델 계산만 100번 잰 중앙값이에요. 사진을 준비하고 결과를 정리하는 시간은 빠져 있어요.
 - 말할 때 주의: 'OpenVINO로 3.7배 빨라졌다'고 말하지 않는다. 장치가 다른 것이다.
@@ -225,13 +225,12 @@
 
 ### Q22. 왜 Intel AI PC를 선택했나요?
 
-**노트북 한 대로 다 돌리고 싶어서 골랐어요.** 음성, LLM, 비전, 로봇 제어를 인터넷 없이 한 대에서 돌리는 게 목표였어요. CPU, GPU, NPU에 일을 나눠 줄 수 있거든요.
+**노트북 한 대로 다 돌리고 싶어서 골랐어요.** 음성, LLM, 비전, 로봇 제어를 인터넷 없이 한 대에서 돌리는 게 목표였어요. OpenVINO를 쓰면 CPU, GPU, NPU에 일을 나눠 줄 수 있거든요.
 
 - 조건과 한계: 다른 회사 장치보다 빠른지는 비교 안 해 봤어요.
 - 꼬리 질문
   - **Jetson이 더 낫지 않나요?** 비교를 안 해 봐서 뭐가 낫다고는 말 못 해요. 화면, 음성, 제어까지 노트북 한 대로 끝낼 수 있어서 골랐어요.
 - 근거: [results-m1.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/docs/records/m1/results-m1.md), [2026-12-02_7_soma-detect.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/docs/records/experiments/2026-12-02_7_soma-detect.md), [devices.yaml](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/config/devices.yaml), [README.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/README.md)
-
 
 ## 카메라와 인식
 
@@ -325,7 +324,6 @@
 - 꼬리 질문
   - **그럼 0.978은 믿을 수 없나요?** 같은 환경에서는 잘 찾는다는 뜻으로만 써요. 새로운 환경에서도 그렇다고는 말하지 않고요.
 - 근거: [2026-12-02_7_soma-detect.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/docs/records/experiments/2026-12-02_7_soma-detect.md), [results-m1.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/docs/records/m1/results-m1.md)
-
 
 ## 로봇과 안전
 
@@ -473,7 +471,6 @@
   - **한 팔로도 되지 않나요?** 되긴 해요. 다만 집는 동안 사람이 기다려야 해요. 한 팔로는 양쪽 칸에 다 안 닿기도 하고요.
 - 근거: [README.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/README.md), [architecture.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/docs/architecture.md), [assembly.py](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/app/core/assembly.py), [2026-12-11_235_cube-live-real.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/docs/records/experiments/2026-12-11_235_cube-live-real.md)
 
-
 ## 소프트웨어 구조
 
 ### Q48. 고장 나면 전체가 멈추는 곳은 어디인가요?
@@ -566,7 +563,6 @@
 - 꼬리 질문
   - **문서가 코드와 맞나요?** 12/17에 완성본 코드랑 하나씩 맞춰 보면서 구조 문서를 다시 썼어요. (PR #299)
 - 근거: [README.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/README.md), [architecture.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/docs/architecture.md), [interfaces.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/docs/interfaces.md), [AGENTS.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/AGENTS.md)
-
 
 ## 실험과 성능
 
@@ -757,7 +753,6 @@
   - **3개가 줄었는데 왜 받아들였나요?** 손만 보이면 멈추던 문제를 없애는 게 더 이득이라고 봤어요. 지금은 판독 결과로 순서를 정하지도 않고요.
 - 근거: [295](https://github.com/Gansoolgo/Thursday/pull/295), [cube_live.py](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/app/vision/cube_live.py), [cube_reader.py](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/app/vision/cube_reader.py)
 
-
 ## 추가 질문
 
 ### Q78. 다음 조각을 무작위로 고르면 AI는 무엇을 하나요?
@@ -899,3 +894,107 @@
 - 꼬리 질문
   - **기록을 지우는 기능이 있나요?** 자동으로 지우는 기능은 확인 못 했어요. 제품으로 쓰려면 얼마나 보관할지 정해야 해요.
 - 근거: [architecture.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/docs/architecture.md), [eventlog.py](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/app/core/eventlog.py), [2026-12-16_real-test.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/docs/records/experiments/2026-12-16_real-test.md)
+
+### Q92. OpenVINO는 어디에 썼나요?
+
+**음성, LLM, 조각 찾기, 손바닥 찾기에 다 썼어요.** 네 모델을 전부 OpenVINO로 돌려요. 어느 장치에서 돌릴지는 설정만 바꾸면 되고요. 조각 찾기는 CPU, GPU, NPU에서 다 돌려 봤어요.
+
+- 조건과 한계: 손 위치를 찾는 MediaPipe만 OpenVINO가 아니에요. OpenVINO를 안 쓴 경우랑 속도를 비교해 보지는 못했어요.
+- 꼬리 질문
+  - **왜 OpenVINO를 골랐나요?** Intel CPU, GPU, NPU를 코드 하나로 바꿔 쓸 수 있어서요. LLM이 정해진 JSON 형식으로만 답하게 하는 기능도 같이 썼고요.
+  - **그래서 얼마나 빨라졌나요?** 조각 찾기 모델이 CPU에서는 22.8ms, GPU에서는 6.2ms였어요. 장치를 바꾼 차이라서, OpenVINO 덕분에 몇 배 빨라졌다고는 안 해요.
+  - **쓰면서 어려웠던 점은요?** 두 팔이 추론 요청 하나를 같이 쓰다가 40번 중 31번 오류가 났어요. 부를 때마다 요청을 따로 만들어서 0번으로 줄였고요. (Q76)
+- 근거: [backend.py](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/app/vision/backend.py), [devices.yaml](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/config/devices.yaml), [2026-12-02_7_soma-detect.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/docs/records/experiments/2026-12-02_7_soma-detect.md), [2026-12-09_38_hand3-palm-seg.md](https://github.com/Gansoolgo/Thursday/blob/dd4b7b38de6feccc14684352d23e595803882a6d/docs/records/experiments/2026-12-09_38_hand3-palm-seg.md)
+
+## 단어집
+
+### AI 모델
+
+| 단어 | 쉬운 뜻 | 저희 프로젝트에서는 |
+|---|---|---|
+| **LLM** | 사람 말을 읽고 글로 답하는 AI예요 | 규칙이 못 알아들은 말을 로봇 할 일로 바꿔요 |
+| **Phi-4-mini** | 마이크로소프트가 공개한 작은 LLM이에요 | 저희가 쓰는 LLM이에요. 노트북 안에서 돌아요 |
+| **Qwen** | 알리바바가 공개한 LLM이에요 | Phi와 비교했던 후보예요. 앱에서는 안 써요 |
+| **Whisper** | 목소리를 글자로 바꾸는 AI예요 | "써스데이, 조립 시작" 같은 말을 받아 적어요 |
+| **YOLO** | 사진에서 물건을 빠르게 찾는 AI예요 | 소마 조각 7개를 찾아 테두리를 따요 |
+| **MediaPipe** | 구글이 만든 손 찾기 도구예요 | 손이 어디 있는지 찾아요. OpenVINO로는 안 돌려요 |
+| **hand3** | 저희 팀이 학습한 손바닥 찾기 모델이에요 | 조각을 올려놓을 손바닥을 찾아요 |
+| **추가 학습 (LoRA)** | 있던 AI에 우리 예문을 조금 더 가르치는 거예요 | Phi를 가르쳐 봤는데 앱에는 안 넣었어요 |
+
+### 모델을 쓸 때 나오는 말
+
+| 단어 | 쉬운 뜻 | 저희 프로젝트에서는 |
+|---|---|---|
+| **추론** | 학습이 끝난 AI가 답을 내는 거예요 | 조각 찾기 한 번, 계획 한 번이 다 추론이에요 |
+| **JSON** | 컴퓨터끼리 주고받는 정해진 글 형식이에요 | LLM은 이 형식으로만 계획을 내요 |
+| **프롬프트** | AI한테 주는 지시문이에요 | 작업대 상태와 사람 말을 같이 넣어요 |
+| **Temperature** | 답을 얼마나 무작위로 고를지 정하는 값이에요 | 무작위로 뽑는 기능은 꺼 뒀어요 |
+| **토큰** | AI가 글을 읽고 쓰는 작은 글자 조각이에요 | 계획은 최대 160토큰까지만 쓰게 해요 |
+| **예열** | 첫 답이 안 늦게 미리 한 번 돌려 보는 거예요 | 앱을 켤 때 해요. Phi는 6.09초 걸렸어요 |
+| **제한 시간 (Timeout)** | 이 시간까지만 기다린다는 한도예요 | 8초는 예전 AI 추천 때 쓰던 값이에요 |
+| **모방학습 (ACT)** | 사람 시범을 보고 로봇이 따라 배우는 거예요 | 이번에는 안 했어요. 계산으로 움직여요 |
+
+### 인텔과 실행 장치
+
+| 단어 | 쉬운 뜻 | 저희 프로젝트에서는 |
+|---|---|---|
+| **OpenVINO** | 인텔 칩에서 AI를 돌려 주는 인텔 도구예요 | 음성, LLM, 조각, 손바닥 모델을 다 이걸로 돌려요 |
+| **CPU** | 컴퓨터의 일반 계산 장치예요 | 조각, 손바닥 찾기와 팔 계산을 해요 |
+| **GPU (내장)** | 그림이나 많은 계산을 한꺼번에 하는 장치예요 | LLM과 음성을 맡아요 |
+| **NPU** | AI 계산만 전기를 적게 쓰며 하는 장치예요 | 12/14에 조각 찾기를 여기서 돌려 봤어요 |
+| **양자화** | 모델 숫자를 줄여서 작고 가볍게 만드는 거예요 | LLM은 INT4, 음성은 INT8을 써요 |
+| **INT4 · INT8** | 숫자 하나를 4칸, 8칸으로 적는 방식이에요 | 숫자가 작을수록 메모리를 덜 써요 |
+| **FP32 · FP16** | 숫자 하나를 32칸, 16칸으로 자세히 적는 거예요 | 조각과 손바닥 모델은 작아서 FP32 그대로 써요 |
+| **ms (밀리초)** | 1초를 1,000으로 나눈 시간이에요 | 조각 찾기 한 번이 GPU에서 6.2ms예요 |
+
+### 카메라와 인식
+
+| 단어 | 쉬운 뜻 | 저희 프로젝트에서는 |
+|---|---|---|
+| **RGB-D 카메라** | 색과 거리를 같이 찍는 카메라예요 | HP60C 두 대로 위와 옆에서 봐요 |
+| **깊이** | 카메라에서 물건까지의 거리예요 | 조각이 얼마나 높이 쌓였는지 봐요 |
+| **마커** | 위치를 알려 주는 네모난 무늬예요 | 작업대 네 모서리에 있어요. 80mm로 키웠어요 |
+| **보정** | 카메라 위치와 실제 위치를 맞추는 거예요 | 카메라가 움직이면 다시 해야 해요 |
+| **좌표계** | 위치를 숫자로 적는 기준이에요 | 매트 왼쪽 아래가 (0, 0)이고 mm로 적어요 |
+| **조각 분할** | 물건을 네모가 아니라 테두리대로 따는 거예요 | YOLO가 조각마다 테두리를 따요 |
+| **확신 (신뢰도)** | AI가 얼마나 자신 있는지 나타낸 점수예요 | 0.6보다 낮으면 조각을 안 집어요 |
+| **판독기** | 큐브가 어디까지 쌓였는지 읽는 부분이에요 | AI가 아니라 깊이와 색 계산으로 읽어요 |
+
+### 로봇팔
+
+| 단어 | 쉬운 뜻 | 저희 프로젝트에서는 |
+|---|---|---|
+| **SO-101** | 공개된 설계로 만든 작은 로봇팔이에요 | 두 대를 써요. 팔마다 모터가 6개예요 |
+| **그리퍼 (집게)** | 로봇팔 끝에서 물건을 집는 부분이에요 | 끝까지 닫히면 빈손이라고 봐요 |
+| **IK (역기구학)** | 손끝을 보낼 곳에 맞춰 관절 각도를 구하는 거예요 | 공식으로 풀어서 0.6ms쯤 걸려요 |
+| **특이점** | 팔이 쭉 펴지는 등 움직이기 어려운 자세예요 | 따로 재지는 않고, 계산이 안 되면 안 움직여요 |
+| **공차** | 딱 맞게 끼우려고 허용하는 작은 틈이에요 | 끼우는 건 사람이 해서 다루지 않았어요 |
+| **반복 정밀도** | 같은 자리로 다시 갔을 때 얼마나 비슷한지예요 | 아직 못 쟀어요 |
+| **부하** | 모터가 힘을 얼마나 쓰는지예요 | 85%를 넘으면 그 팔을 세워요 |
+| **소마큐브** | 조각 7개로 정육면체를 만드는 퍼즐이에요 | 조각 이름은 V, L, T, Z, A, B, P예요 |
+
+### 안전과 앱
+
+| 단어 | 쉬운 뜻 | 저희 프로젝트에서는 |
+|---|---|---|
+| **가드레일 (안전 검사)** | 위험한 계획을 실행 직전에 막는 검사예요 | 물건, 빈칸, 닿는 거리를 봐요 |
+| **Pico** | 손바닥보다 작은 제어 보드예요 | 노트북과 팔 사이에서 비상정지를 맡아요 |
+| **비상정지** | 위험할 때 바로 멈추게 하는 기능이에요 | 빨간 버튼을 누르면 지금 자리에서 버텨요 |
+| **라이트 커튼** | 빛을 쏘아 사람이 들어오면 알아채는 장치예요 | 아직 없어요. 제품으로 만들면 필요해요 |
+| **호출어** | 로봇을 부르는 말이에요 | "써스데이"예요. "멈춰"는 이 말 없이도 들어요 |
+| **World State** | 지금 작업대가 어떤 상태인지 적어 둔 거예요 | 어느 칸에 무엇이 있는지 1초마다 새로 봐요 |
+| **건넴 띠** | 사람과 로봇 구역 사이의 띠예요 | 여기에 손을 펴고 멈추면 조각을 놓아 줘요 |
+| **점선 칸** | 화면에 보이는 다음 조각 자리예요 | 사람은 이 점선대로 놓으면 돼요 |
+
+### 시험과 숫자
+
+| 단어 | 쉬운 뜻 | 저희 프로젝트에서는 |
+|---|---|---|
+| **모의 시험** | 진짜 로봇 없이 가짜 장비로 하는 시험이에요 | 자동 시험 6,433개가 다 이거예요 |
+| **실물 시험** | 진짜 로봇과 카메라로 하는 시험이에요 | 12/16에 21판을 했어요 |
+| **보류 세트** | 개발할 때 안 보고 남겨 둔 시험 문제예요 | 처음 보는 40문장이 이거예요 |
+| **위험 실행** | 하면 안 되는데 실행하려고 한 경우예요 | 0건이 목표예요 |
+| **중앙값** | 순서대로 세웠을 때 한가운데 값이에요 | 몇 번 튄 값에 덜 흔들려서 써요 |
+| **지연** | 시킨 다음 결과가 나올 때까지 걸린 시간이에요 | AI 계획은 길면 16.5초까지 걸렸어요 |
+| **mAP50** | 물건을 잘 찾는지 매긴 점수예요. 만점은 1이에요 | 0.978이에요. '정확도 97.8%'와는 달라요 |
+| **글자 오류율 (CER)** | 받아 적은 글자가 얼마나 틀렸는지예요 | 조용한 방에서 9.6%였어요 |
