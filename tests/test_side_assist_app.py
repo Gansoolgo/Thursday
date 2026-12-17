@@ -231,12 +231,16 @@ def test_keep_going_switch_reaches_brain_and_assembly():
     assert brain.hand_stops is False and brain.assembly.keep_going is True
     runtime.keep_going(brain, False)
     assert brain.hand_stops is True and brain.assembly.keep_going is False
+    assert brain.assembly.palm_fixed is True  # config/grasp.yaml palm_fixed (12/17)
+    assert brain.assembly.fold_after_miss is True  # 못 집으면 접었다가 다시 보기 (12/17)
 
 
 def test_repo_grasp_settings_keep_going():
     from app.core import grasp_config
 
     assert grasp_config.load().keep_going is True
+    assert grasp_config.load().palm_fixed is True
+    assert grasp_config.from_dict(None).palm_fixed is False  # 파일이 없으면 예전 그대로
     assert grasp_config.from_dict(None).keep_going is False  # 파일이 없으면 예전 그대로
     with pytest.raises(ValueError):
         grasp_config.from_dict({"keep_going": "yes"})

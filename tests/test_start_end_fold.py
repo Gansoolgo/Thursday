@@ -222,6 +222,78 @@ def test_start_folds_both_arms_together_without_asking(make, clock, said):
     assert not hub.busy() and [s for s in said[n:] if s == br.FOLD_SAY] == []  # 한 번만
 
 
+# ---------------- Pico 초록 버튼으로 다시 켜면 반쯤 닫힌 집게도 접기 (12/17 결정) ----------------
+HALF_GRIP = 12.0  # 빈 집게 닫힘 5 · 열림 21~23 사이 — 쥔 것이 있을 수 있어 보이는 값
+
+
+def half_open(arm_id):
+    return [*standby_q(arm_id)[:5], HALF_GRIP]
+
+
+def test_a_half_closed_gripper_is_not_folded_on_a_plain_start(make, clock, said):
+    b, hub, _ = make(both(half_open("follower_1"), half_open("follower_2")))
+    connect(b)
+    for _ in range(3):
+        see(b, clock)
+    assert br.FOLD_SAY not in said and not hub.busy() and b.started == []
+    assert any("쥐고 있는 것 같아 접지 않았어요" in s for s in said)
+
+
+def test_after_a_pico_restart_half_closed_grippers_are_folded(make, clock, said):
+    b, hub, _ = make(both(half_open("follower_1"), half_open("follower_2")))
+    b.pico_restarted = True
+    connect(b)
+    see(b, clock)  # 말하기
+    see(b, clock)  # 다 말한 뒤 출발
+    assert said[-1] == br.FOLD_SAY and b.started == [BOTH]
+    settle(b, hub, clock)
+    assert_folded(hub, *BOTH)
+    assert b.fold_todo is None
+
+
+def test_after_a_pico_restart_an_arm_marked_holding_is_still_not_folded(make, clock, said):
+    b, hub, _ = make(both(half_open("follower_1"), half_open("follower_2")))
+    b.pico_restarted = True
+    connect(b)
+    motion.note_grip(hub.skill_arms()["follower_1"], motion.GRIP_HELD)
+    see(b, clock)
+    see(b, clock)
+    assert b.started == [("follower_2",)]  # 쥠으로 적힌 팔 1 은 그대로
+
+
+def test_after_a_pico_restart_the_fold_resumed_after_a_hand_still_folds_half_closed(
+    make, clock, said
+):
+    b, hub, _ = make(both(half_open("follower_1"), half_open("follower_2")))
+    b.pico_restarted = True
+    connect(b)
+    near_1 = view(120, 320, arm="follower_1")
+    see(b, clock, near_1)
+    see(b, clock, near_1)
+    assert b.started == [("follower_2",)]
+    assert wait_for(lambda: not hub.busy())
+    see(b, clock, near_1)
+    assert b.fold_todo["arms"] == {"follower_1"} and b.fold_todo.get("grip_ok")
+    for _ in range(3):
+        see(b, clock, dt=2)
+    settle(b, hub, clock)
+    assert_folded(hub, *BOTH)
+
+
+def test_pico_restart_mark_is_read_once_and_only_when_fresh(tmp_path, monkeypatch):
+    from app.ui.v2 import runtime
+
+    mark = tmp_path / "logs" / "pico_restart.mark"
+    assert runtime.took_pico_restart(mark) is False  # 표시 없음
+    runtime.mark_pico_restart(mark)
+    assert runtime.took_pico_restart(mark) is True
+    assert not mark.exists() and runtime.took_pico_restart(mark) is False  # 한 번만
+    mark.write_text(f"{time.time() - runtime.PICO_RESTART_MAX_S - 5:.3f}", encoding="utf-8")
+    assert runtime.took_pico_restart(mark) is False and not mark.exists()  # 오래된 표시
+    mark.write_text("깨진 값", encoding="utf-8")
+    assert runtime.took_pico_restart(mark) is False and not mark.exists()
+
+
 def test_start_with_folded_arms_does_nothing(make, clock, said):
     b, hub, _ = make(both())
     connect(b)
@@ -1037,3 +1109,27 @@ def test_calibration_block_is_off_without_the_setting(make, clock, said):
     hear(b, clock, GIVE)
     settle(b, hub, clock)
     assert len(world.calls) == 1 and BAD not in said
+
+
+# ---------------- 조립: 못 집은 팔을 접기 (12/17 사용자, assembly.fold_after_miss) ----------------
+def test_assembly_fold_folds_an_empty_arm_after_a_miss(make):
+    b, hub, _ = make(both(standby_q("follower_1")))
+    connect(b)
+    arms = hub.skill_arms()
+    motion.note_grip(arms["follower_1"], motion.GRIP_EMPTY)
+    ws = b.parts.world_state()
+    assert (
+        b._assembly_fold("follower_1", {"follower_1": arms["follower_1"]}, ws, lambda: False)
+        is None
+    )
+    assert_folded(hub, "follower_1")
+
+
+def test_assembly_fold_skips_an_arm_that_may_hold_something(make):
+    b, hub, _ = make(both(standby_q("follower_1")))
+    connect(b)
+    arms = hub.skill_arms()
+    before = at(hub, "follower_1")
+    got = b._assembly_fold("follower_1", {"follower_1": arms["follower_1"]}, {}, lambda: False)
+    assert got == "빈 집게를 확인하지 못함"  # 집게 상태를 모름 — 쥐었을 수 있다
+    np.testing.assert_allclose(at(hub, "follower_1"), before, atol=0.5)

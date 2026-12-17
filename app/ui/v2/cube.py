@@ -32,7 +32,12 @@ from app.vision import cube_reader as cr
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG_PATH = ROOT / "config" / "cube_live.yaml"
 # period_s: 12/16 판독을 빠르게 해서 (한 번 읽기가 0.5 초보다 훨씬 짧음) 1.0 → 0.5 초
-DEFAULTS = {"session": "", "colors": "", "period_s": 0.5, "max_age_s": 3.0}
+# reader_led: 판독기 주도 조립 (docs/intent/reader-led-assembly.md, 시험용 — 기본은 꺼짐)
+# 판독기 계획: 7개를 다 놓은 뒤 큐브가 이만큼 빈 판으로 읽히면 새 판으로 (초). 잠깐 잘못 읽은
+# 빈 판에 다 놓은 그림이 지워지지 않게. 다 놓기 전에는 빈 판으로 읽혀도 계획을 지우지 않는다
+# (12/17 실물: 판독기가 큐브를 못 봐 계획이 지워짐 — 화면은 계획대로 쌓인다).
+DONE_RESET_S = 5.0
+DEFAULTS = {"session": "", "colors": "", "period_s": 0.5, "max_age_s": 3.0, "reader_led": False}
 LOG_KEEP = 8  # 화면에 보낼 최근 판단 수
 NEXT_KEEP = 3  # 화면에 보낼 다음 후보 수
 
@@ -48,6 +53,7 @@ def load_config(path: Path = CONFIG_PATH) -> dict:
         raw = str(conf[key]).strip()
         conf[key] = str(ROOT / raw) if raw and not Path(raw).is_absolute() else raw
     conf["period_s"], conf["max_age_s"] = float(conf["period_s"]), float(conf["max_age_s"])
+    conf["reader_led"] = conf["reader_led"] is True
     return conf
 
 
@@ -198,6 +204,7 @@ class CubeLoop:
         self.read_at: float | None = None  # 마지막으로 읽은 화면 시각
         self.size: tuple[int, int] | None = None  # 마지막으로 읽은 위 카메라 화면 (너비, 높이)
         self._given_base = 0  # 빈 판으로 읽힌 때까지 가져다준 조각 수 (그 뒤부터 순서를 셈)
+        self._empty_since: float | None = None  # 판독기 계획: 빈 큐브로 읽히기 시작한 때
         self.running = False
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -207,6 +214,9 @@ class CubeLoop:
         # 판독 상태가 바뀔 때마다 한 줄 (사건 기록 {"type": "cube", ...}). 화면 동작은 그대로
         self.on_note: Callable[[dict], None] | None = None
         self._noted: dict | None = None
+        # 판독기 주도 조립 (app/core/reader_plan.ReaderPlan, config/cube_live.yaml reader_led).
+        # 있으면 점선은 이 계획의 지금 조각 하나만, 손 · 애매함과 상관없이 그대로 보인다
+        self.plan = None
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -247,6 +257,8 @@ class CubeLoop:
         nxt = [m["piece"] for m in adv["next"][:3]]
         if self.off or rep is None:
             shown = "꺼짐 · 아직 못 읽음"
+        elif adv.get("fixed"):
+            shown = "계획 점선" if nxt else "계획 점선 없음"
         elif adv["uncertain"]:
             shown = "불확실 (자리 안 보임)"
         elif d.get("status") != "reading":
@@ -265,6 +277,7 @@ class CubeLoop:
             "target": adv["target"],
             "next": nxt,
             "reason": self.off or self.reason,
+            **({"plan": self.plan.status()} if self.plan is not None else {}),
         }
 
     def _note(self) -> None:
@@ -301,6 +314,8 @@ class CubeLoop:
                     self._last_opening, self._opening = first, None
             if not rep.pieces:  # 큐브가 비었다 → 놓은 순서를 처음부터 (12/16 사용자)
                 self._given_base = len(self._given())
+            if self.plan is not None:
+                self._plan_step(rep)
         except Exception as e:  # 한 번 실패해도 다음 화면에서 다시
             self.reason = f"읽다 멈춤: {type(e).__name__}: {e}"
 
@@ -323,7 +338,43 @@ class CubeLoop:
             self._given_base = 0
         return [p[5:].upper() for p in got[self._given_base :]]
 
+    def _plan_step(self, rep) -> None:
+        """새 판독을 계획에 넣는다. 점선 조각이 건넨 뒤 큐브에 보이면 다음 조각으로 넘어간다.
+
+        다 놓은 큐브를 치워 DONE_RESET_S 넘게 빈 판으로 읽히면 계획을 새로 시작한다. 다 놓기
+        전에는 빈 판으로 읽혀도 지우지 않는다. 빈 큐브이고 아직 아무것도 정하지 않았으면 첫 조각을
+        미리 띄운다 (집을 수 있는지는 조립 흐름이 본다).
+        """
+        given = set(self._given()) if self.given_order is not None else None
+        self.plan.observe(rep.pieces, given)
+        if rep.pieces or rep.status == "hand" or not self.plan.done():
+            self._empty_since = None  # 다 놓은 뒤의 빈 판만 센다
+        if rep.pieces or rep.status == "hand":
+            return
+        now = self.wall()
+        if self._empty_since is None:
+            self._empty_since = now
+        if self.plan.done() and now - self._empty_since >= DONE_RESET_S:
+            self.plan.reset()
+        if not self.plan.placed:
+            self.plan.ensure(None, queue=False)
+
     def _advice(self, rep, read_at) -> dict:
+        if self.plan is not None:
+            # 점선은 판독기 계획의 지금 조각 하나 — 손 · 애매함 · 낡은 판독과 상관없이 그대로 둔다
+            # (사람은 점선대로 놓는다고 믿는다, docs/intent/reader-led-assembly.md)
+            # 색칠 조각도 계획대로 (놓인 조각 = 점선 칸 그대로) — 판독 오류로 흔들리지 않게 (12/17)
+            moves = self.plan.display()
+            target = self.plan.on_screen()
+            placed, ways = self.plan.placed_view(), self.plan.ways()
+            return {
+                "target": target,
+                "uncertain": False,
+                "next": moves,
+                "fixed": True,
+                "placed": placed,
+                "ways": ways,
+            }
         pieces = rep.pieces if rep else {}
         queue = self.delivery_queue() if self.delivery_queue else ()
         pending = tuple(dict.fromkeys(p for p in queue if p not in pieces))

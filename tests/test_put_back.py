@@ -430,3 +430,79 @@ def test_b13_the_fresh_frame_wait_is_longer_than_slow_recognition():
     from app.core import assembly as asm
 
     assert asm.FRESH_WAIT_S >= 10.0
+
+
+# ---------------- 놓친 뒤 집게에 끼어 있으면 칸에 되돌리기 (12/17 사용자) ----------------
+class GripSkills(BackSkills):
+    """BackSkills + grip_check (대기 자리에서 집게를 닫아 본 결과)."""
+
+    def __init__(self, grip="held"):
+        super().__init__()
+        self.grip = grip
+        miss = {"run_status": "MISSED", "back_from_miss": True, "held": dict(GEOM)}
+        self.pick = lambda arm, obj: ("FAILED", "GRASP_FAILED", dict(miss))
+
+    def make(self, arms):
+        f = super().make(arms)
+        box = self
+
+        def grip_check(arm):
+            box.calls.append(("grip", arm))
+            t = time.time()
+            return SkillResult("SUCCESS", None, {"grip": box.grip}, t, t)
+
+        f.grip_check = grip_check
+        return f
+
+
+def missed_once(two, sk):
+    folds = []
+    a = flow(two, sk, wss(("soma_p", "S1")), Clock())
+    a.fold_after_miss = True
+    a.fold = lambda arm, arms, ws, cancelled: folds.append(arm)
+    a.start()
+    said = a.tick(True, set())
+    said += settle(a, two)
+    return a, said, folds
+
+
+def test_a_piece_stuck_in_the_gripper_after_a_miss_goes_back_to_its_slot(two):
+    sk = GripSkills("held")
+    a, said, folds = missed_once(two, sk)
+    assert folds == []  # 끼인 팔은 접지 않는다
+    assert any("집게에 끼어 있어서 칸에 되돌려 놓을게요" in s for s in said)
+    assert a.holding == {"follower_1": ("soma_p", "soma_p_0")} and a.send_back == {"follower_1"}
+    assert a.held_from == {"follower_1": "S1"} and a.held_geom["follower_1"] == GEOM
+    a.seen["ws"] = wss(ts=time.time() + 5)  # 끼어 나와서 S1 이 비어 보임
+    fresh_in_worker(a)
+    said = a.tick(True, set())
+    said += settle(a, two)
+    assert calls(sk, "putback") == [("putback", "follower_1", GEOM)]
+    assert calls(sk, "give") == [] and calls(sk, "drop") == []  # 건네지 않는다
+    assert a.holding == {} and a.send_back == set()
+    assert any("되돌려 놓았어요" in s for s in said), said
+
+
+def test_an_empty_gripper_after_a_miss_is_folded_not_put_back(two):
+    sk = GripSkills("empty")
+    a, said, folds = missed_once(two, sk)
+    assert folds == ["follower_1"] and a.holding == {} and a.send_back == set()
+    assert any("팔을 접었다가" in s for s in said)
+
+
+def test_a_stuck_piece_that_cannot_go_back_asks_the_person(two):
+    sk = GripSkills("held")
+    a, _, _ = missed_once(two, sk)
+    a.seen["ws"] = wss(("soma_t", "S1"), ts=time.time() + 5)  # S1 이 찼고
+    a.rules = grasp_config.GraspConfig(back_any_slot=False)  # 다른 빈 칸은 안 씀
+    said = a.tick(True, set())
+    assert calls(sk, "putback") == [] and calls(sk, "give") == []
+    assert any("집게에서 빼 주세요" in s for s in said), said
+
+
+def test_a_stuck_piece_after_a_wrist_miss_uses_the_first_plan_shape(two):
+    sk = GripSkills("held")
+    miss = {"back_from_miss": True, "wrist_aligned": True, "held_guess": dict(GEOM)}
+    sk.pick = lambda arm, obj: ("FAILED", "GRASP_FAILED", dict(miss))
+    a, said, _ = missed_once(two, sk)
+    assert a.held_geom["follower_1"] == GEOM and a.send_back == {"follower_1"}

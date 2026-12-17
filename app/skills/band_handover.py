@@ -940,6 +940,29 @@ def _joints5(q, name: str) -> tuple[float, ...]:
     return out
 
 
+def _held_shape(found) -> dict:
+    """집기 계획 (_Planned) 의 쥔 조각 모양 · 집은 길 관절 (pick_hold observations["held"]).
+
+    전달 칸에 놓을 때 (place_held) 쥔 조각의 가장 낮은 점 · 가운데를 본다. 집은 길의 관절 (A 위 ·
+    더 들어 올린 자세) 은 막혔을 때 집은 자리에 되돌릴 때 (place_back) 거꾸로 쓴다 — IK 를 새로
+    풀지 않는다 (F4).
+    """
+    steps = {st.name: st for st in found.plan.steps}
+    up = steps.get("A 위로 들기")
+    lift = steps.get("쥔 채 더 들어 올리기") or up
+    held = {
+        "q_grasp": [float(v) for v in found.down.joints[:5]],
+        "corners": [[float(v) for v in c] for c in found.corners],
+        "yaw_deg": float(found.grasp.yaw_deg),
+        "tilt_deg": found.tilt,
+        "center_mm": [float(v) for v in found.grasp.center_mm[:2]],  # 잡은 칸 가운데
+    }
+    if up is not None and lift is not None:
+        held["q_above"] = [float(v) for v in up.joints[:5]]
+        held["q_lift"] = [float(v) for v in lift.joints[:5]]
+    return held
+
+
 def plan_place_back(
     tip: Callable[[Sequence[float]], np.ndarray],
     start: Sequence[float],
@@ -1603,22 +1626,53 @@ class BandHandover:
     def _note_hold(self, found: _Planned, obs: dict) -> None:
         obs.update(stage="run", notes=found.plan.notes)
         _note_grasp(found.grasp, obs)
-        # 쥔 조각 모양: 전달 칸에 놓을 때 (place_held) 쥔 조각의 가장 낮은 점 · 가운데를 본다.
-        # 집은 길의 관절 (A 위 · 더 들어 올린 자세): 막혔을 때 집은 자리에 되돌릴 때 (place_back)
-        # 이 길을 거꾸로 쓴다 — IK 를 새로 풀지 않는다 (F4)
-        steps = {st.name: st for st in found.plan.steps}
-        up = steps.get("A 위로 들기")
-        lift = steps.get("쥔 채 더 들어 올리기") or up
-        obs["held"] = {
-            "q_grasp": [float(v) for v in found.down.joints[:5]],
-            "corners": [[float(v) for v in c] for c in found.corners],
-            "yaw_deg": float(found.grasp.yaw_deg),
-            "tilt_deg": found.tilt,
-            "center_mm": [float(v) for v in found.grasp.center_mm[:2]],  # 잡은 칸 가운데
-        }
-        if up is not None and lift is not None:
-            obs["held"]["q_above"] = [float(v) for v in up.joints[:5]]
-            obs["held"]["q_lift"] = [float(v) for v in lift.joints[:5]]
+        obs["held"] = _held_shape(found)
+
+    def grip_check(self, arm_id: str) -> SkillResult:
+        """지금 자리에서 집게를 닫아 빈 집게인지 본다 (12/17 사용자, 놓친 뒤 접기 전). 팔은 그대로.
+
+        SUCCESS observations["grip"]: "empty" (다 닫힘 · 이미 빈 집게로 확인함) · "held" (무언가
+        끼어 덜 닫힘 — 쥔 자리에서 멈추고 더 조이지 않는다, motion.execute 의 쥔 집게 값).
+        FAILED · HOLD: 모름 (집게가 반쯤 닫힘 · 못 읽음 · 정지) — 이유는 observations["reason"].
+        """
+        t0 = self.clock()
+        obs: dict = {"arm": arm_id, "stage": "grip_check"}
+        why = self.usable(arm_id)
+        if why:
+            return self._result("FAILED", "OUT_OF_REACH", {**obs, "reason": why}, t0)
+        arm, s = self.arms[arm_id], self.setups[arm_id]
+        if motion.grip_state(arm) == motion.GRIP_EMPTY:
+            return self._result("SUCCESS", None, {**obs, "grip": "empty"}, t0)
+        q = arm.read_joints()
+        if q is None:
+            return self._result("HOLD", "STATE_INVALID", {**obs, "reason": "관절 읽기 실패"}, t0)
+        if float(q[motion.GRIPPER]) < s.open_pct - 2 * motion.HOLD_MARGIN_PCT:
+            why = f"집게가 열려 있지 않음 ({float(q[motion.GRIPPER]):.0f}%)"
+            return self._result("FAILED", "STATE_INVALID", {**obs, "reason": why}, t0)
+        here = tuple(float(v) for v in q[:5])
+        plan = motion.Plan(
+            [
+                motion.Step("집게 닫아 보기", (*here, s.close_pct), "close"),
+                # 끼었으면 이 걸음부터 쥔 집게 값으로 보낸다 — 닫기값으로 계속 밀지 않게 (과열)
+                motion.Step("쥔 채 그대로", (*here, s.close_pct)),
+            ]
+        )
+        r = motion.execute(
+            arm,
+            plan,
+            s.speed_pct,
+            s.close_pct,
+            s.open_pct,
+            self.danger(arm),
+            squeeze_pct=s.squeeze_pct,
+            stop_on_missed=False,
+        )
+        if r.status == "MISSED":
+            return self._result("SUCCESS", None, {**obs, "grip": "empty"}, t0)
+        if r.status == "DONE" and motion.grip_state(arm) == motion.GRIP_HELD:
+            return self._result("SUCCESS", None, {**obs, "grip": "held"}, t0)
+        obs.update(reason=f"{r.at}: {r.message}", run_status=r.status)
+        return self._result("HOLD", "ESTOP" if r.status == "ESTOP" else "STATE_INVALID", obs, t0)
 
     def _run_hold(self, arm_id: str, found: _Planned, obs: dict, t0: float) -> SkillResult:
         self._note_hold(found, obs)
@@ -1771,6 +1825,10 @@ class BandHandover:
             if bool(getattr(arm, "stopped", False)):
                 obs["run_status"] = "ESTOP" if res.code == "ESTOP" else "FAILED"
             elif res.status == "FAILED" and res.code == "GRASP_FAILED":
+                # 집게에 무언가 끼었을 때 집은 칸에 되돌릴 자세 — 처음 위 카메라 값으로 계산한 집기
+                # (12/17 사용자: 손목으로 고친 자세는 못 잡으면 남지 않는다). "held" 가 아니다 —
+                # 쥔 것으로 보지 않게 (조립은 집게가 끼었을 때만 이 값을 쓴다)
+                obs["held_guess"] = _held_shape(first)
                 # 못 집고 낮게 (또는 보는 자리에) 남는다 → 빈 집게로 들어 대기 자리로 (12/16)
                 back = self.carry_back(arm_id, None, others=[*(others or ()), obj])
                 if back.status == "SUCCESS":

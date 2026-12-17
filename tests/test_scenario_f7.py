@@ -56,11 +56,12 @@ def _a3_says(confirm: bool = False) -> tuple[list[str], list]:
             fr.close()
 
 
-def test_a3_piece_held_by_assembly_is_not_given_by_voice():
-    """조립이 쥐고 기다리는 조각을 말로 달라고 하면 다른 팔이 움직이지 않고, 까닭을 말한다."""
+def test_a3_piece_held_by_assembly_is_given_by_voice():
+    """조립이 쥐고 기다리는 조각을 말로 달라고 하면 그 팔이 순서와 상관없이 건넨다 (12/17 사용자).
+    다른 팔로 새 동작을 세우지 않고, 손이 건넴 띠에 오기 전에는 움직이지 않는다."""
     says, moves = _a3_says()
     assert moves == [], says
-    assert any("조립" in s and "쥐고" in s for s in says), says
+    assert any("T 조각을 드릴게요" in s and "건넴 띠" in s for s in says), says
     assert not any("동작을 할게요" in s for s in says), says
 
 

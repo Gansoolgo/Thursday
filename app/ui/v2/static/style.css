@@ -260,7 +260,15 @@ h2 { font-size: 0.95rem; color: var(--muted); letter-spacing: 0.02em; }
 .result-msg[data-ok="0"] { border-color: var(--busy); }
 
 /* ---------- 소마 큐브 카드 (#235) — 그림은 불투명 색만 ---------- */
-#cube-card .cube-view { display: block; width: 100%; height: clamp(200px, 30vh, 300px); margin: 8px 0; background: var(--bg); border-radius: 8px; }
+#cube-card .cube-views { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
+#cube-card .cube-view { display: block; flex: 2 1 200px; min-width: 0; width: 100%; height: clamp(200px, 30vh, 300px); background: var(--bg); border-radius: 8px; }
+/* 다음 조각 칸: 테두리 색은 cube.js 가 조각 색으로 */
+#cube-card .cube-piece { flex: 1 1 130px; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border: 2px solid var(--line); border-radius: 10px; background: var(--panel-2); }
+#cube-card .cube-piece[hidden] { display: none; }
+#cube-card .cube-piece h3 { margin: 0; color: var(--muted); font-size: 0.85rem; }
+#cube-card .cube-piece-name { margin: 0; font-size: 1.25rem; font-weight: 700; }
+#cube-card .cube-piece-view { display: block; width: 100%; flex: 1 1 auto; min-height: 110px; height: clamp(110px, 16vh, 170px); }
+#cube-card .cube-piece-hint { margin: 0; color: var(--muted); font-size: 0.75rem; line-height: 1.35; }
 #cube-card .cube-head, #cube-picks:not([hidden]), #cube-card .cube-next {
   display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
 }

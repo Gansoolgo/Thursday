@@ -84,12 +84,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     runtime.warm_llm()  # Phi 를 뒤에서 미리 읽는다 (첫 대답이 8~10초 걸리지 않게)
     kind = "가짜 장비" if args.mock else "실장비"
+    if not args.mock:  # Pico 로 다시 켰으면 켤 때 접기는 반쯤 닫힌 집게도 접는다 (12/17 결정)
+        brain.pico_restarted = runtime.took_pico_restart()
     print(f"Thursday ({kind}) http://{cfg.host}:{cfg.port} — 끄려면 Ctrl+C", flush=True)
     try:
         code = server.serve(brain, cfg, pico=runtime.build_pico(cfg, mock=args.mock), calib=monitor)
     finally:
         hub.close()
     if code == server.RESTART_EXIT:
+        if not args.mock:
+            runtime.mark_pico_restart()
         print("Pico 초록 버튼 — 앱을 다시 켜는 코드로 끝내요", flush=True)
     return code
 

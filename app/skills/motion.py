@@ -165,10 +165,15 @@ TIP_FIX = {
 # 따르고, 팔 2 도 12/09 부터 확인 범위 안이면 낮게 잡는다.
 LOW_Z_UNCHECKED_MM = {"follower_2": 30.0}
 SPEED_PCT, SPEED_MAX = 10.0, 20.0
-# 빈 집게 (다 닫혀 확인된 집게, 쥔 것 없음) 로 가는 이동 걸음의 속도 · 이어 보내기
-# (12/15 사용자 결정 "빈 집게는 15%, 툭툭 끊기지 않게"). 쥔 동작 · 집게를 움직이는 걸음은
-# SPEED_PCT 그대로
-EMPTY_SPEED_PCT = 15.0
+# 조각을 안 쥔 이동 걸음의 속도 (12/17 사용자 결정 "안 쥔 이동은 빠르게, 쥔 이동은 지금 속도로",
+# 20%). 안 쥔 이동 = 다 닫혀 빈 것이 확인된 집게 또는 열린 집게로 가는 move 걸음 (접기 · 준비
+# 자세 · 집으러 가는 길 · 건넨 뒤 돌아가는 길). 그래도 SPEED_PCT 그대로인 걸음:
+# - 쥔 걸음 · 집게를 움직이는 걸음 · 처짐을 재는 걸음 · 쥔 것을 모르고 집게가 반쯤 닫힌 걸음
+# - 집기 · 놓기 자리 위 수직 걸음 (spot_xy) — 조각을 치지 않게
+# - 집게를 연 직후 첫 걸음 — 손바닥 · 칸에서 물러나는 길 (사람 손 곁)
+# 빈 집게 (다 닫혀 확인됨) 걸음은 이어 보낸다 (12/15 "툭툭 끊기지 않게").
+FREE_SPEED_PCT = 20.0
+EMPTY_SPEED_PCT = FREE_SPEED_PCT  # 예전 이름 (12/15)
 HELD_SETTLE_S = 0.3  # 이어 가다 길 검사에 걸려 멈춘 뒤, 한 걸음씩 다시 보기 전에 기다리는 시간
 GRASP_Z_MM = 12.5  # 손가락 끝 사이 점 높이 = 바닥에 놓인 25mm 칸의 가운데
 ABOVE_MM = 50.0  # 내려가기 전 · 든 뒤 높이
@@ -2180,6 +2185,8 @@ def execute(
             off = off_spot(st, cur, target)
             if off:
                 return cur, halt("FAILED", st.name, f"자리에서 벗어남 — {off} — 집게 안 닫음")
+        if callable(spd):
+            spd = spd(cur)  # 출발 때 읽은 집게로 속도를 정한다 (free_move)
         res = arm.move_joints(target, speed if spd is None else spd, should_stop)
         if res != "SUCCESS":
             msg = why["msg"] or getattr(arm, "error", "")
@@ -2190,13 +2197,32 @@ def execute(
     # 걸음은 EMPTY_SPEED_PCT 로, 이어지는 것은 서지 않고 한 번에 (arm.move_path) 보낸다.
     # 연 것만으로는 빈 집게로 보지 않는다 (끼인 조각, Codex 4차 F3)
     # → 놓은 직후 물러나는 길은 예전대로.
-    fast = max(speed, EMPTY_SPEED_PCT) if speed >= SPEED_PCT else speed
+    fast = max(speed, FREE_SPEED_PCT) if speed >= SPEED_PCT else speed
     path = getattr(arm, "move_path", None)
+    after_open = False  # 바로 앞 걸음이 집게 열기 (놓은 직후 물러나는 첫 걸음은 저속)
 
     def empty_move(st: Step) -> bool:
         if st.kind != "move" or hold is not None or (sag is not None and st.sag):
             return False
         return grip_state(arm) == GRIP_EMPTY
+
+    def free_move(st: Step, cur: Sequence[float]) -> bool:
+        """조각을 안 쥔 이동 걸음인가 (FREE_SPEED_PCT 로 보낼 걸음, 맨 위 설명)."""
+        if st.kind != "move" or after_open or st.spot_xy is not None or hold is not None:
+            return False
+        if sag is not None and st.sag:
+            return False
+        g = grip_state(arm)
+        if g == GRIP_HELD:
+            return False
+        if g == GRIP_EMPTY:
+            return True
+        # 쥔 것을 모름 (연 뒤 · 앱을 다시 켠 뒤): 집게가 열려 있을 때만 — 반쯤 닫혀 있으면 쥐었을 수
+        # 있다
+        return float(cur[GRIPPER]) >= open_pct - 2 * HOLD_MARGIN_PCT
+
+    def pace(st: Step) -> Callable[[Sequence[float]], float]:
+        return lambda cur: fast if free_move(st, cur) else speed
 
     def joinable(st: Step) -> bool:
         # 집기 · 놓기 자리 수직 걸음은 잇지 않는다 — 모서리를 둥글게 돌면 옆에서 쓸고 들어간다
@@ -2299,9 +2325,13 @@ def execute(
                 return done
         if st.kind != "move":
             note_grip(arm, None)  # 집게를 움직인다 — 확인할 때까지 쥔 것을 모름
-        cur, done = send(st, target, fast if empty_move(st) else speed)
+        cur, done = send(st, target, pace(st))
         if done is not None:
             return done
+        if st.kind == "open":
+            after_open = True
+        elif st.kind == "move":
+            after_open = False
         if sag is not None and st.sag == "measure" and st.kind == "move":
             done = correct(st, target)
             if done is not None:

@@ -1,6 +1,7 @@
 // Thursday 데스크톱 껍데기 (Electron)
 // - Thursday 화면 서버(python -m app.ui.v2)를 뒤에서 켜고, 준비되면 이 창에 띄운다.
 // - 창을 닫으면 ■ 정지를 보낸 뒤 서버를 정상 종료한다 (녹화 마감 · 장치 닫기, 토크는 유지).
+// - 서버가 RELAUNCH 코드로 끝나면(Pico 초록 버튼) 서버만 다시 켠다. 짧은 시간에 너무 자주면 멈춘다.
 // - 앱 코드는 저장소에 그대로 있다. 설정(config.json)이 없으면 이 폴더의 위 폴더를 저장소로 본다.
 const { app, BrowserWindow, shell, dialog } = require('electron')
 const { spawn, execFile } = require('node:child_process')
@@ -10,6 +11,10 @@ const http = require('node:http')
 
 const TITLE = 'Thursday'
 const PORT_BUSY = 3 // run_v2.py 와 맞춘 종료 코드
+// Pico 초록 버튼으로 비상 정지를 풀면 앱이 ■ 정지 뒤 이 코드로 끝난다 → 서버를 다시 켠다
+const RELAUNCH = 75 // app/ui/v2/server.py RESTART_EXIT 와 맞춤
+const RELAUNCH_LIMIT = 3 // RELAUNCH_WINDOW_MS 안에 이만큼 다시 켰으면 더 켜지 않고 사람에게 알린다
+const RELAUNCH_WINDOW_MS = 60000
 // 정상 종료를 기다리는 시간. 녹화 마감 · 장치 닫기가 끝나기 전에 강제 종료하지 않게 넉넉히 둔다
 const STOP_WAIT_MS = 60000
 const STOP_REQUEST_MS = 5000 // ■ 정지 요청의 답을 기다리는 시간
@@ -23,6 +28,7 @@ let closing = null // 끄는 중이면 Promise
 let stopping = null // 서버를 끄는 중이면 Promise (한 번만 끈다)
 let abandoned = false // 조작 화면을 잃어 서버를 껐다
 let mayClose = false
+let relaunches = [] // 다시 켠 시각 (RELAUNCH_WINDOW_MS 안의 것만 남긴다)
 const logLines = []
 
 // 이 desktop 폴더. 빌드한 exe 는 desktop\dist\win-unpacked 에 있다.
@@ -169,9 +175,11 @@ function portReader (onPort) {
   }
 }
 
-async function waitHealthy (timeoutMs = 180000) {
+// child: 기다리는 서버. 그사이 다시 켜서 지금 서버가 바뀌면 그만 기다린다 (새 서버를 잘못 끄지 않게)
+async function waitHealthy (child, timeoutMs = 180000) {
   const until = Date.now() + timeoutMs
   while (Date.now() < until) {
+    if (server !== child) throw new Error('다시 켜서 이전 서버는 기다리지 않습니다')
     if (!alive()) throw new Error('Thursday 가 시작하다 꺼졌습니다')
     // port 는 우리 서버가 그 포트를 잡은 뒤에만 알려 온다 (run_v2.py)
     if (port && (await request({ port, path: '/api/health' })).status === 200) return
@@ -205,35 +213,60 @@ async function start () {
   logFile = path.join(path.dirname(cfg._file), 'last-run.log')
   try { fs.writeFileSync(logFile, '') } catch { logFile = null }
   const intro = playIntro(cfg, splash('Thursday 켜는 중… (처음엔 10~30초)'))
-  server = spawn(cfg.python, ['-X', 'utf8', '-u', runner(), cfg.repo, ...(cfg.args || [])],
+  await launch(cfg, intro)
+}
+
+// 서버를 켜고, 준비되면 앱 화면을 띄운다. intro: 처음 켤 때의 시작 화면 (다시 켤 때는 없음)
+async function launch (cfg, intro = null) {
+  if (closing || abandoned) return
+  port = null // 새 서버가 포트를 잡으면 다시 알려 온다
+  const child = spawn(cfg.python, ['-X', 'utf8', '-u', runner(), cfg.repo, ...(cfg.args || [])],
     { cwd: cfg.repo, windowsHide: true, env: { ...process.env, PYTHONUTF8: '1', THURSDAY_LAUNCHER_CONFIG: cfg._file } })
+  server = child
+  const current = () => server === child // 다시 켠 뒤 늦게 오는 이전 서버의 알림은 쓰지 않는다
   const keep = d => {
     const text = String(d)
     if (logFile) try { fs.appendFileSync(logFile, text) } catch {}
     logLines.push(...text.split(/\r?\n/).filter(Boolean))
     logLines.splice(0, Math.max(0, logLines.length - 200))
   }
-  server.stdout.setEncoding('utf8').on('data', keep)
-  server.stdout.on('data', portReader(p => { port = p }))
-  server.stderr.setEncoding('utf8').on('data', keep)
-  server.stdin.on('error', () => {})
-  server.on('error', e => splash(`Python 을 켜지 못했습니다: ${e.message}`, true))
-  server.on('exit', code => {
+  child.stdout.setEncoding('utf8').on('data', keep)
+  child.stdout.on('data', portReader(p => { if (current()) port = p }))
+  child.stderr.setEncoding('utf8').on('data', keep)
+  child.stdin.on('error', () => {})
+  child.on('error', e => { if (current()) splash(`Python 을 켜지 못했습니다: ${e.message}`, true) })
+  child.on('exit', code => {
     if (logFile) try { fs.appendFileSync(logFile, `[런처] 서버 종료 (코드 ${code})\n`) } catch {}
-    if (closing || abandoned) return
+    if (!current() || closing || abandoned) return
+    if (code === RELAUNCH) return relaunch(cfg)
     if (code === PORT_BUSY) return splash(`Thursday 가 이미 켜져 있는 것 같습니다.\n터미널에서 켠 것이 있으면 끄고 다시 켜 주세요.\n\n${lastLog()}`, true)
     const power = port ? '\n팔이 움직이는 중이었다면 멀티탭을 꺼 주세요.' : ''
     splash(`Thursday 가 꺼졌습니다 (코드 ${code}).${power}\n\n${lastLog()}`, true)
   })
 
   try {
-    await waitHealthy()
+    await waitHealthy(child)
   } catch (e) {
-    if (alive()) await abandon(`${e.message}.`)
+    if (current() && alive()) await abandon(`${e.message}.`)
     return
   }
   await intro // 시작 화면이 끝난 뒤에 앱 화면으로
-  if (!closing && !abandoned && alive() && win) win.loadURL(`http://127.0.0.1:${port}/`).catch(() => {}) // 실패는 did-fail-load 가 처리
+  if (!closing && !abandoned && current() && alive() && win) win.loadURL(`http://127.0.0.1:${port}/`).catch(() => {}) // 실패는 did-fail-load 가 처리
+}
+
+// 앱이 RELAUNCH 로 끝났다 (Pico 초록 버튼, 앱이 ■ 정지를 보낸 뒤). 서버만 다시 켠다.
+// 짧은 시간에 되풀이되면 무언가 잘못된 것이라 멈추고 사람에게 알린다.
+function relaunch (cfg) {
+  const now = Date.now()
+  relaunches = relaunches.filter(t => now - t < RELAUNCH_WINDOW_MS)
+  if (relaunches.length >= RELAUNCH_LIMIT) {
+    note(`${RELAUNCH_WINDOW_MS / 1000}초 안에 ${RELAUNCH_LIMIT}번 넘게 다시 켜려 해서 멈춤`)
+    return splash(`짧은 시간에 너무 자주 다시 켜져서 멈췄습니다 (1분에 ${RELAUNCH_LIMIT}번 넘게).\nPico 와 앱 상태를 확인한 뒤 창을 닫고 다시 켜 주세요.\n\n${lastLog()}`, true)
+  }
+  relaunches.push(now)
+  note(`비상 정지가 풀려 서버를 다시 켭니다 (1분 안 ${relaunches.length}번째)`)
+  splash('다시 켜는 중… (비상 정지를 풀고 앱을 새로 켭니다)')
+  launch(cfg)
 }
 
 async function stopServer () {

@@ -2,7 +2,7 @@
 
 상태 소식 snapshot["cube"] (app/ui/v2/cube.py 가 만든 것) 을 받아 운영 탭 카드에 보인다:
 상태 · 놓은 순서 · 이어지는 해답 수 · 다음 조각 후보 · 물을 것 · 최근 판단, 그리고 3D 큐브 그림.
-그림은 canvas 2D. 놓인 조각은 불투명, 다음 자리는 비치는 색 + 조각 색 점선 테두리 (12/15).
+그림은 canvas 2D. 놓인 조각은 불투명, 다음 자리는 어두운 조각 색 + 조각 색 점선 테두리 (12/17).
 
 node 와 DOM 대역(tests/js/dom_stub.cjs)으로 cube.js 를 그대로 돌린다. node 가 없으면 건너뛴다.
 """
@@ -134,7 +134,7 @@ def test_not_connected():
 
 @needs_node
 def test_next_spot_is_see_through_with_piece_color_edge():
-    """놓인 조각은 불투명. 다음 자리는 조각 색을 비치게 칠하고 테두리를 조각 색으로 (12/15)."""
+    """놓인 조각은 불투명. 다음 자리도 불투명(어두운 조각 색)이고 테두리를 조각 색으로 (12/17)."""
     c = sample(2)
     r = run_js(
         PAGE
@@ -156,6 +156,28 @@ def test_next_spot_is_see_through_with_piece_color_edge():
     assert [f["color"] for f in nxt if f["face"] == "top"] == [r["base"]] * len(
         c["next"][0]["cells"]
     )
+
+
+@needs_node
+def test_next_piece_panel_shows_only_the_next_piece_with_its_name():
+    """옆 「다음 조각」 칸: 다음 조각 이름 · 색 글, 조각 색 테두리. 없으면 숨김 (12/17)."""
+    c = sample(2)
+    extra = """
+const box = S.el(doc, "div", { id: "cube-piece" }, card);
+const name = S.el(doc, "p", { id: "cube-piece-name" }, box);
+const pv = S.el(doc, "canvas", { id: "cube-piece-view" }, box);
+pv.getContext = () => ctx; pv.clientWidth = 120; pv.clientHeight = 120;
+"""
+    r = run_js(
+        PAGE.replace("S.load(", extra + "S.load(")
+        + f"const c = {json.dumps(c)}; push(c);"
+        + "const a = { hidden: box.hidden, name: name.textContent, border: box.style.borderColor,"
+        + " base: win.HBCube.color(c.next[0].piece) };"
+        + "push({ ...c, next: [] }); out({ a, hidden: box.hidden });"
+    )
+    a, letter = r["a"], c["next"][0]["piece"]
+    assert a["hidden"] is False and a["name"].startswith(letter + " (") and a["border"] == a["base"]
+    assert r["hidden"] is True
 
 
 @needs_node

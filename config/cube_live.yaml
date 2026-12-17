@@ -10,3 +10,7 @@ colors: config/cube_live/soma_colors.json
 
 period_s: 0.5   # 몇 초마다 읽나 (12/16: 한 번 읽기가 0.5 초보다 훨씬 짧아져 1.0 → 0.5)
 max_age_s: 3.0  # 위 카메라 화면이 이보다 오래되면 읽지 않음 (카메라 멈춤)
+
+# 판독기 주도 조립 (시험용 spike, docs/intent/reader-led-assembly.md): 판독기가 다음 조각 · 자리를 정해
+# 점선으로 고정하고, 팔은 그 조각만 건넨다. false 면 예전처럼 조립 흐름이 해답 수로 고른다.
+reader_led: true

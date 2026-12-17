@@ -9,6 +9,7 @@ from test_band_handover import piece, skill
 from test_brain_v2 import clock, hub
 
 from app.core import grasp_config
+from app.core.types import SkillResult
 
 
 # ---------------- Skill ----------------
@@ -120,3 +121,75 @@ def test_a_refused_piece_is_tried_again_when_the_next_photo_sees_another_height(
     a.tick(True, set())
     settle(a, two)
     assert len(sk.calls) == 2 and a.holding["follower_1"][0] == "soma_t"
+
+
+# ---------------- 못 집으면 접었다가 다시 보고 집기 (12/17 사용자) ----------------
+BACK = dict(MISS, back_from_miss=True)  # 빈 집게로 놓치고 대기 자리로 돌아옴
+
+
+def folding(two, obs, on=True, fold_says=None):
+    """빗나간 집기 한 번 + 접기 함수를 기록하는 조립 흐름."""
+    sk, folds = Skills(), []
+    w = ws(("soma_p", "S1"))
+    w["timestamp"] = time.time()
+    a = flow(two, sk, lambda: w)
+    a.retry_other = True
+    a.fold_after_miss = on
+
+    def fold(arm, arms, ws_, cancelled):
+        folds.append((arm, set(arms or {})))
+        return fold_says
+
+    a.fold = fold
+    make = a.make_skill
+
+    def with_grip(arms):  # 대기 자리에서 닫아 보니 빈 집게 (끼인 것은 test_put_back)
+        s = make(arms)
+        s.grip_check = lambda arm: SkillResult("SUCCESS", None, {"grip": "empty"}, 0.0, 0.0)
+        return s
+
+    a.make_skill = with_grip
+    sk.pick = lambda arm, obj: ("FAILED", "GRASP_FAILED", dict(obs))
+    a.start()
+    said = a.tick(True, set())
+    said = said + settle(a, two) + a.tick(True, set())
+    for arm in list(two.arm_stops):
+        assert two.release_arm(arm).ok
+    return a, w, folds, said
+
+
+def test_a_missed_pick_folds_the_arm_then_waits_for_a_photo_after_the_fold(two):
+    t0 = time.time()
+    a, w, folds, said = folding(two, BACK)
+    assert folds == [("follower_1", {"follower_1"})]
+    assert a.unfolded_at["follower_1"] >= t0  # 접은 뒤 찍힌 화면으로만 다시 고른다
+    assert any("팔을 접었다가 자리를 다시 보고 집을게요" in s for s in said)
+    a.tick(True, set())
+    assert not a.jobs  # 접기 전 사진으로는 다시 집지 않는다
+    w["timestamp"] = time.time() + 1
+    a.tick(True, set())
+    assert a.jobs  # 새 사진이면 다시 집는다
+    settle(a, two)
+
+
+def test_a_miss_that_did_not_come_back_empty_is_not_folded(two):
+    _, _, folds, said = folding(two, MISS)  # 대기 자리로 못 돌아옴 (back_from_miss 없음)
+    assert folds == [] and not any("팔을 접었다가" in s for s in said)
+
+
+def test_turned_off_it_does_not_fold(two):
+    _, _, folds, said = folding(two, BACK, on=False)
+    assert folds == [] and any("다시 집을게요" in s for s in said)
+
+
+def test_a_failed_fold_keeps_the_old_retry(two):
+    a, _, folds, said = folding(two, BACK, fold_says="길이 안 섬")
+    assert len(folds) == 1 and any("다시 집을게요" in s for s in said)
+    assert not any("팔을 접었다가" in s for s in said)
+
+
+def test_fold_after_miss_config():
+    assert grasp_config.GraspConfig().fold_after_miss is False
+    assert grasp_config.load().fold_after_miss is True
+    with pytest.raises(ValueError, match="fold_after_miss"):
+        grasp_config.from_dict({"fold_after_miss": 1})

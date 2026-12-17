@@ -220,6 +220,62 @@ def test_a_stop_while_coming_back_from_a_miss_is_reported():
     assert "back_from_miss" not in r.observations and r.observations["back_failed"]
 
 
+# ---------------- 놓친 뒤 대기 자리에서 집게 닫아 보기 (12/17 사용자) ----------------
+WAIT = [150.0, 235.0, 150.0, 0.0, 0.0, OPEN]  # 대기 자리, 집게 열림
+
+
+def test_grip_check_closes_an_open_empty_gripper():
+    a = MockJointArm(WAIT, piece_grip=None)
+    r = skill(arms={"follower_1": a, "follower_2": MockJointArm(START)}).grip_check("follower_1")
+    assert r.status == "SUCCESS" and r.observations["grip"] == "empty"
+    assert motion.grip_state(a) == motion.GRIP_EMPTY and not a.stopped
+    assert a.sent[-1][:3] == WAIT[:3]  # 팔은 그 자리
+
+
+def test_grip_check_finds_something_stuck_and_does_not_squeeze_it():
+    a = MockJointArm(WAIT, piece_grip=15.0)  # 무언가 끼어 15% 에서 멈춤
+    r = skill(arms={"follower_1": a, "follower_2": MockJointArm(START)}).grip_check("follower_1")
+    assert r.status == "SUCCESS" and r.observations["grip"] == "held"
+    assert motion.grip_state(a) == motion.GRIP_HELD and not a.stopped
+    assert a.sent[-1][motion.GRIPPER] > CLOSE  # 닫기값으로 계속 밀지 않는다 (과열)
+
+
+def test_grip_check_does_not_move_an_already_empty_gripper():
+    a = MockJointArm(WAIT, piece_grip=None)
+    motion.note_grip(a, motion.GRIP_EMPTY)
+    r = skill(arms={"follower_1": a, "follower_2": MockJointArm(START)}).grip_check("follower_1")
+    assert r.observations["grip"] == "empty" and a.sent == []
+
+
+def test_grip_check_refuses_a_half_closed_gripper():
+    a = MockJointArm([*WAIT[:5], 20.0], piece_grip=None)  # 쥐었는지 모름
+    r = skill(arms={"follower_1": a, "follower_2": MockJointArm(START)}).grip_check("follower_1")
+    assert r.status == "FAILED" and "열려 있지 않음" in r.observations["reason"] and a.sent == []
+
+
+def test_a_failed_wrist_grasp_keeps_the_first_plan_shape_for_putting_back():
+    """손목으로 못 집으면 처음 위 카메라 값으로 계산한 집기 모양을 남긴다 (칸에 되돌릴 때 씀)."""
+
+    class Gave:
+        status, code, steps, reason = "FAILED", "GRASP_FAILED", [], "손목 사진에 조각이 없음"
+
+        def observations(self):
+            return {"wrist_aligned": True, "attempts": 2}
+
+    class Aligner:
+        def run(self, obj, grasp, approach):
+            assert approach() is None
+            return Gave()
+
+    plain = skill().pick_hold("follower_1", piece()).observations["held"]
+    sk = skill()
+    sk.aligner = lambda *args, **kw: Aligner()
+    obs = sk.pick_hold("follower_1", piece()).observations
+    held = obs["held_guess"]
+    assert "held" not in obs  # 쥔 것으로 보지 않는다
+    assert held == plain and {"q_grasp", "q_above", "q_lift", "corners"} <= set(held)
+
+
 # ---------------- 손 위에 놓기 ----------------
 def holding(x=150.0, y=235.0, z=150.0, grip=15.0, release=True):
     """조각을 쥔 팔. release: 집게를 열면 조각이 손으로 빠진다 (False = 끼어 남음)."""

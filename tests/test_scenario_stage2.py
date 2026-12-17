@@ -322,7 +322,8 @@ def test_b17_release_then_no_keeps_assembly_stopped():
 # ---------------------------------------------------------------- B18 다 씀
 def test_b18_all_seven_pieces_end_the_assembly():
     """로봇이 집을 수 있는 조각은 건네고, 못 집는 조각(mock: 팔 2 의 Z · A · P)은 사람이 수납칸에서
-    직접 가져가 쓴다. 7조각을 다 쓰면 "조립 끝"."""
+    직접 가져가 쓴다. 7조각을 다 쓰면 끝낸다 — 다 건넸으면 "조각을 다 건넸어요." (#296 부터
+    "조립 끝!" 없음), 아니면 "조립 끝"."""
     with sc.rig(flow.Case("fold", "asm")) as fr:
         a = fr.brain.assembly
         _start(fr)
@@ -339,7 +340,7 @@ def test_b18_all_seven_pieces_end_the_assembly():
         fr.run_for(2.0)
         says = sc.says(fr)
     assert sorted(fr.table.used()) == sorted(flow.PIECES), (fr.table.where, says[-5:])
-    assert any("조립 끝" in s for s in says), says[-5:]
+    assert any("조립 끝" in s or "조각을 다 건넸어요" in s for s in says), says[-5:]
     assert not a.active
 
 
