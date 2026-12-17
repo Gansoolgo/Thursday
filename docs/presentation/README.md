@@ -23,3 +23,22 @@ python render_svg.py ../img/architecture.svg   # Edge 로 PNG 만들기
 
 - 그림마다 `gen_*.py` 하나다 (`gen_flow.py` → assembly-flow, `gen_stop.py` → estop, `gen_deploy.py` → deployment, `gen_workspace.py` → workspace).
 - 값을 바꾸면 스크립트를 고치고 SVG · PNG 를 다시 만든다.
+
+## 발표 PPT
+
+| 파일 | 내용 |
+|---|---|
+| [thursday-1218_수정본.pptx](thursday-1218_수정본.pptx) | **발표용.** 대시보드형 9장 (시연 구성 → 주요 성과 → 조립 · 안전 · 인식 · 정밀도 · 음성 · 검증 기록), 발표자 노트에 장별 권장 시간 |
+| [thursday-1218.pptx](thursday-1218.pptx) | 수정 전 9장 (비교용) |
+
+- 그래프는 PowerPoint 기본 차트라 PowerPoint 에서 값을 바로 고칠 수 있다.
+- 다시 만들기 (Node.js · `pptxgenjs` 필요, 저장소에는 node 패키지를 넣지 않음):
+
+```powershell
+npm install --prefix $env:TEMP\deck pptxgenjs@3
+$env:NODE_PATH = "$env:TEMP\deck\node_modules"
+cd docs/presentation/src
+node gen_deck.js "../thursday-1218_수정본.pptx"
+```
+
+- 숫자를 바꾸면 `numbers.md` 와 `gen_deck.js` 를 같이 고친다.
