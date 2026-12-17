@@ -73,7 +73,7 @@ Thursday — 작업실 AI 조수 로봇팔. 사용자 말 → 로컬 LLM 계획(
 
 ## 코드 스타일
 
-- 폴더 구조는 `docs/architecture.md` 9장을 따른다 (`app/core`, `app/vision`, `app/skills`, `app/hw`, `app/ui`).
+- 폴더 구조는 `docs/architecture.md` 11장을 따른다 (`app/core`, `app/vision`, `app/skills`, `app/hw`, `app/ui`).
 - 린트: Ruff (`pyproject.toml` 설정). 테스트: pytest (`tests/`).
 - 주석·문서·커밋 메시지는 한국어, 코드 식별자는 영어.
 - 단순하게: 단일 Python 프로세스 + 함수 호출. 필요가 확인되기 전에는 서버·메시지 큐를 추가하지 않는다.
