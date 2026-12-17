@@ -924,12 +924,12 @@ def _state_overlay(client):
     return msg["overlay"]
 
 
-def test_state_carries_overlay_with_zone_slots_and_unknown_note(brain, hub, client):
+def test_state_carries_overlay_with_zone_and_unknown_slots(brain, hub, client):
     shapes = _state_overlay(client)
     kinds = [s["kind"] for s in shapes]
     assert kinds.count("zone") == 1 and kinds.count("slot") == 9
     assert {s["state"] for s in shapes if s["kind"] == "slot"} == {"unknown"}
-    assert any(s["kind"] == "note" and "칸 상태 모름" in s["text"] for s in shapes)
+    assert "note" not in kinds  # "칸 상태 모름" 글은 붙이지 않는다 (12/17)
 
 
 def test_overlay_follows_brain_hands(brain, hub, client):

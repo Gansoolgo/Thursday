@@ -53,11 +53,10 @@ def world(**kw):
 
 
 # ---------------- World State 없음 · 있음 (완료 조건) ----------------
-def test_without_world_state_every_slot_is_unknown_with_one_note(builder):
+def test_without_world_state_every_slot_is_unknown_without_note(builder):
     shapes = builder.shapes()
     assert set(slot_states(shapes).values()) == {"unknown"}
-    notes = by_kind(shapes, "note")
-    assert len(notes) == 1 and "칸 상태 모름" in notes[0]["text"]
+    assert by_kind(shapes, "note") == []  # "칸 상태 모름" 글은 화면에 붙이지 않는다 (12/17)
 
 
 def test_with_world_state_slots_are_full_empty_target_unsure_unknown(builder):
@@ -88,7 +87,7 @@ def test_world_state_dataclass_like_object_also_works(builder):
 def test_invalid_world_state_is_treated_as_unknown(builder):
     shapes = builder.shapes(world=world(valid=False))
     assert set(slot_states(shapes).values()) == {"unknown"}
-    assert "정상이 아님" in by_kind(shapes, "note")[0]["text"]
+    assert by_kind(shapes, "note") == []
 
 
 # ---------------- 손 · 구역 ----------------
@@ -108,7 +107,7 @@ def test_hand_state_unknown_without_calibration(slots):
     assert (
         by_kind(shapes, "zone") == [] and by_kind(shapes, "slot") == []
     )  # 좌표를 모르면 그리지 않는다
-    assert "보정" in by_kind(shapes, "note")[0]["text"]
+    assert by_kind(shapes, "note") == []  # "보정 없음" 글도 붙이지 않는다 (12/17)
 
 
 def test_malformed_hand_is_skipped_not_fatal(builder):

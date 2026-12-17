@@ -37,8 +37,9 @@ OpenCV 로 원본 프레임에 그린다. 이 파일은 카메라 · 모델 · �
    "cell": [i, j, k], "label": "P"}
       소마 큐브 다음 조각 칸 윗면. 이 파일이 아니라 app/ui/v2/cube.py next_shapes 가 만든다 (#235).
 
-칸 상태(World State, PR #195)가 없으면 칸은 모두 "unknown" 이고 "칸 상태 모름" 글이 하나 붙는다.
-카메라 보정(H)이 없으면 구역 · 칸은 그리지 않고 안내 글만 보낸다 (좌표를 모르면 그리지 않는다).
+칸 상태(World State, PR #195)가 없거나 믿을 수 없으면 칸은 모두 "unknown" (점선) 으로 그린다.
+카메라 보정(H)이 없으면 구역 · 칸은 그리지 않는다 (좌표를 모르면 그리지 않는다).
+"칸 상태 모름" · "보정 없음" 안내 글은 화면에 붙이지 않는다 (12/17 시연 화면 정리).
 """
 
 from __future__ import annotations
@@ -498,9 +499,7 @@ class OverlayBuilder:
         화면 표시만 바꾼다 — 손 정지 · 건네기 판단은 hands 로 따로 한다.
         """
         out: list[dict] = []
-        if not self.calibrated:
-            out.append(_note("카메라 보정이 없어 구역 · 칸을 그리지 않아요", "warn"))
-        else:
+        if self.calibrated:  # 보정이 없으면 구역 · 칸을 그리지 않는다 (안내 글도 없음, 12/17)
             for state, label, poly in self._handover:
                 if poly is not None:
                     out.append(
@@ -522,7 +521,8 @@ class OverlayBuilder:
                         "label": "작업 구역",
                     }
                 )
-            states, why = self._slot_states(self.slots, world, set(targets))
+            # 이유 글은 화면에 붙이지 않는다 (12/17)
+            states, _why = self._slot_states(self.slots, world, set(targets))
             for s in self.slots:
                 poly = self._slot_polys.get(s.id)
                 if poly is None:
@@ -537,8 +537,6 @@ class OverlayBuilder:
                         "label": s.id,
                     }
                 )
-            if why:
-                out.append(_note(why, "warn"))
         out.extend(self._hand_shapes(hands, palms))
         return out
 
@@ -548,12 +546,8 @@ def _rect_from_bounds(b: Sequence[float]) -> list[tuple[float, float]]:
     return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
 
 
-def _note(text: str, state: str = "info") -> dict:
-    return {"kind": "note", "shape": "text", "pos": [0.02, 0.05], "text": text, "state": state}
-
-
 def default_builder(cal: tuple | None = None) -> OverlayBuilder:
-    """설정 파일로 만든 기본 빌더. 보정 파일이 없으면 보정 없는 빌더(안내 글만 그림).
+    """설정 파일로 만든 기본 빌더. 보정 파일이 없으면 보정 없는 빌더(구역 · 칸 없이 손만 그림).
 
     cal: (H, 화면 크기). 안 주면 팀 config 값 (다시 맞춘 값은 부른 쪽이 준다).
     """
