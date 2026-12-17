@@ -65,6 +65,18 @@ def test_i7_table_unknown_is_said_after_the_move_if_it_stays_unknown(two):
     assert a._pick_next(set()) == [f"기다릴게요. {asm.WS_UNKNOWN}"]
 
 
+def test_holding_speech_expires_when_the_piece_leaves_the_gripper(two):
+    a = flow(two, Skills(ok_arms=("follower_1",)), lambda: ws(("soma_p", "S1")))
+    a.start()
+    a.tick(True, set())
+    said = settle(a, two)
+    cue = next(text for text in said if "들고 있어요" in text)
+    current = a.speech_checks[cue]
+    assert current()
+    a._gave("follower_1", "soma_p", "hand")
+    assert not current()
+
+
 def test_i8_failure_code_alone_is_said_in_words():
     """I8: 실패 코드 이름("GRASP_FAILED")은 읽지 않고 사람 말로만 한다."""
     from app.core.brain import code_words

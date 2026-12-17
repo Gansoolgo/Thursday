@@ -19,6 +19,9 @@ from test_brain_v2 import (  # noqa: F401 — pytest fixture
 )
 
 from app.core import config_v2 as cv
+from app.core.voice_loop import VoiceLoop
+from app.hw.speaker import MockSpeaker
+from tests.test_voice_loop_v2 import wait_until
 
 
 def direct(hub, world, clock, said):  # noqa: F811
@@ -38,6 +41,25 @@ def test_command_runs_without_asking(hub, world, clock, said):  # noqa: F811
     assert world.run_calls and said[-1] == "다 했어요."
     # 실행 직전 지금 작업대로 Gate 를 한 번 더 지났다
     assert len(world.gate_calls) >= 2
+
+
+def test_speaker_keeps_only_the_latest_finished_job_announcement(hub, world, clock, said):  # noqa: F811
+    b = direct(hub, world, clock, said)
+    speaker = MockSpeaker()
+    loop = VoiceLoop(b, speaker=speaker)
+    b.voice = loop
+    for _ in range(2):
+        voice(b, ROBOT, clock)
+        finish(b, hub)
+    assert len(world.run_calls) == 2
+    assert [line["text"] for line in b.said].count("다 했어요.") == 2
+
+    loop.start()  # 밀린 시작 안내와 지난 작업의 완료 안내는 자막에만 남는다.
+    try:
+        assert wait_until(lambda: not loop.mouth_busy())
+        assert speaker.said == ["다 했어요."]
+    finally:
+        loop.stop()
 
 
 def test_default_still_asks(hub, world, clock, said):  # noqa: F811

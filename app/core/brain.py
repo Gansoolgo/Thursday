@@ -1165,21 +1165,33 @@ class Brain:
             return "restart"
         return None
 
-    def _talk(self, text: str, aloud: bool = True) -> None:
+    def _talk(
+        self, text: str, aloud: bool = True, *, current: Callable[[], bool] | None = None
+    ) -> None:
         """자막(said)에 남기고, aloud 면 소리로도 낸다 (맨 위 설명의 "소리로 내는 말")."""
         self.said.append({"t": self.clock(), "text": text})
         del self.said[:-20]
         if not aloud:
             return
         try:
-            self.speak(text)
+            if current is not None and self.voice is not None:
+                self.voice.say(text, current=current)
+            else:
+                self.speak(text)
             self.speak_error = None
         except Exception as e:  # 소리가 안 나도 자막 · 기록은 남는다
             self.speak_error = f"{type(e).__name__}: {e}"
 
-    def _say(self, text: str, f: str = "IDLE", aloud: bool = True) -> None:
+    def _say(
+        self,
+        text: str,
+        f: str = "IDLE",
+        aloud: bool = True,
+        *,
+        current: Callable[[], bool] | None = None,
+    ) -> None:
         self._step("say", f, f'로봇 말: "{text}"')
-        self._talk(text, aloud)
+        self._talk(text, aloud, current=current)
 
     def _note(self, text: str, f: str = "IDLE") -> None:
         """_say 와 같게 기록하되 소리는 내지 않는다."""
@@ -2112,7 +2124,7 @@ class Brain:
             q = self._new_q(
                 "plan", "", text=text, plan=plan, check=r.get("check", True), lat=lat, **kw
             )
-            self._say(f"{_spoken(plan)}.")
+            q["announce_start"] = True
             self.t_active = self.clock()
             self._start_skills(q, 0)  # 지금 작업대로 Gate · 손 · 단계를 다시 본다
             return
@@ -2291,7 +2303,20 @@ class Brain:
         )
         self._job_started(p, asked, steps, started, m, blocked)
         if self.job is not None and self.job["m"] is m:
-            self.job["ws"] = ws  # 이어 가기가 집을 조각 자리를 보려고
+            job = self.job
+            job["ws"] = ws  # 이어 가기가 집을 조각 자리를 보려고
+            if p.get("announce_start"):
+                self._say(
+                    f"{_spoken(checked)}.",
+                    "EXECUTE",
+                    current=lambda: (
+                        self.job is job
+                        and not m["done"]
+                        and not job.get("stopped")
+                        and self._stop_seq() == job["seq"]
+                        and not self.hub.estop
+                    ),
+                )
 
     def _start_guard(self, p: dict, known: set, blocked: list[str]) -> Callable[[], str | None]:
         def guard() -> str | None:
@@ -2431,7 +2456,13 @@ class Brain:
             if p.get("errand"):  # 맡긴 정리: 사람이 없으니 말하지 않고 적어 둔다 (F1)
                 self._errand_result(job, None)
             elif not p.get("rest"):  # 쉬는 자세로 접기는 시작할 때 말했다
-                self._talk("다 했어요.")
+                gen, seq = self.gen, self._stop_seq()
+                self._talk(
+                    "다 했어요.",
+                    current=lambda: (
+                        self.job is None and self.gen == gen and self._stop_seq() == seq
+                    ),
+                )
             if p.get("plan") and not p.get("errand"):
                 self.tidy.job_ok()
             if not p.get("fold"):
@@ -3713,8 +3744,9 @@ class Brain:
                     job = self.job
                     if job is not None and not job["m"]["done"] and not job.get("stopped"):
                         job["stopped"] = "assembly"
+                checks = getattr(self.assembly, "speech_checks", {})
                 for text in said:
-                    self._say(text, self.log.fsm)
+                    self._say(text, self.log.fsm, current=checks.get(text))
                 # 조립이 정지를 늦게 알아챘다 (그새 화면에서 이미 풀림) — 풀 때 못 물었으니
                 # 지금 묻는다
                 self._ask_resume()

@@ -51,6 +51,7 @@ ECHO_STOP_MAX_S = (
 SHORT_STOP_WORDS = 2  # 호출어 없이 두뇌가 정지로 읽는 말("그만")은 이 낱말 수까지만 받는다
 # 이어 말하기: 음성으로 받은 말 뒤 이 시간 안에 Thursday 가 한 말만 "대답" 으로 본다
 FOLLOW_REPLY_S = 30.0
+MOTION_SPEECH_MAX_WAIT_S = 3.0  # 움직임 안내는 이 시간 안에 재생을 시작할 수 있을 때만 읽는다
 # 서로 한마디씩 (작업 3.4 다음, 12/14): 부르면 "네?", 못 알아들으면 한 번 되묻는다.
 # 요즘 음성 비서(Alexa · 구글)가 하는 방식 — 듣는 중인지 알리고, 말을 조용히 버리지 않는다.
 ACK_TEXT = "네?"
@@ -163,8 +164,10 @@ class VoiceLoop:
         self._ear_off = threading.Event()  # 귀만 끈다 (모델 없음) — 입은 계속 돈다
         self._ear_thread: threading.Thread | None = None
         self._mouth_thread: threading.Thread | None = None
-        # (문장, 그 문장이 묻는 질문 번호). 가득 차면 가장 오래된 문장부터 버린다
-        self._queue: deque[tuple[str, int | None]] = deque(maxlen=8)
+        # (문장, 질문 번호, 재생 조건, 넣은 시각). 가득 차면 가장 오래된 말부터 버린다.
+        self._queue: deque[tuple[str, int | None, Callable[[], bool] | None, float]] = deque(
+            maxlen=8
+        )
         self._gen = 0  # 켜고 끌 때마다 올라간다 — 옛 스레드가 새 스레드와 같이 돌지 않게
         # 두뇌로 넘길 말 (정지 말은 여기를 거치지 않는다)
         self._hearq: deque[tuple[Utterance, int, bool]] = deque(maxlen=8)
@@ -260,14 +263,14 @@ class VoiceLoop:
             pass
 
     # ---------- 입 ----------
-    def say(self, text: str) -> None:
+    def say(self, text: str, *, current: Callable[[], bool] | None = None) -> None:
         """두뇌가 부르는 말하기. 큐에 넣기만 하고 바로 돌아온다 (소리는 입 스레드가 낸다)."""
         if not text or self.speaker is None:
             return
         q = self.brain.question  # 질문이 말이 되는 순간 번호를 묶는다 (다른 질문과 안 헷갈리게)
         qid = q["qid"] if q is not None and q.get("prompt") == text else None
         with self._lock:
-            self._queue.append((text, qid))
+            self._queue.append((text, qid, current, self.clock()))
         self._wake.set()
 
     def mouth_busy(self) -> bool:
@@ -304,17 +307,36 @@ class VoiceLoop:
                 self._wake.wait(0.2)
                 self._wake.clear()
                 continue
-            self._speak_one(*item)
+            text, qid, current, queued = item
+            q = self.brain.question
+            if (qid is not None and (q is None or q["qid"] != qid)) or (
+                current is not None
+                and (not 0 <= self.clock() - queued <= MOTION_SPEECH_MAX_WAIT_S or not current())
+            ):
+                self._speaking = False
+                if current is not None:
+                    self.brain.log.note(
+                        "motion_speech",
+                        {"text": text, "queued_at": queued, "skipped_at": self.clock()},
+                    )
+                self._maybe_follow_up()
+                continue
+            self._speak_one(text, qid, queued_at=queued if current is not None else None)
 
-    def _speak_one(self, text: str, qid: int | None = None) -> None:
+    def _speak_one(
+        self, text: str, qid: int | None = None, *, queued_at: float | None = None
+    ) -> None:
         # 소리로만 짧게 다듬는다 (#280). 질문 비교 · 듣는 창은 아래에서 원래 문장(text)으로 본다
         style = getattr(self.brain, "speech_style", None)
         sound = text if style is None else style.sound(text)
         self.guard.speaking_started(self.clock(), example=self.turn.mentions_wake(sound))
         self._speaking = True
         self._publish_ear()
+        dispatched_at = self.clock()
+        played = False
         try:
             ok = self.speaker.say(sound)
+            played = ok is not False
             if ok is False:
                 self.say_failures += 1
                 err = getattr(self.speaker, "last_error", "") or "말하기 실패"
@@ -327,8 +349,20 @@ class VoiceLoop:
                 "error": f"{type(e).__name__}: {e}",
             }
         finally:
-            self.guard.speaking_finished(self.clock())
+            finished_at = self.clock()
+            self.guard.speaking_finished(finished_at)
             self._speaking = False
+        if queued_at is not None:
+            self.brain.log.note(
+                "motion_speech",
+                {
+                    "text": text,
+                    "queued_at": queued_at,
+                    "dispatched_at": dispatched_at,
+                    "finished_at": finished_at,
+                    "ok": played,
+                },
+            )
         self._question_spoken(text, qid)
         if text in LISTEN_AGAIN:  # "네?" · 되묻기를 마친 때부터 다시 기다린다
             with self._lock:

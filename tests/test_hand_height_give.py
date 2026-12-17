@@ -98,7 +98,7 @@ class HeightSkills(Skills):
     def make(self, arms):
         fake, box = super().make(arms), self
 
-        def hand_over(arm, hand, hand_ok=None, held=None, **more):
+        def hand_over(arm, hand, hand_ok=None, held=None, *, on_release=None, **more):
             box.tops.append(more)
             t = time.time()
             if box.reason:

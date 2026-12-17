@@ -152,7 +152,10 @@ def holding(x=150.0, y=235.0, z=150.0, grip=15.0, release=True):
 def test_hand_over_goes_above_the_hand_opens_and_backs_off():
     a = holding()
     sk = skill(arms={"follower_1": a, "follower_2": MockJointArm(START)})
-    r = sk.hand_over("follower_1", (120.0, 187.0))
+    releases = []
+    r = sk.hand_over(
+        "follower_1", (120.0, 187.0), on_release=lambda ts: releases.append(len(a.sent))
+    )
     assert r.status == "SUCCESS", r.observations
     assert a.sent[0][:3] == pytest.approx([120.0, 187.0, 130.0], abs=1.0)  # 손 위 정한 높이
     assert a.sent[0][motion.GRIPPER] == 15.0  # 쥔 집게 그대로 (닫기값까지 밀지 않음)
@@ -161,6 +164,7 @@ def test_hand_over_goes_above_the_hand_opens_and_backs_off():
     assert a.sent[2][motion.GRIPPER] == OPEN  # 물러나는 동안은 연 채 (받는 손가락)
     # 대기 자리에 온 뒤 그 자리에서 빈 집게를 닫는다 (12/09)
     assert a.sent[3][:5] == a.sent[2][:5] and a.sent[3][motion.GRIPPER] == CLOSE
+    assert releases == [2]  # 열기·복귀·닫기 중 열기 직후 한 번만 알린다.
     assert a.stops == 0
 
 
@@ -373,9 +377,13 @@ def test_arrival_opens_only_after_the_gripper_is_seen_over_the_palm():
 
 def test_arrival_never_seen_keeps_the_piece_and_stops():
     a = holding()
-    r = arrival_skill(a).hand_over("follower_1", (120.0, 187.0), lambda: "", lambda: "안 보임")
+    releases = []
+    r = arrival_skill(a).hand_over(
+        "follower_1", (120.0, 187.0), lambda: "", lambda: "안 보임", on_release=releases.append
+    )
     assert r.failure_code == "ESTOP" and r.observations["no_arrival"] == "안 보임"
     assert a.stopped and not opened(a) and "released" not in r.observations
+    assert releases == []
 
 
 def test_arrival_seen_but_the_arm_is_not_there_does_not_open():

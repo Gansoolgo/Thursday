@@ -1703,6 +1703,8 @@ class BandHandover:
         arrived: Callable[[], str] | None = None,
         held: Mapping | None = None,
         hand_top_mm: float | None = None,
+        *,
+        on_release: Callable[[float], None] | None = None,
     ) -> SkillResult:
         """쥔 조각을 손 위 (hand_xy, 정한 높이) 에 놓고 대기 자리로 물러난다.
 
@@ -1722,6 +1724,7 @@ class BandHandover:
         observations["hand_gone"] 에 이유가 남는다 (ESTOP).
         집게를 연 뒤에는 observations["released"] = True — 물러나기가 멈춰도 조각은 건넨 것이다
         (물러날 때는 손을 보지 않는다. 로봇 구역 손 정지는 두뇌가 맡는다).
+        on_release 는 열기 단계가 성공했을 때 그 시각을 받고, 팔은 이어서 물러난다.
         """
         t0 = self.clock()
         obs: dict = {"arm": arm_id, "hand_mm": [float(hand_xy[0]), float(hand_xy[1])]}
@@ -1775,6 +1778,8 @@ class BandHandover:
                 obs["released"] = True  # 여는 중에 멈춤 — 조각은 손에 건넸거나 떨어졌다
             return r
         obs["released"] = True
+        if on_release is not None:
+            on_release(self.clock())
         return self._run(arm_id, back, obs, t0, box)
 
     def give_z(self, arm_id: str, held: Mapping | None, hand_top_mm: float | None = None) -> float:
@@ -1839,6 +1844,8 @@ class BandHandover:
         slot_id: str,
         held: Mapping | None,
         hand_ok: Callable[[], str] | None = None,
+        *,
+        on_release: Callable[[float], None] | None = None,
     ) -> SkillResult:
         """쥔 조각을 전달 칸 slot_id 에 가르친 자세로 놓고 대기 자리로 돌아온다.
 
@@ -1846,6 +1853,7 @@ class BandHandover:
         hand_ok(): 전달 칸 가까이 손이 없으면 "", 있거나 모르면 이유. 명령 직전마다 · 움직이는
         동안 본다 (놓은 뒤 돌아올 때도). 걸리면 그 자리에 서고 observations["hand_gone"] 에 이유.
         집게를 연 뒤에는 observations["released"] = True (조각은 전달 칸에 놓았다).
+        on_release 는 열기 단계가 성공했을 때 그 시각을 받는다.
         """
         t0 = self.clock()
         obs: dict = {"arm": arm_id, "slot": slot_id, "stage": "plan"}
@@ -1915,6 +1923,8 @@ class BandHandover:
                     obs["released"] = True  # 여는 중에 멈춤 — 전달 칸에 놓았거나 떨어졌다
             return r
         obs["released"] = True
+        if on_release is not None:
+            on_release(self.clock())
         return self._arrived(arm_id, self._run(arm_id, back, obs, t0, wide, hand_ok), obs, t0)
 
     def place_back(

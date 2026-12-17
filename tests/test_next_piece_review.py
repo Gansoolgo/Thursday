@@ -167,8 +167,12 @@ def test_p1_2_recheck_place_held_checks_that_the_arm_came_back():
         return [60.0, 130.0, 80.0, *t[3:]] if t[2] > 140.0 else None
 
     arm = LagArm([150.0, 235.0, 150.0, 0.0, 0.0, 15.0], stuck)
-    r = drop_skill(arm).place_held("follower_1", "H1", HELD)
+    releases = []
+    r = drop_skill(arm).place_held(
+        "follower_1", "H1", HELD, on_release=lambda ts: releases.append(len(arm.sent))
+    )
     assert r.status == "HOLD" and r.observations.get("released") is True  # 놓기는 했다
+    assert len(releases) == 1 and releases[0] < len(arm.sent)  # 복귀 명령 전에 알렸다.
     # 대기 자리에 안 왔으니 빈 집게를 닫지 않고 그 자리에 세운다 (12/09 빈 집게 닫기 전 도착 확인)
     assert r.observations["run_status"] == "FAILED"
     assert "집게 안 닫음" in r.observations["run_message"] and arm.stopped
