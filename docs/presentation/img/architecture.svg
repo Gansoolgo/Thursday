@@ -30,7 +30,7 @@
 <text x="440.0" y="490.85" font-size="21" font-weight="700" fill="#1B2A4A" text-anchor="middle">조각 분할 → 작업대 상태</text>
 <text x="440.0" y="513.85" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">YOLO 분할 · 칸마다 무엇이 있나</text>
 <rect x="300" y="590" width="280" height="110" rx="12" fill="#E8EFFB" stroke="#2F5FB3" stroke-width="2.5"/>
-<text x="440.0" y="640.85" font-size="21" font-weight="700" fill="#1B2A4A" text-anchor="middle">큐브 판독기</text>
+<text x="440.0" y="640.85" font-size="21" font-weight="700" fill="#1B2A4A" text-anchor="middle">판독기</text>
 <text x="440.0" y="663.85" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">깊이 높이 + 색으로 쌓인 조각 읽기</text>
 <rect x="665" y="140" width="290" height="110" rx="12" fill="#E8EFFB" stroke="#2F5FB3" stroke-width="2.5"/>
 <text x="810.0" y="179.35" font-size="21" font-weight="700" fill="#1B2A4A" text-anchor="middle">명령 이해</text>

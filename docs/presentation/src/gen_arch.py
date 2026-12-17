@@ -27,7 +27,7 @@ g.box(X1, R4, W1, H, "측면 카메라", ["HP60C"], "hw")
 g.box(X2, R1, W2, H, "음성 인식", ["Whisper turbo · GPU"], "ai")
 g.box(X2, R2, W2, H, "손 · 손바닥", ["MediaPipe + 손바닥 분할 · CPU"], "ai")
 g.box(X2, R3, W2, H, "조각 분할 → 작업대 상태", ["YOLO 분할 · 칸마다 무엇이 있나"], "ai")
-g.box(X2, R4, W2, H, "큐브 판독기", ["깊이 높이 + 색으로 쌓인 조각 읽기"], "calc")
+g.box(X2, R4, W2, H, "판독기", ["깊이 높이 + 색으로 쌓인 조각 읽기"], "calc")
 
 # 판단
 g.box(X3, R1, W3, H, "명령 이해", ["규칙 먼저", "못 알아들은 말만 Phi-4-mini · GPU"], "calc")

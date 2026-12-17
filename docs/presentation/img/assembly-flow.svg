@@ -15,7 +15,7 @@
 <text x="960.0" y="187.35" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">다른 팔은 그다음 조각을 미리 집음</text>
 <text x="960.0" y="210.35" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">조각마다 가드레일 검사</text>
 <rect x="1210" y="120" width="350" height="120" rx="12" fill="#F0EBF9" stroke="#6B4FA8" stroke-width="2.5"/>
-<text x="1385.0" y="164.35" font-size="21" font-weight="700" fill="#1B2A4A" text-anchor="middle">띠 앞 대기 자리에서 기다림</text>
+<text x="1385.0" y="164.35" font-size="21" font-weight="700" fill="#1B2A4A" text-anchor="middle">띠 앞 기다리는 자리에서 기다림</text>
 <text x="1385.0" y="187.35" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">“B 들고 있어요.</text>
 <text x="1385.0" y="210.35" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">왼쪽에 손을 펴 주세요.”</text>
 <path d="M340,180.0 L400,180.0" fill="none" stroke="#5A6478" stroke-width="2.6" marker-end="url(#ar-ink)"/>
@@ -65,7 +65,7 @@
 <text x="792" y="560" font-size="22" font-weight="700" fill="#1B2A4A" text-anchor="start">못 집었을 때 — 멈추지 않고 이어 간다</text>
 <circle cx="806" cy="599" r="14" fill="#D9822B"/>
 <text x="806" y="605" font-size="16" font-weight="700" fill="#fff" text-anchor="middle">1</text>
-<text x="832" y="606" font-size="18" font-weight="400" fill="#1B2A4A" text-anchor="start">대기 자리로 돌아와 집게를 닫아 본다</text>
+<text x="832" y="606" font-size="18" font-weight="400" fill="#1B2A4A" text-anchor="start">기다리는 자리로 돌아와 집게를 닫아 본다</text>
 <circle cx="806" cy="641" r="14" fill="#D9822B"/>
 <text x="806" y="647" font-size="16" font-weight="700" fill="#fff" text-anchor="middle">2</text>
 <text x="832" y="648" font-size="18" font-weight="400" fill="#1B2A4A" text-anchor="start">다 닫힘(빈 집게) → 팔을 접고, 가리지 않은 화면으로 다시 보고 집기</text>

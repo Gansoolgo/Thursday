@@ -19,7 +19,7 @@
 <text x="490.0" y="342" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">손바닥 분할 (hand3)</text>
 <text x="490.0" y="376" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">손 찾기 MediaPipe</text>
 <text x="490.0" y="410" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle"></text>
-<text x="490.0" y="444" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">큐브 판독 (깊이 + 색 계산)</text>
+<text x="490.0" y="444" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">판독기 (깊이 + 색 계산)</text>
 <text x="490.0" y="478" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">두뇌 · 가드레일 · Skill</text>
 <rect x="642" y="220" width="270" height="330" rx="12" fill="#F1F3F6" stroke="#5A6478" stroke-width="2.5" stroke-dasharray="8 5"/>
 <text x="777.0" y="264" font-size="28" font-weight="800" fill="#1B2A4A" text-anchor="middle">NPU</text>
