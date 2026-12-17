@@ -28,10 +28,10 @@ cd $HOME\Desktop
 git clone https://github.com/Gansoolgo/Thursday.git
 cd Thursday
 
-# 4) 가상환경과 개발 도구 (코드가 생기면 requirements.txt도 설치)
+# 4) 가상환경과 패키지 (CI 와 같은 설치)
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements-dev.txt
+python -m pip install -r requirements.txt -r requirements-dev.txt
 ```
 
 - GitHub 로그인 창이 뜨면 브라우저로 로그인하면 됩니다 (Git Credential Manager).

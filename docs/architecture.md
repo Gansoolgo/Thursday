@@ -122,7 +122,7 @@ flowchart LR
 | NPU | 기본값으로는 쓰지 않음 | `inference`에 NPU 배정 없음 |
 
 - 팔 신호선은 Pico를 거친다. Pico는 노트북에 가상 COM 3개(팔로워 1 버스, 팔로워 2 버스, 제어)로 보인다 ([firmware/pico_estop/README.md](../firmware/pico_estop/README.md)).
-- 팔 포트는 서보 기판 시리얼 번호로 고른다 (`devices.yaml` `robots`).
+- 팔 포트는 `devices.yaml` `robots`의 `port`를 먼저 쓰고, 비어 있으면 서보 기판 시리얼 번호로 찾는다 (`app/hw/robot.py` `pick_port`). Pico를 거치면 포트가 Pico 시리얼로 보여 시리얼로는 못 찾으므로 `port`를 적는다.
 - 리더 팔 2대는 원격조작에만 쓴다. 조립과 건네기에는 쓰지 않는다.
 - 손목 카메라와 측면 카메라로 집기를 돕는 기능은 기본값이 꺼져 있다 (`hanbang_v2.yaml` `camera_assist`). 측면 카메라는 판독기와 손바닥 화면에 쓴다.
 
@@ -602,7 +602,7 @@ stateDiagram-v2
 
 ### 8-2. 소프트웨어 안전 장치
 
-12/16부터 `grasp.yaml keep_going: true`다. 손 때문에 팔을 세우는 소프트웨어 정지를 끄고, 비상 정지는 Pico가 맡는다.
+12/16부터 `grasp.yaml keep_going: true`다. 움직이는 팔을 손 때문에 바로 세우는 소프트웨어 정지를 끄고, 비상 정지는 Pico가 맡는다. 새 동작을 시작하기 전과 칸 쪽으로 가기 직전의 손 확인은 남는다.
 
 | 안전 장치 | 지금 | 하는 일 | 맡은 곳 |
 |---|---|---|---|
@@ -612,8 +612,9 @@ stateDiagram-v2
 | 화면 소식 감시 | 켜짐 | 실행 중 `beat`가 3초 넘게 끊기면 팔 정지 | hub `skill-job-watch` |
 | 보정이 틀어지면 막기 | 켜짐 | 켤 때 마커가 `calib_block_mm` 넘게 틀어졌으면 작업 시작 안 함 | `calib.py` → hub |
 | 부하 · 온도 | 켜짐 | 부하 85% · 온도 65°C면 그 팔만 세웠다 저절로 풂 | 조립 흐름 |
-| 로봇 구역 손 | 정리만 기다림 | 조립 · 시킨 일은 손이 있어도 세우거나 기다리지 않는다. 맡긴 정리 · 자동 정리만 로봇 쪽에 손이 없을 때 한 단계씩 한다 | 두뇌 |
-| 손 정지 (움직이는 팔 세우기) | 꺼짐 | `hand_stops = False` | `runtime.keep_going` |
+| 로봇 구역 손 · 새 동작 | 켜짐 | 그 팔 가까이 로봇 구역에 손이 있거나 손 위치를 모르면 새 집기 · 정리 단계를 시작하지 않고 기다린다 | 두뇌 → 조립 흐름 (`_robot_arms`) |
+| 로봇 구역 손 · 칸 쪽 걸음 | 켜짐 | 칸에 놓거나 칸 쪽으로 돌아가기 직전 그 팔 가까이 손이 보이면 그 팔만 세우고 "손을 빼면 돌아갈게요" | 조립 흐름 `slot_ok` · `zone_ok` |
+| 손 정지 (움직이는 팔 바로 세우기) | 꺼짐 | `hand_stops = False` | `runtime.keep_going` |
 | 손 감지 멈춤 정지 | 꺼짐 | 실행 · 원격조작 중 손 감지가 멈춰도 세우지 않음 | 두뇌 `tick` |
 | 조립 시작 직전 손 확인 | 꺼짐 | 조립 작업 시작 직전 손 검사를 건너뜀 | 두뇌 `_assembly_guard` |
 
@@ -659,7 +660,7 @@ sequenceDiagram
 | 설정 | 값 | 뜻 |
 |---|---|---|
 | `cube_live.yaml` `reader_led` | true | 판독기 주도 조립 (false = 예전 고르기) |
-| `grasp.yaml` `keep_going` | true | 손 때문에 세우지 않고 이어 감, 못 집은 조각은 미룸 |
+| `grasp.yaml` `keep_going` | true | 움직이는 팔을 손 때문에 바로 세우지 않고 이어 감, 못 집은 조각은 미룸 |
 | `grasp.yaml` `palm_fixed` | true | 처음 본 손바닥 자리에 고정해 놓기 |
 | `grasp.yaml` `fold_after_miss` | true | 못 집으면 집게를 닫아 보고 접었다가 다시 보기 |
 | `grasp.yaml` `stop_one_arm` | true | 부하 · 온도 정지는 그 팔만 |

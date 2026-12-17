@@ -17,7 +17,7 @@
 | 실험 기록 (시도·실패 포함) | `docs/records/experiments/` | 무언가를 시험해 봤을 때 | [실험 기록 양식](../records/templates/experiment.md) |
 | 데이터 카드 (사진·녹음 등) | `docs/records/data/` | 데이터를 모으거나 바꿨을 때 | [데이터 카드 양식](../records/templates/data-card.md) |
 | M1 결과 숫자 | [records/m1/results-m1.md](../records/m1/results-m1.md) | M1 Issue를 끝낼 때 | 표에 숫자만 채우기 |
-| 반복 시험 기록 | `logs/trials.jsonl` (자동) | M2부터 코드가 기록 | [평가 계획](../plan/evaluation.md) 4장 |
+| 앱 사건 기록 | `logs/hanbang2/<날짜>.jsonl` (자동, 저장소에 올리지 않음) | 앱이 명령 하나를 끝낼 때마다 | [인터페이스 규격](../interfaces.md) 6장 |
 | 환경·버전 | 실험 기록 "환경" 칸 + `requirements.txt` | 설치·버전이 바뀔 때 | 없음 |
 | Issue 결과 요약 | Issue 맨 아래 "결과 기록" + 댓글 | Issue를 닫을 때 | 템플릿에 있음 |
 | 무엇을 바꿨나 | PR 본문, 커밋 메시지 | PR 올릴 때 | PR 템플릿 |
