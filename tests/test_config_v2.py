@@ -242,8 +242,8 @@ def test_bad_asr_prompt_values_stop(voice):
 def test_wrist_roll_defaults_to_off_and_loads():
     d = cv.from_dict(None)
     assert d.wrist_roll == () and d.roll_deg("follower_1") is None
-    c = cv.from_dict({"wrist_roll": {"follower_1": 0, "follower_2": -90.5}})
-    assert c.roll_deg("follower_1") == 0.0 and c.roll_deg("follower_2") == -90.5
+    c = cv.from_dict({"wrist_roll": {"follower_1": 0, "follower_2": -79.5}})
+    assert c.roll_deg("follower_1") == 0.0 and c.roll_deg("follower_2") == -79.5
     assert cv.load().roll_deg("follower_1") == 1.5  # 저장소 값은 사람이 잰 값 (12/09 반듯한 손목)
 
 
@@ -252,6 +252,7 @@ def test_wrist_roll_defaults_to_off_and_loads():
     [
         ({"follower_1": -80}, "wrist_roll.follower_1"),  # 팔 1 손목은 -70° 까지 (케이블)
         ({"follower_2": 170}, "wrist_roll.follower_2"),  # 관절 5 최대 163°
+        ({"follower_2": -90.5}, "wrist_roll.follower_2"),  # 팔 2 손목은 -80° 까지 (12/16)
         ({"follower_1": "0"}, "숫자"),
         ({"follower_1": True}, "숫자"),
         ({"follower_1": [0]}, "숫자"),
