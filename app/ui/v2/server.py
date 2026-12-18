@@ -566,7 +566,9 @@ class ScreenServer:
         return self._overlay
 
     def overlay_shapes(self) -> list[dict]:
-        """위 카메라 화면에 겹쳐 그릴 도형 (손 · 구역 · 칸 + 다음 큐브 조각 자리).
+        """위 카메라 화면에 겹쳐 그릴 도형 (손 · 구역 · 칸).
+        다음 큐브 조각 자리(cube 도형)는 붙이지 않는다 (12/17 시연 화면 정리).
+        소마 큐브 카드에는 그대로 보인다.
         실패해도 상태 소식은 계속 간다."""
         try:
             builder = self.overlay_builder()
@@ -582,17 +584,7 @@ class ScreenServer:
             shapes = builder.shapes(hands=list(self.brain.hands), world=world, palms=palms)
         except Exception as e:
             shapes = [_warn_note(f"겹쳐 그리기 오류: {type(e).__name__}", 0.05)]
-        return shapes + self.cube_shapes()
-
-    def cube_shapes(self) -> list[dict]:
-        """소마 큐브 다음 조각 자리 (#235 PR-C). 실패하면 안내 글 하나만 (다른 도형은 그대로)."""
-        overlay = getattr(getattr(self.brain, "cube_loop", None), "overlay", None)
-        if not callable(overlay):
-            return []
-        try:
-            return list(overlay())
-        except Exception as e:
-            return [_warn_note(f"큐브 자리 그리기 오류: {type(e).__name__}", 0.12)]
+        return shapes
 
     def overlay_side_shapes(self) -> list[dict]:
         """측면 카메라에 겹쳐 그릴 손바닥 모델 손 (화면용, 판단 없음). 없거나 깨지면 [].
