@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" font-family="'Malgun Gothic','Apple SD Gothic Neo',sans-serif">
+<defs><marker id="ar-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5A6478"/></marker><marker id="ar-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#C7372F"/></marker><marker id="ar-blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2F5FB3"/></marker><marker id="ar-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2F7D4A"/></marker><marker id="ar-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#D9822B"/></marker></defs>
+<rect width="1600" height="900" fill="#fff"/>
+<text x="56" y="62" font-size="34" font-weight="700" fill="#1B2A4A" text-anchor="start">장치 배치 — 인터넷 없이 노트북 한 대</text>
+<rect x="40" y="115" width="900" height="735" rx="18" fill="#FAFBFC" stroke="#5A6478" stroke-width="3"/>
+<text x="68" y="161" font-size="24" font-weight="700" fill="#1B2A4A" text-anchor="start">노트북 — Intel Core Ultra 5 225H · Windows 11</text>
+<text x="68" y="191" font-size="17" font-weight="400" fill="#4A5468" text-anchor="start">OpenVINO 로 모델을 칩에 나눠 올림</text>
+<rect x="68" y="220" width="270" height="330" rx="12" fill="#FDF1E4" stroke="#D9822B" stroke-width="2.5"/>
+<text x="203.0" y="264" font-size="28" font-weight="800" fill="#1B2A4A" text-anchor="middle">iGPU</text>
+<text x="203.0" y="308" font-size="17" font-weight="700" fill="#1B2A4A" text-anchor="middle">음성 인식</text>
+<text x="203.0" y="342" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">Whisper large-v3-turbo INT8</text>
+<text x="203.0" y="376" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle"></text>
+<text x="203.0" y="410" font-size="17" font-weight="700" fill="#1B2A4A" text-anchor="middle">언어 모델</text>
+<text x="203.0" y="444" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">Phi-4-mini INT4</text>
+<text x="203.0" y="478" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">(규칙이 못 알아들은 말만)</text>
+<rect x="355" y="220" width="270" height="330" rx="12" fill="#FDF1E4" stroke="#D9822B" stroke-width="2.5"/>
+<text x="490.0" y="264" font-size="28" font-weight="800" fill="#1B2A4A" text-anchor="middle">CPU</text>
+<text x="490.0" y="308" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">조각 분할 YOLO (soma_seg)</text>
+<text x="490.0" y="342" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">손바닥 분할 (hand3)</text>
+<text x="490.0" y="376" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">손 찾기 MediaPipe</text>
+<text x="490.0" y="410" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle"></text>
+<text x="490.0" y="444" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">판독기 (깊이 + 색 계산)</text>
+<text x="490.0" y="478" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">두뇌 · 가드레일 · Skill</text>
+<rect x="642" y="220" width="270" height="330" rx="12" fill="#F1F3F6" stroke="#5A6478" stroke-width="2.5" stroke-dasharray="8 5"/>
+<text x="777.0" y="264" font-size="28" font-weight="800" fill="#1B2A4A" text-anchor="middle">NPU</text>
+<text x="777.0" y="308" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">기본 설정에서는 비어 있음</text>
+<text x="777.0" y="342" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle"></text>
+<text x="777.0" y="376" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">12/14 실물 시험은</text>
+<text x="777.0" y="410" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">조각 분할을 NPU 에서</text>
+<text x="777.0" y="444" font-size="17" font-weight="400" fill="#4A5468" text-anchor="middle">(앱 안 31.8ms)</text>
+<rect x="68" y="580" width="250" height="110" rx="12" fill="#F0EBF9" stroke="#6B4FA8" stroke-width="2.5"/>
+<text x="193.0" y="619.0" font-size="20" font-weight="700" fill="#1B2A4A" text-anchor="middle">데스크톱 런처</text>
+<text x="193.0" y="642.0" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">Electron</text>
+<text x="193.0" y="665.0" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">서버를 켜고 다시 켬</text>
+<rect x="363" y="580" width="250" height="110" rx="12" fill="#E8EFFB" stroke="#2F5FB3" stroke-width="2.5"/>
+<text x="488.0" y="619.0" font-size="20" font-weight="700" fill="#1B2A4A" text-anchor="middle">앱 서버</text>
+<text x="488.0" y="642.0" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">Python 한 프로세스</text>
+<text x="488.0" y="665.0" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">스레드: 귀 · 눈 · 판독 · 두뇌</text>
+<rect x="658" y="580" width="254" height="110" rx="12" fill="#F0EBF9" stroke="#6B4FA8" stroke-width="2.5"/>
+<text x="785.0" y="619.0" font-size="20" font-weight="700" fill="#1B2A4A" text-anchor="middle">화면</text>
+<text x="785.0" y="642.0" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">브라우저 창</text>
+<text x="785.0" y="665.0" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">WebSocket 10Hz</text>
+<path d="M318,635 L363,635" fill="none" stroke="#5A6478" stroke-width="2.6" marker-end="url(#ar-ink)"/>
+<path d="M613,635 L658,635" fill="none" stroke="#5A6478" stroke-width="2.6" marker-end="url(#ar-ink)" marker-start="url(#ar-ink)"/>
+<text x="68" y="740" font-size="16" font-weight="400" fill="#4A5468" text-anchor="start">모델 · 장치 이름은 config/ 에서 읽음 (코드에 직접 쓰지 않음)</text>
+<rect x="1060" y="115" width="500" height="100" rx="12" fill="#F1F3F6" stroke="#5A6478" stroke-width="2.5"/>
+<text x="1310.0" y="160.5" font-size="20" font-weight="700" fill="#1B2A4A" text-anchor="middle">위 카메라 HP60C</text>
+<text x="1310.0" y="183.5" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">색 + 깊이 · 작업대 전체 · 조각 · 손 · 큐브</text>
+<path d="M940,165.0 L1060,165.0" fill="none" stroke="#5A6478" stroke-width="2.6" marker-end="url(#ar-ink)" marker-start="url(#ar-ink)"/>
+<rect x="980.05" y="142.0" width="39.9" height="23" rx="5" fill="#fff" opacity="0.92"/>
+<text x="1000.0" y="157.0" font-size="15" font-weight="600" fill="#5A6478" text-anchor="middle">USB</text>
+<rect x="1060" y="240" width="500" height="100" rx="12" fill="#F1F3F6" stroke="#5A6478" stroke-width="2.5"/>
+<text x="1310.0" y="285.5" font-size="20" font-weight="700" fill="#1B2A4A" text-anchor="middle">측면 카메라 HP60C</text>
+<text x="1310.0" y="308.5" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">큐브를 옆에서 · 손바닥 화면</text>
+<path d="M940,290.0 L1060,290.0" fill="none" stroke="#5A6478" stroke-width="2.6" marker-end="url(#ar-ink)" marker-start="url(#ar-ink)"/>
+<rect x="980.05" y="267.0" width="39.9" height="23" rx="5" fill="#fff" opacity="0.92"/>
+<text x="1000.0" y="282.0" font-size="15" font-weight="600" fill="#5A6478" text-anchor="middle">USB</text>
+<rect x="1060" y="365" width="500" height="100" rx="12" fill="#F1F3F6" stroke="#5A6478" stroke-width="2.5"/>
+<text x="1310.0" y="410.5" font-size="20" font-weight="700" fill="#1B2A4A" text-anchor="middle">손목 카메라 2대 (USB)</text>
+<text x="1310.0" y="433.5" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">집기 전 맞추기 보조 · 기본 꺼짐</text>
+<path d="M940,415.0 L1060,415.0" fill="none" stroke="#5A6478" stroke-width="2.6" marker-end="url(#ar-ink)" marker-start="url(#ar-ink)"/>
+<rect x="980.05" y="392.0" width="39.9" height="23" rx="5" fill="#fff" opacity="0.92"/>
+<text x="1000.0" y="407.0" font-size="15" font-weight="600" fill="#5A6478" text-anchor="middle">USB</text>
+<rect x="1060" y="490" width="500" height="100" rx="12" fill="#E6F4EA" stroke="#2F7D4A" stroke-width="2.5"/>
+<text x="1310.0" y="535.5" font-size="20" font-weight="700" fill="#1B2A4A" text-anchor="middle">마이크 · 스피커</text>
+<text x="1310.0" y="558.5" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">호출어 “써스데이” · 짧게 대답</text>
+<path d="M940,540.0 L1060,540.0" fill="none" stroke="#5A6478" stroke-width="2.6" marker-end="url(#ar-ink)" marker-start="url(#ar-ink)"/>
+<rect x="980.05" y="517.0" width="39.9" height="23" rx="5" fill="#fff" opacity="0.92"/>
+<text x="1000.0" y="532.0" font-size="15" font-weight="600" fill="#5A6478" text-anchor="middle">USB</text>
+<rect x="1060" y="615" width="500" height="100" rx="12" fill="#FBE7E6" stroke="#C7372F" stroke-width="2.5"/>
+<text x="1310.0" y="660.5" font-size="20" font-weight="700" fill="#1B2A4A" text-anchor="middle">Pico 2 W 비상 정지</text>
+<text x="1310.0" y="683.5" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">빨간 · 초록 버튼</text>
+<path d="M940,665.0 L1060,665.0" fill="none" stroke="#C7372F" stroke-width="2.6" marker-end="url(#ar-red)" marker-start="url(#ar-red)"/>
+<rect x="980.05" y="642.0" width="39.9" height="23" rx="5" fill="#fff" opacity="0.92"/>
+<text x="1000.0" y="657.0" font-size="15" font-weight="600" fill="#C7372F" text-anchor="middle">USB</text>
+<rect x="1060" y="740" width="500" height="100" rx="12" fill="#F1F3F6" stroke="#5A6478" stroke-width="2.5"/>
+<text x="1310.0" y="785.5" font-size="20" font-weight="700" fill="#1B2A4A" text-anchor="middle">로봇팔 2대 (SO-101 팔로워)</text>
+<text x="1310.0" y="808.5" font-size="16" font-weight="400" fill="#4A5468" text-anchor="middle">관절 6개씩 · 서보 게인 P32 I2 D32</text>
+<path d="M1310.0,715 L1310.0,740" fill="none" stroke="#C7372F" stroke-width="2.6" marker-end="url(#ar-red)"/>
+<rect x="1335.4" y="719" width="49.2" height="23" rx="5" fill="#fff" opacity="0.92"/>
+<text x="1360.0" y="734" font-size="15" font-weight="600" fill="#C7372F" text-anchor="middle">UART</text>
+</svg>

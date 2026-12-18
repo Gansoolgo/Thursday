@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" font-family="'Malgun Gothic','Apple SD Gothic Neo',sans-serif">
+<rect width="1600" height="900" fill="#ffffff"/>
+<text x="60" y="62" font-size="34" font-weight="700" fill="#1B2A4A">작업대 배치 — 위에서 본 그림 (mm)</text>
+<rect x="130.0" y="120.0" width="720.0" height="132.0" fill="#F4F5F7"/>
+<rect x="130.0" y="252.0" width="720.0" height="264.0" fill="#DCE8FA"/>
+<rect x="130.0" y="516.0" width="720.0" height="144.0" fill="#FFF0B3"/>
+<rect x="130.0" y="660.0" width="720.0" height="132.0" fill="#E3F1DF"/>
+<rect x="130.0" y="252.0" width="720.0" height="540.0" fill="none" stroke="#33415C" stroke-width="3"/>
+<line x1="130.0" y1="660.0" x2="850.0" y2="660.0" stroke="#D64545" stroke-width="2.5"/>
+<line x1="130.0" y1="516.0" x2="850.0" y2="516.0" stroke="#D64545" stroke-width="2.5"/>
+<line x1="490.0" y1="252.0" x2="490.0" y2="792.0" stroke="#5A6478" stroke-width="2" stroke-dasharray="8 6"/>
+<rect x="380.52" y="256.0" width="218.96" height="38" rx="8" fill="#DCE8FA"/>
+<text x="490.0" y="282.0" font-size="22" font-weight="700" fill="#2B4C8C" text-anchor="middle">로봇 구역  y &gt; 230</text>
+<rect x="380.52" y="730.0" width="218.96" height="38" rx="8" fill="#E3F1DF"/>
+<text x="490.0" y="756.0" font-size="22" font-weight="700" fill="#2F6B2F" text-anchor="middle">사람 구역  y &lt; 110</text>
+<text x="310.0" y="597.5999999999999" font-size="20" font-weight="700" fill="#8A6400" text-anchor="middle">건넴 띠 · 팔 1 쪽</text>
+<text x="670.0" y="597.5999999999999" font-size="20" font-weight="700" fill="#8A6400" text-anchor="middle">건넴 띠 · 팔 2 쪽</text>
+<rect x="262.0" y="324.0" width="60.0" height="60.0" rx="4" fill="#FFFFFF" stroke="#1F5FBF" stroke-width="3.5"/>
+<text x="292.0" y="362.0" font-size="22" font-weight="700" fill="#1F5FBF" text-anchor="middle">S1</text>
+<rect x="358.0" y="324.0" width="60.0" height="60.0" rx="4" fill="#FFFFFF" stroke="#1F5FBF" stroke-width="3.5"/>
+<text x="388.0" y="362.0" font-size="22" font-weight="700" fill="#1F5FBF" text-anchor="middle">S2</text>
+<rect x="262.0" y="408.0" width="60.0" height="60.0" rx="4" fill="#FFFFFF" stroke="#1F5FBF" stroke-width="3.5"/>
+<text x="292.0" y="446.0" font-size="22" font-weight="700" fill="#1F5FBF" text-anchor="middle">S3</text>
+<rect x="562.0" y="324.0" width="60.0" height="60.0" rx="4" fill="#FFFFFF" stroke="#C0561B" stroke-width="3.5"/>
+<text x="592.0" y="362.0" font-size="22" font-weight="700" fill="#C0561B" text-anchor="middle">S4</text>
+<rect x="658.0" y="324.0" width="60.0" height="60.0" rx="4" fill="#FFFFFF" stroke="#C0561B" stroke-width="3.5"/>
+<text x="688.0" y="362.0" font-size="22" font-weight="700" fill="#C0561B" text-anchor="middle">S5</text>
+<rect x="562.0" y="408.0" width="60.0" height="60.0" rx="4" fill="#FFFFFF" stroke="#C0561B" stroke-width="3.5"/>
+<text x="592.0" y="446.0" font-size="22" font-weight="700" fill="#C0561B" text-anchor="middle">S6</text>
+<rect x="658.0" y="408.0" width="60.0" height="60.0" rx="4" fill="#FFFFFF" stroke="#C0561B" stroke-width="3.5"/>
+<text x="688.0" y="446.0" font-size="22" font-weight="700" fill="#C0561B" text-anchor="middle">S7</text>
+<rect x="172.0" y="606.0" width="60.0" height="60.0" rx="4" fill="#FFF8E6" stroke="#1F5FBF" stroke-width="3.5" stroke-dasharray="7 4"/>
+<text x="202.0" y="644.0" font-size="22" font-weight="700" fill="#1F5FBF" text-anchor="middle">H1</text>
+<rect x="724.0" y="606.0" width="60.0" height="60.0" rx="4" fill="#FFF8E6" stroke="#C0561B" stroke-width="3.5" stroke-dasharray="7 4"/>
+<text x="754.0" y="644.0" font-size="22" font-weight="700" fill="#C0561B" text-anchor="middle">H2</text>
+<circle cx="310.0" cy="486.0" r="9" fill="#fff" stroke="#1F5FBF" stroke-width="3.5"/>
+<text x="326.0" y="493.0" font-size="17" fill="#1F5FBF">기다리는 자리</text>
+<circle cx="670.0" cy="486.0" r="9" fill="#fff" stroke="#C0561B" stroke-width="3.5"/>
+<text x="686.0" y="493.0" font-size="17" fill="#C0561B">기다리는 자리</text>
+<circle cx="193.6" cy="181.2" r="24" fill="#1F5FBF"/>
+<text x="193.6" y="190.2" font-size="24" font-weight="700" fill="#fff" text-anchor="middle">1</text>
+<text x="227.6" y="189.2" font-size="19" font-weight="700" fill="#1F5FBF" text-anchor="start">팔 1 받침</text>
+<circle cx="766.0" cy="163.2" r="24" fill="#C0561B"/>
+<text x="766.0" y="172.2" font-size="24" font-weight="700" fill="#fff" text-anchor="middle">2</text>
+<text x="732.0" y="171.2" font-size="19" font-weight="700" fill="#C0561B" text-anchor="end">팔 2 받침</text>
+<text x="130.0" y="818.0" font-size="15" fill="#5A6478" text-anchor="middle">0</text>
+<text x="250.0" y="818.0" font-size="15" fill="#5A6478" text-anchor="middle">100</text>
+<text x="370.0" y="818.0" font-size="15" fill="#5A6478" text-anchor="middle">200</text>
+<text x="490.0" y="818.0" font-size="15" fill="#5A6478" text-anchor="middle">300</text>
+<text x="610.0" y="818.0" font-size="15" fill="#5A6478" text-anchor="middle">400</text>
+<text x="730.0" y="818.0" font-size="15" fill="#5A6478" text-anchor="middle">500</text>
+<text x="850.0" y="818.0" font-size="15" fill="#5A6478" text-anchor="middle">600</text>
+<text x="118.0" y="797.0" font-size="15" fill="#5A6478" text-anchor="end">0</text>
+<text x="118.0" y="665.0" font-size="15" fill="#5A6478" text-anchor="end">110</text>
+<text x="118.0" y="521.0" font-size="15" fill="#5A6478" text-anchor="end">230</text>
+<text x="118.0" y="257.0" font-size="15" fill="#5A6478" text-anchor="end">450</text>
+<text x="490.0" y="850.0" font-size="20" font-weight="700" fill="#33415C" text-anchor="middle">▲ 사용자 자리</text>
+<circle cx="130.0" cy="792.0" r="6" fill="#D64545"/>
+<text x="930" y="140" font-size="24" font-weight="700" fill="#1B2A4A">구역</text>
+<rect x="930" y="158" width="30" height="30" rx="4" fill="#E3F1DF" stroke="#9AA3B5"/>
+<text x="974" y="180" font-size="21" font-weight="700" fill="#1B2A4A">사람 구역</text>
+<text x="974" y="208" font-size="18" fill="#4A5468">사람이 조립하는 곳</text>
+<rect x="930" y="236" width="30" height="30" rx="4" fill="#FFF0B3" stroke="#9AA3B5"/>
+<text x="974" y="258" font-size="21" font-weight="700" fill="#1B2A4A">건넴 띠  y 110~230</text>
+<text x="974" y="286" font-size="18" fill="#4A5468">손을 펴고 멈추면 그 쪽 팔이 손 위에 놓음</text>
+<rect x="930" y="314" width="30" height="30" rx="4" fill="#DCE8FA" stroke="#9AA3B5"/>
+<text x="974" y="336" font-size="21" font-weight="700" fill="#1B2A4A">로봇 구역</text>
+<text x="974" y="364" font-size="18" fill="#4A5468">수납칸 S1~S7, 팔이 일하는 곳</text>
+<text x="930" y="434" font-size="24" font-weight="700" fill="#1B2A4A">칸 (50×50)</text>
+<rect x="930" y="452" width="30" height="30" rx="4" fill="#fff" stroke="#1F5FBF" stroke-width="3.5"/>
+<text x="974" y="474" font-size="19" fill="#1B2A4A">팔 1 쪽 칸 (S1~S3, H1)</text>
+<rect x="930" y="496" width="30" height="30" rx="4" fill="#fff" stroke="#C0561B" stroke-width="3.5"/>
+<text x="974" y="518" font-size="19" fill="#1B2A4A">팔 2 쪽 칸 (S4~S7, H2)</text>
+<rect x="930" y="540" width="30" height="30" rx="4" fill="#FFF8E6" stroke="#5A6478" stroke-width="3.5" stroke-dasharray="7 4"/>
+<text x="974" y="562" font-size="19" fill="#1B2A4A">H1 · H2 전달 칸 — 손이 안 오면 여기 놓음</text>
+<line x1="930" y1="599" x2="960" y2="599" stroke="#5A6478" stroke-width="2.5" stroke-dasharray="8 6"/>
+<text x="974" y="606" font-size="19" fill="#1B2A4A">x 300 — 왼쪽은 팔 1, 오른쪽은 팔 2</text>
+<line x1="930" y1="643" x2="960" y2="643" stroke="#D64545" stroke-width="3"/>
+<text x="974" y="650" font-size="19" fill="#1B2A4A">빨간 테이프 선 (띠 경계)</text>
+<text x="930" y="714" font-size="15" fill="#7A8396">값: config/zones.yaml · slots_soma.yaml · handover_band.yaml · robot_calibration.yaml</text>
+</svg>
