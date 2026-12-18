@@ -3,19 +3,19 @@
 <desc>매트 600x450mm 위에서 본 그림. 원점은 사용자 자리에서 본 왼쪽 아래. 사람 구역, 건넴 띠, 로봇 구역, 수납칸 S1~S7, 전달 칸 H1 H2, 팔 1 팔 2 받침.</desc>
 <rect width="1010" height="776" fill="#ffffff"/>
 <text x="505.0" y="30" text-anchor="middle" font-size="18" font-weight="bold">작업대 배치도 (위에서 본 그림, 단위 mm)</text>
-<rect x="110.0" y="493.50000000000006" width="660.0" height="192.50000000000003" fill="#dff0d8"/>
-<rect x="110.0" y="466.00000000000006" width="660.0" height="27.500000000000004" fill="#fff1b8"/>
-<rect x="110.0" y="191.0" width="660.0" height="275.0" fill="#d9e8fb"/>
+<rect x="110.0" y="565.0" width="660.0" height="121.0" fill="#dff0d8"/>
+<rect x="110.0" y="433.0" width="660.0" height="132.0" fill="#fff1b8"/>
+<rect x="110.0" y="191.0" width="660.0" height="242.0" fill="#d9e8fb"/>
 <rect x="110.0" y="70.0" width="660.0" height="121.00000000000001" fill="#f3f3f3" stroke="#bbb" stroke-dasharray="4 3"/>
 <rect x="110.0" y="191.0" width="660.0" height="495.00000000000006" fill="none" stroke="#333" stroke-width="2"/>
-<text x="440.0" y="92.0" text-anchor="middle" fill="#777">매트 밖 (로봇 받침 쪽)</text>
-<text x="440.0" y="576.0" text-anchor="middle" fill="#3c763d" font-size="15">사람 구역 (y &lt; 175)</text>
-<text x="440.0" y="484.75000000000006" text-anchor="middle" fill="#8a6d3b" font-size="13">건넴 띠 (y 175~200, x 0~600 전체)</text>
-<text x="440.0" y="224.0" text-anchor="middle" fill="#31708f" font-size="15">로봇 구역 (y &gt; 200)</text>
 <line x1="440.0" y1="191.0" x2="440.0" y2="686.0" stroke="#555" stroke-dasharray="6 4" stroke-width="1.5"/>
+<text x="440.0" y="92.0" text-anchor="middle" fill="#777">매트 밖 (로봇 받침 쪽)</text>
+<text x="275.0" y="640.0" text-anchor="middle" fill="#3c763d" font-size="15">사람 구역 (y &lt; 110)</text>
+<text x="275.0" y="503.0" text-anchor="middle" fill="#8a6d3b" font-size="13">건넴 띠 (y 110~230, x 0~600 전체)</text>
+<text x="275.0" y="224.0" text-anchor="middle" fill="#31708f" font-size="15">로봇 구역 (y &gt; 230)</text>
 <text x="444.0" y="422.0" fill="#555" font-size="12">x 300 나눔선</text>
-<text x="275.0" y="458.3" text-anchor="middle" fill="#555" font-size="11">띠 왼쪽 = 팔 1</text>
-<text x="605.0" y="458.3" text-anchor="middle" fill="#555" font-size="11">띠 오른쪽 = 팔 2</text>
+<text x="275.0" y="452.0" text-anchor="middle" fill="#555" font-size="11">띠 왼쪽 = 팔 1</text>
+<text x="605.0" y="452.0" text-anchor="middle" fill="#555" font-size="11">띠 오른쪽 = 팔 2</text>
 <rect x="231.0" y="257.0" width="55.00000000000001" height="55.00000000000001" fill="#ffffff" stroke="#1f5fae" stroke-width="3"/>
 <text x="258.5" y="289.5" text-anchor="middle" font-weight="bold" fill="#1f5fae">S1</text>
 <rect x="319.0" y="257.0" width="55.00000000000001" height="55.00000000000001" fill="#ffffff" stroke="#1f5fae" stroke-width="3"/>
@@ -40,10 +40,10 @@
 <circle cx="693.0" cy="109.6" r="14" fill="#b8541a"/>
 <text x="693.0" y="114.6" text-anchor="middle" fill="#fff" font-size="12" font-weight="bold">2</text>
 <text x="673.0" y="113.6" text-anchor="end" fill="#b8541a">팔 2 받침 (530, 524)</text>
-<circle cx="275.0" cy="427.50000000000006" r="5" fill="none" stroke="#1f5fae" stroke-width="2"/>
-<text x="284.0" y="431.50000000000006" fill="#1f5fae" font-size="11">기다리는 자리</text>
-<circle cx="605.0" cy="427.50000000000006" r="5" fill="none" stroke="#b8541a" stroke-width="2"/>
-<text x="614.0" y="431.50000000000006" fill="#b8541a" font-size="11">기다리는 자리</text>
+<circle cx="275.0" cy="405.5" r="5" fill="none" stroke="#1f5fae" stroke-width="2"/>
+<text x="284.0" y="409.5" fill="#1f5fae" font-size="11">기다리는 자리</text>
+<circle cx="605.0" cy="405.5" r="5" fill="none" stroke="#b8541a" stroke-width="2"/>
+<text x="614.0" y="409.5" fill="#b8541a" font-size="11">기다리는 자리</text>
 <line x1="110.0" y1="686.0" x2="110.0" y2="692.0" stroke="#333"/>
 <text x="110.0" y="706.0" text-anchor="middle">0</text>
 <line x1="220.0" y1="686.0" x2="220.0" y2="692.0" stroke="#333"/>
@@ -76,13 +76,14 @@
 <text x="118.0" y="678.0" fill="#d9534f">원점 (0, 0)</text>
 <text x="440.0" y="746.0" text-anchor="middle" font-size="14">사용자 자리 (아래쪽)</text>
 <text x="800.0" y="191.0" font-weight="bold">범례</text>
-<rect x="800.0" y="206.0" width="18" height="14" fill="#dff0d8" stroke="#888"/><text x="826.0" y="218.0">사람 구역 y &lt; 175</text>
-<rect x="800.0" y="228.0" width="18" height="14" fill="#fff1b8" stroke="#888"/><text x="826.0" y="240.0">건넴 띠 y 175~200</text>
-<rect x="800.0" y="250.0" width="18" height="14" fill="#d9e8fb" stroke="#888"/><text x="826.0" y="262.0">로봇 구역 y &gt; 200</text>
+<rect x="800.0" y="206.0" width="18" height="14" fill="#dff0d8" stroke="#888"/><text x="826.0" y="218.0">사람 구역 y &lt; 110</text>
+<rect x="800.0" y="228.0" width="18" height="14" fill="#fff1b8" stroke="#888"/><text x="826.0" y="240.0">건넴 띠 y 110~230</text>
+<rect x="800.0" y="250.0" width="18" height="14" fill="#d9e8fb" stroke="#888"/><text x="826.0" y="262.0">로봇 구역 y &gt; 230</text>
 <rect x="800.0" y="272.0" width="18" height="14" fill="#fff" stroke="#1f5fae" stroke-width="3"/><text x="826.0" y="284.0">팔 1 쪽 칸 (50x50)</text>
 <rect x="800.0" y="294.0" width="18" height="14" fill="#fff" stroke="#b8541a" stroke-width="3"/><text x="826.0" y="306.0">팔 2 쪽 칸 (50x50)</text>
 <line x1="800.0" y1="323.0" x2="818.0" y2="323.0" stroke="#555" stroke-dasharray="6 4" stroke-width="1.5"/><text x="826.0" y="328.0">x 300 나눔선</text>
 <text x="800.0" y="346.0" font-size="12">S1~S7 = 수납칸</text>
 <text x="800.0" y="364.0" font-size="12">H1 H2 = 전달 칸</text>
 <text x="800.0" y="382.0" font-size="12">구역 값은 zones.yaml</text>
+<text x="800.0" y="400.0" font-size="12">○ 기다리는 자리 (y 255)</text>
 </svg>

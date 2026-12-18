@@ -22,15 +22,17 @@
 | NPU | Intel(R) AI Boost, 드라이버 32.0.100.4778 | 장치 관리자(`Get-PnpDevice`) |
 | OpenVINO 장치 목록 | ✅ **`['CPU', 'GPU', 'NPU']` 모두 보임** — CPU: Intel Core Ultra 5 225H / GPU: Intel(R) Graphics (iGPU) / NPU: Intel(R) AI Boost (OpenVINO 2026.4.1) | `python -c "import openvino as ov; print(ov.Core().available_devices)"` (프로젝트 `.venv`) |
 | Python | 3.12.10 (프로젝트 `.venv`). 3.13·3.14도 설치돼 있으나 프로젝트는 3.12 | `py -0p` |
-| 내장 카메라 | Integrated Camera, Integrated IR Camera | 장치 관리자 |
+| 내장 카메라 | Integrated Camera, Integrated IR Camera. 앱은 쓰지 않는다 (손짓 카메라 꺼짐, `config/hanbang_v2.yaml` `gesture.camera: none`) | 장치 관리자 |
 | 내장 마이크 | 마이크 배열 (디지털 마이크용 인텔 스마트 사운드 기술) | 장치 관리자 |
-| 스피커 | Realtek(R) Audio | 장치 관리자 |
+| 스피커 | Realtek(R) Audio. 앱이 할 말을 소리로 낼 때 쓴다 | 장치 관리자 |
 | USB 컨트롤러 | USB4 호스트 라우터 있음 | 장치 관리자 |
 | USB-A / USB-C 포트 개수 | **USB-A 2개 · USB-C 2개** | 실물 (신재석 확인) |
 | USB 허브 | **USB 3.0 7포트 유전원 허브 1개 (구매 완료)** | 신재석 확인 |
 | 남는 M.2 슬롯 | (확인 필요) — 기록만, 분해하지 않음 | 제조사 사양서 |
 
-> 동시 연결 계획: 로봇 2대 + HP60C 2대 + 손목 카메라 1~2대 + 마이크.
+> 추론 장치 배정 (`config/devices.yaml` `inference`): 계획 LLM · 음성 인식은 iGPU, 손바닥 분할(hand3)은 CPU다. 조각 분할(`soma_seg`)은 배정이 없어 코드 기본값인 CPU로 돈다. NPU는 기본값으로 쓰지 않는다 ([architecture.md 2장](../architecture.md#2-장치-배치)).
+>
+> 동시 연결 계획: 로봇 2대 + Pico 2 W 1개 + HP60C 2대 + 손목 카메라 1~2대 + 마이크.
 > ⚠️ **USB 3.0 허브라도 USB 2.0 장치끼리는 허브 안에서 480Mbps 한 줄을 나눠 씁니다.** HP60C와 32×32 UVC 카메라는 USB 2.0이라, 카메라를 한 허브에 다 꽂으면 영상이 끊길 수 있습니다.
 > → (안) **카메라는 노트북 포트에 직접 나눠 꽂고, 허브에는 로봇 2대·마이크처럼 대역폭이 작은 장치**를 꽂습니다. 실제로 끊기는지는 #37·#30에서 확인합니다.
 
@@ -44,6 +46,8 @@
 | 전원 어댑터 | 두 종류: **12V 2A**, **5V 3A** (어댑터 라벨, 신재석 확인). ⚠️ **리더·팔로워에 맞는 어댑터가 다름** — 아래 주의 참고 |
 | USB 직렬 칩 이름 (장치 관리자 "포트(COM & LPT)") | **WCH CH343** — 장치 이름 `USB-Enhanced-SERIAL CH343`, VID_1A86 PID_55D3, 드라이버 wch.cn (Windows가 자동 인식, 따로 설치 안 함). **팔로워암 1**을 노트북에 직접 꽂았을 때 **COM6** (11/27, 시리얼 번호 5B3D041258). Windows는 **보드 시리얼 번호마다 COM 번호를 기억**해서, 같은 노트북에서는 USB 구멍을 바꿔도 번호가 같았음 (11/27·11/30 확인). 다른 노트북에서는 번호가 다름 → [6장](#6-연결-방법-팀-공용) 명령으로 확인 |
 
+> **팔로워 신호선은 Pico 2 W를 거친다.** 노트북 USB → Pico 2 W(가상 COM 3개: 팔로워 1 버스 · 팔로워 2 버스 · 제어) → UART → 서보 기판 → 모터 순서다. Pico가 비상 정지를 맡는다. 서보 기판 점퍼가 A인 동안 노트북은 기판 USB로 팔로워를 못 쓰고 Pico 포트로 쓴다. 이 장과 6장의 시리얼 번호 · COM 번호는 기판 USB를 노트북에 직접 꽂았을 때(점퍼 B) 값이다. 배선 · 동작은 [firmware/pico_estop/README.md](../../firmware/pico_estop/README.md). 리더암은 Pico를 거치지 않는다.
+
 > ⚠️ **어댑터를 바꿔 꽂지 않기.** SO-101 모터(Feetech STS3215)는 7.4V용과 12V용이 있습니다. 보통 **팔로워(12V 모터) = 12V 어댑터, 리더(7.4V 모터) = 5V 어댑터**입니다. 12V를 7.4V 모터에 넣으면 모터가 상할 수 있습니다.
 > - 팔로워 제어 보드에 **DC 9~12.6V** 표시 (신재석 확인, 11/27) → **팔로워 = 12V 2A 어댑터**와 맞음
 > - 리더 쪽: (확인 필요) — 리더 보드 표시와 리더 모터 스티커(7.4V인지). 보드 표시는 보드가 받는 전압이라, 모터 전압은 모터 스티커로 따로 확인
@@ -53,8 +57,8 @@
 
 | 항목 | 값 |
 |---|---|
-| 거치 카메라 | HP60C 깊이 카메라 2대 (D-15) — 상세는 #37 |
-| 손목 카메라 | **팔로워에 달려 있음.** 장치 이름 **`icspring camera`** (USB UVC, VID_32E6 PID_9211, Windows 기본 드라이버). **마이크 내장** — Windows에 `마이크(2- icspring camera)`로 잡힘. `lerobot-find-cameras opencv`로 **640×480 YUY2** 영상 읽기 확인 (fps는 0으로 표시돼 미확인). 노트북 내장 카메라가 0번이라 **손목 카메라는 1번**이었음 (11/27, 1대만 꽂았을 때). 참고: SO-ARM100 공식 저장소는 모델을 하나로 정하지 않고 **32×32mm USB(UVC) 카메라 모듈, 720p·30fps 이상**을 권장 (추천 예: innomaker 32×32 USB 모듈). 손목 마운트 STL도 저장소 `Optional/`에 있음 (SO-101용: `Wrist_Cam_Mount_32x32_UVC_Module`, `SO101_Wrist_Cam_Hex-Nut_Mount_32x32_UVC_Module`) |
+| 거치 카메라 | HP60C 깊이 카메라 2대 (D-15) — 위 카메라(화면 이름 '정면') 1대 · 측면 카메라 1대. 상세는 #37 |
+| 손목 카메라 | **팔로워에 달려 있음.** 집기에는 기본값으로 쓰지 않는다 (`camera_assist` 모두 꺼짐 = 위 카메라만으로 집기). 손목 카메라 화면 · 녹화에 쓰고, 켜면 집기 직전 위치를 다시 재는 데 쓴다. 장치 이름 **`icspring camera`** (USB UVC, VID_32E6 PID_9211, Windows 기본 드라이버). **마이크 내장** — Windows에 `마이크(2- icspring camera)`로 잡힘. `lerobot-find-cameras opencv`로 **640×480 YUY2** 영상 읽기 확인 (fps는 0으로 표시돼 미확인). 노트북 내장 카메라가 0번이라 **손목 카메라는 1번**이었음 (11/27, 1대만 꽂았을 때). 참고: SO-ARM100 공식 저장소는 모델을 하나로 정하지 않고 **32×32mm USB(UVC) 카메라 모듈, 720p·30fps 이상**을 권장 (추천 예: innomaker 32×32 USB 모듈). 손목 마운트 STL도 저장소 `Optional/`에 있음 (SO-101용: `Wrist_Cam_Mount_32x32_UVC_Module`, `SO101_Wrist_Cam_Hex-Nut_Mount_32x32_UVC_Module`) |
 | 고정 거치대 | (확인 필요) |
 
 ## 4. 마이크 · 스피커
@@ -63,7 +67,7 @@
 |---|---|
 | 마이크 | 노트북 내장 마이크 배열로 먼저 시험(#29). **USB 마이크 구매 완료** — 모델: (확인 필요) |
 | 주의 | 손목 카메라마다 마이크가 하나씩 잡힘 → 음성 인식(#29)에서 **쓸 마이크를 이름으로 지정**해야 엉뚱한 마이크로 듣지 않음 |
-| 스피커 | 노트북 내장 (음성 응답 TTS는 확장, D-03) |
+| 스피커 | 노트북 내장. 앱의 음성 응답(TTS)에 쓴다 |
 
 ## 5. Raspberry Pi 5 (확장 대비 기록만, D-05)
 
@@ -161,6 +165,6 @@ COM9 = 팔로워암 2 (follower_2)
 | `Missing motor IDs: 1~6` (모터 전부 응답 없음) | 그 팔의 **어댑터 전원** |
 | 원격조작 중 `Parsing error` / `Operation timed out` 으로 멈춤 | **천천히** 움직이기. 보통 속도에서 팔로워 끊김 3/3, 천천히는 124초 정상 → 12V 2A 어댑터 용량 의심 (확인 필요) |
 | `lerobot-find-cameras` 가 `UnicodeEncodeError: 'cp949'` | 앞에 `$env:PYTHONUTF8=1` 실행 후 다시 |
-| HP60C가 검은 화면 | lerobot의 OpenCV로는 HP60C가 안 열림 → `spikes/hp60c` bridge 사용 (#37). USB 카메라 번호로 열면 HP60C도 열리지만 **전부 검은 화면** → `hp60c:0`(정면) · `hp60c:1`(측면)으로 엽니다 (`config/devices.yaml`, 12/01) |
+| HP60C가 검은 화면 | lerobot의 OpenCV로는 HP60C가 안 열림 → `spikes/hp60c` bridge 사용 (#37). USB 카메라 번호로 열면 HP60C도 열리지만 **전부 검은 화면** → `hp60c:0`(위 카메라, 화면 이름 '정면') · `hp60c:1`(측면)으로 엽니다 (`config/devices.yaml`, 12/01) |
 | bridge가 HP60C를 **1대만** 엶 (`Port map` · `cam1` 줄이 없음) | 11/30 전에 빌드한 옛 `hp60c_bridge.exe` → `spikes\hp60c\build.ps1`로 다시 빌드 (12/01 신재석 노트북) |
 | HP60C가 `streaming started` 뒤 **0 fps → `stopped sending frames` → 끊김**을 반복 | **케이블부터 바꾸기.** 12/01 새로 산 케이블 2개는 허브 2개 모두에서 이 증상, 예전 케이블은 모두 정상 ([실험 기록](../records/experiments/2026-11-30_37_hp60c.md#케이블이-끊김-원인)). 안 되는 케이블에 테이프로 표시 |
